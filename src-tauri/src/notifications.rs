@@ -343,15 +343,10 @@ pub fn extension_for_content_type(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether the magic bytes are those of the format `ext` names.
+/// Whether the magic bytes are those of the format `ext` names (the
+/// signatures live in [`crate::image_edit::sniff_format`]).
 pub fn magic_matches(ext: &str, bytes: &[u8]) -> bool {
-    const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    match ext {
-        "png" => bytes.starts_with(&PNG),
-        "jpg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
-        "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        _ => false,
-    }
+    crate::image_edit::sniff_format(bytes).is_some_and(|format| format.extension() == ext)
 }
 
 /// `<app data>/images/notify` (inside the asset protocol scope).
