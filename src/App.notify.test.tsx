@@ -5,7 +5,7 @@
 // CTA to an app view opens that view in place.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { invoke, invokedWith, resetTauri } from "./test/tauriMock";
+import { emit, invoke, invokedWith, resetTauri } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
@@ -138,5 +138,71 @@ describe("notifications in the shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
     expect(screen.queryByRole("menuitem", { name: /Novedades/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("signing out and back in within the same app run shows the cycle again", async () => {
+    const state = { signedIn: true };
+    let pending: { id: string; title: string } | null = { id: ID, title: "Aviso 1" };
+    resetTauri({
+      profiles_load: () =>
+        state.signedIn
+          ? {
+              profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: "sk-…abcd" }],
+              active_profile: "nan",
+              active_user: { email: "ana@example.com", realm: "realm-ana" },
+            }
+          : { profiles: [{ id: "nan", name: "NaN", has_key: false, key_mask: null }], active_profile: null, active_user: null },
+      conversation_list: () => [],
+      messages_list: () => [],
+      memory_sync: () => false,
+      models_list: () => ["deepseek-v4-flash"],
+      tools_grant_list: () => [],
+      tts_stop: () => undefined,
+      skills_list: () => [],
+      artifacts_request: () => ({ status: 404, body: {} }),
+      device_login_start: () => undefined,
+      device_logout: () => {
+        state.signedIn = false;
+      },
+      notify_unseen: () =>
+        pending
+          ? {
+              notification: {
+                id: pending.id,
+                kind: "changelog",
+                priority: "critical",
+                layout: "single",
+                dismissible: false,
+                published_at: "2026-11-19T10:00:00Z",
+                items: [{ title: pending.title, body_md: "Lee esto.", image: null, cta: null }],
+              },
+              pending: 0,
+            }
+          : { notification: null, pending: 0 },
+      notify_seen: () => {
+        pending = null;
+      },
+    });
+    render(
+      <I18nProvider initial="es">
+        <App />
+      </I18nProvider>,
+    );
+    await screen.findByText("Aviso 1");
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText("Aviso 1")).toBeNull());
+
+    fireEvent.click(await screen.findByRole("button", { name: /Menú de la cuenta/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Cerrar sesión" }));
+    await waitFor(() => expect(invokedWith("device_logout")).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: /NaN/ }));
+    await waitFor(() => expect(invokedWith("device_login_start").length).toBeGreaterThan(0));
+    state.signedIn = true;
+    pending = { id: "22222222-2222-4222-8222-222222222222", title: "Aviso 2" };
+    await act(async () => {
+      emit("device://approved", { key_alias: "desktop", profile_id: "nan", fresh_realm: false });
+    });
+    expect(await screen.findByText("Aviso 2")).toBeTruthy();
   });
 });

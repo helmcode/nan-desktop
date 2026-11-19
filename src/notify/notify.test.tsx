@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).
 import { I18nProvider } from "../i18n";
 import { resetForTests as resetEscapeLayers } from "../escapeLayers";
 import type { HistoryRow, Notification, NotifyItem } from "./api";
-import { resetNotifyCycleForTests } from "./cycle";
+import { clearNotifyCycle, resetNotifyCycleForTests } from "./cycle";
 import { NotifyHistory } from "./NotifyHistory";
 import { NotifyHost } from "./NotifyHost";
 import { NotifyModal } from "./NotifyModal";
@@ -390,6 +390,23 @@ describe("NotifyHost: the session cycle", () => {
     await act(async () => {});
     expect(invokedWith("notify_unseen")).toHaveLength(1);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a new sign-in after the session ended runs the cycle again", async () => {
+    queue([notification({ items: [item({ title: "Primera vez" })] }), notification({ id: ID2, items: [item({ title: "Tras volver" })] })]);
+    const { unmount } = wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByText("Primera vez");
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    unmount();
+    expect(window.sessionStorage.getItem("nan.notify.cycle.realm-a")).toBe("1");
+    window.sessionStorage.setItem("unrelated", "keep");
+    clearNotifyCycle();
+    expect(window.sessionStorage.getItem("nan.notify.cycle.realm-a")).toBeNull();
+    expect(window.sessionStorage.getItem("unrelated")).toBe("keep");
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    expect(await screen.findByText("Tras volver")).toBeTruthy();
+    expect(invokedWith("notify_unseen")).toHaveLength(2);
   });
 
   it("a critical cannot be dismissed with Escape", async () => {

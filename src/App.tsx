@@ -175,6 +175,7 @@ import {
 } from "./chat/queue";
 import { QueuedMessages } from "./chat/QueuedMessages";
 import { NOTIFY_PROFILE } from "./notify/api";
+import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyHistory } from "./notify/NotifyHistory";
 import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
@@ -3410,7 +3411,11 @@ function App() {
       const next = await refreshOverview();
       setOverview(next);
       const active = next.profiles.find((p) => p.id === next.active_profile);
-      setScreen(active && active.has_key ? "chat" : "picker");
+      const signedIn = Boolean(active && active.has_key);
+      // No session (signed out, or found gone): the next sign-in owns a
+      // new notify cycle.
+      if (!signedIn) clearNotifyCycle();
+      setScreen(signedIn ? "chat" : "picker");
     } catch {
       setScreen("error");
     }
@@ -3486,6 +3491,8 @@ function App() {
     setBusy(true);
     try {
       await invoke("device_logout", { profileId });
+      // The sign-in ended: the next one runs its notify cycle again.
+      clearNotifyCycle();
       const next = await refreshOverview();
       setOverview(next);
       setScreen("picker");

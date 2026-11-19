@@ -44,6 +44,30 @@ export function releaseNotifyCycle(userKey: string): void {
   if (memory.get(userKey) === "running") memory.delete(userKey);
 }
 
+/** The sign-in ended (sign-out, or the session found gone): the next
+ *  sign-in in this app run owns a new cycle. Drops every account's guard,
+ *  in memory and in sessionStorage; a blocked storage keeps only the reload
+ *  guard. */
+export function clearNotifyCycle(): void {
+  memory.clear();
+  try {
+    const prefix = notifyCycleStorageKey("");
+    const keys: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const key = window.sessionStorage.key(i);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+    for (const key of keys) window.sessionStorage.removeItem(key);
+  } catch {
+    // Storage unavailable: nothing persisted to clear.
+  }
+}
+
+/** Tests only: a reload of the webview (the memory guard dies with it). */
+export function resetNotifyCycleMemory(): void {
+  memory.clear();
+}
+
 /** Tests only: a fresh app run (memory and the reload guard). */
 export function resetNotifyCycleForTests(): void {
   memory.clear();
