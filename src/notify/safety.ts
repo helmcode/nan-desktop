@@ -69,7 +69,10 @@ export function resolveCta(cta: NotifyCta): CtaTarget | null {
 /**
  * The asset URL of an image the core saved, or null. Only an absolute local
  * path is accepted: anything with a scheme (a remote URL the core should
- * have dropped, data:, javascript:...) never reaches an <img>.
+ * have dropped, data:, javascript:...) never reaches an <img>. The file must
+ * sit directly in the core's `images/notify` folder, with no `.`/`..`
+ * segment, so no other app image (the asset scope is all of `images`) can
+ * show here.
  */
 export function imageSrc(image: NotifyImage | null): string | null {
   if (!image || typeof image.url !== "string") return null;
@@ -77,5 +80,9 @@ export function imageSrc(image: NotifyImage | null): string | null {
   const posix = path.startsWith("/") && !path.startsWith("//");
   const windows = /^[A-Za-z]:\\/.test(path);
   if ((!posix && !windows) || path.includes("://") || hasControlOrSpace(path.replace(/ /g, "x"))) return null;
+  const segments = path.split(windows ? /[\\/]/ : "/");
+  if (segments.some((segment) => segment === "." || segment === "..")) return null;
+  const [file, folder, parent] = segments.slice(-3).reverse();
+  if (!file || folder !== "notify" || parent !== "images") return null;
   return convertFileSrc(path);
 }

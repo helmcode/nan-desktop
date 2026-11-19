@@ -103,7 +103,22 @@ describe("CTA safety", () => {
 describe("images only via the asset protocol", () => {
   it("turns a local path into an asset URL", () => {
     expect(imageSrc({ url: LOCAL, alt: "", width: 1, height: 1 })).toBe(`asset://localhost/${LOCAL}`);
-    expect(imageSrc({ url: "C:\\Users\\ana\\img.webp", alt: "", width: 1, height: 1 })).toMatch(/^asset:\/\/localhost\//);
+    expect(
+      imageSrc({ url: "C:\\Users\\ana\\AppData\\builders.nan.desktop\\images\\notify\\abc.webp", alt: "", width: 1, height: 1 }),
+    ).toMatch(/^asset:\/\/localhost\//);
+  });
+
+  it("only shows files inside the notify images folder", () => {
+    for (const url of [
+      "/Users/ana/Library/Application Support/builders.nan.desktop/images/chat/abc.webp",
+      "/Users/ana/Library/Application Support/builders.nan.desktop/images/notify/../chat/abc.webp",
+      "/Users/ana/images/notify/../../.ssh/id_rsa",
+      "C:\\Users\\ana\\img.webp",
+      "C:\\Users\\ana\\images\\notify\\..\\chat\\abc.webp",
+      "/images/notify/",
+    ]) {
+      expect(imageSrc({ url, alt: "", width: 1, height: 1 }), url).toBeNull();
+    }
   });
 
   it("never shows a remote or scripted URL", () => {
