@@ -355,13 +355,23 @@ pub fn notify_images_dir(app_data: &Path) -> PathBuf {
 }
 
 /// An image already saved for `stem`: a regular file (never a symlink)
-/// within the size cap.
+/// within the size cap whose magic bytes match its extension, as for a
+/// fresh download. A regular file that fails the magic check is removed so
+/// the next pass downloads it again.
 fn cached_image(dir: &Path, stem: &str) -> Option<PathBuf> {
     ["webp", "png", "jpg"].iter().find_map(|ext| {
         let path = dir.join(format!("{stem}.{ext}"));
         let meta = std::fs::symlink_metadata(&path).ok()?;
-        (meta.file_type().is_file() && meta.len() > 0 && meta.len() <= MAX_IMAGE_BYTES as u64)
-            .then_some(path)
+        if !(meta.file_type().is_file() && meta.len() > 0 && meta.len() <= MAX_IMAGE_BYTES as u64) {
+            return None;
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        if magic_matches(ext, &bytes) {
+            Some(path)
+        } else {
+            let _ = std::fs::remove_file(&path);
+            None
+        }
     })
 }
 
@@ -809,6 +819,38 @@ mod tests {
         assert!(!magic_matches("webp", PNG));
         assert!(!magic_matches("png", b"<svg onload=x>"));
         assert!(!magic_matches("gif", b"GIF89a"));
+    }
+
+    #[test]
+    fn a_cached_file_must_be_a_regular_valid_image_within_the_cap() {
+        let dir = TempDir::new().unwrap();
+        let stem = image_file_stem("https://assets.nan.builders/notify/x.webp");
+        let path = dir.path().join(format!("{stem}.webp"));
+        let other = dir.path().join("elsewhere.webp");
+        std::fs::write(&other, WEBP).unwrap();
+
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(cached_image(dir.path(), &stem), None, "empty");
+        std::fs::write(&path, [WEBP, &vec![0u8; MAX_IMAGE_BYTES]].concat()).unwrap();
+        assert_eq!(cached_image(dir.path(), &stem), None, "over the cap");
+        std::fs::write(&path, b"<svg onload=x>").unwrap();
+        assert_eq!(cached_image(dir.path(), &stem), None, "wrong magic");
+        assert!(!path.exists(), "a planted non-image is removed");
+        std::fs::write(&path, PNG).unwrap();
+        assert_eq!(
+            cached_image(dir.path(), &stem),
+            None,
+            "magic of another type"
+        );
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&path);
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            assert_eq!(cached_image(dir.path(), &stem), None, "symlink");
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::write(&path, WEBP).unwrap();
+        assert_eq!(cached_image(dir.path(), &stem), Some(path));
     }
 
     #[test]
