@@ -898,6 +898,14 @@ mod tests {
 
     type Reply = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
+    /// Marker header: the mock sends no content-length for this reply.
+    const NO_LENGTH: &str = "x-test-no-length";
+
+    fn without_length(mut reply: Reply) -> Reply {
+        reply.1.push((NO_LENGTH, String::new()));
+        reply
+    }
+
     fn mock_server(replies: Vec<Reply>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -929,16 +937,24 @@ mod tests {
                     }
                 }
                 seen.push(String::from_utf8_lossy(&buf).to_string());
+                // NO_LENGTH: no content-length, the body ends when the
+                // connection closes (a chunked or lying server).
+                let sized = !headers.iter().any(|(k, _)| *k == NO_LENGTH);
                 let extra: String = headers
                     .iter()
+                    .filter(|(k, _)| *k != NO_LENGTH)
                     .map(|(k, v)| format!("{k}: {v}\r\n"))
                     .collect();
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
+                let length = if sized {
+                    format!("content-length: {}\r\n", body.len())
+                } else {
+                    String::new()
+                };
+                let head =
+                    format!("HTTP/1.1 {status} X\r\n{extra}{length}connection: close\r\n\r\n");
                 stream.write_all(head.as_bytes()).expect("write");
-                stream.write_all(&body).expect("write body");
+                // The client may hang up mid-body once over its cap.
+                let _ = stream.write_all(&body);
             }
             seen
         });
@@ -1074,6 +1090,43 @@ mod tests {
             .map(|d| d.flatten().collect())
             .unwrap_or_default();
         assert!(left.is_empty(), "nothing written: {left:?}");
+    }
+
+    #[test]
+    fn an_oversized_image_without_content_length_is_dropped_while_streaming() {
+        let big = [WEBP, &vec![0u8; MAX_IMAGE_BYTES]].concat();
+        let (base, server) = mock_server(vec![without_length(image("image/webp", &big))]);
+        let dir = TempDir::new().unwrap();
+        let url = format!("{base}/notify/{SHA}.webp");
+        let mut n = notification("single", &[Some(&url)]);
+        tauri::async_runtime::block_on(localize_images(
+            &mut n,
+            dir.path(),
+            &test_client(),
+            &loopback(base),
+        ));
+        assert!(n.items[0].image.is_none());
+        server.join().unwrap();
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .map(|d| d.flatten().collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "nothing written: {left:?}");
+    }
+
+    #[test]
+    fn an_oversized_api_reply_without_content_length_is_offline() {
+        let padding = "x".repeat(MAX_RESPONSE_BYTES);
+        let body = format!(r#"{{"notification":null,"pending":0,"pad":"{padding}"}}"#);
+        let (base, server) = mock_server(vec![without_length(json(200, &body))]);
+        let dir = TempDir::new().unwrap();
+        let reply = tauri::async_runtime::block_on(fetch_unseen(
+            &base,
+            TOKEN,
+            dir.path(),
+            &allowed_image_url,
+        ));
+        assert_eq!(reply.unwrap_err(), NotifyError::Offline);
+        server.join().unwrap();
     }
 
     #[test]
