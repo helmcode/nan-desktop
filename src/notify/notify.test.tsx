@@ -517,7 +517,34 @@ describe("NotifyHistory", () => {
     expect(invokedWith("notify_seen")).toEqual([]);
   });
 
-  it("a notification that is gone says so", async () => {
+  it("a notification that is gone leaves the list, says so and keeps focus in the panel", async () => {
+    let listed = true;
+    resetTauri({
+      notify_history: () => ({
+        items: listed ? [rowOf(ID1, "Primera", true), rowOf(ID2, "Segunda", true)] : [rowOf(ID2, "Segunda", true)],
+        next_cursor: "Y3Vyc29y",
+      }),
+      notify_get: () => {
+        // The server hides it from the history too from now on.
+        listed = false;
+        throw { code: "not_found" };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    const gone = await screen.findByRole("button", { name: /Primera/ });
+    gone.focus();
+    fireEvent.click(gone);
+    const note = await screen.findByText("Esta novedad ya no está disponible.");
+    expect(note.closest("[role=status]")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Primera/ })).toBeNull();
+    // No reload: the list (and its loaded pages) stays, without a loading flash.
+    expect(screen.queryByText("Cargando novedades…")).toBeNull();
+    expect(invokedWith("notify_history")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Cargar más" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Segunda/ }));
+  });
+
+  it("the last notification gone leaves focus on the panel", async () => {
     resetTauri({
       notify_history: () => ({ items: [rowOf(ID1, "Primera", true)], next_cursor: null }),
       notify_get: () => {
@@ -525,8 +552,11 @@ describe("NotifyHistory", () => {
       },
     });
     wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /Primera/ }));
-    expect(await screen.findByText("Esta novedad ya no está disponible.")).toBeTruthy();
+    const only = await screen.findByRole("button", { name: /Primera/ });
+    only.focus();
+    fireEvent.click(only);
+    await screen.findByText("Esta novedad ya no está disponible.");
+    expect(document.activeElement).toBe(screen.getByRole("dialog", { name: "Historial de novedades" }));
   });
 
   it("unavailable hides the feature", async () => {

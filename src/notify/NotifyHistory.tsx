@@ -50,7 +50,11 @@ export function NotifyHistory({
   const [open, setOpen] = useState<Notification | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [failedId, setFailedId] = useState<string | null>(null);
-  const [goneId, setGoneId] = useState<string | null>(null);
+  // A reopened notification the server no longer has: its row leaves the
+  // list and a panel-level note says why (no reload, so loaded pages stay).
+  const [goneNote, setGoneNote] = useState(false);
+  // Index of the row that left, to move focus to the one now in its place.
+  const goneIndex = useRef<number | null>(null);
   const acknowledged = useRef(new Set<string>());
   // A view CTA in a reopened critical: the panel closes after "Got it".
   const navigated = useRef(false);
@@ -164,7 +168,7 @@ export function NotifyHistory({
     if (loadingId) return;
     setLoadingId(id);
     setFailedId(null);
-    setGoneId(null);
+    setGoneNote(false);
     getNotification(id)
       .then(
         (n) => {
@@ -173,8 +177,11 @@ export function NotifyHistory({
         (err: unknown) => {
           if (!alive.current) return;
           if (isNotifyNotFound(err)) {
-            setGoneId(id);
-            loadFirst();
+            setRows((prev) => {
+              goneIndex.current = prev.findIndex((r) => r.id === id);
+              return prev.filter((r) => r.id !== id);
+            });
+            setGoneNote(true);
           } else if (isNotifyUnavailable(err)) unavailableRef.current();
           else setFailedId(id);
         },
@@ -183,6 +190,21 @@ export function NotifyHistory({
         if (alive.current) setLoadingId(null);
       });
   };
+
+  // The row that left had focus: keep it in the panel, on the row now in its
+  // place (or the one before it), else on the panel itself.
+  useLayoutEffect(() => {
+    const index = goneIndex.current;
+    if (index === null) return;
+    goneIndex.current = null;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && panel.contains(active)) return;
+    const remaining = panel.querySelectorAll<HTMLElement>(".notify-history-row");
+    const target = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
+    (target ?? panel).focus();
+  }, [rows]);
 
   const setRowSeen = (id: string, seenAt: string | null): void =>
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, seen_at: seenAt } : r)));
@@ -263,11 +285,6 @@ export function NotifyHistory({
                   </span>
                   {unseen && <span className="visually-hidden"> · {t.notify.unseen}</span>}
                 </button>
-                {goneId === r.id && (
-                  <p role="alert" className="notify-history-row-note">
-                    {t.notify.gone}
-                  </p>
-                )}
                 {failedId === r.id && (
                   <div role="alert" className="notify-history-row-note">
                     <p>{t.notify.openFailed}</p>
@@ -323,7 +340,14 @@ export function NotifyHistory({
               <IconX size={16} />
             </button>
           </header>
-          <div className="notify-history-body">{body}</div>
+          <div className="notify-history-body">
+            {goneNote && status === "ready" && (
+              <p role="status" className="notify-history-note">
+                {t.notify.gone}
+              </p>
+            )}
+            {body}
+          </div>
         </div>
       </div>
       {open && <NotifyModal key={open.id} notification={open} onClose={closeModal} onOpenView={openView} />}
