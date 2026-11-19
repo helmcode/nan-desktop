@@ -21,6 +21,7 @@ import { imageSrc, resolveCta } from "./safety";
 const ID1 = "11111111-1111-4111-8111-111111111111";
 const ID2 = "22222222-2222-4222-8222-222222222222";
 const ID3 = "33333333-3333-4333-8333-333333333333";
+const ID4 = "44444444-4444-4444-8444-444444444444";
 const LOCAL = "/Users/ana/Library/Application Support/builders.nan.desktop/images/notify/abc.webp";
 
 function item(over: Partial<NotifyItem> = {}): NotifyItem {
@@ -397,6 +398,31 @@ describe("NotifyHost: the session cycle", () => {
     await act(async () => {});
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(invokedWith("notify_unseen")).toHaveLength(2);
+  });
+
+  it("REQ-9: C1, C2 critical and N1, N2 normal show C1 -> C2 -> N2 and never N1", async () => {
+    queue([
+      notification({ id: ID1, priority: "critical", dismissible: false, items: [item({ title: "C1" })] }),
+      notification({ id: ID2, priority: "critical", dismissible: false, items: [item({ title: "C2" })] }),
+      notification({ id: ID3, items: [item({ title: "N2" })] }),
+      notification({ id: ID4, items: [item({ title: "N1" })] }),
+    ]);
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByText("C1");
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await screen.findByText("C2");
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await screen.findByText("N2");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(3));
+    await act(async () => {});
+    expect(invokedWith("notify_seen").map((a) => (a as { id: string }).id)).toEqual([ID1, ID2, ID3]);
+    expect(invokedWith("notify_unseen")).toHaveLength(3);
+    expect(screen.queryByText("N1")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("runs once per session: a remount asks nothing", async () => {
