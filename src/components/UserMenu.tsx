@@ -135,6 +135,8 @@ export function UserMenu({
               className="ws-menu-item"
               onClick={() => {
                 setOpen(false);
+                // Focus the chip first, so closing the history returns here.
+                triggerRef.current?.focus();
                 notify.onOpen();
               }}
             >

@@ -124,6 +124,10 @@ describe("notifications in the shell", () => {
     fireEvent.click(entry);
     expect(await screen.findByRole("dialog", { name: "Historial de novedades" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: /Meetup/ })).toBeTruthy();
+    // Closing the history returns focus to the account chip it came from.
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar novedades" }));
+    expect(screen.queryByRole("dialog", { name: "Historial de novedades" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Menú de la cuenta/ }));
   });
 
   it("NaN with the module off shows no modal and no menu entry", async () => {
