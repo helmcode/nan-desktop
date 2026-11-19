@@ -93,11 +93,11 @@ export function NotifyModal({
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [layer, dismissible]);
 
-  // Focus in on open (the only action of a critical, else the card), back
+  // Focus in on open ("Entendido" when not dismissible, else the card), back
   // to where it was on close. Once per notification (callers key by id).
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    if (critical && ackRef.current) ackRef.current.focus();
+    if (!dismissible && ackRef.current) ackRef.current.focus();
     else cardRef.current?.focus();
     return () => {
       if (previous && previous !== document.body && document.contains(previous)) previous.focus();
@@ -232,7 +232,10 @@ export function NotifyModal({
           </div>
         )}
 
-        {critical && (
+        {/* Any notification without ✕/Esc/backdrop needs a way out: today only
+            a critical, but never trap the member on a payload that says not
+            dismissible (same as the portal modal). */}
+        {!dismissible && (
           <div className="notify-actions">
             <button ref={ackRef} type="button" className="btn btn-primary" onClick={onClose}>
               {t.notify.acknowledge}

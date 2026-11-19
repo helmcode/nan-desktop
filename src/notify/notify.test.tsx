@@ -184,6 +184,11 @@ describe("NotifyModal", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.mouseDown(screen.getByTestId("notify-backdrop"));
     expect(onClose).not.toHaveBeenCalled();
+    // Never trap the member: without ✕/Esc/backdrop, "Entendido" is the way out.
+    const ack = screen.getByRole("button", { name: "Entendido" });
+    expect(document.activeElement).toBe(ack);
+    fireEvent.click(ack);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("keeps Tab inside the card", () => {
