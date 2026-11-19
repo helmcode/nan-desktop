@@ -1,0 +1,560 @@
+// @vitest-environment jsdom
+// Centralized notifications in the desktop app (helmcode/nan-desktop#54):
+// the client cycle, the modal's layouts and critical rules, CTA safety,
+// image handling (asset URLs only), sanitized markdown and the history.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { invokedWith, resetTauri } from "../test/tauriMock";
+
+vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
+
+import { I18nProvider } from "../i18n";
+import { resetForTests as resetEscapeLayers } from "../escapeLayers";
+import type { HistoryRow, Notification, NotifyItem } from "./api";
+import { resetNotifyCycleForTests } from "./cycle";
+import { NotifyHistory } from "./NotifyHistory";
+import { NotifyHost } from "./NotifyHost";
+import { NotifyModal } from "./NotifyModal";
+import { imageSrc, resolveCta } from "./safety";
+
+const ID1 = "11111111-1111-4111-8111-111111111111";
+const ID2 = "22222222-2222-4222-8222-222222222222";
+const ID3 = "33333333-3333-4333-8333-333333333333";
+const LOCAL = "/Users/ana/Library/Application Support/builders.nan.desktop/images/notify/abc.webp";
+
+function item(over: Partial<NotifyItem> = {}): NotifyItem {
+  return { title: "Nuevo modelo", body_md: "Ya **disponible**.", image: null, cta: null, ...over };
+}
+
+function notification(over: Partial<Notification> = {}): Notification {
+  return {
+    id: ID1,
+    kind: "changelog",
+    priority: "info",
+    layout: "single",
+    dismissible: true,
+    published_at: "2026-11-19T10:00:00Z",
+    items: [item()],
+    ...over,
+  };
+}
+
+function wrap(node: ReactNode) {
+  return render(<I18nProvider initial="es">{node}</I18nProvider>);
+}
+
+beforeEach(() => {
+  resetNotifyCycleForTests();
+  resetEscapeLayers();
+});
+afterEach(() => cleanup());
+
+// ---------------------------------------------------------------- safety --
+
+describe("CTA safety", () => {
+  it("opens the app's own views in place", () => {
+    expect(resolveCta({ label: "x", kind: "route", route: "/chat" })).toEqual({ kind: "view", view: "chat" });
+    expect(resolveCta({ label: "x", kind: "route", route: "/settings" })).toEqual({ kind: "view", view: "settings" });
+    expect(resolveCta({ label: "x", kind: "route", route: "/studio" })).toEqual({ kind: "view", view: "studio" });
+  });
+
+  it("sends routes the app has no view for to nan.builders in the browser", () => {
+    expect(resolveCta({ label: "x", kind: "route", route: "/membership" })).toEqual({
+      kind: "external",
+      url: "https://nan.builders/membership",
+    });
+    expect(resolveCta({ label: "x", kind: "route", route: "/chat?x=1" })).toEqual({
+      kind: "external",
+      url: "https://nan.builders/chat?x=1",
+    });
+  });
+
+  it("refuses routes that could leave nan.builders", () => {
+    for (const route of ["//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example", "chat", "", "/@evil.example"]) {
+      const target = resolveCta({ label: "x", kind: "route", route });
+      if (target?.kind === "external") expect(new URL(target.url).origin).toBe("https://nan.builders");
+      else expect(target, route).toBeNull();
+    }
+    expect(resolveCta({ label: "x", kind: "route", route: "//evil.example" })).toBeNull();
+  });
+
+  it("opens only plain https URLs externally", () => {
+    expect(resolveCta({ label: "x", kind: "url", url: "https://luma.com/nan" })).toEqual({
+      kind: "external",
+      url: "https://luma.com/nan",
+    });
+    for (const url of [
+      "http://luma.com",
+      "javascript:alert(1)",
+      "data:text/html,x",
+      "https://user:pw@luma.com",
+      "https://luma.com@evil.example",
+      "file:///etc/passwd",
+      " https://luma.com",
+      "not a url",
+    ]) {
+      expect(resolveCta({ label: "x", kind: "url", url }), url).toBeNull();
+    }
+    expect(resolveCta({ label: "x", kind: "bogus" } as never)).toBeNull();
+  });
+});
+
+describe("images only via the asset protocol", () => {
+  it("turns a local path into an asset URL", () => {
+    expect(imageSrc({ url: LOCAL, alt: "", width: 1, height: 1 })).toBe(`asset://localhost/${LOCAL}`);
+    expect(imageSrc({ url: "C:\\Users\\ana\\img.webp", alt: "", width: 1, height: 1 })).toMatch(/^asset:\/\/localhost\//);
+  });
+
+  it("never shows a remote or scripted URL", () => {
+    for (const url of [
+      "https://assets.nan.builders/notify/abc.webp",
+      "http://evil.example/x.png",
+      "//evil.example/x.png",
+      "data:image/png;base64,AAAA",
+      "javascript:alert(1)",
+      "asset://localhost/x",
+      "relative/x.webp",
+      "",
+    ]) {
+      expect(imageSrc({ url, alt: "", width: 1, height: 1 }), url).toBeNull();
+    }
+    expect(imageSrc(null)).toBeNull();
+  });
+});
+
+// ----------------------------------------------------------------- modal --
+
+describe("NotifyModal", () => {
+  beforeEach(() => resetTauri({ notify_click: () => undefined, open_external: () => undefined }));
+
+  it("a normal notification is a dialog that Escape, the close button and the backdrop close", () => {
+    const onClose = vi.fn();
+    wrap(<NotifyModal notification={notification()} onClose={onClose} onOpenView={vi.fn()} />);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Novedades")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    fireEvent.mouseDown(screen.getByTestId("notify-backdrop"));
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it("a critical notification is an alertdialog only 'Entendido' acknowledges", () => {
+    const onClose = vi.fn();
+    wrap(
+      <NotifyModal
+        notification={notification({ priority: "critical", dismissible: false })}
+        onClose={onClose}
+        onOpenView={vi.fn()}
+        pending={3}
+        onShowAll={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("alertdialog");
+    expect(within(dialog).getByText("Aviso importante")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cerrar" })).toBeNull();
+    expect(screen.queryByText(/Ver todas/)).toBeNull();
+    const ack = screen.getByRole("button", { name: "Entendido" });
+    expect(document.activeElement).toBe(ack);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.mouseDown(screen.getByTestId("notify-backdrop"));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(ack);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("a non-dismissible normal notification also ignores Escape and the backdrop", () => {
+    const onClose = vi.fn();
+    wrap(<NotifyModal notification={notification({ dismissible: false })} onClose={onClose} onOpenView={vi.fn()} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.mouseDown(screen.getByTestId("notify-backdrop"));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("keeps Tab inside the card", () => {
+    wrap(
+      <NotifyModal
+        notification={notification({ items: [item({ cta: { label: "Abrir", kind: "route", route: "/chat" } })] })}
+        onClose={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+    const close = screen.getByRole("button", { name: "Cerrar" });
+    const cta = screen.getByRole("button", { name: /Abrir/ });
+    cta.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(cta);
+  });
+
+  it("renders the three layouts; images only on the first item, through asset URLs", () => {
+    const image = { url: LOCAL, alt: "Captura", width: 1600, height: 900 };
+    const { unmount } = wrap(
+      <NotifyModal notification={notification({ items: [item({ image })] })} onClose={vi.fn()} onOpenView={vi.fn()} />,
+    );
+    const img = screen.getByRole("img", { name: "Captura" });
+    expect(img.getAttribute("src")).toBe(`asset://localhost/${LOCAL}`);
+    unmount();
+
+    wrap(
+      <NotifyModal
+        notification={notification({
+          layout: "featured",
+          items: [
+            item({ title: "Principal", image, cta: { label: "Ir", kind: "route", route: "/studio" } }),
+            item({ title: "Secundaria", cta: { label: "Más", kind: "url", url: "https://luma.com/nan" } }),
+          ],
+        })}
+        onClose={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("img")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /Ir/ }).getAttribute("data-cta-style")).toBe("button");
+    expect(screen.getByRole("button", { name: /Más/ }).getAttribute("data-cta-style")).toBe("link");
+    expect(screen.getByRole("button", { name: /Más/ }).textContent).toContain("(se abre en el navegador)");
+    cleanup();
+
+    wrap(
+      <NotifyModal
+        notification={notification({
+          layout: "flat",
+          items: [item({ title: "Uno", image }), item({ title: "Dos" }), item({ title: "Tres" })],
+        })}
+        onClose={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("listitem").length).toBeGreaterThanOrEqual(3);
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("does not render a remote image URL", () => {
+    wrap(
+      <NotifyModal
+        notification={notification({
+          items: [item({ image: { url: "https://assets.nan.builders/notify/a.webp", alt: "x", width: 1, height: 1 } })],
+        })}
+        onClose={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("renders markdown through the sanitizer, never raw HTML", () => {
+    const { container } = wrap(
+      <NotifyModal
+        notification={notification({
+          items: [
+            item({
+              body_md:
+                'Hola <script>window.pwned = 1</script><img src=x onerror="window.pwned=1"> [enlace](javascript:alert(1)) ![i](https://evil.example/x.png) **bien** `code`\n\n- uno\n- dos\n\n# Título',
+            }),
+          ],
+        })}
+        onClose={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+    const body = container.ownerDocument.querySelector(".notify-md")!;
+    expect(body.querySelector("script, img, a, h1, iframe")).toBeNull();
+    expect(body.querySelector("strong")?.textContent).toBe("bien");
+    expect(body.querySelector("code")?.textContent).toBe("code");
+    expect(body.querySelectorAll("li")).toHaveLength(2);
+    expect(body.textContent).toContain("enlace");
+    expect(body.textContent).toContain("Título");
+    for (const el of Array.from(body.querySelectorAll("*"))) expect(el.attributes).toHaveLength(0);
+    expect((window as unknown as { pwned?: number }).pwned).toBeUndefined();
+  });
+
+  it("a view CTA records the click, closes a normal notification and opens the view", () => {
+    const onClose = vi.fn();
+    const onOpenView = vi.fn();
+    wrap(
+      <NotifyModal
+        notification={notification({ items: [item({ cta: { label: "Abrir ajustes", kind: "route", route: "/settings" } })] })}
+        onClose={onClose}
+        onOpenView={onOpenView}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Abrir ajustes/ }));
+    expect(invokedWith("notify_click")).toEqual([{ profileId: "nan", id: ID1, item: 0 }]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenView).toHaveBeenCalledWith("settings");
+    expect(invokedWith("open_external")).toEqual([]);
+  });
+
+  it("a view CTA in a critical leaves it open until acknowledged", () => {
+    const onClose = vi.fn();
+    const onOpenView = vi.fn();
+    wrap(
+      <NotifyModal
+        notification={notification({
+          priority: "critical",
+          dismissible: false,
+          items: [item({ cta: { label: "Ir al chat", kind: "route", route: "/chat" } })],
+        })}
+        onClose={onClose}
+        onOpenView={onOpenView}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Ir al chat/ }));
+    expect(onOpenView).toHaveBeenCalledWith("chat");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("external CTAs open in the system browser; unknown routes go to nan.builders", () => {
+    const onOpenView = vi.fn();
+    wrap(
+      <NotifyModal
+        notification={notification({
+          layout: "flat",
+          items: [
+            item({ title: "A", cta: { label: "Evento", kind: "url", url: "https://luma.com/nan" } }),
+            item({ title: "B", cta: { label: "Membresía", kind: "route", route: "/membership" } }),
+            item({ title: "C", cta: { label: "Malo", kind: "url", url: "javascript:alert(1)" } }),
+          ],
+        })}
+        onClose={vi.fn()}
+        onOpenView={onOpenView}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Malo/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Evento/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Membresía/ }));
+    expect(invokedWith("open_external")).toEqual([
+      { url: "https://luma.com/nan" },
+      { url: "https://nan.builders/membership" },
+    ]);
+    expect(invokedWith("notify_click")).toEqual([
+      { profileId: "nan", id: ID1, item: 0 },
+      { profileId: "nan", id: ID1, item: 1 },
+    ]);
+    expect(onOpenView).not.toHaveBeenCalled();
+    // CTAs are buttons: nothing the webview itself could navigate to.
+    expect(document.querySelector("a[href]")).toBeNull();
+  });
+
+  it("offers 'Ver todas (n)' on a normal notification with something pending", () => {
+    const onShowAll = vi.fn();
+    wrap(<NotifyModal notification={notification()} onClose={vi.fn()} onOpenView={vi.fn()} pending={2} onShowAll={onShowAll} />);
+    fireEvent.click(screen.getByRole("button", { name: "Ver todas (2)" }));
+    expect(onShowAll).toHaveBeenCalled();
+  });
+});
+
+// ----------------------------------------------------------------- cycle --
+
+describe("NotifyHost: the session cycle", () => {
+  function queue(replies: Array<Notification | null | { error: string }>) {
+    const left = [...replies];
+    resetTauri({
+      notify_unseen: () => {
+        const next = left.shift() ?? null;
+        if (next && "error" in next) throw { code: next.error };
+        return { notification: next, pending: 0 };
+      },
+      notify_seen: () => undefined,
+    });
+  }
+
+  it("shows criticals one by one, then one normal, then stops; seen on each close", async () => {
+    queue([
+      notification({ id: ID1, priority: "critical", dismissible: false, items: [item({ title: "Crítico" })] }),
+      notification({ id: ID2, items: [item({ title: "Normal" })] }),
+      notification({ id: ID3, items: [item({ title: "Otro" })] }),
+    ]);
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByRole("alertdialog");
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await screen.findByText("Normal");
+    expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID1 }]);
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(2));
+    expect(invokedWith("notify_seen")[1]).toEqual({ profileId: "nan", id: ID2 });
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(invokedWith("notify_unseen")).toHaveLength(2);
+  });
+
+  it("runs once per session: a remount asks nothing", async () => {
+    queue([notification()]);
+    const { unmount } = wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    unmount();
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await act(async () => {});
+    expect(invokedWith("notify_unseen")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a critical cannot be dismissed with Escape", async () => {
+    queue([notification({ priority: "critical", dismissible: false })]);
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByRole("alertdialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(invokedWith("notify_seen")).toEqual([]);
+  });
+
+  it("unavailable (module off / no channel): nothing shown, nothing marked", async () => {
+    queue([{ error: "unavailable" }]);
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(invokedWith("notify_seen")).toEqual([]);
+  });
+
+  it("stops when a critical whose seen failed comes back", async () => {
+    const critical = notification({ priority: "critical", dismissible: false });
+    resetTauri({
+      notify_unseen: () => ({ notification: critical, pending: 0 }),
+      notify_seen: () => {
+        throw { code: "offline" };
+      },
+    });
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByRole("alertdialog");
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await waitFor(() => expect(invokedWith("notify_unseen")).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("'Ver todas' acknowledges the shown one and opens the history", async () => {
+    resetTauri({
+      notify_unseen: () => ({ notification: notification(), pending: 3 }),
+      notify_seen: () => undefined,
+    });
+    const onShowAll = vi.fn();
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} onShowAll={onShowAll} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ver todas (3)" }));
+    expect(onShowAll).toHaveBeenCalled();
+    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID1 }]));
+  });
+});
+
+// --------------------------------------------------------------- history --
+
+describe("NotifyHistory", () => {
+  function rowOf(id: string, title: string, seen: boolean, extra = 0): HistoryRow {
+    return { id, kind: "event", priority: "info", published_at: "2026-11-19T10:00:00Z", title, extra, seen_at: seen ? "2026-11-19T11:00:00Z" : null };
+  }
+
+  it("pages with the server cursor and shows the unseen dot", async () => {
+    resetTauri({
+      notify_history: (args) =>
+        args?.cursor
+          ? { items: [rowOf(ID3, "Tercera", true)], next_cursor: null }
+          : { items: [rowOf(ID1, "Primera", false, 2), rowOf(ID2, "Segunda", true)], next_cursor: "Y3Vyc29y" },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    const first = await screen.findByRole("button", { name: /Primera/ });
+    expect(first.textContent).toContain("+2");
+    expect(first.textContent).toContain("Sin ver");
+    expect(first.querySelector("[data-unseen-dot]")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Segunda/ }).querySelector("[data-unseen-dot]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cargar más" }));
+    await screen.findByRole("button", { name: /Tercera/ });
+    expect(invokedWith("notify_history")).toEqual([
+      { profileId: "nan", cursor: null, limit: 20 },
+      { profileId: "nan", cursor: "Y3Vyc29y", limit: 20 },
+    ]);
+    expect(screen.queryByRole("button", { name: "Cargar más" })).toBeNull();
+  });
+
+  it("reopens a notification and marks an unseen one seen on close", async () => {
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID1, "Primera", false)], next_cursor: null }),
+      notify_get: () => notification({ id: ID1, seen_at: null, items: [item({ title: "Detalle" })] }),
+      notify_seen: () => undefined,
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Primera/ }));
+    await screen.findByText("Detalle");
+    expect(invokedWith("notify_get")).toEqual([{ profileId: "nan", id: ID1 }]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Cerrar" })[0]);
+    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID1 }]));
+    expect(screen.getByRole("button", { name: /Primera/ }).querySelector("[data-unseen-dot]")).toBeNull();
+  });
+
+  it("Escape closes the reopened notification first, then the panel", async () => {
+    const onClose = vi.fn();
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID2, "Vista", true)], next_cursor: null }),
+      notify_get: () => notification({ id: ID2, seen_at: "2026-11-19T11:00:00Z", items: [item({ title: "Detalle" })] }),
+    });
+    wrap(<NotifyHistory onClose={onClose} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Vista/ }));
+    await screen.findByText("Detalle");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("Detalle")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(invokedWith("notify_seen")).toEqual([]);
+  });
+
+  it("a notification that is gone says so", async () => {
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID1, "Primera", true)], next_cursor: null }),
+      notify_get: () => {
+        throw { code: "not_found" };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Primera/ }));
+    expect(await screen.findByText("Esta novedad ya no está disponible.")).toBeTruthy();
+  });
+
+  it("unavailable hides the feature", async () => {
+    const onUnavailable = vi.fn();
+    resetTauri({
+      notify_history: () => {
+        throw { code: "unavailable" };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={onUnavailable} onOpenView={vi.fn()} />);
+    await waitFor(() => expect(onUnavailable).toHaveBeenCalled());
+  });
+
+  it("a failed first load offers a retry", async () => {
+    let fail = true;
+    resetTauri({
+      notify_history: () => {
+        if (fail) throw { code: "offline" };
+        return { items: [], next_cursor: null };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    expect(await screen.findByText("No se pudieron cargar las novedades.")).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    expect(await screen.findByText("Todavía no tienes novedades.")).toBeTruthy();
+  });
+
+  it("a view CTA in a reopened notification opens the view and closes the panel", async () => {
+    const onClose = vi.fn();
+    const onOpenView = vi.fn();
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID2, "Vista", true)], next_cursor: null }),
+      notify_get: () =>
+        notification({
+          id: ID2,
+          seen_at: "2026-11-19T11:00:00Z",
+          items: [item({ title: "Detalle", cta: { label: "Abrir Studio", kind: "route", route: "/studio" } })],
+        }),
+      notify_click: () => undefined,
+    });
+    wrap(<NotifyHistory onClose={onClose} onUnavailable={vi.fn()} onOpenView={onOpenView} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Vista/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Abrir Studio/ }));
+    expect(onOpenView).toHaveBeenCalledWith("studio");
+    expect(onClose).toHaveBeenCalled();
+  });
+});

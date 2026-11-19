@@ -1,0 +1,364 @@
+/* Notify modal and history (NaN only). One surface, no cards on cards:
+   items rest on the modal separated by space and a hairline. Above the
+   app's other modals (.modal-backdrop is 50): the notify modal mounts after
+   an async fetch, so it is also the innermost Escape layer. */
+
+.notify-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background-color: rgba(0, 0, 0, 0.66);
+}
+
+.notify-history-backdrop {
+  z-index: 55;
+}
+
+.notify-card {
+  position: relative;
+  width: 100%;
+  max-width: 28rem;
+  max-height: calc(100vh - 3rem);
+  overflow-y: auto;
+  padding: 1.5rem;
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  outline: none;
+}
+
+.notify-card-critical {
+  border-color: rgba(255, 95, 86, 0.35);
+}
+
+.notify-close {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  display: inline-flex;
+  padding: 0.2rem;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.notify-close:hover {
+  color: var(--text);
+}
+
+.notify-close:focus-visible,
+.notify-cta-link:focus-visible,
+.notify-history-row:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.notify-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 1.25rem;
+  text-align: center;
+}
+
+.notify-eyebrow {
+  margin: 0.75rem 0 0;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+}
+
+.notify-eyebrow-critical {
+  color: var(--error);
+}
+
+.notify-meta {
+  margin: 0.25rem 0 0;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+
+.notify-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 1rem;
+  object-fit: cover;
+  border-radius: var(--radius);
+}
+
+.notify-item-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.notify-body {
+  margin-top: 0.4rem;
+  font-size: 0.87rem;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.notify-body-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.notify-md p {
+  margin: 0;
+}
+
+.notify-md p + p,
+.notify-md p + ul,
+.notify-md p + ol,
+.notify-md ul + p,
+.notify-md ol + p {
+  margin-top: 0.5rem;
+}
+
+.notify-md ul,
+.notify-md ol {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.notify-md li {
+  margin: 0.15rem 0;
+}
+
+.notify-md strong,
+.notify-md code {
+  color: var(--text);
+}
+
+.notify-md code {
+  font-family: var(--mono);
+  font-size: 0.85em;
+}
+
+.notify-cta {
+  margin-top: 1rem;
+  gap: 0.4rem;
+}
+
+.notify-cta-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.4rem;
+  padding: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--accent-text);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.notify-cta-link:hover {
+  color: var(--text);
+}
+
+.notify-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notify-list-secondary {
+  margin-top: 1.25rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.notify-item {
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.notify-item:first-child {
+  padding-top: 0;
+}
+
+.notify-list-secondary .notify-item:first-child {
+  padding-top: 1rem;
+}
+
+.notify-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.notify-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: 1.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.notify-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 1.5rem;
+}
+
+/* ---- history ---------------------------------------------------------- */
+
+.notify-history {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.notify-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.notify-history-header .notify-eyebrow {
+  margin: 0;
+}
+
+.notify-history-header .notify-close {
+  position: static;
+}
+
+.notify-history-body {
+  overflow-y: auto;
+  padding: 0.75rem 1.25rem;
+}
+
+.notify-history-note {
+  padding: 1.5rem 0;
+  font-size: 0.85rem;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.notify-history-note p {
+  margin: 0;
+}
+
+.notify-history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notify-history-list > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.notify-history-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.75rem 0.25rem;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.notify-history-row:hover {
+  background-color: var(--surface-3);
+}
+
+.notify-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin-top: 0.45rem;
+  border-radius: 50%;
+  background-color: var(--accent-text);
+}
+
+.notify-dot-off {
+  background-color: transparent;
+}
+
+.notify-history-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.notify-history-title {
+  display: block;
+  overflow: hidden;
+  font-size: 0.87rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+
+.notify-history-unseen {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.notify-history-extra {
+  margin-left: 0.4rem;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.notify-history-meta {
+  display: block;
+  margin-top: 0.15rem;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+
+.notify-history-row-note {
+  margin: 0;
+  padding: 0 0 0.75rem 1.4rem;
+  font-size: 0.82rem;
+  color: var(--text-2);
+}
+
+.notify-history-row-note p {
+  margin: 0;
+}
+
+.notify-history-more {
+  display: flex;
+  justify-content: center;
+  padding-top: 0.75rem;
+}
+
+/* User menu entry: the unseen dot next to "Updates". */
+.notify-menu-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 50%;
+  background-color: var(--accent-text);
+}

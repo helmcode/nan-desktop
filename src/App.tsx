@@ -174,6 +174,11 @@ import {
   type Queues,
 } from "./chat/queue";
 import { QueuedMessages } from "./chat/QueuedMessages";
+import { NOTIFY_PROFILE } from "./notify/api";
+import { NotifyHistory } from "./notify/NotifyHistory";
+import { NotifyHost } from "./notify/NotifyHost";
+import type { NotifyView } from "./notify/safety";
+import { useNotifyUnseen } from "./notify/useNotifyUnseen";
 
 // The preview pane and its renderers load on first use (S21).
 const PreviewPane = lazy(() => import("./preview/PreviewPane"));
@@ -2154,6 +2159,26 @@ function ChatShell({
   }, []);
   const openFolderSettings = useCallback((): void => openSettings("folders"), [openSettings]);
 
+  // Centralized notifications: NaN only. In Helmcode nothing below mounts
+  // and no notify command is ever called.
+  const notifyOn = overview.active_profile === NOTIFY_PROFILE;
+  const notifyUnseen = useNotifyUnseen(notifyOn);
+  const [notifyHistoryOpen, setNotifyHistoryOpen] = useState(false);
+  const openNotifyView = useCallback(
+    (target: NotifyView): void => {
+      if (target === "settings") openSettings(null);
+      else if (target === "studio") openStudio(null);
+      else setView("chat");
+    },
+    [openSettings, openStudio],
+  );
+  const closeNotifyHistory = useCallback((): void => setNotifyHistoryOpen(false), []);
+  const markNotifyUnavailable = notifyUnseen.markUnavailable;
+  const notifyHistoryUnavailable = useCallback((): void => {
+    setNotifyHistoryOpen(false);
+    markNotifyUnavailable();
+  }, [markNotifyUnavailable]);
+
   // Leaving Settings returns to where it was opened from. The chat pane is
   // unmounted while Settings is open (its state lives here, so the open
   // conversation and the composer survive), hence the focus comes back in an
@@ -2743,6 +2768,11 @@ function ChatShell({
             onSignOut={onSignOut}
             signingOut={busy}
             sharedLinks={artifactsOn}
+            notify={
+              notifyOn && notifyUnseen.available
+                ? { unseen: notifyUnseen.unseen, onOpen: () => setNotifyHistoryOpen(true) }
+                : null
+            }
           />
         </div>
       </aside>
@@ -3308,6 +3338,20 @@ function ChatShell({
           onNotice={artifactsNotice}
           onSignIn={onSignOut}
           onDisabled={() => setArtifactsAccess({ availability: "off", admin: false })}
+        />
+      )}
+      {notifyOn && (
+        <NotifyHost
+          userKey={overview.active_user?.realm ?? NOTIFY_PROFILE}
+          onOpenView={openNotifyView}
+          onShowAll={() => setNotifyHistoryOpen(true)}
+        />
+      )}
+      {notifyOn && notifyHistoryOpen && (
+        <NotifyHistory
+          onClose={closeNotifyHistory}
+          onUnavailable={notifyHistoryUnavailable}
+          onOpenView={openNotifyView}
         />
       )}
       <Toast notice={notice} onDismiss={dismissNotice} />

@@ -1,0 +1,81 @@
+// Defence in depth for what a notification may make the app do. The server
+// validates CTAs and image URLs (design.md §8); the renderer still refuses
+// anything that is not an in-app view, a NaN web page, or an https URL, and
+// only ever shows images the core saved locally (through the asset protocol:
+// the CSP allows no remote image).
+
+import { convertFileSrc } from "@tauri-apps/api/core";
+import type { NotifyCta, NotifyImage } from "./api";
+
+/** The app views a route CTA can open in place. */
+export type NotifyView = "chat" | "settings" | "studio";
+
+const APP_VIEWS: Record<string, NotifyView> = {
+  "/chat": "chat",
+  "/settings": "settings",
+  "/studio": "studio",
+};
+
+/** Where routes the app has no view for open: the NaN web portal. */
+export const NAN_WEB_ORIGIN = "https://nan.builders";
+
+export type CtaTarget = { kind: "view"; view: NotifyView } | { kind: "external"; url: string };
+
+function hasControlOrSpace(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
+/** A plain https URL with no credentials, normalized; else null. */
+function safeHttpsUrl(raw: string): string | null {
+  if (hasControlOrSpace(raw) || raw.includes("\\")) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && !u.username && !u.password ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What activating a CTA does, or null to drop it.
+ * - route: an app view the desktop has (/chat, /settings, /studio) opens in
+ *   place; any other in-site path opens https://nan.builders<route> in the
+ *   system browser.
+ * - url: an https URL without credentials opens in the system browser.
+ */
+export function resolveCta(cta: NotifyCta): CtaTarget | null {
+  if (cta.kind === "route") {
+    const r = cta.route;
+    // "/\t/evil" or "/\\evil" could turn protocol-relative: refuse.
+    if (typeof r !== "string" || !r.startsWith("/") || r.startsWith("//") || r.includes("\\") || hasControlOrSpace(r)) {
+      return null;
+    }
+    const view = APP_VIEWS[r];
+    if (view) return { kind: "view", view };
+    const url = safeHttpsUrl(`${NAN_WEB_ORIGIN}${r}`);
+    return url && new URL(url).origin === NAN_WEB_ORIGIN ? { kind: "external", url } : null;
+  }
+  if (cta.kind === "url" && typeof cta.url === "string") {
+    const url = safeHttpsUrl(cta.url);
+    return url ? { kind: "external", url } : null;
+  }
+  return null;
+}
+
+/**
+ * The asset URL of an image the core saved, or null. Only an absolute local
+ * path is accepted: anything with a scheme (a remote URL the core should
+ * have dropped, data:, javascript:...) never reaches an <img>.
+ */
+export function imageSrc(image: NotifyImage | null): string | null {
+  if (!image || typeof image.url !== "string") return null;
+  const path = image.url;
+  const posix = path.startsWith("/") && !path.startsWith("//");
+  const windows = /^[A-Za-z]:\\/.test(path);
+  if ((!posix && !windows) || path.includes("://") || hasControlOrSpace(path.replace(/ /g, "x"))) return null;
+  return convertFileSrc(path);
+}
