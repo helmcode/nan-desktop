@@ -547,7 +547,8 @@ pub async fn fetch_unseen(
     .await?;
     let mut reply: UnseenResponse = parse(&bytes)?;
     if let Some(notification) = reply.notification.as_mut() {
-        checked_id(&notification.id)?;
+        // A reply whose id is not a uuid is a bad server answer.
+        checked_id(&notification.id).map_err(|_| NotifyError::Server)?;
         if let Some(client) = image_client() {
             localize_images(notification, dir, &client, allow).await;
         } else {
@@ -569,7 +570,8 @@ pub async fn fetch_one(
     let path = format!("{API}/{id}");
     let bytes = send(base, token, reqwest::Method::GET, &path, None, Scope::Item).await?;
     let mut notification: Notification = parse(&bytes)?;
-    checked_id(&notification.id)?;
+    // A reply whose id is not a uuid is a bad server answer.
+    checked_id(&notification.id).map_err(|_| NotifyError::Server)?;
     if let Some(client) = image_client() {
         localize_images(&mut notification, dir, &client, allow).await;
     } else {
@@ -1259,6 +1261,39 @@ mod tests {
         for request in &requests {
             assert!(request.contains(&format!("authorization: Bearer {TOKEN}")));
         }
+    }
+
+    #[test]
+    fn malformed_replies_are_server_errors_and_fetch_one_keeps_seen_at() {
+        let one = format!(
+            r#"{{"id":"{ID}","kind":"event","priority":"info","layout":"single","dismissible":true,"published_at":"2026-11-19T10:00:00Z","items":[{{"title":"T","body_md":"b","image":null,"cta":null}}],"seen_at":"2026-11-19T11:00:00Z"}}"#
+        );
+        let bad_id = r#"{"notification":{"id":"x","kind":"event","priority":"info","layout":"single","dismissible":true,"published_at":"p","items":[]},"pending":0}"#;
+        let (base, server) = mock_server(vec![
+            json(200, "not json"),
+            json(200, bad_id),
+            json(200, &one.replace(ID, "../x")),
+            json(200, &one),
+        ]);
+        let dir = TempDir::new().unwrap();
+        let (garbage, unseen_bad_id, one_bad_id, ok) = tauri::async_runtime::block_on(async {
+            (
+                fetch_unseen(&base, TOKEN, dir.path(), &allowed_image_url).await,
+                fetch_unseen(&base, TOKEN, dir.path(), &allowed_image_url).await,
+                fetch_one(&base, TOKEN, ID, dir.path(), &allowed_image_url).await,
+                fetch_one(&base, TOKEN, ID, dir.path(), &allowed_image_url).await,
+            )
+        });
+        assert_eq!(garbage.unwrap_err(), NotifyError::Server);
+        assert_eq!(unseen_bad_id.unwrap_err(), NotifyError::Server);
+        assert_eq!(one_bad_id.unwrap_err(), NotifyError::Server);
+        let ok = ok.expect("fetch_one");
+        assert_eq!(ok.seen_at.as_deref(), Some("2026-11-19T11:00:00Z"));
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[3].lines().next().unwrap(),
+            format!("GET /api/notifications/{ID} HTTP/1.1")
+        );
     }
 
     #[test]
