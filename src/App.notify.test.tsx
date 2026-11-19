@@ -209,4 +209,69 @@ describe("notifications in the shell", () => {
     });
     expect(await screen.findByText("Aviso 2")).toBeTruthy();
   });
+
+  it("the menu dot goes away once the cycle marks the only unseen notification seen", async () => {
+    let unseen = true;
+    setup("nan", {
+      notify_unseen: () =>
+        unseen
+          ? {
+              notification: {
+                id: ID,
+                kind: "changelog",
+                priority: "info",
+                layout: "single",
+                dismissible: true,
+                published_at: "2026-11-19T10:00:00Z",
+                items: [{ title: "Solo una", body_md: "Hola.", image: null, cta: null }],
+              },
+              pending: 0,
+            }
+          : { notification: null, pending: 0 },
+      notify_seen: () => {
+        unseen = false;
+      },
+    });
+    await screen.findByText("Solo una");
+    const chip = screen.getByRole("button", { name: /Menú de la cuenta/ });
+    expect(document.querySelector(".notify-menu-dot")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    await waitFor(() => expect(document.querySelector(".notify-menu-dot")).toBeNull());
+    fireEvent.click(chip);
+    const entry = await screen.findByRole("menuitem", { name: /Novedades/ });
+    expect(entry.textContent).not.toContain("novedades sin ver");
+  });
+
+  it("a transient unseen failure still offers 'Novedades', without a dot", async () => {
+    setup("nan", {
+      notify_unseen: () => {
+        throw { code: "offline" };
+      },
+    });
+    await screen.findByRole("textbox", { name: "Mensaje" });
+    await waitFor(() => expect(invokedWith("notify_unseen").length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    const entry = await screen.findByRole("menuitem", { name: /Novedades/ });
+    expect(entry.textContent).not.toContain("novedades sin ver");
+    expect(document.querySelector(".notify-menu-dot")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a history answering unavailable closes and the menu entry goes away", async () => {
+    setup("nan", {
+      notify_unseen: () => ({ notification: null, pending: 0 }),
+      notify_history: () => {
+        throw { code: "unavailable" };
+      },
+    });
+    await screen.findByRole("textbox", { name: "Mensaje" });
+    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Novedades/ }));
+    await waitFor(() => expect(invokedWith("notify_history")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Historial de novedades" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    await screen.findByRole("menuitem", { name: "Cerrar sesión" });
+    expect(screen.queryByRole("menuitem", { name: /Novedades/ })).toBeNull();
+  });
 });

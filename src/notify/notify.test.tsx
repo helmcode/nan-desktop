@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).
 import { I18nProvider } from "../i18n";
 import { resetForTests as resetEscapeLayers } from "../escapeLayers";
 import type { HistoryRow, Notification, NotifyItem } from "./api";
-import { clearNotifyCycle, resetNotifyCycleForTests } from "./cycle";
+import { clearNotifyCycle, notifyCycleStorageKey, resetNotifyCycleForTests, resetNotifyCycleMemory } from "./cycle";
 import { NotifyHistory } from "./NotifyHistory";
 import { NotifyHost } from "./NotifyHost";
 import { NotifyModal } from "./NotifyModal";
@@ -409,6 +409,56 @@ describe("NotifyHost: the session cycle", () => {
     expect(invokedWith("notify_unseen")).toHaveLength(2);
   });
 
+  it("a reload of the webview keeps the guard: memory gone, sessionStorage still says done", async () => {
+    queue([notification(), notification({ id: ID2 })]);
+    const { unmount } = wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    unmount();
+    resetNotifyCycleMemory();
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await act(async () => {});
+    expect(invokedWith("notify_unseen")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a transient failure shows nothing and is not persisted, so a reload tries again", async () => {
+    queue([{ error: "offline" }, notification({ items: [item({ title: "Tras recargar" })] })]);
+    const { unmount } = wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await waitFor(() => expect(invokedWith("notify_unseen")).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(window.sessionStorage.getItem(notifyCycleStorageKey("realm-a"))).toBeNull();
+    unmount();
+    resetNotifyCycleMemory();
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    expect(await screen.findByText("Tras recargar")).toBeTruthy();
+  });
+
+  it("unmounting while a notification is open lets the next mount show it again, unseen", async () => {
+    queue([notification({ items: [item({ title: "Pendiente" })] }), notification({ items: [item({ title: "Pendiente" })] })]);
+    const { unmount } = wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByText("Pendiente");
+    unmount();
+    wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    expect(await screen.findByText("Pendiente")).toBeTruthy();
+    expect(invokedWith("notify_unseen")).toHaveLength(2);
+    expect(invokedWith("notify_seen")).toEqual([]);
+  });
+
+  it("another account gets its own cycle", async () => {
+    queue([notification({ items: [item({ title: "De A" })] }), notification({ id: ID2, items: [item({ title: "De B" })] })]);
+    const { unmount } = wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByText("De A");
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    unmount();
+    wrap(<NotifyHost userKey="realm-b" onOpenView={vi.fn()} />);
+    expect(await screen.findByText("De B")).toBeTruthy();
+    expect(invokedWith("notify_unseen")).toHaveLength(2);
+  });
+
   it("a critical cannot be dismissed with Escape", async () => {
     queue([notification({ priority: "critical", dismissible: false })]);
     wrap(<NotifyHost userKey="realm-a" onOpenView={vi.fn()} />);
@@ -557,6 +607,126 @@ describe("NotifyHistory", () => {
     fireEvent.click(only);
     await screen.findByText("Esta novedad ya no está disponible.");
     expect(document.activeElement).toBe(screen.getByRole("dialog", { name: "Historial de novedades" }));
+  });
+
+  it("a failed seen puts the dot back and the next close posts it again", async () => {
+    let fail = true;
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID1, "Primera", false)], next_cursor: null }),
+      notify_get: () => notification({ id: ID1, seen_at: null, items: [item({ title: "Detalle" })] }),
+      notify_seen: () => {
+        if (fail) throw { code: "offline" };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Primera/ }));
+    await screen.findByText("Detalle");
+    fireEvent.click(screen.getAllByRole("button", { name: "Cerrar" })[0]);
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Primera/ }).querySelector("[data-unseen-dot]")).toBeTruthy(),
+    );
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Primera/ }));
+    await screen.findByText("Detalle");
+    fireEvent.click(screen.getAllByRole("button", { name: "Cerrar" })[0]);
+    await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: /Primera/ }).querySelector("[data-unseen-dot]")).toBeNull();
+  });
+
+  it("a failed 'Load more' offers a retry, and a repeated row is not duplicated", async () => {
+    let fail = true;
+    resetTauri({
+      notify_history: (args) => {
+        if (!args?.cursor) return { items: [rowOf(ID1, "Primera", true), rowOf(ID2, "Segunda", true)], next_cursor: "Y3Vyc29y" };
+        if (fail) throw { code: "offline" };
+        return { items: [rowOf(ID2, "Segunda", true), rowOf(ID3, "Tercera", true)], next_cursor: null };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cargar más" }));
+    expect(await screen.findByText("No se pudieron cargar más novedades.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Primera/ })).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    await screen.findByRole("button", { name: /Tercera/ });
+    expect(screen.getAllByRole("button", { name: /Segunda/ })).toHaveLength(1);
+    expect(screen.queryByText("No se pudieron cargar más novedades.")).toBeNull();
+    expect(invokedWith("notify_history")).toHaveLength(3);
+  });
+
+  it("'Load more' answering unavailable hides the feature", async () => {
+    const onUnavailable = vi.fn();
+    resetTauri({
+      notify_history: (args) => {
+        if (args?.cursor) throw { code: "unavailable" };
+        return { items: [rowOf(ID1, "Primera", true)], next_cursor: "Y3Vyc29y" };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={onUnavailable} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cargar más" }));
+    await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+  });
+
+  it("a reopen that fails offline offers a retry on its row", async () => {
+    let fail = true;
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID1, "Primera", true)], next_cursor: null }),
+      notify_get: () => {
+        if (fail) throw { code: "offline" };
+        return notification({ id: ID1, seen_at: "2026-11-19T11:00:00Z", items: [item({ title: "Detalle" })] });
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={vi.fn()} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Primera/ }));
+    expect(await screen.findByText("No se pudo abrir la novedad.")).toBeTruthy();
+    expect(screen.queryByText("Detalle")).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    expect(await screen.findByText("Detalle")).toBeTruthy();
+    expect(screen.queryByText("No se pudo abrir la novedad.")).toBeNull();
+  });
+
+  it("a reopen answering unavailable hides the feature", async () => {
+    const onUnavailable = vi.fn();
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID1, "Primera", true)], next_cursor: null }),
+      notify_get: () => {
+        throw { code: "unavailable" };
+      },
+    });
+    wrap(<NotifyHistory onClose={vi.fn()} onUnavailable={onUnavailable} onOpenView={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Primera/ }));
+    await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("No se pudo abrir la novedad.")).toBeNull();
+  });
+
+  it("a reopened critical with a view CTA stays until 'Entendido', then the panel closes", async () => {
+    const onClose = vi.fn();
+    const onOpenView = vi.fn();
+    resetTauri({
+      notify_history: () => ({ items: [rowOf(ID1, "Crítica", false)], next_cursor: null }),
+      notify_get: () =>
+        notification({
+          id: ID1,
+          priority: "critical",
+          dismissible: false,
+          seen_at: null,
+          items: [item({ title: "Detalle", cta: { label: "Ir al chat", kind: "route", route: "/chat" } })],
+        }),
+      notify_click: () => undefined,
+      notify_seen: () => undefined,
+    });
+    wrap(<NotifyHistory onClose={onClose} onUnavailable={vi.fn()} onOpenView={onOpenView} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Crítica/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Ir al chat/ }));
+    expect(onOpenView).toHaveBeenCalledWith("chat");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID1 }]));
   });
 
   it("unavailable hides the feature", async () => {
