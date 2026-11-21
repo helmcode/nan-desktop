@@ -87,7 +87,8 @@ pub struct BrowserView {
 
 #[derive(Default)]
 struct Inner {
-    /// Nonce of the latest read: element ids are only valid for it.
+    /// Nonce of the latest read: `Some` while a read of the current page
+    /// exists, so actions before any read (or after a navigation) are stale.
     snap: Option<String>,
     /// Per conversation, the label of every element of the last page sent
     /// to the model (D16): an action on a number whose element now reads
@@ -295,6 +296,7 @@ impl BrowserState {
             inner.view.title = None;
             inner.view.loading = false;
             inner.snap = None;
+            inner.labels.clear();
             inner.download_blocked = false;
             if by_user {
                 inner.closed_by_user = true;
@@ -1456,6 +1458,19 @@ mod tests {
         state.page_load("https://e.com/next", false);
         assert!(!state.loading());
         assert_eq!(state.view().url.as_deref(), Some("https://e.com/next"));
+    }
+
+    #[test]
+    fn closing_the_window_forgets_the_labels_sent_to_the_model() {
+        let state = BrowserState::default();
+        state.remember_labels(1, [(3, "Archive".to_string())]);
+        assert_eq!(state.label_sent(1, 3).as_deref(), Some("Archive"));
+        state.closed();
+        assert_eq!(
+            state.label_sent(1, 3),
+            None,
+            "a closed window leaves no ids"
+        );
     }
 
     #[test]
