@@ -202,7 +202,7 @@ pub mod inspect {
     };
     use windows::core::PCWSTR;
 
-    use super::tests::{Ace, Dacl};
+    use super::test_support::{Ace, Dacl};
     use super::win::{current_user_sid, wide, win32};
 
     /// `ACCESS_ALLOWED_ACE_TYPE` and `ACCESS_DENIED_ACE_TYPE`: the two entry
@@ -304,10 +304,10 @@ pub mod inspect {
     }
 }
 
+/// Test-only types and helpers for inspecting DACLs; shared with the
+/// tests in `ipc`.
 #[cfg(test)]
-pub mod tests {
-    use super::*;
-
+pub(crate) mod test_support {
     /// One access entry, as the owner-only check sees it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Ace {
@@ -336,6 +336,12 @@ pub mod tests {
     pub fn is_owner_only(dacl: &Dacl) -> bool {
         dacl.protected && dacl.aces == [OWNER]
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{Ace, Dacl, OWNER, is_owner_only};
+    use super::*;
 
     const SID: &str = "S-1-5-21-1004336348-1177238915-682003330-512";
 

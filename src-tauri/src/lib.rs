@@ -234,11 +234,9 @@ fn accepts_file_drops(window_label: &str) -> bool {
     window_label == "main"
 }
 
-/// Native host relay mode (browser extension, F1): when Chrome launched
-/// this executable for the extension (`first_arg` is a
-/// `chrome-extension://` origin), relay its messages to the running app and
-/// return the exit code; `None` means a normal launch. Runs before Tauri,
-/// so it never opens a window or touches the app's single instance.
+/// Native host relay mode: the exit code when Chrome launched this
+/// executable for the extension, `None` for a normal launch (see
+/// `native_host::relay`).
 pub fn native_host_relay(first_arg: Option<std::ffi::OsString>) -> Option<i32> {
     native_host::relay::main(first_arg.as_deref())
 }
@@ -397,8 +395,7 @@ pub fn run() {
             browser::browser_state,
             browser::browser_control,
             browser::browser_set_language,
-            // Browser extension (F1): not_installed / disconnected /
-            // connected / incompatible.
+            // Browser extension (F1).
             native_host::extension_status
         ])
         .build(tauri::generate_context!())

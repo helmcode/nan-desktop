@@ -152,7 +152,7 @@ mod tests {
     fn a_frame_delivered_one_byte_at_a_time_is_reassembled() {
         let mut bytes = encode(b"first", MAX_FRAME).unwrap();
         bytes.extend(encode(b"second", MAX_FRAME).unwrap());
-        let (payloads, ()) = block_on(async {
+        let payloads = block_on(async {
             // A 1-byte duplex buffer: every read returns a single byte.
             let (mut writer, mut reader) = tokio::io::duplex(1);
             let write = async move {
@@ -165,8 +165,7 @@ mod tests {
                 }
                 out
             };
-            let (out, ()) = futures_util::future::join(read, write).await;
-            (out, ())
+            futures_util::future::join(read, write).await.0
         });
         assert_eq!(payloads, vec![b"first".to_vec(), b"second".to_vec()]);
     }

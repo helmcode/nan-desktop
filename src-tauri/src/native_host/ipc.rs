@@ -40,6 +40,8 @@ use super::protocol::{self, Body, Message, Update, WelcomeError};
 pub const CONNECTION_FILE: &str = "connection.json";
 /// Present once an extension has completed a handshake on this machine.
 pub const SEEN_FILE: &str = "extension-seen";
+/// Format version of `connection.json` (see [`ConnectionInfo::v`]).
+const CONNECTION_FORMAT: u32 = 1;
 /// The relay has this long to send `hello` after connecting.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A session with no message for this long is closed (the extension pings
@@ -120,15 +122,6 @@ impl Hub {
     /// `not_installed`.
     pub fn disabled(app_version: String) -> Self {
         Self::new(String::new(), app_version, None, Arc::new(Account::default))
-    }
-
-    /// The connection info for `endpoint` with this hub's token.
-    pub fn connection_info(&self, endpoint: String) -> ConnectionInfo {
-        ConnectionInfo {
-            v: 1,
-            endpoint,
-            token: self.token.clone(),
-        }
     }
 
     pub fn status(&self) -> ExtensionStatus {
@@ -216,8 +209,8 @@ impl Hub {
 
 /// A new IPC token: hex of 32 bytes from the OS CSPRNG.
 pub fn new_token() -> std::io::Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|err| std::io::Error::other(err.to_string()))?;
+    let bytes = crate::credentials::random_bytes::<32>()
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -254,7 +247,7 @@ pub fn check_hello(expected_token: &str, payload: &[u8]) -> HelloCheck {
     let Ok(value) = serde_json::from_slice::<Value>(payload) else {
         return HelloCheck::Reject;
     };
-    if value.get("type").and_then(Value::as_str) != Some("hello") {
+    if !protocol::is_hello(&value) {
         return HelloCheck::Reject;
     }
     let token = value.get("token").and_then(Value::as_str).unwrap_or("");
@@ -386,9 +379,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(hub: Arc<Hub>, stream: S) 
     hub.deactivate(conn);
 }
 
-/// Bind the endpoint under `dir`, publish `connection.json` and serve
-/// until the app exits. Errors mean "no extension support this launch",
-/// never a failed startup.
+/// Serve the IPC endpoint under `dir` until the app exits.
 pub async fn listen(hub: Arc<Hub>, dir: PathBuf) -> std::io::Result<()> {
     platform::listen(hub, &dir).await
 }
@@ -428,7 +419,12 @@ where
 }
 
 fn publish(hub: &Hub, dir: &Path, endpoint: String) -> std::io::Result<()> {
-    let info = serde_json::to_vec(&hub.connection_info(endpoint)).map_err(std::io::Error::other)?;
+    let info = ConnectionInfo {
+        v: CONNECTION_FORMAT,
+        endpoint,
+        token: hub.token.clone(),
+    };
+    let info = serde_json::to_vec(&info).map_err(std::io::Error::other)?;
     crate::skills::write_atomic(&dir.join(CONNECTION_FILE), &info)
 }
 
@@ -445,6 +441,7 @@ pub(crate) mod platform {
     /// `sun_path` holds 104 bytes on macOS (108 on Linux) including the
     /// NUL; stay under both.
     const MAX_SOCKET_PATH: usize = 100;
+    const SOCKET_FILE: &str = "ipc.sock";
 
     /// The effective uid of this process.
     pub(crate) fn euid() -> u32 {
@@ -469,17 +466,16 @@ pub(crate) mod platform {
     /// Where the socket goes: inside `dir` when the path fits in
     /// `sun_path`, else in a per-user directory under the temp dir.
     pub(crate) fn socket_path(dir: &Path) -> PathBuf {
-        let preferred = dir.join("ipc.sock");
+        let preferred = dir.join(SOCKET_FILE);
         if preferred.as_os_str().len() <= MAX_SOCKET_PATH {
             return preferred;
         }
-        let short = std::env::temp_dir()
-            .join(format!("nan-desktop-{}", euid()))
-            .join("ipc.sock");
+        let user_dir = format!("nan-desktop-{}", euid());
+        let short = std::env::temp_dir().join(&user_dir).join(SOCKET_FILE);
         if short.as_os_str().len() <= MAX_SOCKET_PATH {
             return short;
         }
-        PathBuf::from(format!("/tmp/nan-desktop-{}/ipc.sock", euid()))
+        Path::new("/tmp").join(user_dir).join(SOCKET_FILE)
     }
 
     pub(super) async fn listen(hub: Arc<Hub>, dir: &Path) -> std::io::Result<()> {
@@ -545,7 +541,11 @@ pub(crate) mod platform {
         owner_acl::restrict_path(dir, &sid, Object::Dir)?;
         // The name is unguessable (random per launch) and only written to
         // the user's own connection.json.
-        let name = format!(r"\\.\pipe\com.helmcode.nan.desktop-{}", super::new_token()?);
+        let name = format!(
+            r"\\.\pipe\{}-{}",
+            super::super::APP_IDENTIFIER,
+            super::new_token()?
+        );
         let first = create_pipe(&name, &sid, true)?;
         // connection.json is born owner-only (it inherits the directory's
         // entry); this makes that explicit and protected.
@@ -575,6 +575,7 @@ pub(crate) mod platform {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support;
     use super::*;
     use serde_json::json;
     use tokio::io::DuplexStream;
@@ -932,30 +933,16 @@ mod tests {
         block_on(async {
             let server = tauri::async_runtime::spawn(listen(Arc::clone(&hub), dir.clone()));
             let file = dir.join(CONNECTION_FILE);
-            for _ in 0..200 {
-                if file.exists() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            let info = test_support::published(&file, None).await;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&dir), 0o700);
             assert_eq!(mode(&file), 0o600);
-            let info: ConnectionInfo =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
             assert_eq!(info.token, TOKEN);
             assert_eq!(mode(Path::new(&info.endpoint)), 0o600);
-            let mut client = tokio::net::UnixStream::connect(&info.endpoint)
+            let welcome = test_support::handshake(&info.endpoint, TOKEN)
                 .await
                 .unwrap();
-            framing::write_payload(&mut client, &hello(1, Some(TOKEN)), MAX_FRAME)
-                .await
-                .unwrap();
-            let welcome = framing::read_payload(&mut client, MAX_FRAME)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(String::from_utf8(welcome).unwrap().contains("\"welcome\""));
+            assert_eq!(welcome["type"], "welcome");
             server.abort();
         });
     }
@@ -991,7 +978,7 @@ mod tests {
     fn every_pipe_instance_is_owner_only() {
         use std::os::windows::io::AsRawHandle as _;
 
-        use super::super::owner_acl::{self, inspect, tests::is_owner_only};
+        use super::super::owner_acl::{self, inspect, test_support::is_owner_only};
         let sid = owner_acl::current_user_sid().unwrap();
         let name = format!(r"\\.\pipe\nan-desktop-test-{}", new_token().unwrap());
         block_on(async {
@@ -1009,7 +996,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_windows_listener_is_private_and_publishes_its_endpoint() {
-        use super::super::owner_acl::{inspect, tests::is_owner_only};
+        use super::super::owner_acl::{inspect, test_support::is_owner_only};
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("native-host");
         let hub = hub(None);
@@ -1036,14 +1023,10 @@ mod tests {
             let mut client = tokio::net::windows::named_pipe::ClientOptions::new()
                 .open(&info.endpoint)
                 .unwrap();
-            framing::write_payload(&mut client, &hello(1, Some(TOKEN)), MAX_FRAME)
+            let welcome = test_support::handshake_over(&mut client, TOKEN)
                 .await
                 .unwrap();
-            let welcome = framing::read_payload(&mut client, MAX_FRAME)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(String::from_utf8(welcome).unwrap().contains("\"welcome\""));
+            assert_eq!(welcome["type"], "welcome");
             server.abort();
         });
     }

@@ -207,6 +207,11 @@ pub fn compatibility(peer: u32) -> Result<(), Update> {
     }
 }
 
+/// Whether a decoded first message claims to be a `hello`.
+pub fn is_hello(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("hello")
+}
+
 /// The `chunk` payload for bytes `part` (number `seq`) of message `id`.
 pub fn chunk_payload(id: &str, seq: u32, last: bool, part: &[u8]) -> Vec<u8> {
     encode(&Message::new(Body::Chunk {
@@ -287,6 +292,14 @@ impl Reassembler {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_hello_type_is_a_hello() {
+        assert!(is_hello(&json!({"type": "hello"})));
+        assert!(!is_hello(&json!({"type": "ping"})));
+        assert!(!is_hello(&json!({"type": 1})));
+        assert!(!is_hello(&json!({})));
+    }
 
     fn round_trip(value: Value) -> Message {
         let message: Message = serde_json::from_value(value.clone()).expect("parses");

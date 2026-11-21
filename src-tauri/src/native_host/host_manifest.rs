@@ -148,6 +148,9 @@ pub enum Installed {
     Unchanged,
     /// No Chrome user dir: nothing written.
     ChromeNotFound,
+    /// No manifest target on this platform, or no executable to point it
+    /// at: nothing written.
+    NotApplicable,
 }
 
 /// What an uninstall removed (`false`: it was already gone).
@@ -312,18 +315,30 @@ fn current(paths: &Paths) -> Option<(Os, Target)> {
 }
 
 fn install(paths: &Paths) -> std::io::Result<Installed> {
-    let Some((os, target)) = current(paths) else {
-        return Ok(Installed::ChromeNotFound);
-    };
-    let exe = host_executable_from(
-        os,
-        std::env::var_os("APPIMAGE"),
-        std::env::current_exe().ok(),
-    );
-    let Some(exe) = exe else {
-        return Ok(Installed::ChromeNotFound);
-    };
-    install_with(&target, &exe, super::allowed_origins(), &mut SystemRegistry)
+    let current = current(paths);
+    let exe = current.as_ref().and_then(|(os, _)| {
+        host_executable_from(
+            *os,
+            std::env::var_os("APPIMAGE"),
+            std::env::current_exe().ok(),
+        )
+    });
+    install_resolved(current.map(|(_, target)| target), exe, &mut SystemRegistry)
+}
+
+/// [`install_with`] when there is a target and an executable, else
+/// [`Installed::NotApplicable`].
+fn install_resolved(
+    target: Option<Target>,
+    exe: Option<PathBuf>,
+    registry: &mut dyn Registry,
+) -> std::io::Result<Installed> {
+    match (target, exe) {
+        (Some(target), Some(exe)) => {
+            install_with(&target, &exe, super::allowed_origins(), registry)
+        }
+        _ => Ok(Installed::NotApplicable),
+    }
 }
 
 /// Remove everything [`install_in_background`] created on this machine.
@@ -413,16 +428,6 @@ mod tests {
         );
         assert_eq!(file_name(), "com.helmcode.nan_desktop.json");
         assert_eq!(registry_key(), KEY);
-    }
-
-    #[test]
-    fn the_shipped_origins_are_exact_extension_origins() {
-        // No wildcard: Chrome rejects them, and the allow-list is exact.
-        for origin in super::super::allowed_origins() {
-            assert!(origin.starts_with("chrome-extension://"));
-            assert!(origin.ends_with('/'));
-            assert!(!origin.contains('*'));
-        }
     }
 
     #[test]
@@ -520,6 +525,23 @@ mod tests {
         let written: HostManifest =
             serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
         assert_eq!(written, HostManifest::new(new, origins()));
+    }
+
+    #[test]
+    fn without_a_target_or_an_executable_the_install_is_not_applicable() {
+        let config = tempfile::tempdir().unwrap();
+        let target = target_for(Os::Linux, Some(config.path()), Path::new("/unused")).unwrap();
+        let mut registry = FakeRegistry::default();
+        assert_eq!(
+            install_resolved(None, Some(PathBuf::from("/x")), &mut registry).unwrap(),
+            Installed::NotApplicable
+        );
+        assert_eq!(
+            install_resolved(Some(target), None, &mut registry).unwrap(),
+            Installed::NotApplicable
+        );
+        assert_eq!(registry.calls, 0);
+        assert!(std::fs::read_dir(config.path()).unwrap().next().is_none());
     }
 
     #[test]

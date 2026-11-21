@@ -20,10 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::framing::{self, MAX_FRAME, MAX_TO_CHROME};
 use super::ipc::ConnectionInfo;
 use super::protocol::{self, Message, WelcomeError};
-use super::{Paths, allowed_origins};
-
-/// Chrome's prefix for an extension origin argument.
-const ORIGIN_PREFIX: &str = "chrome-extension://";
+use super::{ORIGIN_PREFIX, Paths, allowed_origins};
 
 /// Relay entry point, before anything else in `main`: `None` when this is
 /// not a native host launch (start the app), else the exit code.
@@ -78,7 +75,7 @@ where
     };
     let Some(mut hello) = serde_json::from_slice::<Value>(&first)
         .ok()
-        .filter(|v| v.get("type").and_then(Value::as_str) == Some("hello"))
+        .filter(protocol::is_hello)
     else {
         return 1;
     };
@@ -316,12 +313,7 @@ mod tests {
                 Arc::clone(&hub),
                 paths.dir.clone(),
             ));
-            for _ in 0..200 {
-                if paths.connection_file().exists() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
+            super::super::test_support::published(&paths.connection_file(), None).await;
             let running =
                 tauri::async_runtime::spawn(relay(chrome_in, chrome_out, connect_app(Some(paths))));
             // No token from the extension: the relay supplies it.

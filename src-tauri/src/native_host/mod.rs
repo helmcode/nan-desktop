@@ -16,6 +16,8 @@ pub mod ipc;
 pub mod owner_acl;
 pub mod protocol;
 pub mod relay;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +40,9 @@ pub const STORE_EXTENSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// debug builds only.
 pub const DEV_EXTENSION_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// Chrome's prefix for an extension origin (`chrome-extension://<id>/`).
+pub const ORIGIN_PREFIX: &str = "chrome-extension://";
+
 /// The extension ids this build talks to.
 pub fn extension_ids(debug_build: bool) -> Vec<&'static str> {
     let mut ids = vec![STORE_EXTENSION_ID];
@@ -52,7 +57,7 @@ pub fn extension_ids(debug_build: bool) -> Vec<&'static str> {
 pub fn allowed_origins() -> Vec<String> {
     extension_ids(cfg!(debug_assertions))
         .into_iter()
-        .map(|id| format!("chrome-extension://{id}/"))
+        .map(|id| format!("{ORIGIN_PREFIX}{id}/"))
         .collect()
 }
 
@@ -173,6 +178,8 @@ pub fn extension_status(hub: tauri::State<'_, Arc<ipc::Hub>>) -> ExtensionStatus
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::test_support::{handshake, published};
     use super::*;
     use serde_json::json;
 
@@ -246,12 +253,12 @@ mod tests {
         assert!(
             allowed_origins()
                 .iter()
-                .all(|o| o.starts_with("chrome-extension://") && o.ends_with('/'))
+                .all(|o| o.starts_with(ORIGIN_PREFIX) && o.ends_with('/') && !o.contains('*'))
         );
     }
 
     #[test]
-    fn the_relay_resolves_the_same_dir_as_tauri() {
+    fn resolve_is_data_dir_identifier_native_host() {
         let paths = Paths::resolve().expect("a data dir");
         assert_eq!(
             paths.dir,
@@ -276,43 +283,6 @@ mod tests {
         );
     }
 
-    /// Connect to `endpoint`, say `hello` with `token`, return the answer
-    /// (`None`: closed without one).
-    #[cfg(unix)]
-    async fn handshake(endpoint: &str, token: &str) -> Option<serde_json::Value> {
-        let mut stream = tokio::net::UnixStream::connect(endpoint).await.unwrap();
-        let hello = json!({"v": 1, "type": "hello", "ext_version": "0.1.0",
-                           "browser": "chrome", "token": token});
-        framing::write_payload(
-            &mut stream,
-            &serde_json::to_vec(&hello).unwrap(),
-            framing::MAX_FRAME,
-        )
-        .await
-        .unwrap();
-        framing::read_payload(&mut stream, framing::MAX_FRAME)
-            .await
-            .ok()
-            .flatten()
-            .map(|payload| serde_json::from_slice(&payload).unwrap())
-    }
-
-    /// The `connection.json` under `paths` once it holds a token other
-    /// than `previous`.
-    #[cfg(unix)]
-    async fn published(paths: &Paths, previous: Option<&str>) -> ipc::ConnectionInfo {
-        for _ in 0..400 {
-            if let Ok(bytes) = std::fs::read(paths.connection_file())
-                && let Ok(info) = serde_json::from_slice::<ipc::ConnectionInfo>(&bytes)
-                && Some(info.token.as_str()) != previous
-            {
-                return info;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        panic!("connection.json was not (re)published");
-    }
-
     #[cfg(unix)]
     #[test]
     fn every_launch_publishes_a_new_token_and_the_previous_one_stops_working() {
@@ -326,13 +296,13 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (_, first_server) =
                 launch(paths.clone(), "0.2.16".into(), Arc::clone(&account)).unwrap();
-            let first = published(&paths, None).await;
+            let first = published(&paths.connection_file(), None).await;
             assert!(handshake(&first.endpoint, &first.token).await.is_some());
             // The app quits and starts again on the same data dir.
             first_server.abort();
             let _ = first_server.await;
             let (_, second_server) = launch(paths.clone(), "0.2.16".into(), account).unwrap();
-            let second = published(&paths, Some(&first.token)).await;
+            let second = published(&paths.connection_file(), Some(&first.token)).await;
             assert_ne!(second.token, first.token, "a new token per launch");
             // The previous launch's token gets no answer at all...
             assert_eq!(handshake(&second.endpoint, &first.token).await, None);
