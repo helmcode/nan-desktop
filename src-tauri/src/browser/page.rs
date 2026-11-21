@@ -50,12 +50,11 @@ fn wrap(entry: &str, params: &Value) -> String {
 
 /// Read the page: visible text from the current scroll position down, plus
 /// the interactive elements near the viewport. Element ids are stable
-/// within the document (D15); `snap` is the nonce that identifies the read.
-pub fn read_script(snap: &str) -> String {
+/// within the document (D15).
+pub fn read_script() -> String {
     wrap(
         "read",
         &serde_json::json!({
-            "snap": snap,
             "max_text": MAX_TEXT_CHARS,
             "max_elements": MAX_ELEMENTS,
         }),
@@ -424,7 +423,7 @@ mod tests {
     #[test]
     fn every_script_is_one_self_contained_expression_returning_a_string() {
         for script in [
-            read_script("s1"),
+            read_script(),
             describe_script(3),
             click_script(3, Some("Buy")),
             type_script(3, Some("Name"), "hola", true),
@@ -575,7 +574,7 @@ mod tests {
     #[test]
     fn every_builder_calls_its_own_entry_point_of_the_shared_scripts() {
         for (script, entry) in [
-            (read_script("s"), "read"),
+            (read_script(), "read"),
             (describe_script(1), "describe"),
             (click_script(1, Some("Buy")), "click"),
             (type_script(1, None, "x", false), "type"),

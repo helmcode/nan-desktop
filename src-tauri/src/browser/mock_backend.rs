@@ -27,8 +27,6 @@ pub(super) struct MockBackend {
     pub snapshot: Snapshot,
     pub description: Description,
     pub calls: RefCell<Vec<String>>,
-    /// The nonces `read` was given.
-    pub snaps: RefCell<Vec<String>>,
 }
 
 impl MockBackend {
@@ -45,7 +43,6 @@ impl MockBackend {
             },
             description: Description::default(),
             calls: RefCell::new(Vec::new()),
-            snaps: RefCell::new(Vec::new()),
         }
     }
 
@@ -66,9 +63,8 @@ impl BrowserBackend for MockBackend {
         Ok(self.url.borrow().clone())
     }
 
-    async fn read(&self, snap: &str) -> Result<Snapshot, BrowserError> {
+    async fn read(&self) -> Result<Snapshot, BrowserError> {
         self.call("read");
-        self.snaps.borrow_mut().push(snap.to_string());
         if let Some(moved) = &self.read_moves_to {
             *self.url.borrow_mut() = moved.clone();
         }
@@ -410,19 +406,14 @@ mod core_gates {
         backend.snapshot.elements = buy_button();
         let state = BrowserState::default();
         let content = once(&backend, &state, BrowserCall::Read);
-        let snaps = backend.snaps.take();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(state.snap().as_deref(), Some(snaps[0].as_str()));
+        let nonce = state.snap().expect("a read stores its nonce");
         assert_eq!(state.label_sent(CONVERSATION, 1).as_deref(), Some("Buy"));
         assert_eq!(state.label_sent(CONVERSATION + 1, 1), None);
         let answer: Value = serde_json::from_str(&content).unwrap();
         let page = answer["page"].as_str().unwrap();
         assert!(page.contains("<<<PAGE ") && page.contains("<<<END PAGE "));
         assert!(page.contains("Welcome to the shop"));
-        assert!(
-            !page.contains(&snaps[0]),
-            "the page nonce never marks content"
-        );
+        assert!(!page.contains(&nonce), "the page nonce never marks content");
     }
 
     #[test]

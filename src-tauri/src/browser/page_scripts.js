@@ -12,9 +12,8 @@
 //
 // Element ids are stable (D15): an element keeps its number across reads
 // while it stays in the document; a number whose element is gone or no
-// longer visible is 'stale' and nothing is dispatched. The read nonce
-// P.snap only identifies the read. Values of secret fields are never read
-// back (D10).
+// longer visible is 'stale' and nothing is dispatched. Values of secret
+// fields are never read back (D10).
 function nanPageScripts(d, w) {
   var LABEL_MAX = 80;
   function clip(t, n) { t = String(t == null ? '' : t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
@@ -83,7 +82,7 @@ function nanPageScripts(d, w) {
   var SEL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true],[onclick]';
 
   // Visible text from the scroll position down, plus the interactive
-  // elements near the viewport, tagged with the read nonce P.snap.
+  // elements near the viewport.
   function read(P) {
     var vh = w.innerHeight || 800, maxT = P.max_text, maxE = P.max_elements;
     var parts = [], len = 0, truncated = false, lastBlock = null, cache = new Map(), seen = 0;

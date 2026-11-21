@@ -22,8 +22,8 @@ function run(entry: string, params: Record<string, unknown> = {}): Result {
 
 type Item = { id: number; label: string; value?: string; checked?: boolean; tag: string };
 
-function read(snap = "s1"): Result & { elements: Item[]; text: string } {
-  return run("read", { snap, max_text: 12_000, max_elements: 120 }) as Result & {
+function read(): Result & { elements: Item[]; text: string } {
+  return run("read", { max_text: 12_000, max_elements: 120 }) as Result & {
     elements: Item[];
     text: string;
   };
@@ -118,7 +118,7 @@ describe("page scripts: read", () => {
     let page = read();
     expect(JSON.stringify(page)).not.toContain("prefilled");
     expect(run("type", { id: idOf(page, "Search"), label: null, text: "pizza", submit: false }).ok).toBe(true);
-    page = read("s2");
+    page = read();
     expect(page.elements.find((e) => e.label === "Search")?.value).toBe("pizza");
     expect(JSON.stringify(page)).not.toContain("hunter2");
   });
@@ -175,12 +175,12 @@ describe("page scripts: act", () => {
 describe("page scripts: stable ids (D15)", () => {
   it("keeps an element's number across reads while it stays on the page", () => {
     document.body.innerHTML = `<button>One</button><button>Two</button>`;
-    const first = read("s1");
+    const first = read();
     const two = idOf(first, "Two");
     const added = document.createElement("button");
     added.textContent = "Zero";
     document.body.prepend(added);
-    const second = read("s2");
+    const second = read();
     expect(idOf(second, "Two")).toBe(two);
     expect(idOf(second, "One")).toBe(idOf(first, "One"));
     expect(new Set(second.elements.map((e) => e.id)).size).toBe(3);
@@ -207,9 +207,9 @@ describe("page scripts: stable ids (D15)", () => {
 
   it("never reuses a number for another element", () => {
     document.body.innerHTML = `<button>Old</button>`;
-    const old = idOf(read("s1"), "Old");
+    const old = idOf(read(), "Old");
     document.body.innerHTML = `<button>New</button>`;
-    expect(idOf(read("s2"), "New")).not.toBe(old);
+    expect(idOf(read(), "New")).not.toBe(old);
     expect(run("click", { id: old, label: "Old" }).error).toBe("stale");
   });
 });

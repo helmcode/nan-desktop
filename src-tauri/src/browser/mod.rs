@@ -990,7 +990,7 @@ async fn read_page<B: BrowserBackend, G>(
     caller: &Caller<'_, B, G>,
 ) -> Result<page::Snapshot, BrowserError> {
     let snap = uuid::Uuid::new_v4().simple().to_string();
-    let snapshot = caller.backend.read(&snap).await?;
+    let snapshot = caller.backend.read().await?;
     caller.state.set_snap(Some(snap));
     Ok(snapshot)
 }

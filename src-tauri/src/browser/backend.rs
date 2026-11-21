@@ -36,8 +36,8 @@ pub(crate) trait BrowserBackend {
     /// The address the browser shows now, from the browser itself (never
     /// the page's own claim).
     async fn current_url(&self) -> Result<String, BrowserError>;
-    /// Read the page, tagging the read with the nonce `snap`.
-    async fn read(&self, snap: &str) -> Result<Snapshot, BrowserError>;
+    /// Read the page.
+    async fn read(&self) -> Result<Snapshot, BrowserError>;
     /// Describe element `element_id` for the policy.
     async fn describe(&self, element_id: u32) -> Result<Description, BrowserError>;
     /// Click element `element_id` if its label is still `label` (D16).
@@ -106,8 +106,8 @@ impl BrowserBackend for InAppWindow<'_> {
         Ok(url.to_string())
     }
 
-    async fn read(&self, snap: &str) -> Result<Snapshot, BrowserError> {
-        let value = self.eval(page::read_script(snap)).await?;
+    async fn read(&self) -> Result<Snapshot, BrowserError> {
+        let value = self.eval(page::read_script()).await?;
         Snapshot::from_value(value).map_err(BrowserError::Script)
     }
 
