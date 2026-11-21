@@ -35,6 +35,13 @@ mod images;
 mod links;
 // Conversation memory: account-synced (default) or this-device-only.
 mod memory;
+// Native host transport to the browser extension (F1): framing, protocol,
+// the app's IPC server and the relay Chrome launches.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into the app in the next F1 steps")
+)]
+mod native_host;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
 // Child processes: every spawn hides its console window on Windows.
