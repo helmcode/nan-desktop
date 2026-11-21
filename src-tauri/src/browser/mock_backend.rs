@@ -164,7 +164,7 @@ impl Gates for MockGates {
 }
 
 mod core_gates {
-    use super::super::page::FieldFacts;
+    use super::super::page::{Element, FieldFacts};
     use super::super::policy::Sensitive;
     use super::super::tools::BrowserCall;
     use super::super::{BrowserState, Caller, run_call};
@@ -213,10 +213,12 @@ mod core_gates {
         }
     }
 
-    /// The site is approved and the page was read (element numbers valid).
-    fn on_shop(state: &BrowserState) {
+    /// The site is approved and the model was sent a page with element
+    /// `element_id` labelled `label`.
+    fn on_shop(state: &BrowserState, element_id: u32, label: &str) {
         state.approve_site(CONVERSATION, "shop.example");
         state.set_snap(Some("nonce".into()));
+        state.remember_labels(CONVERSATION, [(element_id, label.to_string())]);
     }
 
     fn error_of(outcome: &Outcome) -> &str {
@@ -241,7 +243,7 @@ mod core_gates {
             ("text", "cc-number"),
         ] {
             let prepare = move |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
-                on_shop(s);
+                on_shop(s, 3, "Secret");
                 b.description.field = field("input", kind, autocomplete, "Secret");
             };
             let outcome = run(
@@ -265,7 +267,7 @@ mod core_gates {
     #[test]
     fn a_login_submit_asks_and_a_no_never_clicks() {
         let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
-            on_shop(s);
+            on_shop(s, 4, "Sign in");
             *g = MockGates::answering(&[false]);
             b.description = Description {
                 field: field("button", "submit", "", "Sign in"),
@@ -288,7 +290,7 @@ mod core_gates {
     #[test]
     fn a_payment_click_runs_after_a_yes_with_the_described_label() {
         let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
-            on_shop(s);
+            on_shop(s, 5, "Pay now");
             *g = MockGates::answering(&[true]);
             b.description.field = field("button", "button", "", "Pay now");
         };
@@ -368,7 +370,7 @@ mod core_gates {
     #[test]
     fn a_page_that_moves_while_it_is_read_is_dropped() {
         let prepare = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
-            on_shop(s);
+            on_shop(s, 1, "Buy");
             b.read_moves_to = Some("https://evil.example/".into());
         };
         let outcome = run(SHOP, &prepare, BrowserCall::Read);
@@ -376,24 +378,42 @@ mod core_gates {
         assert!(!outcome.raw.contains("Welcome to the shop"));
     }
 
-    #[test]
-    fn a_read_stores_its_nonce_and_wraps_the_page_in_markers() {
-        let backend = MockBackend::new(SHOP);
-        let gates = MockGates::default();
-        let state = BrowserState::default();
+    /// Run one call on a fresh approved shop and return the answer.
+    fn once(backend: &MockBackend, state: &BrowserState, call: BrowserCall) -> String {
         state.approve_site(CONVERSATION, "shop.example");
         let caller = Caller {
-            backend: &backend,
-            gates: &gates,
-            state: &state,
+            backend,
+            gates: &MockGates::default(),
+            state,
             conversation_id: CONVERSATION,
         };
-        let run = tauri::async_runtime::block_on(run_call(&caller, BrowserCall::Read))
-            .expect("read runs");
+        match tauri::async_runtime::block_on(run_call(&caller, call)) {
+            Ok(run) => run.content,
+            Err(error) => error,
+        }
+    }
+
+    fn buy_button() -> Vec<Element> {
+        vec![Element {
+            id: 1,
+            tag: "button".into(),
+            label: "Buy".into(),
+            ..Element::default()
+        }]
+    }
+
+    #[test]
+    fn a_read_stores_its_nonce_and_labels_and_wraps_the_page_in_markers() {
+        let mut backend = MockBackend::new(SHOP);
+        backend.snapshot.elements = buy_button();
+        let state = BrowserState::default();
+        let content = once(&backend, &state, BrowserCall::Read);
         let snaps = backend.snaps.take();
         assert_eq!(snaps.len(), 1);
         assert_eq!(state.snap().as_deref(), Some(snaps[0].as_str()));
-        let answer: Value = serde_json::from_str(&run.content).unwrap();
+        assert_eq!(state.label_sent(CONVERSATION, 1).as_deref(), Some("Buy"));
+        assert_eq!(state.label_sent(CONVERSATION + 1, 1), None);
+        let answer: Value = serde_json::from_str(&content).unwrap();
         let page = answer["page"].as_str().unwrap();
         assert!(page.contains("<<<PAGE ") && page.contains("<<<END PAGE "));
         assert!(page.contains("Welcome to the shop"));
@@ -401,6 +421,50 @@ mod core_gates {
             !page.contains(&snaps[0]),
             "the page nonce never marks content"
         );
+    }
+
+    #[test]
+    fn a_dropped_read_remembers_no_labels() {
+        let mut backend = MockBackend::new(SHOP);
+        backend.snapshot.elements = buy_button();
+        backend.read_moves_to = Some("https://evil.example/".into());
+        let state = BrowserState::default();
+        let content = once(&backend, &state, BrowserCall::Read);
+        assert!(content.contains("page_moved"));
+        assert_eq!(state.label_sent(CONVERSATION, 1), None);
+    }
+
+    #[test]
+    fn an_element_whose_label_changed_is_refused_before_any_action() {
+        let prepare = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 4, "Archive");
+            b.description.field = field("button", "button", "", "Delete");
+        };
+        let outcome = run(SHOP, &prepare, BrowserCall::Click { element_id: 4 });
+        assert_eq!(error_of(&outcome), "stale_element");
+        assert_eq!(outcome.answer["new_label"], "Delete");
+        assert_eq!(outcome.calls, ["describe 4"], "no click call");
+        let outcome = run(
+            SHOP,
+            &prepare,
+            BrowserCall::Type {
+                element_id: 4,
+                text: "hi".into(),
+                submit: false,
+            },
+        );
+        assert_eq!(error_of(&outcome), "stale_element");
+        assert_eq!(outcome.calls, ["describe 4"], "no type call");
+    }
+
+    #[test]
+    fn a_number_missing_from_the_last_page_sent_is_refused() {
+        let prepare = |_: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 4, "Archive");
+        };
+        let outcome = run(SHOP, &prepare, BrowserCall::Click { element_id: 5 });
+        assert_eq!(error_of(&outcome), "stale_element");
+        assert!(outcome.calls.is_empty());
     }
 
     #[test]
