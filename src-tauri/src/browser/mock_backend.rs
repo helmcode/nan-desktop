@@ -233,7 +233,6 @@ mod core_gates {
     type Prepare = dyn Fn(&mut MockBackend, &mut MockGates, &BrowserState);
 
     /// Run one call through the core on both backends; they must agree.
-    /// Returns what happened.
     fn run(url: &str, prepare: &Prepare, call: BrowserCall) -> Outcome {
         let mock = run_on(Via::Mock, url, prepare, call.clone());
         let extension = run_on(Via::Extension, url, prepare, call);
