@@ -1194,13 +1194,13 @@ mod tests {
                 .await;
                 (first, second)
             };
-            let (result, (_first, _second)) = futures_util::future::join(asking, replaced).await;
+            let (result, (_first, second)) = futures_util::future::join(asking, replaced).await;
             assert_eq!(result, Err(RequestError::Disconnected));
 
             let asking = hub.request("7", "read", json!({}), WITHIN);
             let gone = async {
                 // The second session's request; its extension goes away.
-                drop(_second);
+                drop(second);
             };
             let (result, ()) = futures_util::future::join(asking, gone).await;
             assert_eq!(result, Err(RequestError::Disconnected));
