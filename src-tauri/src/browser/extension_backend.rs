@@ -25,8 +25,8 @@ use super::screenshot::Shot;
 use super::{BrowserError, SETTLE};
 use crate::native_host::ipc::{Hub, RequestError};
 
-/// How long one page primitive may take (the in-app eval timeout).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long one page primitive may take (the same as an in-app eval).
+const REQUEST_TIMEOUT: Duration = super::EVAL_TIMEOUT;
 /// How long a navigation may take; the extension answers `loaded: false`
 /// itself after 15 s, so this only fires when the extension is gone.
 const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(20);
