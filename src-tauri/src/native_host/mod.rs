@@ -35,10 +35,11 @@ pub const DIR_NAME: &str = "native-host";
 /// Replace with the real id when the listing exists; this is the ONLY
 /// place the store id lives (relay origin check + host manifest).
 pub const STORE_EXTENSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-/// PLACEHOLDER (F3): the id of the unpacked development extension, derived
-/// from the fixed public `key` F3 puts in its `manifest.json`. Allowed in
-/// debug builds only.
-pub const DEV_EXTENSION_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// The id of the unpacked development extension: Chrome derives it from
+/// the public key in nan-browser-extension's `keys/dev-public.pem`, which
+/// its dev/test builds put in `manifest.json` as `key`. Allowed in debug
+/// builds only; the extension's tests check this value.
+pub const DEV_EXTENSION_ID: &str = "ahaggnlddbicnibflmgllhgkhnennpkj";
 
 /// Chrome's prefix for an extension origin (`chrome-extension://<id>/`).
 pub const ORIGIN_PREFIX: &str = "chrome-extension://";
