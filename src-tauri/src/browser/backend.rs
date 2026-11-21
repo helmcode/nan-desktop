@@ -18,6 +18,7 @@ use super::screenshot::{self, Shot};
 use super::{BrowserError, BrowserState, LABEL, SCREENSHOT_TIMEOUT, SETTLE};
 
 /// A part of the viewport, in CSS pixels (`region` of a screenshot, D18).
+/// Region captures are requested by the extension backend from F3 (D18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     pub x: u32,

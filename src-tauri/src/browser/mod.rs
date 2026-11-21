@@ -1057,6 +1057,9 @@ pub(crate) async fn run_model_tool(
             "This model cannot see images. Use browser_read to read the page as text.",
         ));
     }
+    // Read once per call, before the driver lock. The permission mode is
+    // NOT read here: each site gate reads it live on purpose, so a change
+    // made while the call waits for the lock still applies.
     if crate::tools::browser_backend(app) == BrowserBackendKind::Extension {
         return ToolRun::text(extension_unavailable_error());
     }

@@ -2642,28 +2642,23 @@ pub fn browser_allows(mode: ApprovalMode, session_allow: bool) -> bool {
     mode == ApprovalMode::Allow || session_allow
 }
 
+/// The stored grants of the running app, if they can be read.
+fn stored_grants(app: &AppHandle) -> Result<grants::GrantsStore, String> {
+    data_dir(app).and_then(|dir| grants::load_or_seed(&dir))
+}
+
 /// [`browser_allows`] for the running app. Any failure to read the store
 /// reads as "ask" (fail closed).
 pub(crate) fn browser_allows_without_asking(app: &AppHandle) -> bool {
     let state = app.state::<ToolsState>();
-    let stored = data_dir(app)
-        .and_then(|dir| grants::load_or_seed(&dir))
-        .map(|store| store.browser_mode)
-        .unwrap_or(ApprovalMode::Ask);
+    let stored = stored_grants(app).map_or(ApprovalMode::Ask, |store| store.browser_mode);
     browser_allows(stored, state.browser_session_allowed())
 }
 
 /// The browser the assistant drives for the running app. Any failure to
-/// read the store reads as the in-app browser. Read-only: a missing store
-/// is the default in memory and nothing is written. Read once per browser
-/// call, before the driver lock; the permission mode stays a separate,
-/// live read at each site gate so a change made while the call waits for
-/// the lock still applies.
+/// read the store reads as the in-app browser.
 pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
-    data_dir(app)
-        .and_then(|dir| grants::load_or_seed(&dir))
-        .map(|store| store.browser_backend)
-        .unwrap_or_default()
+    stored_grants(app).map_or_else(|_| Default::default(), |store| store.browser_backend)
 }
 
 /// The native confirmation for letting the browser work without asking
