@@ -1063,24 +1063,49 @@ is attached to the next tool result (`download_blocked`).
 | File | Role | Tests |
 |---|---|---|
 | `mod.rs` | `BrowserState` (site approvals per conversation, last read nonce, bar view), window creation (incognito, navigation guard, popups in place, downloads refused, page-load and title hooks), the tool runner, the two UI commands | state, titles, card copy, model errors |
+| `backend.rs` | The `BrowserBackend` trait (one primitive per method: open, current address, read, describe, click, type, scroll, back, wait, screenshot, tabs, console, network) and `InAppWindow`, the in-app window behind it. Every gate stays in `mod.rs`, above the trait (D07) | through the core tests |
+| `mock_backend.rs` | Test only: a scripted backend and scripted gates (permission mode, card answers), and the tests of the core's gates against that mock through the `BrowserBackend` trait | unit |
 | `url_policy.rs` | Which addresses load (agent and navigation guard), site key, local-network detection | pure |
-| `page.rs` | Page scripts (read, describe, click, type, scroll, wait, back) as JSON-parameterized expressions, decoding of the native callback, the untrusted-content formatting | pure |
+| `page.rs` | Builds each page-script call as a JSON-parameterized expression, decodes the native callback, formats the untrusted content | pure |
+| `page_scripts.js` | The page scripts themselves (read, describe, click, type, scroll, wait, back, point), shared with the browser extension: stable ids, label check, secret-value redaction | Vitest (`src/browserPageScripts.test.ts`, jsdom) |
 | `policy.rs` | Field classification (password / code / card), sign-in and payment detection, the site / typing / submit gates | pure |
 | `tools.rs` | OpenAI tool definitions, argument parsing, vision check, results | pure |
 | `screenshot.rs` | Per-platform engine snapshot (`cfg`) | live (see below) |
+
+### Backends and gates
+
+`run_model_tool` builds a `Caller` from a backend (`InAppWindow` today; the
+browser extension later) and the app's `Gates` (`AppGates`: the browser
+permission mode, the inline approval cards with their audit line, the
+"assistant is using this site" notice). The address rules, the site,
+typing and submit gates, the final-address check and the read nonce all
+run in `mod.rs` against the trait, so a backend cannot skip them and the
+same call gets the same cards whichever backend runs it. The core's gates
+are tested against a mock backend through the `BrowserBackend` trait
+(`mock_backend.rs`); the real extension backend joins this matrix in F3.
+A backend answers only what the browser
+shows (its address comes from the browser, never from the page). What a
+backend cannot do answers `not_supported` (the in-app window has no tabs,
+console or network log and only captures the whole page).
 
 ### The observe, act, observe loop
 
 Every acting tool returns the page AFTER the action (`browser_open`,
 `browser_click`, `browser_type` with `submit`, `browser_scroll`,
 `browser_back`), so the model rarely needs a separate `browser_read`.
-One action runs at a time (a `tokio::Mutex` driver lock). The first
+One action runs at a time: `DriverLock` takes the conversation that asks
+but, in v1, is one `tokio::Mutex` for all of them (D27; a later version can
+lock per conversation without changing its callers). The first
 browser call of a reply marks its conversation as driving the browser; a
 `ReplyGuard` held by `run_chat_stream` clears it when the reply ends,
-however it ends (no per-call flicker in the bar). Element ids belong to the
-read that listed them (a random nonce stored in the page and in the core);
-a navigation start clears the core's nonce, so stale ids fail cleanly and
-the model is told to read again.
+however it ends (no per-call flicker in the bar). Element ids are stable:
+an element keeps its number across reads while it stays in the document
+(a `WeakMap` registry in the page); a number whose element is gone or
+hidden fails as stale before any event is sent. A random nonce identifies
+each read; a navigation start clears the core's nonce, so ids are refused
+until the model reads the new page. Values of secret fields (passwords,
+hidden fields, one-time codes, cards, `-webkit-text-security`) are never
+read back.
 
 Gates per call (`run_call`): parse, then the site gate (approved for the
 conversation? browser permission mode `allow`, re-evaluated every time,
@@ -1089,8 +1114,15 @@ folder modes ignored? local network?), then for clicks and typing a
 refused) and the submit gate (sign-ins and payments ask every time).
 Every page read goes through `read_checked`, which re-runs the site gate
 on the page's FINAL address (after redirects or page-initiated
-navigation) before any content reaches the model. Clicks pass the label
-`describe` saw and the click script refuses when it changed.
+navigation) before any content reaches the model. The core keeps, per
+conversation, the label of every element of the last page it sent to the
+model (cleared on navigation and realm switch; a read dropped by the
+final-address check stores nothing). Before a click or typing, the
+`describe` label must match it: an unknown number is `stale_element`, and
+an element that reads differently now is `stale_element` with the new
+label in a separate `new_label` field (page content: clipped, markers
+neutralized). Clicks and typing then pass the `describe` label to the
+script, which refuses when it changed in between.
 `browser_wait` waits a number of milliseconds (capped at 10,000) or polls a
 CSS selector every 250 ms for up to 10 s. Only the newest screenshot is
 kept in the live request (`attach_screenshots`).
@@ -1118,6 +1150,13 @@ granted `browser_site` cards and `after_browsing` approvals and offers both.
 Approvals reuse the inline approval broker (`tools::AppApprover`), with
 the actions `browser_site`, `browser_local_site`, `browser_login` and
 `browser_payment`.
+
+**Browser backend**: `GrantsStore::browser_backend` (`in_app` default,
+`extension`), per account in `tools.json`. Stores written before the
+setting, and any value but `extension`, load as `in_app` without failing
+the store. Until the extension backend exists, `extension` makes every
+browser tool answer `browser_unavailable` (never a silent fallback to the
+in-app window). No command sets it yet.
 
 Chat integration (`chat.rs`): `offered_tool_definitions` adds the browser
 tools to every reply (`browser_screenshot` only when

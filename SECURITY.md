@@ -294,7 +294,8 @@ report `continued: true`.
 ## In-app browser
 
 Implementation: `src-tauri/src/browser/` (design: `mod.rs`; addresses:
-`url_policy.rs`; approvals: `policy.rs`; page scripts: `page.rs`), the
+`url_policy.rs`; approvals: `policy.rs`; page scripts: `page_scripts.js`
+and `page.rs`; the browser behind the gates: `backend.rs`), the
 command ACL in `src-tauri/build.rs` and `capabilities/default.json`. Phase 2
 (whole-computer control) is only a design so far: [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md).
 
@@ -355,13 +356,22 @@ can stop the assistant from the browser bar in the chat window.
 native script-evaluation callback (never through IPC), are parameterized
 with JSON literals, and return JSON. A read returns the title, address,
 visible text from the current scroll position (at most 12,000 characters)
-and up to 120 numbered interactive elements. Element numbers are tied to
-that read: after a navigation or another read they are refused as stale.
-Field values are only shown for fields the assistant typed itself (never
-what the user or the page filled in). Each script has an 8 s timeout and a
+and up to 120 numbered interactive elements. An element keeps its number
+while it stays on the page; a number whose element is gone or hidden, or
+any number after a navigation, is refused as stale before anything is
+dispatched. Field values are only shown for fields the assistant typed
+itself (never what the user or the page filled in), and never for
+passwords, hidden fields, one-time codes, card fields or fields masked with
+`-webkit-text-security`. Each script has an 8 s timeout and a
 navigation 20 s; one action runs at a time, and a conversation never
 waits behind another conversation's pending card (it is told the browser
 is busy).
+
+**Gates above the backend.** Every rule here runs in the Rust core before
+it asks the browser backend for anything; the backend only carries out one
+primitive and reports the address the browser shows. The core's gates are
+tested against a mock backend through the `BrowserBackend` trait; the real
+extension backend joins this matrix in F3.
 
 **Final address check.** Page content reaches the model only after the
 site rule ran on the page's FINAL address: after a redirect, a link or a
@@ -416,9 +426,11 @@ meanwhile.
   that shows a password field.
 - **Time of check vs time of use.** The policy checks an element, then a
   second script acts on it; a hostile page can swap the element in
-  between (the element registry lives in the page). The click script
-  re-reads the element's label and refuses the click as stale when it
-  changed, which closes the honest-page cases; a hostile page can still
+  between (the element registry lives in the page). The core refuses a
+  click or typing when the element's label differs from the one on the
+  last page the model was sent, and the click and type scripts re-read
+  the label and refuse as stale when it changed since the check, which
+  closes the honest-page cases; a hostile page can still
   defeat it, which is why the policy is friction, not isolation.
 - Every answer to a browser card is written to the tools audit log with
   the host only.
