@@ -132,16 +132,14 @@ impl BrowserBackend for ChromeExtension<'_> {
 
     async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError> {
         poll_until(within, || async {
-            Ok(self
+            let reply = self
                 .call(
                     "wait_selector",
                     json!({ "selector": selector }),
                     REQUEST_TIMEOUT,
                 )
-                .await?
-                .get("found")
-                .and_then(Value::as_bool)
-                .unwrap_or(false))
+                .await?;
+            Ok(page::wait_found(&reply))
         })
         .await
     }

@@ -173,12 +173,9 @@ impl BrowserBackend for InAppWindow<'_> {
 
     async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError> {
         poll_until(within, || async {
-            Ok(self
-                .eval(page::wait_selector_script(selector))
-                .await?
-                .get("found")
-                .and_then(Value::as_bool)
-                .unwrap_or(false))
+            Ok(page::wait_found(
+                &self.eval(page::wait_selector_script(selector)).await?,
+            ))
         })
         .await
     }

@@ -92,6 +92,12 @@ pub fn wait_selector_script(selector: &str) -> String {
     wrap("waitSelector", &serde_json::json!({ "selector": selector }))
 }
 
+/// Whether a `waitSelector` reply says the selector matched (anything else
+/// counts as not yet).
+pub fn wait_found(reply: &Value) -> bool {
+    reply.get("found").and_then(Value::as_bool).unwrap_or(false)
+}
+
 pub fn back_script() -> String {
     wrap("back", &serde_json::json!({}))
 }
@@ -632,5 +638,13 @@ mod tests {
         assert_eq!(desc.field.kind, "password");
         assert_eq!(desc.form_fields.len(), 1);
         assert!(Snapshot::from_value(serde_json::json!({"elements": "nope"})).is_err());
+    }
+
+    #[test]
+    fn wait_found_is_true_only_for_a_true_found_flag() {
+        assert!(wait_found(&serde_json::json!({ "found": true })));
+        assert!(!wait_found(&serde_json::json!({ "found": false })));
+        assert!(!wait_found(&serde_json::json!({ "found": "yes" })));
+        assert!(!wait_found(&serde_json::json!({})));
     }
 }
