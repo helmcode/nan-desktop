@@ -5,8 +5,10 @@
 //!
 //! - Endpoint: a Unix domain socket in a `0700` directory (socket `0600`,
 //!   peer uid checked) or, on Windows, a named pipe with an unguessable
-//!   name that refuses remote clients.
-//! - `connection.json` (`0600`, rewritten on every launch) tells the relay
+//!   name that refuses remote clients and whose every instance has an
+//!   owner-only DACL (`owner_acl`).
+//! - `connection.json` (`0600`, or an owner-only DACL on Windows,
+//!   rewritten on every launch) tells the relay
 //!   the endpoint and the token. The extension never reads it: the relay
 //!   injects the token into `hello` (D02).
 //! - A missing or wrong token closes the connection without an answer; an
@@ -511,30 +513,50 @@ pub(crate) mod platform {
     use std::path::Path;
     use std::sync::Arc;
 
-    use tokio::net::windows::named_pipe::ServerOptions;
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
+    use super::super::owner_acl::{self, Object, SecurityDescriptor};
     use super::Hub;
 
+    /// One pipe instance, owner-only (the current user's SID is the only
+    /// DACL entry) and closed to remote clients. `first` fails if anyone
+    /// else already owns the name.
+    pub(crate) fn create_pipe(
+        name: &str,
+        sid: &str,
+        first: bool,
+    ) -> std::io::Result<NamedPipeServer> {
+        let descriptor = SecurityDescriptor::owner_only(sid, Object::Pipe)?;
+        let mut attributes = descriptor.attributes();
+        // SAFETY: `attributes` and the descriptor it points at outlive the
+        // call; CreateNamedPipeW copies the descriptor into the pipe.
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(name, (&raw mut attributes).cast())
+        }
+    }
+
     pub(super) async fn listen(hub: Arc<Hub>, dir: &Path) -> std::io::Result<()> {
+        let sid = owner_acl::current_user_sid()?;
         std::fs::create_dir_all(dir)?;
+        // Owner-only, inherited by everything written inside.
+        owner_acl::restrict_path(dir, &sid, Object::Dir)?;
         // The name is unguessable (random per launch) and only written to
-        // the user's own connection.json; `first_pipe_instance` fails if
-        // anyone else already owns the name.
+        // the user's own connection.json.
         let name = format!(r"\\.\pipe\com.helmcode.nan.desktop-{}", super::new_token()?);
-        let first = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(&name)?;
+        let first = create_pipe(&name, &sid, true)?;
+        // connection.json is born owner-only (it inherits the directory's
+        // entry); this makes that explicit and protected.
         super::publish(&hub, dir, name.clone())?;
+        owner_acl::restrict_path(&dir.join(super::CONNECTION_FILE), &sid, Object::File)?;
         // The listener state is the instance waiting for a client, if any.
         super::accept_loop(hub, Some(first), move |waiting| {
-            let name = name.clone();
+            let (name, sid) = (name.clone(), sid.clone());
             async move {
-                let next_instance = || {
-                    ServerOptions::new()
-                        .reject_remote_clients(true)
-                        .create(&name)
-                };
+                // Every instance gets the same owner-only descriptor.
+                let next_instance = || create_pipe(&name, &sid, false);
                 let server = match waiting.map_or_else(next_instance, Ok) {
                     Ok(server) => server,
                     Err(err) => return (None, Err(err)),
@@ -962,5 +984,67 @@ mod tests {
         let link = base.path().join("native-host");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(platform::ensure_private_dir(&link).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_pipe_instance_is_owner_only() {
+        use std::os::windows::io::AsRawHandle as _;
+
+        use super::super::owner_acl::{self, inspect, tests::is_owner_only};
+        let sid = owner_acl::current_user_sid().unwrap();
+        let name = format!(r"\\.\pipe\nan-desktop-test-{}", new_token().unwrap());
+        block_on(async {
+            let first = platform::create_pipe(&name, &sid, true).unwrap();
+            let next = platform::create_pipe(&name, &sid, false).unwrap();
+            for pipe in [&first, &next] {
+                let dacl = inspect::handle_dacl(pipe.as_raw_handle()).unwrap();
+                assert!(is_owner_only(&dacl), "{dacl:?}");
+            }
+            // A second "first" instance (a squatter's name) is refused.
+            assert!(platform::create_pipe(&name, &sid, true).is_err());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_listener_is_private_and_publishes_its_endpoint() {
+        use super::super::owner_acl::{inspect, tests::is_owner_only};
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("native-host");
+        let hub = hub(None);
+        block_on(async {
+            let server = tauri::async_runtime::spawn(listen(Arc::clone(&hub), dir.clone()));
+            let file = dir.join(CONNECTION_FILE);
+            // `listen` restricts connection.json right after publishing it,
+            // so wait (bounded) until both are owner-only, not just present.
+            let private =
+                |path: &std::path::Path| inspect::path_dacl(path).is_ok_and(|d| is_owner_only(&d));
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !(private(&dir) && private(&file)) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "not owner-only in time: {:?} / {:?}",
+                    inspect::path_dacl(&dir),
+                    inspect::path_dacl(&file)
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let info: ConnectionInfo =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(info.token, TOKEN);
+            let mut client = tokio::net::windows::named_pipe::ClientOptions::new()
+                .open(&info.endpoint)
+                .unwrap();
+            framing::write_payload(&mut client, &hello(1, Some(TOKEN)), MAX_FRAME)
+                .await
+                .unwrap();
+            let welcome = framing::read_payload(&mut client, MAX_FRAME)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(String::from_utf8(welcome).unwrap().contains("\"welcome\""));
+            server.abort();
+        });
     }
 }

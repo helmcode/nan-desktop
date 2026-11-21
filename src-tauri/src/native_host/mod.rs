@@ -11,6 +11,8 @@
 
 pub mod framing;
 pub mod ipc;
+#[cfg(any(windows, test))]
+pub mod owner_acl;
 pub mod protocol;
 
 use std::path::{Path, PathBuf};
