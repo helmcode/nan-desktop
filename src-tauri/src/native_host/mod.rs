@@ -10,6 +10,7 @@
 //! that use it arrive in F2.
 
 pub mod framing;
+pub mod host_manifest;
 pub mod ipc;
 #[cfg(any(windows, test))]
 pub mod owner_acl;
@@ -110,6 +111,8 @@ pub fn init(app: &tauri::App) {
     let app_version = app.package_info().version.to_string();
     let launched = app.path().app_data_dir().ok().and_then(|app_data| {
         let paths = Paths::under(&app_data);
+        // Keep Chrome's host manifest pointing at this executable.
+        host_manifest::install_in_background(paths.clone());
         let account: ipc::AccountFn = Arc::new(move || active_account(&app_data));
         launch(paths, app_version.clone(), account).ok()
     });
