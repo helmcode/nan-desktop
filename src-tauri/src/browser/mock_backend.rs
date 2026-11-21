@@ -1,8 +1,13 @@
 //! A scripted [`BrowserBackend`] and [`Gates`] for the core's tests (D07).
 //! Every gate runs in the core, above the trait, and the core never asks
 //! which backend it drives: the core's gates are tested here against a
-//! mock backend through the `BrowserBackend` trait. The real extension
-//! backend joins this matrix in F3.
+//! mock backend through the `BrowserBackend` trait, and again through the
+//! real extension backend ([`ChromeExtension`] over a real hub session,
+//! whose fake extension answers from the same mock): both must give the
+//! model the same answer, make the same primitives run, and show the same
+//! cards and notices.
+//!
+//! [`ChromeExtension`]: super::extension_backend::ChromeExtension
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -159,7 +164,40 @@ impl Gates for MockGates {
     }
 }
 
+/// What the fake extension answers to `tool`: whatever `backend` does.
+async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<Value, String> {
+    let failed = |_| "internal".to_string();
+    let bad_args = || "bad_args".to_string();
+    Ok(match tool {
+        "open" => {
+            let url = args["url"].as_str().ok_or_else(bad_args)?;
+            let url = tauri::Url::parse(url).map_err(|_| bad_args())?;
+            serde_json::json!({ "loaded": backend.open(&url).await.map_err(failed)? })
+        }
+        "current_url" => serde_json::json!({ "url": backend.current_url().await.map_err(failed)? }),
+        "read" => serde_json::to_value(backend.read().await.map_err(failed)?).unwrap(),
+        "describe" => {
+            let id = args["id"].as_u64().ok_or_else(bad_args)?;
+            let id = u32::try_from(id).map_err(|_| bad_args())?;
+            serde_json::to_value(backend.describe(id).await.map_err(failed)?).unwrap()
+        }
+        "scroll" => {
+            let direction = args["direction"].as_str().ok_or_else(bad_args)?;
+            let direction = ScrollDirection::parse(direction).ok_or_else(bad_args)?;
+            backend.scroll(direction).await.map_err(failed)?;
+            serde_json::json!({})
+        }
+        "back" => serde_json::json!({ "loaded": backend.back().await.map_err(failed)? }),
+        "wait_selector" => {
+            let selector = args["selector"].as_str().ok_or_else(bad_args)?;
+            serde_json::json!({ "found": backend.wait(selector, Duration::ZERO).await.map_err(failed)? })
+        }
+        _ => return Err("unknown_tool".into()),
+    })
+}
+
 mod core_gates {
+    use super::super::extension_backend::peer::with_peer;
     use super::super::page::{Element, FieldFacts};
     use super::super::policy::Sensitive;
     use super::super::tools::BrowserCall;
@@ -168,6 +206,17 @@ mod core_gates {
 
     const CONVERSATION: i64 = 7;
     const SHOP: &str = "https://shop.example/";
+
+    /// Which backend the core drives.
+    #[derive(Debug, Clone, Copy)]
+    enum Via {
+        /// The mock itself.
+        Mock,
+        /// The Chrome extension backend, whose extension asks the mock.
+        Extension,
+    }
+
+    const BOTH: [Via; 2] = [Via::Mock, Via::Extension];
 
     /// What one call did: the answer to the model, the browser primitives
     /// (in order), the cards and the notices.
@@ -183,13 +232,45 @@ mod core_gates {
     /// One scenario: `prepare` scripts the mock, the state and the gates.
     type Prepare = dyn Fn(&mut MockBackend, &mut MockGates, &BrowserState);
 
-    /// Run one call through the core against the mock backend.
+    /// Run one call through the core on both backends; they must agree.
+    /// Returns what happened.
     fn run(url: &str, prepare: &Prepare, call: BrowserCall) -> Outcome {
+        let mock = run_on(Via::Mock, url, prepare, call.clone());
+        let extension = run_on(Via::Extension, url, prepare, call);
+        let what = |o: &Outcome| {
+            (
+                without_nonces(&o.raw),
+                o.calls.clone(),
+                o.asks.clone(),
+                o.notices.clone(),
+            )
+        };
+        assert_eq!(what(&mock), what(&extension), "the backends disagree");
+        mock
+    }
+
+    /// `raw` without its random content-marker nonces.
+    fn without_nonces(raw: &str) -> String {
+        let mut raw = raw.to_string();
+        for marker in ["<<<PAGE ", "<<<END PAGE "] {
+            let mut from = 0;
+            while let Some(at) = raw[from..].find(marker) {
+                let start = from + at + marker.len();
+                let end = (start + 32).min(raw.len());
+                raw.replace_range(start..end, "NONCE");
+                from = start;
+            }
+        }
+        raw
+    }
+
+    /// Run one call through the core against one backend.
+    fn run_on(via: Via, url: &str, prepare: &Prepare, call: BrowserCall) -> Outcome {
         let mut backend = MockBackend::new(url);
         let mut gates = MockGates::default();
         let state = BrowserState::default();
         prepare(&mut backend, &mut gates, &state);
-        let raw = call_core(&backend, &gates, &state, call);
+        let raw = call_core(via, &backend, &gates, &state, call);
         let answer: Value = serde_json::from_str(&raw).expect("JSON answer");
         Outcome {
             answer,
@@ -203,18 +284,43 @@ mod core_gates {
     /// Run one call through the core and return what the model is told
     /// (the content, or the error text).
     fn call_core(
+        via: Via,
         backend: &MockBackend,
         gates: &MockGates,
         state: &BrowserState,
         call: BrowserCall,
     ) -> String {
-        let caller = Caller {
-            backend,
-            gates,
-            state,
-            conversation_id: CONVERSATION,
-        };
-        match tauri::async_runtime::block_on(run_call(&caller, call)) {
+        let result = tauri::async_runtime::block_on(async {
+            match via {
+                Via::Mock => {
+                    let caller = Caller {
+                        backend,
+                        gates,
+                        state,
+                        conversation_id: CONVERSATION,
+                    };
+                    run_call(&caller, call).await
+                }
+                Via::Extension => {
+                    let (result, _) = with_peer(
+                        CONVERSATION,
+                        async |tool, args| answer_from(backend, tool, args).await,
+                        async |extension| {
+                            let caller = Caller {
+                                backend: extension,
+                                gates,
+                                state,
+                                conversation_id: CONVERSATION,
+                            };
+                            run_call(&caller, call).await
+                        },
+                    )
+                    .await;
+                    result
+                }
+            }
+        });
+        match result {
             Ok(run) => run.content,
             Err(error) => error,
         }
@@ -301,19 +407,33 @@ mod core_gates {
             *g = MockGates::answering(&[true]);
             b.description.field = field("button", "button", "", "Pay now");
         };
-        let outcome = run(SHOP, &prepare, BrowserCall::Click { element_id: 5 });
-        assert_eq!(outcome.answer["ok"], true);
-        assert_eq!(
-            outcome.asks,
-            [(
-                Ask::Sensitive(Sensitive::Payment),
-                "shop.example".to_string()
-            )]
+        let payment = [(
+            Ask::Sensitive(Sensitive::Payment),
+            "shop.example".to_string(),
+        )];
+        let outcome = run_on(
+            Via::Mock,
+            SHOP,
+            &prepare,
+            BrowserCall::Click { element_id: 5 },
         );
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(outcome.asks, payment);
         assert_eq!(
             outcome.calls,
             ["describe 5", "click 5 Some(\"Pay now\")", "read"]
         );
+        // The extension clicks from F3b (trusted CDP input, D20): the same
+        // card, then `not_supported` and never a click.
+        let outcome = run_on(
+            Via::Extension,
+            SHOP,
+            &prepare,
+            BrowserCall::Click { element_id: 5 },
+        );
+        assert_eq!(error_of(&outcome), "not_supported");
+        assert_eq!(outcome.asks, payment);
+        assert_eq!(outcome.calls, ["describe 5"]);
     }
 
     #[test]
@@ -386,9 +506,9 @@ mod core_gates {
     }
 
     /// Run one call on a fresh approved shop and return the answer.
-    fn once(backend: &MockBackend, state: &BrowserState, call: BrowserCall) -> String {
+    fn once(via: Via, backend: &MockBackend, state: &BrowserState, call: BrowserCall) -> String {
         state.approve_site(CONVERSATION, "shop.example");
-        call_core(backend, &MockGates::default(), state, call)
+        call_core(via, backend, &MockGates::default(), state, call)
     }
 
     fn buy_button() -> Vec<Element> {
@@ -402,29 +522,33 @@ mod core_gates {
 
     #[test]
     fn a_read_stores_its_nonce_and_labels_and_wraps_the_page_in_markers() {
-        let mut backend = MockBackend::new(SHOP);
-        backend.snapshot.elements = buy_button();
-        let state = BrowserState::default();
-        let content = once(&backend, &state, BrowserCall::Read);
-        let nonce = state.snap().expect("a read stores its nonce");
-        assert_eq!(state.label_sent(CONVERSATION, 1).as_deref(), Some("Buy"));
-        assert_eq!(state.label_sent(CONVERSATION + 1, 1), None);
-        let answer: Value = serde_json::from_str(&content).unwrap();
-        let page = answer["page"].as_str().unwrap();
-        assert!(page.contains("<<<PAGE ") && page.contains("<<<END PAGE "));
-        assert!(page.contains("Welcome to the shop"));
-        assert!(!page.contains(&nonce), "the page nonce never marks content");
+        for via in BOTH {
+            let mut backend = MockBackend::new(SHOP);
+            backend.snapshot.elements = buy_button();
+            let state = BrowserState::default();
+            let content = once(via, &backend, &state, BrowserCall::Read);
+            let nonce = state.snap().expect("a read stores its nonce");
+            assert_eq!(state.label_sent(CONVERSATION, 1).as_deref(), Some("Buy"));
+            assert_eq!(state.label_sent(CONVERSATION + 1, 1), None);
+            let answer: Value = serde_json::from_str(&content).unwrap();
+            let page = answer["page"].as_str().unwrap();
+            assert!(page.contains("<<<PAGE ") && page.contains("<<<END PAGE "));
+            assert!(page.contains("Welcome to the shop"), "{via:?}");
+            assert!(!page.contains(&nonce), "the page nonce never marks content");
+        }
     }
 
     #[test]
     fn a_dropped_read_remembers_no_labels() {
-        let mut backend = MockBackend::new(SHOP);
-        backend.snapshot.elements = buy_button();
-        backend.read_moves_to = Some("https://evil.example/".into());
-        let state = BrowserState::default();
-        let content = once(&backend, &state, BrowserCall::Read);
-        assert!(content.contains("page_moved"));
-        assert_eq!(state.label_sent(CONVERSATION, 1), None);
+        for via in BOTH {
+            let mut backend = MockBackend::new(SHOP);
+            backend.snapshot.elements = buy_button();
+            backend.read_moves_to = Some("https://evil.example/".into());
+            let state = BrowserState::default();
+            let content = once(via, &backend, &state, BrowserCall::Read);
+            assert!(content.contains("page_moved"), "{via:?}");
+            assert_eq!(state.label_sent(CONVERSATION, 1), None);
+        }
     }
 
     #[test]

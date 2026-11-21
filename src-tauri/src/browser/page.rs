@@ -169,6 +169,7 @@ pub fn decode_page_value(value: Value) -> Result<Value, ScriptError> {
 
 /// One interactive element of a read, as the page reported it.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(default)]
 pub struct Element {
     pub id: u32,
@@ -190,6 +191,7 @@ pub struct Element {
 
 /// A page read, as the page reported it.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(default)]
 pub struct Snapshot {
     pub url: String,
@@ -210,6 +212,7 @@ impl Snapshot {
 
 /// The field facts the policy needs (from `describe` or a read element).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(default)]
 pub struct FieldFacts {
     pub tag: String,
@@ -236,6 +239,7 @@ impl From<&Element> for FieldFacts {
 
 /// `describe` result: the element plus its form context.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(default)]
 pub struct Description {
     pub field: FieldFacts,
