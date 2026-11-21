@@ -599,12 +599,7 @@ mod tests {
     }
 
     fn hello(v: u32, token: Option<&str>) -> Vec<u8> {
-        let mut value =
-            json!({"v": v, "type": "hello", "ext_version": "0.1.0", "browser": "chrome"});
-        if let Some(token) = token {
-            value["token"] = json!(token);
-        }
-        serde_json::to_vec(&value).unwrap()
+        serde_json::to_vec(&test_support::hello(v, token)).unwrap()
     }
 
     /// Start serving one connection; the test drives the other end.
@@ -1017,8 +1012,7 @@ mod tests {
                 );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            let info: ConnectionInfo =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let info = test_support::published(&file, None).await;
             assert_eq!(info.token, TOKEN);
             let mut client = tokio::net::windows::named_pipe::ClientOptions::new()
                 .open(&info.endpoint)

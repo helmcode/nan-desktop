@@ -5,14 +5,22 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::framing;
 
+/// A `hello` from the extension at protocol version `v`, with `token` when given.
+pub(crate) fn hello(v: u32, token: Option<&str>) -> Value {
+    let mut value = json!({"v": v, "type": "hello", "ext_version": "0.1.0", "browser": "chrome"});
+    if let Some(token) = token {
+        value["token"] = json!(token);
+    }
+    value
+}
+
 /// Say `hello` with `token` on `stream` and return the answer (`None`:
 /// closed without one).
 pub(crate) async fn handshake_over<S>(stream: &mut S, token: &str) -> Option<Value>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let hello = json!({"v": 1, "type": "hello", "ext_version": "0.1.0",
-                       "browser": "chrome", "token": token});
+    let hello = hello(1, Some(token));
     framing::write_payload(
         stream,
         &serde_json::to_vec(&hello).unwrap(),
@@ -36,7 +44,6 @@ pub(crate) async fn handshake(endpoint: &str, token: &str) -> Option<Value> {
 
 /// The `connection.json` at `file` once it holds a token other than
 /// `previous`.
-#[cfg(unix)]
 pub(crate) async fn published(
     file: &std::path::Path,
     previous: Option<&str>,

@@ -169,7 +169,7 @@ mod tests {
     }
 
     fn hello() -> Value {
-        json!({"v": 1, "type": "hello", "ext_version": "0.1.0", "browser": "chrome"})
+        super::super::test_support::hello(1, None)
     }
 
     async fn recv(stream: &mut DuplexStream) -> Option<Value> {

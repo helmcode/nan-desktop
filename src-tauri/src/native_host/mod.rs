@@ -258,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_is_data_dir_identifier_native_host() {
+    fn the_dir_is_native_host_under_the_app_data_dir() {
         let paths = Paths::resolve().expect("a data dir");
         assert_eq!(
             paths.dir,
