@@ -16,6 +16,7 @@
 // P.snap only identifies the read. Values of secret fields are never read
 // back (D10).
 function nanPageScripts(d, w) {
+  var LABEL_MAX = 80;
   function clip(t, n) { t = String(t == null ? '' : t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
   function vis(el) {
     if (!el || !el.getClientRects || el.getClientRects().length === 0) return false;
@@ -38,7 +39,7 @@ function nanPageScripts(d, w) {
     return {
       tag: el.tagName.toLowerCase(), type: String(el.type || el.getAttribute('type') || '').toLowerCase(),
       autocomplete: String(el.getAttribute('autocomplete') || '').toLowerCase(),
-      name: clip(el.getAttribute('name') || '', 60), id_attr: clip(el.id || '', 60), label: clip(labelOf(el), 80)
+      name: clip(el.getAttribute('name') || '', 60), id_attr: clip(el.id || '', 60), label: clip(labelOf(el), LABEL_MAX)
     };
   }
   // Secret fields (D10): never read back, never typed into.
@@ -55,7 +56,7 @@ function nanPageScripts(d, w) {
   function registry() {
     var s = w.__nanAgent;
     if (!s || !s.refs) {
-      s = { snap: null, next: 0, ids: new WeakMap(), refs: new Map() };
+      s = { next: 0, ids: new WeakMap(), refs: new Map() };
       Object.defineProperty(w, '__nanAgent', { value: s, configurable: true, writable: true, enumerable: false });
     }
     return s;
@@ -76,7 +77,7 @@ function nanPageScripts(d, w) {
   }
   // The label check (D16): P.label is the label the model saw and the core
   // approved (null: no check). A reused node with another label is stale.
-  function relabeled(el, P) { return P.label !== null && P.label !== undefined && clip(labelOf(el), 80) !== P.label; }
+  function relabeled(el, P) { return P.label !== null && P.label !== undefined && clip(labelOf(el), LABEL_MAX) !== P.label; }
 
   var BLOCK = 'p,div,li,h1,h2,h3,h4,h5,h6,tr,section,article,header,footer,nav,main,aside,td,th,dt,dd,pre,blockquote,form,label,figcaption,summary,button,a';
   var SEL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true],[onclick]';
@@ -125,7 +126,6 @@ function nanPageScripts(d, w) {
       if (e.isContentEditable && f.tag !== 'input' && f.tag !== 'textarea') { item.editable = true; }
       count++; list.push(item);
     }
-    s.snap = P.snap;
     var docH = Math.max(root.scrollHeight || 0, d.documentElement.scrollHeight || 0);
     return {
       ok: true, url: String(w.location.href), title: clip(d.title, 200), text: parts.join('').trim(), truncated: truncated,
