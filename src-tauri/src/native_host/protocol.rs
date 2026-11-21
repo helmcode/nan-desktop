@@ -140,6 +140,10 @@ pub enum Update {
 impl Body {
     /// The conversation this message belongs to; `None` for the connection
     /// messages, which no conversation owns.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "F2 routes messages by conversation")
+    )]
     pub fn conversation_id(&self) -> Option<&str> {
         match self {
             Body::ToolRequest {

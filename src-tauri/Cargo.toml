@@ -70,6 +70,11 @@ sha2 = "0.10"
 # to the long-side cap and re-encode as JPEG before an image is sent to the
 # model. Pure Rust codecs only; no default features (no TIFF/AVIF/EXR...).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Native host relay (browser extension, F1): Chrome launches the relay
+# before Tauri exists, so it resolves the app data dir (the same
+# `dirs::data_dir()/<identifier>` Tauri uses) itself. Already in the tree
+# (tauri depends on dirs 7.0.0); pinned to that exact version.
+dirs = "=7.0.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

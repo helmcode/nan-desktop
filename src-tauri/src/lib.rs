@@ -37,10 +37,6 @@ mod links;
 mod memory;
 // Native host transport to the browser extension (F1): framing, protocol,
 // the app's IPC server and the relay Chrome launches.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the app in the next F1 steps")
-)]
 mod native_host;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
@@ -236,6 +232,15 @@ fn app_info(app: AppHandle) -> AppInfo {
 /// (left enabled there, so a page never receives the file) and ignored.
 fn accepts_file_drops(window_label: &str) -> bool {
     window_label == "main"
+}
+
+/// Native host relay mode (browser extension, F1): when Chrome launched
+/// this executable for the extension (`first_arg` is a
+/// `chrome-extension://` origin), relay its messages to the running app and
+/// return the exit code; `None` means a normal launch. Runs before Tauri,
+/// so it never opens a window or touches the app's single instance.
+pub fn native_host_relay(first_arg: Option<std::ffi::OsString>) -> Option<i32> {
+    native_host::relay::main(first_arg.as_deref())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

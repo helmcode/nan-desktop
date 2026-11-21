@@ -14,6 +14,7 @@ pub mod ipc;
 #[cfg(any(windows, test))]
 pub mod owner_acl;
 pub mod protocol;
+pub mod relay;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +28,33 @@ pub const APP_IDENTIFIER: &str = "com.helmcode.nan.desktop";
 /// Subdirectory of the app data dir for everything in this module.
 pub const DIR_NAME: &str = "native-host";
 
+/// PLACEHOLDER (F6): the Chrome Web Store id of the published extension.
+/// Replace with the real id when the listing exists; this is the ONLY
+/// place the store id lives (relay origin check + host manifest).
+pub const STORE_EXTENSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// PLACEHOLDER (F3): the id of the unpacked development extension, derived
+/// from the fixed public `key` F3 puts in its `manifest.json`. Allowed in
+/// debug builds only.
+pub const DEV_EXTENSION_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The extension ids this build talks to.
+pub fn extension_ids(debug_build: bool) -> Vec<&'static str> {
+    let mut ids = vec![STORE_EXTENSION_ID];
+    if debug_build {
+        ids.push(DEV_EXTENSION_ID);
+    }
+    ids
+}
+
+/// The `chrome-extension://<id>/` origins this build accepts (relay
+/// argument check and the host manifest's `allowed_origins`).
+pub fn allowed_origins() -> Vec<String> {
+    extension_ids(cfg!(debug_assertions))
+        .into_iter()
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect()
+}
+
 /// The files the app and the relay share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -39,6 +67,12 @@ impl Paths {
         Self {
             dir: app_data.join(DIR_NAME),
         }
+    }
+
+    /// The paths without Tauri (relay mode): Tauri's `app_data_dir` is
+    /// `dirs::data_dir()/<identifier>` on every desktop platform.
+    pub fn resolve() -> Option<Self> {
+        dirs::data_dir().map(|data| Self::under(&data.join(APP_IDENTIFIER)))
     }
 
     pub fn connection_file(&self) -> PathBuf {
@@ -192,6 +226,36 @@ mod tests {
                 realm: Some("helmcode".into()),
                 label: Some("member@example.com".into())
             }
+        );
+    }
+
+    #[test]
+    fn extension_ids_are_valid_and_the_dev_id_is_debug_only() {
+        for id in extension_ids(true) {
+            assert_eq!(id.len(), 32);
+            assert!(id.bytes().all(|c| (b'a'..=b'p').contains(&c)), "{id}");
+        }
+        assert_eq!(extension_ids(false), vec![STORE_EXTENSION_ID]);
+        assert_eq!(
+            extension_ids(true),
+            vec![STORE_EXTENSION_ID, DEV_EXTENSION_ID]
+        );
+        assert!(
+            allowed_origins()
+                .iter()
+                .all(|o| o.starts_with("chrome-extension://") && o.ends_with('/'))
+        );
+    }
+
+    #[test]
+    fn the_relay_resolves_the_same_dir_as_tauri() {
+        let paths = Paths::resolve().expect("a data dir");
+        assert_eq!(
+            paths.dir,
+            dirs::data_dir()
+                .unwrap()
+                .join("com.helmcode.nan.desktop")
+                .join("native-host")
         );
     }
 
