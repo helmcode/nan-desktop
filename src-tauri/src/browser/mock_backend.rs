@@ -193,16 +193,7 @@ mod core_gates {
         let mut gates = MockGates::default();
         let state = BrowserState::default();
         prepare(&mut backend, &mut gates, &state);
-        let caller = Caller {
-            backend: &backend,
-            gates: &gates,
-            state: &state,
-            conversation_id: CONVERSATION,
-        };
-        let raw = match tauri::async_runtime::block_on(run_call(&caller, call)) {
-            Ok(run) => run.content,
-            Err(error) => error,
-        };
+        let raw = call_core(&backend, &gates, &state, call);
         let answer: Value = serde_json::from_str(&raw).expect("JSON answer");
         Outcome {
             answer,
@@ -210,6 +201,26 @@ mod core_gates {
             asks: gates.asks.take(),
             notices: gates.notices.take(),
             raw,
+        }
+    }
+
+    /// Run one call through the core and return what the model is told
+    /// (the content, or the error text).
+    fn call_core(
+        backend: &MockBackend,
+        gates: &MockGates,
+        state: &BrowserState,
+        call: BrowserCall,
+    ) -> String {
+        let caller = Caller {
+            backend,
+            gates,
+            state,
+            conversation_id: CONVERSATION,
+        };
+        match tauri::async_runtime::block_on(run_call(&caller, call)) {
+            Ok(run) => run.content,
+            Err(error) => error,
         }
     }
 
@@ -381,16 +392,7 @@ mod core_gates {
     /// Run one call on a fresh approved shop and return the answer.
     fn once(backend: &MockBackend, state: &BrowserState, call: BrowserCall) -> String {
         state.approve_site(CONVERSATION, "shop.example");
-        let caller = Caller {
-            backend,
-            gates: &MockGates::default(),
-            state,
-            conversation_id: CONVERSATION,
-        };
-        match tauri::async_runtime::block_on(run_call(&caller, call)) {
-            Ok(run) => run.content,
-            Err(error) => error,
-        }
+        call_core(backend, &MockGates::default(), state, call)
     }
 
     fn buy_button() -> Vec<Element> {
