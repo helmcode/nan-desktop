@@ -1155,6 +1155,94 @@ cargo test acl                       # command ACL consistency
 pnpm test -- BrowserBar              # the bar
 ```
 
+## Browser extension: native host transport (F1)
+
+The Chrome extension (computer use in the user's own browser) talks to the
+app through Chrome native messaging. F1 is the transport only: handshake,
+keepalive and `extension_status`; the browser tools that use it are F2.
+
+```
+extension ──stdio (4-byte native-endian length + JSON)──▶ relay ──IPC──▶ app
+           ◀──────────── frames ≤ 1 MiB, else chunks ───────────
+```
+
+### Pieces (`src-tauri/src/native_host/`)
+
+| File | Role |
+|---|---|
+| `framing.rs` | Length-prefixed frames; 1 MiB host → Chrome, 64 MiB otherwise; `chunk` split above 1 MiB |
+| `protocol.rs` | Protocol v1 messages, version policy, chunk reassembly |
+| `ipc.rs` | The ONE IPC server in the running app: token check, handshake, keepalive, status |
+| `owner_acl.rs` | Windows owner-only DACLs for the pipe, the dir and `connection.json` |
+| `relay.rs` | Relay mode: what runs when Chrome launches the executable |
+| `host_manifest.rs` | Chrome's host manifest `com.helmcode.nan_desktop`, rewritten at every launch |
+| `mod.rs` | Paths, allowed extension ids, `init`/`launch`, the `extension_status` command |
+
+### Messages
+
+Connection messages (`hello`, `welcome`, `ping`, `pong`, `cancel_all`,
+and the `chunk` framing) belong to no conversation. Conversation messages
+(`tool_request`, `tool_result`, `cancel`, `event`) REQUIRE
+`conversation_id`; a message without it does not parse. `cancel` with an
+`id` cancels one request, without it the whole conversation; `cancel_all`
+cancels everything on the connection.
+
+### One executable, two modes
+
+Chrome starts the host as `<exe> chrome-extension://<id>/` (plus
+`--parent-window` on Windows). `main.rs` checks the first argument before
+Tauri starts: an extension origin means relay mode (exit 1 unless the origin
+is exactly one of `allowed_origins()`); anything else is a normal launch. The
+relay opens no window and never touches the app's single instance; with no
+app running it answers `welcome{error: "app_not_running"}` and exits.
+
+### IPC and token
+
+At startup the app creates `<app data>/native-host/` (`0700`), binds the
+endpoint and writes `connection.json` (`0600`, `{v, endpoint, token}`), a new
+32-byte token on every launch:
+
+- macOS/Linux: Unix socket `native-host/ipc.sock` (`0600`), or
+  `$TMPDIR/nan-desktop-<uid>/ipc.sock` when the path does not fit in
+  `sun_path`; peer uid checked on both ends.
+- Windows: named pipe `\\.\pipe\com.helmcode.nan.desktop-<random>`,
+  `first_pipe_instance`, remote clients rejected. Every pipe instance,
+  `native-host/` and `connection.json` get a protected DACL with a single
+  entry: the current user's SID (no Everyone, no Administrators).
+
+The relay reads `connection.json` and injects the token into the
+extension's `hello`; the extension never sees it. A missing or wrong token
+closes the connection without an answer, and a token from a previous
+launch is just a wrong token. An incompatible `v` gets
+`welcome{error: "incompatible"}`. The newest connection replaces the
+previous one, where "newest" is the order in which connections passed the
+token check: a slow account lookup cannot bring back an older connection.
+
+### `extension_status`
+
+`{state: "not_installed" | "disconnected" | "connected", ext_version?}` or
+`{state: "incompatible", ext_version, update: "app" | "extension"}`.
+`disconnected` means an extension connected before (marker file
+`native-host/extension-seen`).
+
+### Host manifest
+
+Release builds rewrite it at every launch, in the background, only if
+Chrome's user dir exists (macOS `~/Library/Application Support/Google/Chrome`,
+Linux `~/.config/google-chrome`, using the AppImage path when there is one).
+On Windows the file lives in `native-host/` and `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.helmcode.nan_desktop`
+points at it. The uninstall (called by F6 packaging) is the exact
+inverse: registry key first, then the file; running it twice is a no-op.
+Debug builds write nothing unless
+`NAN_DESKTOP_INSTALL_NATIVE_HOST=1`. The store and dev extension ids are
+placeholders until F3/F6 (`native_host/mod.rs`).
+
+### Verify
+
+```sh
+cd src-tauri && cargo test native_host   # framing, protocol, IPC, relay, manifest
+```
+
 ## T13 device-flow login (with T3b profile lockdown)
 
 Signing in is a browser-based device flow (RFC 8628-style, S11/S4): the user
