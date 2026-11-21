@@ -19,9 +19,14 @@
 //!   previous one (SPEC §7, "the most recent wins"). "Most recent" is the
 //!   order in which connections pass the token check, so a slow account
 //!   lookup can never bring back an older connection.
+//! - The app asks the active extension with [`Hub::request`]: a
+//!   `tool_request` out, its `tool_result` back. A request that gets no
+//!   answer in time (or whose caller gives up) is cancelled; one whose
+//!   session ends fails at once.
 //!
 //! Nothing here logs message contents or the token.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,7 +35,7 @@ use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use super::ExtensionStatus;
 use super::framing::{self, MAX_FRAME};
@@ -87,6 +92,10 @@ struct HubInner {
     active: Option<Active>,
     incompatible: Option<(String, Update)>,
     seen: bool,
+    /// The last request number handed out (ids `app-<n>`).
+    next_request: u64,
+    /// Requests waiting for their `tool_result`, by id.
+    pending: HashMap<String, Pending>,
 }
 
 struct Active {
@@ -94,6 +103,33 @@ struct Active {
     ext_version: String,
     /// Dropped to close this session (superseded by a newer one).
     _stop: oneshot::Sender<()>,
+    /// Messages to the extension, written in order by the session.
+    outbox: mpsc::UnboundedSender<Message>,
+}
+
+/// What the extension answered to a request.
+type Reply = Result<Value, RequestError>;
+
+/// A request waiting for its answer.
+struct Pending {
+    /// The session it was sent on: only that session may answer it.
+    conn: u64,
+    conversation_id: String,
+    reply: oneshot::Sender<Reply>,
+}
+
+/// Why a request to the extension has no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestError {
+    /// No extension is connected.
+    NotConnected,
+    /// The session ended before the answer came.
+    Disconnected,
+    /// No answer in time (the extension was told to cancel).
+    Timeout,
+    /// The extension answered with this error code (docs/PROTOCOL.md of
+    /// the extension lists them).
+    Tool(String),
 }
 
 impl Hub {
@@ -159,7 +195,12 @@ impl Hub {
     /// Make authenticated connection `conn` the active session; the
     /// previous session (if any) is told to stop. `None` when a connection
     /// authenticated after this one is already active: this one lost.
-    fn activate(&self, conn: u64, ext_version: String) -> Option<oneshot::Receiver<()>> {
+    fn activate(
+        &self,
+        conn: u64,
+        ext_version: String,
+        outbox: mpsc::UnboundedSender<Message>,
+    ) -> Option<oneshot::Receiver<()>> {
         let mut inner = self.lock();
         if conn <= inner.newest_active {
             return None;
@@ -170,6 +211,7 @@ impl Hub {
             conn,
             ext_version,
             _stop: stop,
+            outbox,
         });
         inner.incompatible = None;
         if !inner.seen {
@@ -183,11 +225,99 @@ impl Hub {
         Some(stopped)
     }
 
-    /// Session `conn` ended (unless a newer one already replaced it).
+    /// Session `conn` ended (unless a newer one already replaced it). Its
+    /// requests fail now (their callers see `Disconnected`).
     fn deactivate(&self, conn: u64) {
         let mut inner = self.lock();
         if inner.active.as_ref().is_some_and(|a| a.conn == conn) {
             inner.active = None;
+        }
+        inner.pending.retain(|_, pending| pending.conn != conn);
+    }
+
+    /// Ask the active extension to run `tool` with `args` for
+    /// `conversation_id`, and wait up to `within` for the result (its
+    /// `data` when `ok`). On a timeout, or when the caller drops this
+    /// future, the extension is sent a `cancel` for the request.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the extension backend drives it from F4")
+    )]
+    pub async fn request(
+        &self,
+        conversation_id: &str,
+        tool: &str,
+        args: Value,
+        within: Duration,
+    ) -> Result<Value, RequestError> {
+        let (reply, answer) = oneshot::channel();
+        let id = self.send_request(conversation_id, tool, args, reply)?;
+        let _outstanding = Outstanding { hub: self, id };
+        match tokio::time::timeout(within, answer).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => Err(RequestError::Disconnected),
+            Err(_) => Err(RequestError::Timeout),
+        }
+    }
+
+    /// Queue a `tool_request` on the active session; its id.
+    fn send_request(
+        &self,
+        conversation_id: &str,
+        tool: &str,
+        args: Value,
+        reply: oneshot::Sender<Reply>,
+    ) -> Result<String, RequestError> {
+        let mut inner = self.lock();
+        let Some((conn, outbox)) = inner.active.as_ref().map(|a| (a.conn, a.outbox.clone())) else {
+            return Err(RequestError::NotConnected);
+        };
+        inner.next_request += 1;
+        let id = format!("app-{}", inner.next_request);
+        let request = Message::new(Body::ToolRequest {
+            id: id.clone(),
+            conversation_id: conversation_id.to_string(),
+            tool: tool.to_string(),
+            args,
+        });
+        // Queued and registered under one lock: the answer cannot overtake.
+        outbox
+            .send(request)
+            .map_err(|_| RequestError::NotConnected)?;
+        inner.pending.insert(
+            id.clone(),
+            Pending {
+                conn,
+                conversation_id: conversation_id.to_string(),
+                reply,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Session `conn` answered request `id` (ignored unless that request is
+    /// waiting and was sent on this session).
+    fn resolve(&self, conn: u64, id: &str, reply: Reply) {
+        let mut inner = self.lock();
+        if inner.pending.get(id).is_some_and(|p| p.conn == conn)
+            && let Some(pending) = inner.pending.remove(id)
+        {
+            let _ = pending.reply.send(reply);
+        }
+    }
+
+    /// The caller of request `id` stopped waiting: forget it and, if it was
+    /// still unanswered on the live session, tell the extension to cancel.
+    fn abandon(&self, id: &str) {
+        let mut inner = self.lock();
+        let Some(pending) = inner.pending.remove(id) else {
+            return;
+        };
+        if let Some(active) = inner.active.as_ref().filter(|a| a.conn == pending.conn) {
+            let _ = active.outbox.send(Message::new(Body::Cancel {
+                conversation_id: pending.conversation_id,
+                id: Some(id.to_string()),
+            }));
         }
     }
 
@@ -204,6 +334,18 @@ impl Hub {
         tauri::async_runtime::spawn_blocking(move || account())
             .await
             .unwrap_or_default()
+    }
+}
+
+/// Abandons its request when dropped (answered requests are already gone).
+struct Outstanding<'a> {
+    hub: &'a Hub,
+    id: String,
+}
+
+impl Drop for Outstanding<'_> {
+    fn drop(&mut self) {
+        self.hub.abandon(&self.id);
     }
 }
 
@@ -281,11 +423,28 @@ pub fn check_hello(expected_token: &str, payload: &[u8]) -> HelloCheck {
     }
 }
 
-/// The direct answer to a session message, if any. `tool_result` and
-/// `event` have no consumer until F2.
-fn respond(body: Body) -> Option<Message> {
+/// Handle one session message from the extension on session `conn`: the
+/// direct answer, if any. `event` has no consumer until F4.
+fn respond(hub: &Hub, conn: u64, body: Body) -> Option<Message> {
     match body {
         Body::Ping { id } => Some(Message::new(Body::Pong { id })),
+        Body::ToolResult {
+            id,
+            ok,
+            data,
+            error,
+            ..
+        } => {
+            let reply = if ok {
+                Ok(data.unwrap_or(Value::Null))
+            } else {
+                Err(RequestError::Tool(
+                    error.unwrap_or_else(|| "internal".to_string()),
+                ))
+            };
+            hub.resolve(conn, &id, reply);
+            None
+        }
         _ => None,
     }
 }
@@ -323,29 +482,50 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(hub: Arc<Hub>, stream: S) 
     // Ordered now, before the (slow) account lookup.
     let conn = hub.authenticated();
     let account = hub.account().await;
-    // Active (and the previous session told to stop) before the welcome
-    // goes out, so `extension_status` never lags the extension's view.
-    let Some(mut stopped) = hub.activate(conn, ext_version) else {
-        // A newer connection is already active: close without a session.
-        return;
-    };
     let welcome = Message::new(Body::Welcome {
         app_version: Some(hub.app_version.clone()),
         realm: account.realm,
         account_label: account.label,
         error: None,
     });
-    if send(&mut writer, &welcome).await.is_err() {
-        hub.deactivate(conn);
+    // Everything to the extension goes through one queue, welcome first:
+    // a request made the moment the session is active still follows it.
+    let (outbox, mut queued) = mpsc::unbounded_channel();
+    let _ = outbox.send(welcome);
+    // Active (and the previous session told to stop) before the welcome
+    // goes out, so `extension_status` never lags the extension's view.
+    let Some(mut stopped) = hub.activate(conn, ext_version, outbox.clone()) else {
+        // A newer connection is already active: close without a session.
         return;
-    }
+    };
+    let writing = async {
+        while let Some(message) = queued.recv().await {
+            if send(&mut writer, &message).await.is_err() {
+                break;
+            }
+        }
+    };
+    let reading = read_session(&hub, conn, &mut reader, &mut stopped, &outbox);
+    // Whichever side ends first ends the session.
+    select(std::pin::pin!(writing), std::pin::pin!(reading)).await;
+    hub.deactivate(conn);
+}
+
+/// Read session `conn` until it closes, idles out or is superseded.
+async fn read_session<R: AsyncRead + Unpin>(
+    hub: &Hub,
+    conn: u64,
+    reader: &mut R,
+    stopped: &mut oneshot::Receiver<()>,
+    outbox: &mpsc::UnboundedSender<Message>,
+) {
     let mut chunks = protocol::Reassembler::default();
     loop {
         let read = Box::pin(tokio::time::timeout(
             IDLE_TIMEOUT,
-            framing::read_payload(&mut reader, MAX_FRAME),
+            framing::read_payload(reader, MAX_FRAME),
         ));
-        let payload = match select(read, &mut stopped).await {
+        let payload = match select(read, &mut *stopped).await {
             Either::Left((Ok(Ok(Some(payload))), _)) => payload,
             // End of stream, I/O error, idle timeout or superseded.
             _ => break,
@@ -370,13 +550,12 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(hub: Arc<Hub>, stream: S) 
             },
             body => body,
         };
-        if let Some(answer) = respond(body)
-            && send(&mut writer, &answer).await.is_err()
+        if let Some(answer) = respond(hub, conn, body)
+            && outbox.send(answer).is_err()
         {
             break;
         }
     }
-    hub.deactivate(conn);
 }
 
 /// Serve the IPC endpoint under `dir` until the app exits.
@@ -851,6 +1030,186 @@ mod tests {
             send_raw(&mut client, &protocol::chunk_payload("c2", 3, true, a)).await;
             assert_eq!(recv(&mut client).await, None);
         });
+    }
+
+    /// A connected extension (handshake done, welcome read).
+    async fn session(hub: &Arc<Hub>) -> DuplexStream {
+        let mut client = connect(hub);
+        send_raw(&mut client, &hello(1, Some(TOKEN))).await;
+        assert_eq!(recv(&mut client).await.unwrap()["type"], "welcome");
+        wait_for(hub, |s| matches!(s, ExtensionStatus::Connected { .. })).await;
+        client
+    }
+
+    async fn reply(client: &mut DuplexStream, message: Value) {
+        send_raw(client, &serde_json::to_vec(&message).unwrap()).await;
+    }
+
+    const WITHIN: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_request_without_an_extension_fails_at_once() {
+        let hub = hub(None);
+        let result = block_on(hub.request("7", "read", json!({}), WITHIN));
+        assert_eq!(result, Err(RequestError::NotConnected));
+        assert!(hub.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn a_request_goes_out_and_its_result_comes_back() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session(&hub).await;
+            let asking = hub.request("7", "open", json!({"url": "https://a.example/"}), WITHIN);
+            let extension = async {
+                let request = recv(&mut client).await.unwrap();
+                assert_eq!(
+                    request,
+                    json!({
+                        "v": 1, "type": "tool_request", "id": "app-1", "conversation_id": "7",
+                        "tool": "open", "args": {"url": "https://a.example/"}
+                    })
+                );
+                // Unknown ids and other conversations' noise change nothing.
+                reply(
+                    &mut client,
+                    json!({"v": 1, "type": "tool_result", "id": "app-99",
+                    "conversation_id": "7", "ok": true, "data": {"loaded": false}}),
+                )
+                .await;
+                reply(
+                    &mut client,
+                    json!({"v": 1, "type": "event", "event": "tab_closed",
+                    "conversation_id": "8", "data": {}}),
+                )
+                .await;
+                reply(
+                    &mut client,
+                    json!({"v": 1, "type": "tool_result", "id": "app-1",
+                    "conversation_id": "7", "ok": true, "data": {"loaded": true}}),
+                )
+                .await;
+                client
+            };
+            let (result, mut client) = futures_util::future::join(asking, extension).await;
+            assert_eq!(result, Ok(json!({"loaded": true})));
+            // The next request gets the next id; an error answer is the tool's code.
+            let asking = hub.request("7", "read", json!({}), WITHIN);
+            let extension = async {
+                assert_eq!(recv(&mut client).await.unwrap()["id"], "app-2");
+                reply(
+                    &mut client,
+                    json!({"v": 1, "type": "tool_result", "id": "app-2",
+                    "conversation_id": "7", "ok": false, "error": "no_tab"}),
+                )
+                .await;
+            };
+            let (result, ()) = futures_util::future::join(asking, extension).await;
+            assert_eq!(result, Err(RequestError::Tool("no_tab".into())));
+        });
+        assert!(hub.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn a_chunked_result_answers_its_request() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session(&hub).await;
+            let asking = hub.request("7", "read", json!({}), WITHIN);
+            let extension = async {
+                recv(&mut client).await.unwrap();
+                let whole = serde_json::to_vec(&json!({"v": 1, "type": "tool_result",
+                    "id": "app-1", "conversation_id": "7", "ok": true,
+                    "data": {"text": "x".repeat(100)}}))
+                .unwrap();
+                let (head, tail) = whole.split_at(40);
+                send_raw(
+                    &mut client,
+                    &protocol::chunk_payload("ext-c", 0, false, head),
+                )
+                .await;
+                send_raw(
+                    &mut client,
+                    &protocol::chunk_payload("ext-c", 1, true, tail),
+                )
+                .await;
+            };
+            let (result, ()) = futures_util::future::join(asking, extension).await;
+            assert_eq!(result, Ok(json!({"text": "x".repeat(100)})));
+        });
+    }
+
+    #[test]
+    fn an_unanswered_request_times_out_and_is_cancelled() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session(&hub).await;
+            let result = hub
+                .request("7", "read", json!({}), Duration::from_millis(50))
+                .await;
+            assert_eq!(result, Err(RequestError::Timeout));
+            assert_eq!(recv(&mut client).await.unwrap()["type"], "tool_request");
+            assert_eq!(
+                recv(&mut client).await,
+                Some(json!({"v": 1, "type": "cancel", "conversation_id": "7", "id": "app-1"}))
+            );
+            // A late answer is ignored.
+            reply(
+                &mut client,
+                json!({"v": 1, "type": "tool_result", "id": "app-1",
+                "conversation_id": "7", "ok": true}),
+            )
+            .await;
+        });
+        assert!(hub.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn a_caller_that_gives_up_cancels_its_request() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session(&hub).await;
+            {
+                let asking = std::pin::pin!(hub.request("7", "wait_selector", json!({}), WITHIN));
+                // Poll once (the request goes out), then drop it.
+                let _ = futures_util::poll!(asking);
+            }
+            assert_eq!(recv(&mut client).await.unwrap()["type"], "tool_request");
+            assert_eq!(recv(&mut client).await.unwrap()["type"], "cancel");
+        });
+        assert!(hub.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_ends_fails_its_requests_and_no_other_session_answers_them() {
+        let hub = hub(None);
+        block_on(async {
+            let mut first = session(&hub).await;
+            let asking = hub.request("7", "read", json!({}), WITHIN);
+            let replaced = async {
+                assert_eq!(recv(&mut first).await.unwrap()["id"], "app-1");
+                // A newer extension takes over and claims the old request.
+                let mut second = session(&hub).await;
+                reply(
+                    &mut second,
+                    json!({"v": 1, "type": "tool_result", "id": "app-1",
+                    "conversation_id": "7", "ok": true, "data": {"forged": true}}),
+                )
+                .await;
+                (first, second)
+            };
+            let (result, (_first, _second)) = futures_util::future::join(asking, replaced).await;
+            assert_eq!(result, Err(RequestError::Disconnected));
+
+            let asking = hub.request("7", "read", json!({}), WITHIN);
+            let gone = async {
+                // The second session's request; its extension goes away.
+                drop(_second);
+            };
+            let (result, ()) = futures_util::future::join(asking, gone).await;
+            assert_eq!(result, Err(RequestError::Disconnected));
+        });
+        assert!(hub.lock().pending.is_empty());
     }
 
     #[test]
