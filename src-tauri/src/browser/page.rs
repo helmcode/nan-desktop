@@ -288,6 +288,12 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// Page-derived element label as shown to (and compared with by) the model:
+/// cleaned, clipped to [`MAX_LABEL_CHARS`] and with markers neutralized.
+pub fn safe_label(text: &str) -> String {
+    neutralize_markers(&clip(text, MAX_LABEL_CHARS))
+}
+
 /// Make page-derived text unable to form a content marker: every run of
 /// three or more `<` loses one (`<<<` -> `<<`), repeatedly.
 pub fn neutralize_markers(text: &str) -> String {
@@ -371,7 +377,7 @@ pub fn format_snapshot(snapshot: &Snapshot, nonce: &str) -> String {
             "[{}] {} \"{}\"",
             element.id,
             element_kind(element, class),
-            scrub(&clip(&element.label, MAX_LABEL_CHARS))
+            safe_label(&element.label)
         );
         if let Some(href) = &element.href {
             line.push_str(&format!(" -> {}", scrub(&clip(href, 80))));
