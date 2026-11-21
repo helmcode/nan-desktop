@@ -187,9 +187,7 @@ pub(super) mod peer {
     use super::ChromeExtension;
     use crate::native_host::framing::{self, MAX_FRAME};
     use crate::native_host::ipc::{Account, Hub, serve};
-    use crate::native_host::test_support::handshake_over;
-
-    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    use crate::native_host::test_support::{TOKEN, handshake_over};
 
     /// Run `core` against a [`ChromeExtension`] for `conversation_id` whose
     /// extension answers each `tool_request` with `answer(tool, args)`

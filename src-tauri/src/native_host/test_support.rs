@@ -5,6 +5,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::framing;
 
+/// A native host token (64 hex characters) for tests.
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 /// A `hello` from the extension at protocol version `v`, with `token` when given.
 pub(crate) fn hello(v: u32, token: Option<&str>) -> Value {
     let mut value = json!({"v": v, "type": "hello", "ext_version": "0.1.0", "browser": "chrome"});

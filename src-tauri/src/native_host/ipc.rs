@@ -750,12 +750,10 @@ pub(crate) mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support;
+    use super::super::test_support::{self, TOKEN};
     use super::*;
     use serde_json::json;
     use tokio::io::DuplexStream;
-
-    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         tauri::async_runtime::block_on(future)
