@@ -49,8 +49,8 @@ fn wrap(entry: &str, params: &Value) -> String {
 }
 
 /// Read the page: visible text from the current scroll position down, plus
-/// the interactive elements near the viewport, tagged with `snap` so later
-/// element ids can be checked for staleness.
+/// the interactive elements near the viewport. Element ids are stable
+/// within the document (D15); `snap` is the nonce that identifies the read.
 pub fn read_script(snap: &str) -> String {
     wrap(
         "read",
@@ -62,26 +62,23 @@ pub fn read_script(snap: &str) -> String {
     )
 }
 
-/// Describe element `id` of read `snap` (for the policy, before acting).
-pub fn describe_script(snap: &str, id: u32) -> String {
-    wrap("describe", &serde_json::json!({ "snap": snap, "id": id }))
+/// Describe element `id` (for the policy, before acting).
+pub fn describe_script(id: u32) -> String {
+    wrap("describe", &serde_json::json!({ "id": id }))
 }
 
-/// Click element `id` of read `snap`. `label` is the label `describe`
-/// reported just before the policy check: if the element's label changed
-/// in between, the click is refused as stale (the page swapped what the
-/// policy approved).
-pub fn click_script(snap: &str, id: u32, label: Option<&str>) -> String {
-    wrap(
-        "click",
-        &serde_json::json!({ "snap": snap, "id": id, "label": label }),
-    )
+/// Click element `id`. `label` is the label the model saw and the policy
+/// approved (D16): if the element's label differs now, the click is
+/// refused as stale (the page swapped what the policy approved).
+pub fn click_script(id: u32, label: Option<&str>) -> String {
+    wrap("click", &serde_json::json!({ "id": id, "label": label }))
 }
 
-pub fn type_script(snap: &str, id: u32, text: &str, submit: bool) -> String {
+/// Type into element `id`, with the same label check as [`click_script`].
+pub fn type_script(id: u32, label: Option<&str>, text: &str, submit: bool) -> String {
     wrap(
         "type",
-        &serde_json::json!({ "snap": snap, "id": id, "text": text, "submit": submit }),
+        &serde_json::json!({ "id": id, "label": label, "text": text, "submit": submit }),
     )
 }
 
@@ -132,7 +129,7 @@ impl ScrollDirection {
 /// Why a page script did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptError {
-    /// The element id is not from the latest read (or the page changed).
+    /// The element is gone, no longer visible, or its label changed.
     Stale,
     /// Anything else the script reported (`disabled`, `sensitive`, ...).
     Page(String),
@@ -422,9 +419,9 @@ mod tests {
     fn every_script_is_one_self_contained_expression_returning_a_string() {
         for script in [
             read_script("s1"),
-            describe_script("s1", 3),
-            click_script("s1", 3, Some("Buy")),
-            type_script("s1", 3, "hola", true),
+            describe_script(3),
+            click_script(3, Some("Buy")),
+            type_script(3, Some("Name"), "hola", true),
             scroll_script(ScrollDirection::Down),
             wait_selector_script("#main"),
             back_script(),
@@ -440,11 +437,12 @@ mod tests {
     #[test]
     fn model_and_page_input_is_embedded_as_a_json_literal() {
         let hostile = "\"});alert(1);({\"x\":\"</script>\u{2028}";
-        let script = type_script("snap", 1, hostile, false);
+        let script = type_script(1, Some(hostile), hostile, false);
         let tail = script.rsplit_once("})(").unwrap().1;
         let params = tail.strip_suffix(')').unwrap();
         let parsed: Value = serde_json::from_str(params).expect("params are JSON");
         assert_eq!(parsed["text"], hostile);
+        assert_eq!(parsed["label"], hostile);
         assert_eq!(parsed["submit"], false);
         assert!(!params.contains('\u{2028}'), "line separators are escaped");
         let selector = wait_selector_script("a'); evil(); ('");
@@ -572,9 +570,9 @@ mod tests {
     fn every_builder_calls_its_own_entry_point_of_the_shared_scripts() {
         for (script, entry) in [
             (read_script("s"), "read"),
-            (describe_script("s", 1), "describe"),
-            (click_script("s", 1, Some("Buy")), "click"),
-            (type_script("s", 1, "x", false), "type"),
+            (describe_script(1), "describe"),
+            (click_script(1, Some("Buy")), "click"),
+            (type_script(1, None, "x", false), "type"),
             (scroll_script(ScrollDirection::Up), "scroll"),
             (wait_selector_script("#a"), "waitSelector"),
             (back_script(), "back"),
@@ -587,9 +585,10 @@ mod tests {
                 "{entry}"
             );
         }
-        let click = click_script("s", 1, Some("Pay \"now\""));
+        let click = click_script(1, Some("Pay \"now\""));
         assert!(click.contains(r#""label":"Pay \"now\"""#));
-        assert!(click_script("s", 1, None).contains(r#""label":null"#));
+        assert!(click_script(1, None).contains(r#""label":null"#));
+        assert!(type_script(1, Some("Name"), "x", false).contains(r#""label":"Name""#));
     }
 
     #[test]

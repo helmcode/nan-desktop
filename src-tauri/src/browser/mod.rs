@@ -593,8 +593,8 @@ impl BrowserError {
             ),
             Self::Script(ScriptError::Stale) => tools::error(
                 "stale_element",
-                "That element number is not from the current page (it changed or was read \
-                 again). Call browser_read and use the new numbers.",
+                "That element is no longer on the page, no longer visible, or it changed. \
+                 Call browser_read and use the new numbers.",
             ),
             Self::Script(ScriptError::Page(kind)) => match kind.as_str() {
                 "disabled" => tools::error("disabled", "That element is disabled."),
@@ -905,18 +905,18 @@ fn page_result(summary: &str, page: Result<String, BrowserError>) -> String {
     }
 }
 
+/// Describe element `element_id`. Element ids only mean something after a
+/// read of the page the browser shows now (a navigation forgets the read).
 async fn describe(
     app: &AppHandle,
     window: &WebviewWindow,
     element_id: u32,
-) -> Result<(String, Description), BrowserError> {
-    let snap = app
-        .state::<BrowserState>()
+) -> Result<Description, BrowserError> {
+    app.state::<BrowserState>()
         .snap()
         .ok_or(BrowserError::Script(ScriptError::Stale))?;
-    let value = eval(window, page::describe_script(&snap, element_id)).await?;
-    let description = Description::from_value(value).map_err(BrowserError::Script)?;
-    Ok((snap, description))
+    let value = eval(window, page::describe_script(element_id)).await?;
+    Description::from_value(value).map_err(BrowserError::Script)
 }
 
 /// Run one `browser_*` tool call for the model: parse, gate (sites, secret
@@ -1066,7 +1066,7 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
         BrowserCall::Open { .. } => unreachable!("handled above"),
         BrowserCall::Read => read_checked(caller, "Page read.").await,
         BrowserCall::Click { element_id } => {
-            let (snap, description) = describe(app, &window, element_id)
+            let description = describe(app, &window, element_id)
                 .await
                 .map_err(|err| err.for_model())?;
             if let Gate::AskSensitive(kind) =
@@ -1078,7 +1078,7 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
             let seq = app.state::<BrowserState>().load_seq();
             eval(
                 &window,
-                page::click_script(&snap, element_id, Some(&description.field.label)),
+                page::click_script(element_id, Some(&description.field.label)),
             )
             .await
             .map_err(|err| err.for_model())?;
@@ -1090,7 +1090,7 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
             text,
             submit,
         } => {
-            let (snap, description) = describe(app, &window, element_id)
+            let description = describe(app, &window, element_id)
                 .await
                 .map_err(|err| err.for_model())?;
             if let Gate::Block(class) = policy::typing_gate(&description.field) {
@@ -1103,9 +1103,12 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
                 return Err(tools::declined());
             }
             let seq = app.state::<BrowserState>().load_seq();
-            eval(&window, page::type_script(&snap, element_id, &text, submit))
-                .await
-                .map_err(|err| err.for_model())?;
+            eval(
+                &window,
+                page::type_script(element_id, Some(&description.field.label), &text, submit),
+            )
+            .await
+            .map_err(|err| err.for_model())?;
             if submit {
                 let loaded = settle(app, seq).await;
                 page_after(caller, loaded, "Typed and submitted.").await

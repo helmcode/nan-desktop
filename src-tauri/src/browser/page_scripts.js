@@ -9,6 +9,12 @@
 // Every entry point takes the JSON parameters P and returns a plain object,
 // {ok:true,...} or {error:'<kind>'}; the caller serializes it. Everything
 // the page hands back is untrusted: the core only uses it to add safety.
+//
+// Element ids are stable (D15): an element keeps its number across reads
+// while it stays in the document; a number whose element is gone or no
+// longer visible is 'stale' and nothing is dispatched. The read nonce
+// P.snap only identifies the read. Values of secret fields are never read
+// back (D10).
 function nanPageScripts(d, w) {
   function clip(t, n) { t = String(t == null ? '' : t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
   function vis(el) {
@@ -35,8 +41,42 @@ function nanPageScripts(d, w) {
       name: clip(el.getAttribute('name') || '', 60), id_attr: clip(el.id || '', 60), label: clip(labelOf(el), 80)
     };
   }
-  function state() { return w.__nanAgent; }
-  function pick(P) { var s = state(); if (!s || s.snap !== P.snap) return null; var el = s.els[P.id]; if (!el || !el.isConnected) return null; return el; }
+  // Secret fields (D10): never read back, never typed into.
+  var SECRET_AUTOCOMPLETE = /password|one-time-code|^cc-|\bcc-/;
+  function secret(el, f) {
+    if (f.type === 'password' || f.type === 'hidden' || SECRET_AUTOCOMPLETE.test(f.autocomplete)) return true;
+    var s = w.getComputedStyle(el), mask = s.getPropertyValue('-webkit-text-security') || s.webkitTextSecurity || '';
+    return mask !== '' && mask !== 'none';
+  }
+  // Text inside a secret dropdown or text area (its options or default text).
+  function secretText(el) { var c = el.closest('select,textarea'); return !!c && secret(c, fieldInfo(c)); }
+  // The id registry of this document (D15), kept off the page's enumerable
+  // globals. Elements are held weakly where the engine allows it.
+  function registry() {
+    var s = w.__nanAgent;
+    if (!s || !s.refs) {
+      s = { snap: null, next: 0, ids: new WeakMap(), refs: new Map() };
+      Object.defineProperty(w, '__nanAgent', { value: s, configurable: true, writable: true, enumerable: false });
+    }
+    return s;
+  }
+  function hold(el) { return typeof WeakRef === 'function' ? new WeakRef(el) : { deref: function () { return el; } }; }
+  function idFor(s, el) {
+    var id = s.ids.get(el);
+    if (id === undefined) { id = s.next++; s.ids.set(el, id); }
+    s.refs.set(id, hold(el));
+    return id;
+  }
+  function forget(s) { s.refs.forEach(function (r, id) { var el = r.deref(); if (!el || !el.isConnected) s.refs.delete(id); }); }
+  function pick(P) {
+    var s = w.__nanAgent; if (!s || !s.refs) return null;
+    var r = s.refs.get(P.id), el = r && r.deref();
+    if (!el || !el.isConnected || !vis(el)) return null;
+    return el;
+  }
+  // The label check (D16): P.label is the label the model saw and the core
+  // approved (null: no check). A reused node with another label is stale.
+  function relabeled(el, P) { return P.label !== null && P.label !== undefined && clip(labelOf(el), 80) !== P.label; }
 
   var BLOCK = 'p,div,li,h1,h2,h3,h4,h5,h6,tr,section,article,header,footer,nav,main,aside,td,th,dt,dd,pre,blockquote,form,label,figcaption,summary,button,a';
   var SEL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true],[onclick]';
@@ -54,7 +94,7 @@ function nanPageScripts(d, w) {
       var el = n.parentElement; if (!el) continue;
       var tag = el.tagName; if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
       var v = cache.get(el);
-      if (v === undefined) { v = vis(el) && el.getBoundingClientRect().bottom >= -20; cache.set(el, v); }
+      if (v === undefined) { v = vis(el) && el.getBoundingClientRect().bottom >= -20 && !secretText(el); cache.set(el, v); }
       if (!v) continue;
       var blk = el.closest(BLOCK);
       var piece = t.replace(/\s+/g, ' ');
@@ -62,29 +102,30 @@ function nanPageScripts(d, w) {
       if (len + piece.length > maxT) { parts.push(piece.slice(0, Math.max(0, maxT - len))); truncated = true; break; }
       parts.push(piece); len += piece.length;
     }
-    var all = d.querySelectorAll(SEL), els = [], list = [], more = 0, typed = w.__nanTyped;
+    var s = registry(), all = d.querySelectorAll(SEL), count = 0, list = [], more = 0, typed = w.__nanTyped;
+    forget(s);
     for (var i = 0; i < all.length; i++) {
       var e = all[i];
       if (e.tagName === 'INPUT' && String(e.type).toLowerCase() === 'hidden') continue;
       if (!vis(e)) continue;
       var r = e.getBoundingClientRect();
       if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.top > vh * 2) continue;
-      if (els.length >= maxE) { more++; continue; }
-      var f = fieldInfo(e);
+      if (count >= maxE) { more++; continue; }
+      var f = fieldInfo(e), hide = secret(e, f);
       var item = {
-        id: els.length, tag: f.tag, type: f.type, role: String(e.getAttribute('role') || '').toLowerCase(), label: f.label,
+        id: idFor(s, e), tag: f.tag, type: f.type, role: String(e.getAttribute('role') || '').toLowerCase(), label: f.label,
         autocomplete: f.autocomplete, name: f.name, id_attr: f.id_attr, disabled: !!e.disabled, in_viewport: r.top < vh
       };
       if (f.tag === 'a') { try { var u = new URL(e.href); item.href = clip(u.host + u.pathname, 80); } catch (x) { } }
-      if ((f.tag === 'input' || f.tag === 'textarea') && f.type !== 'password') {
+      if ((f.tag === 'input' || f.tag === 'textarea') && !hide) {
         if (f.type === 'checkbox' || f.type === 'radio') { item.checked = !!e.checked; }
         else if (typed && typed.has(e)) { item.value = clip(e.value, 40); }
       }
-      if (f.tag === 'select') { var o = e.options[e.selectedIndex]; item.value = clip(o ? o.text : '', 40); }
+      if (f.tag === 'select' && !hide) { var o = e.options[e.selectedIndex]; item.value = clip(o ? o.text : '', 40); }
       if (e.isContentEditable && f.tag !== 'input' && f.tag !== 'textarea') { item.editable = true; }
-      els.push(e); list.push(item);
+      count++; list.push(item);
     }
-    Object.defineProperty(w, '__nanAgent', { value: { snap: P.snap, els: els }, configurable: true, writable: true, enumerable: false });
+    s.snap = P.snap;
     var docH = Math.max(root.scrollHeight || 0, d.documentElement.scrollHeight || 0);
     return {
       ok: true, url: String(w.location.href), title: clip(d.title, 200), text: parts.join('').trim(), truncated: truncated,
@@ -95,6 +136,9 @@ function nanPageScripts(d, w) {
   // Element P.id and its form context, for the core's policy check.
   function describe(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
+    return describeElement(el);
+  }
+  function describeElement(el) {
     var f = fieldInfo(el); var form = el.form || el.closest('form');
     var fields = [];
     if (form) { var fe = form.querySelectorAll('input,select,textarea'); for (var i = 0; i < fe.length && i < 60; i++) { fields.push(fieldInfo(fe[i])); } }
@@ -110,7 +154,7 @@ function nanPageScripts(d, w) {
   // Click element P.id; P.label is the label the core approved (null: no check).
   function click(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
-    if (P.label !== null && clip(labelOf(el), 80) !== P.label) return { error: 'stale' };
+    if (relabeled(el, P)) return { error: 'stale' };
     if (el.disabled) return { error: 'disabled' };
     el.scrollIntoView({ block: 'center', inline: 'center' });
     if (el.focus) el.focus({ preventScroll: true });
@@ -123,9 +167,10 @@ function nanPageScripts(d, w) {
   // Type P.text into element P.id (a select picks the matching option).
   function type(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
+    if (relabeled(el, P)) return { error: 'stale' };
     if (el.disabled || el.readOnly) return { error: 'disabled' };
     var f = fieldInfo(el);
-    if (f.type === 'password' || /password|one-time-code|^cc-|\bcc-/.test(f.autocomplete)) return { error: 'sensitive' };
+    if (secret(el, f)) return { error: 'sensitive' };
     if (f.type === 'checkbox' || f.type === 'radio' || f.type === 'file' || f.type === 'submit' || f.type === 'button') return { error: 'not_text' };
     el.scrollIntoView({ block: 'center' });
     if (el.focus) el.focus({ preventScroll: true });
@@ -170,9 +215,23 @@ function nanPageScripts(d, w) {
     return { ok: true, found: !!el && vis(el) };
   }
 
+  // The element at viewport point (P.x, P.y) of the last screenshot (D21):
+  // the interactive element there (or the element itself), registered and
+  // described, with the address and scroll the core compares with the
+  // screenshot's.
+  function point(P) {
+    var hit = d.elementFromPoint(P.x, P.y); if (!hit) return { error: 'no_element' };
+    var el = hit.closest(SEL) || hit;
+    var out = describeElement(el);
+    out.id = idFor(registry(), el);
+    out.url = String(w.location.href);
+    out.scroll_y = Math.round(w.scrollY || 0);
+    return out;
+  }
+
   function back() {
     var before = String(w.location.href); w.history.back(); return { ok: true, before: before };
   }
 
-  return { read: read, describe: describe, click: click, type: type, scroll: scroll, waitSelector: waitSelector, back: back };
+  return { read: read, describe: describe, click: click, type: type, scroll: scroll, waitSelector: waitSelector, point: point, back: back };
 }
