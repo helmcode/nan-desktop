@@ -1505,7 +1505,7 @@ mod tests {
         let label = value["new_label"].as_str().unwrap();
         assert!(label.starts_with("Delete"));
         assert!(!label.contains("<<<") && !label.contains('\u{7}'));
-        assert!(label.chars().count() <= 80);
+        assert!(label.chars().count() <= page::MAX_LABEL_CHARS);
         assert!(!value["message"].as_str().unwrap().contains("Delete"));
     }
 

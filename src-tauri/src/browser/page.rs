@@ -287,7 +287,7 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// Page-derived element label as shown to (and compared with by) the model:
+/// Page-derived element label as shown to the model:
 /// cleaned, clipped to [`MAX_LABEL_CHARS`] and with markers neutralized.
 pub fn safe_label(text: &str) -> String {
     neutralize_markers(&clip(text, MAX_LABEL_CHARS))

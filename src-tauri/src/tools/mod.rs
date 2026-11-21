@@ -2658,7 +2658,9 @@ pub(crate) fn browser_allows_without_asking(app: &AppHandle) -> bool {
 /// The browser the assistant drives for the running app. Any failure to
 /// read the store reads as the in-app browser.
 pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
-    stored_grants(app).map_or_else(|_| Default::default(), |store| store.browser_backend)
+    stored_grants(app)
+        .map(|store| store.browser_backend)
+        .unwrap_or_default()
 }
 
 /// The native confirmation for letting the browser work without asking
