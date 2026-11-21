@@ -8,6 +8,7 @@
 //! [`InAppWindow`] is the in-app browser window (phase 1). The browser
 //! extension backend plugs in behind the same trait.
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -16,6 +17,29 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use super::page::{self, Description, ScrollDirection, Snapshot};
 use super::screenshot::{self, Shot};
 use super::{BrowserError, BrowserState, LABEL, SCREENSHOT_TIMEOUT, SETTLE};
+
+/// Pause between two `wait_selector` checks.
+const WAIT_POLL: Duration = Duration::from_millis(250);
+
+/// Run `check` until it answers `true` or `within` has passed: `Ok(true)`
+/// as soon as it is found, `Ok(false)` once the deadline is reached, and
+/// the first error as is. Shared by every backend's `wait`.
+pub(super) async fn poll_until<F, Fut>(within: Duration, mut check: F) -> Result<bool, BrowserError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<bool, BrowserError>>,
+{
+    let deadline = Instant::now() + within;
+    loop {
+        if check().await? {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(WAIT_POLL).await;
+    }
+}
 
 /// A part of the viewport, in CSS pixels (`region` of a screenshot, D18).
 /// Region captures are requested by the extension backend from F3 (D18).
@@ -148,22 +172,15 @@ impl BrowserBackend for InAppWindow<'_> {
     }
 
     async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError> {
-        let deadline = Instant::now() + within;
-        loop {
-            let found = self
+        poll_until(within, || async {
+            Ok(self
                 .eval(page::wait_selector_script(selector))
                 .await?
                 .get("found")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if found {
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+                .unwrap_or(false))
+        })
+        .await
     }
 
     async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError> {

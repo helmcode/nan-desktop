@@ -13,11 +13,11 @@
 // inner `expect(dead_code)` is reported unfulfilled by rustc 1.90.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::backend::{BrowserBackend, Region};
+use super::backend::{BrowserBackend, Region, poll_until};
 use super::page::{
     self, Description, MAX_ELEMENTS, MAX_TEXT_CHARS, ScriptError, ScrollDirection, Snapshot,
 };
@@ -30,8 +30,6 @@ const REQUEST_TIMEOUT: Duration = super::EVAL_TIMEOUT;
 /// How long a navigation may take; the extension answers `loaded: false`
 /// itself after 15 s, so this only fires when the extension is gone.
 const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(20);
-/// Pause between two `wait_selector` checks (as the in-app window).
-const WAIT_POLL: Duration = Duration::from_millis(250);
 
 const NOT_YET: &str = "The Chrome extension cannot do this yet; it arrives in a later update.";
 
@@ -133,9 +131,8 @@ impl BrowserBackend for ChromeExtension<'_> {
     }
 
     async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError> {
-        let deadline = Instant::now() + within;
-        loop {
-            let found = self
+        poll_until(within, || async {
+            Ok(self
                 .call(
                     "wait_selector",
                     json!({ "selector": selector }),
@@ -144,15 +141,9 @@ impl BrowserBackend for ChromeExtension<'_> {
                 .await?
                 .get("found")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if found {
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            tokio::time::sleep(WAIT_POLL).await;
-        }
+                .unwrap_or(false))
+        })
+        .await
     }
 
     async fn screenshot(&self, _region: Option<Region>) -> Result<Shot, BrowserError> {
