@@ -25,6 +25,9 @@
 //! - Page scripts run through the engine's native evaluation callback;
 //!   pages get no channel to the app.
 
+mod backend;
+#[cfg(test)]
+mod mock_backend;
 pub mod page;
 pub mod policy;
 mod screenshot;
@@ -39,7 +42,8 @@ use serde::Serialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use page::{Description, ScriptError, Snapshot};
+use backend::{BrowserBackend, InAppWindow};
+use page::ScriptError;
 use policy::{FieldClass, Gate, Sensitive};
 use tools::BrowserCall;
 
@@ -578,6 +582,12 @@ enum BrowserError {
     Closed,
     Timeout,
     Script(ScriptError),
+    /// The browser could not be opened.
+    Unavailable,
+    /// The backend cannot do this (the text says what it can do).
+    Unsupported(&'static str),
+    /// The screenshot could not be taken.
+    Screenshot(String),
 }
 
 impl BrowserError {
@@ -613,6 +623,12 @@ impl BrowserError {
             Self::Script(ScriptError::Malformed) => {
                 tools::error("page_error", "The page gave an unreadable answer.")
             }
+            Self::Unavailable => tools::error(
+                "browser_unavailable",
+                "The browser window could not be opened.",
+            ),
+            Self::Unsupported(what) => tools::error("not_supported", what),
+            Self::Screenshot(message) => tools::error("screenshot_unavailable", message),
         }
     }
 }
@@ -693,11 +709,33 @@ struct SiteUsed {
     host: String,
 }
 
-/// Everything one action needs about who is asking.
-struct Caller<'a> {
+/// Everything one action needs: the browser it runs in, the app around it
+/// (approvals, notices, stored modes) and who is asking.
+struct Caller<'a, B, G> {
+    backend: &'a B,
+    gates: &'a G,
+    state: &'a BrowserState,
+    conversation_id: i64,
+}
+
+/// What the core asks of the app around a browser call: the permission
+/// mode, the approval cards and the allow-mode notice. [`AppGates`] is the
+/// app; the tests answer from a script.
+trait Gates {
+    /// The browser permission (stored or for this session) lets public
+    /// sites run without the site card. Read on every action.
+    fn allows_without_asking(&self) -> bool;
+    /// Show an inline approval card and wait for the answer (audited).
+    async fn ask(&self, conversation_id: i64, ask: Ask, host: &str) -> bool;
+    /// Tell the chat that the assistant started using `host` without a
+    /// card.
+    fn site_used(&self, conversation_id: i64, host: &str);
+}
+
+/// The running app's [`Gates`].
+struct AppGates<'a> {
     app: &'a AppHandle,
     profile_id: &'a str,
-    conversation_id: i64,
 }
 
 /// What an approval card asks.
@@ -730,52 +768,69 @@ impl Ask {
     }
 }
 
-/// Show an inline approval card and wait for the answer. Audited (host
-/// only).
-async fn ask_user(caller: &Caller<'_>, ask: Ask, host: &str) -> bool {
-    use crate::tools::Approver;
-    let summary = ask.summary(host);
-    let request = crate::tools::ApprovalRequest {
-        approval_id: String::new(),
-        conversation_id: Some(caller.conversation_id),
-        action: ask.action().to_string(),
-        title: summary.clone(),
-        text: summary.clone(),
-        summary,
-        path: Some(host.to_string()),
-        dest_path: None,
-        command: None,
-        diff_preview: None,
-        permanent: false,
-        expires_in_secs: crate::tools::PROPOSAL_TTL.as_secs(),
-        after_browsing: false,
-        share: None,
-    };
-    let approver = crate::tools::AppApprover {
-        app: caller.app.clone(),
-    };
-    // The card is in the chat window: never leave it hidden behind the
-    // browser.
-    focus_main(caller.app);
-    let state = caller.app.state::<BrowserState>();
-    state.set_awaiting(Some(caller.conversation_id));
-    let granted = approver.inline(request).await;
-    state.set_awaiting(None);
-    crate::tools::audit_browser(caller.app, caller.profile_id, ask.action(), granted, host);
-    granted
+impl Gates for AppGates<'_> {
+    fn allows_without_asking(&self) -> bool {
+        crate::tools::browser_allows_without_asking(self.app)
+    }
+
+    /// Audited (host only).
+    async fn ask(&self, conversation_id: i64, ask: Ask, host: &str) -> bool {
+        use crate::tools::Approver;
+        let summary = ask.summary(host);
+        let request = crate::tools::ApprovalRequest {
+            approval_id: String::new(),
+            conversation_id: Some(conversation_id),
+            action: ask.action().to_string(),
+            title: summary.clone(),
+            text: summary.clone(),
+            summary,
+            path: Some(host.to_string()),
+            dest_path: None,
+            command: None,
+            diff_preview: None,
+            permanent: false,
+            expires_in_secs: crate::tools::PROPOSAL_TTL.as_secs(),
+            after_browsing: false,
+            share: None,
+        };
+        let approver = crate::tools::AppApprover {
+            app: self.app.clone(),
+        };
+        // The card is in the chat window: never leave it hidden behind the
+        // browser.
+        focus_main(self.app);
+        let state = self.app.state::<BrowserState>();
+        state.set_awaiting(Some(conversation_id));
+        let granted = approver.inline(request).await;
+        state.set_awaiting(None);
+        crate::tools::audit_browser(self.app, self.profile_id, ask.action(), granted, host);
+        granted
+    }
+
+    fn site_used(&self, conversation_id: i64, host: &str) {
+        let _ = self.app.emit_to(
+            MAIN_LABEL,
+            SITE_USED_EVENT,
+            SiteUsed {
+                conversation_id,
+                host: host.to_string(),
+            },
+        );
+    }
 }
 
 /// Apply the site rule to `parsed`; asks when needed and remembers a yes.
-async fn gate_site(caller: &Caller<'_>, parsed: &url_policy::ParsedUrl) -> bool {
-    let state = caller.app.state::<BrowserState>();
+async fn gate_site<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    parsed: &url_policy::ParsedUrl,
+) -> bool {
+    let state = caller.state;
     let approved = state.site_approved(caller.conversation_id, &parsed.site);
     // Public sites run without the card only when the browser permission
     // mode (stored or for this session) allows; folder modes play no part.
     // A local-network address always asks.
-    let allow_mode = policy::runs_without_site_card(
-        parsed.private,
-        crate::tools::browser_allows_without_asking(caller.app),
-    );
+    let allow_mode =
+        policy::runs_without_site_card(parsed.private, caller.gates.allows_without_asking());
     match policy::site_gate(approved, allow_mode, parsed.private) {
         Gate::Run => {
             // Allow mode is NOT remembered: it is re-evaluated on every
@@ -783,19 +838,15 @@ async fn gate_site(caller: &Caller<'_>, parsed: &url_policy::ParsedUrl) -> bool 
             if !approved && state.first_notice(caller.conversation_id, &parsed.site) {
                 // No card, but the chat says which site the assistant is
                 // now using (once per site and conversation).
-                let _ = caller.app.emit_to(
-                    MAIN_LABEL,
-                    SITE_USED_EVENT,
-                    SiteUsed {
-                        conversation_id: caller.conversation_id,
-                        host: parsed.host.clone(),
-                    },
-                );
+                caller.gates.site_used(caller.conversation_id, &parsed.host);
             }
             true
         }
         Gate::AskSite { private } => {
-            let granted = ask_user(caller, Ask::Site { private }, &parsed.host).await;
+            let granted = caller
+                .gates
+                .ask(caller.conversation_id, Ask::Site { private }, &parsed.host)
+                .await;
             if granted {
                 state.approve_site(caller.conversation_id, &parsed.site);
             }
@@ -805,13 +856,10 @@ async fn gate_site(caller: &Caller<'_>, parsed: &url_policy::ParsedUrl) -> bool 
     }
 }
 
-/// The open window and the page it shows (checked against the rules).
-fn current_page(app: &AppHandle) -> Result<(WebviewWindow, url_policy::ParsedUrl), String> {
-    let window = app
-        .get_webview_window(LABEL)
-        .ok_or_else(|| BrowserError::Closed.for_model())?;
-    let url = window.url().map_err(|_| BrowserError::Closed.for_model())?;
-    Ok((window, final_page(url.as_str())?))
+/// The page the browser shows (checked against the rules).
+async fn current_page(backend: &impl BrowserBackend) -> Result<url_policy::ParsedUrl, String> {
+    let url = backend.current_url().await.map_err(|err| err.for_model())?;
+    final_page(&url)
 }
 
 /// The page the browser shows NOW (after redirects and page-initiated
@@ -840,19 +888,22 @@ pub fn navigated_unapproved(host: &str) -> String {
 /// on its FINAL address: a redirect or a link to another site (or to the
 /// local network) needs its own approval before any of its content
 /// reaches the model.
-async fn read_checked(caller: &Caller<'_>, summary: &str) -> String {
-    let (window, parsed) = match current_page(caller.app) {
+async fn read_checked<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    summary: &str,
+) -> String {
+    let parsed = match current_page(caller.backend).await {
         Ok(page) => page,
         Err(error) => return error,
     };
     if !gate_site(caller, &parsed).await {
         return navigated_unapproved(&parsed.host);
     }
-    let page = read_page(caller.app, &window).await;
+    let page = read_page(caller).await;
     // The page may have moved while it was being read: only content of the
     // site that was gated is returned (the window's URL, never the page's
     // own claim).
-    if let Err(error) = still_on(caller.app, &parsed) {
+    if let Err(error) = still_on(caller.backend, &parsed).await {
         return error;
     }
     page_result(summary, page)
@@ -876,10 +927,13 @@ pub fn moved_during_read(host: &str) -> String {
     )
 }
 
-/// Check, from the window itself, that the browser still shows the gated
-/// site after a read or a screenshot.
-fn still_on(app: &AppHandle, gated: &url_policy::ParsedUrl) -> Result<(), String> {
-    let (_, now) = current_page(app)?;
+/// Check, from the browser itself, that it still shows the gated site
+/// after a read or a screenshot.
+async fn still_on(
+    backend: &impl BrowserBackend,
+    gated: &url_policy::ParsedUrl,
+) -> Result<(), String> {
+    let now = current_page(backend).await?;
     if same_site(gated, &now) {
         Ok(())
     } else {
@@ -888,11 +942,12 @@ fn still_on(app: &AppHandle, gated: &url_policy::ParsedUrl) -> Result<(), String
 }
 
 /// Read the page and format it for the model.
-async fn read_page(app: &AppHandle, window: &WebviewWindow) -> Result<String, BrowserError> {
+async fn read_page<B: BrowserBackend, G>(
+    caller: &Caller<'_, B, G>,
+) -> Result<String, BrowserError> {
     let snap = uuid::Uuid::new_v4().simple().to_string();
-    let value = eval(window, page::read_script(&snap)).await?;
-    let snapshot = Snapshot::from_value(value).map_err(BrowserError::Script)?;
-    app.state::<BrowserState>().set_snap(Some(snap));
+    let snapshot = caller.backend.read(&snap).await?;
+    caller.state.set_snap(Some(snap));
     // The content markers use their own nonce, never sent to the page.
     let marker = uuid::Uuid::new_v4().simple().to_string();
     Ok(page::format_snapshot(&snapshot, &marker))
@@ -907,16 +962,19 @@ fn page_result(summary: &str, page: Result<String, BrowserError>) -> String {
 
 /// Describe element `element_id`. Element ids only mean something after a
 /// read of the page the browser shows now (a navigation forgets the read).
-async fn describe(
-    app: &AppHandle,
-    window: &WebviewWindow,
+async fn describe<B: BrowserBackend, G>(
+    caller: &Caller<'_, B, G>,
     element_id: u32,
-) -> Result<Description, BrowserError> {
-    app.state::<BrowserState>()
+) -> Result<page::Description, String> {
+    caller
+        .state
         .snap()
-        .ok_or(BrowserError::Script(ScriptError::Stale))?;
-    let value = eval(window, page::describe_script(element_id)).await?;
-    Description::from_value(value).map_err(BrowserError::Script)
+        .ok_or_else(|| BrowserError::Script(ScriptError::Stale).for_model())?;
+    caller
+        .backend
+        .describe(element_id)
+        .await
+        .map_err(|err| err.for_model())
 }
 
 /// Run one `browser_*` tool call for the model: parse, gate (sites, secret
@@ -939,13 +997,15 @@ pub(crate) async fn run_model_tool(
             "This model cannot see images. Use browser_read to read the page as text.",
         ));
     }
+    let state = app.state::<BrowserState>();
     let caller = Caller {
-        app,
-        profile_id,
+        backend: &InAppWindow { app },
+        gates: &AppGates { app, profile_id },
+        state: &state,
         conversation_id,
     };
     drive(
-        &app.state::<BrowserState>(),
+        &state,
         &app.state::<crate::tools::ToolsState>(),
         conversation_id,
         || emit_state(app),
@@ -1035,22 +1095,19 @@ pub fn with_download_note(content: &str) -> String {
     value.to_string()
 }
 
-async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, String> {
-    let app = caller.app;
+async fn run_call<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    call: BrowserCall,
+) -> Result<ToolRun, String> {
+    let backend = caller.backend;
+    let fail = |err: BrowserError| err.for_model();
     if let BrowserCall::Open { url } = &call {
         let parsed = url_policy::parse_agent_url(url)
             .map_err(|refusal| tools::error("blocked_address", refusal.message()))?;
         if !gate_site(caller, &parsed).await {
             return Err(tools::declined());
         }
-        let seq = app.state::<BrowserState>().load_seq();
-        ensure_window(app, parsed.url.clone()).await.map_err(|_| {
-            tools::error(
-                "browser_unavailable",
-                "The browser window could not be opened.",
-            )
-        })?;
-        let loaded = settle(app, seq).await;
+        let loaded = backend.open(&parsed.url).await.map_err(fail)?;
         let summary = if loaded {
             "Page opened."
         } else {
@@ -1058,31 +1115,30 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
         };
         return Ok(ToolRun::text(read_checked(caller, summary).await));
     }
-    let (window, parsed) = current_page(app)?;
+    let parsed = current_page(backend).await?;
     if !gate_site(caller, &parsed).await {
         return Err(tools::declined());
     }
+    let ask = |kind| {
+        caller
+            .gates
+            .ask(caller.conversation_id, Ask::Sensitive(kind), &parsed.host)
+    };
     let content = match call {
         BrowserCall::Open { .. } => unreachable!("handled above"),
         BrowserCall::Read => read_checked(caller, "Page read.").await,
         BrowserCall::Click { element_id } => {
-            let description = describe(app, &window, element_id)
-                .await
-                .map_err(|err| err.for_model())?;
+            let description = describe(caller, element_id).await?;
             if let Gate::AskSensitive(kind) =
                 policy::submit_gate(&description, description.is_submit)
-                && !ask_user(caller, Ask::Sensitive(kind), &parsed.host).await
+                && !ask(kind).await
             {
                 return Err(tools::declined());
             }
-            let seq = app.state::<BrowserState>().load_seq();
-            eval(
-                &window,
-                page::click_script(element_id, Some(&description.field.label)),
-            )
-            .await
-            .map_err(|err| err.for_model())?;
-            let loaded = settle(app, seq).await;
+            let loaded = backend
+                .click(element_id, Some(&description.field.label))
+                .await
+                .map_err(fail)?;
             page_after(caller, loaded, "Clicked.").await
         }
         BrowserCall::Type {
@@ -1090,45 +1146,32 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
             text,
             submit,
         } => {
-            let description = describe(app, &window, element_id)
-                .await
-                .map_err(|err| err.for_model())?;
+            let description = describe(caller, element_id).await?;
             if let Gate::Block(class) = policy::typing_gate(&description.field) {
                 return Err(sensitive_field_error(class));
             }
             if submit
                 && let Gate::AskSensitive(kind) = policy::submit_gate(&description, true)
-                && !ask_user(caller, Ask::Sensitive(kind), &parsed.host).await
+                && !ask(kind).await
             {
                 return Err(tools::declined());
             }
-            let seq = app.state::<BrowserState>().load_seq();
-            eval(
-                &window,
-                page::type_script(element_id, Some(&description.field.label), &text, submit),
-            )
-            .await
-            .map_err(|err| err.for_model())?;
+            let loaded = backend
+                .type_text(element_id, Some(&description.field.label), &text, submit)
+                .await
+                .map_err(fail)?;
             if submit {
-                let loaded = settle(app, seq).await;
                 page_after(caller, loaded, "Typed and submitted.").await
             } else {
                 tools::ok_page("Typed.", None)
             }
         }
         BrowserCall::Scroll { direction } => {
-            eval(&window, page::scroll_script(direction))
-                .await
-                .map_err(|err| err.for_model())?;
-            tokio::time::sleep(SETTLE).await;
+            backend.scroll(direction).await.map_err(fail)?;
             read_checked(caller, "Scrolled.").await
         }
         BrowserCall::Back => {
-            let seq = app.state::<BrowserState>().load_seq();
-            eval(&window, page::back_script())
-                .await
-                .map_err(|err| err.for_model())?;
-            let loaded = settle(app, seq).await;
+            let loaded = backend.back().await.map_err(fail)?;
             page_after(caller, loaded, "Went back.").await
         }
         BrowserCall::WaitMs { ms } => {
@@ -1136,30 +1179,17 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
             tools::ok_page(&format!("Waited {ms} ms."), None)
         }
         BrowserCall::WaitSelector { selector } => {
-            let deadline = Instant::now() + Duration::from_millis(tools::MAX_WAIT_MS);
-            loop {
-                let found = eval(&window, page::wait_selector_script(&selector))
-                    .await
-                    .map_err(|err| err.for_model())?
-                    .get("found")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                if found {
-                    break tools::ok_page("The element is visible.", None);
-                }
-                if Instant::now() >= deadline {
-                    break tools::error("timeout", "The element did not appear within 10 s.");
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+            let within = Duration::from_millis(tools::MAX_WAIT_MS);
+            if backend.wait(&selector, within).await.map_err(fail)? {
+                tools::ok_page("The element is visible.", None)
+            } else {
+                tools::error("timeout", "The element did not appear within 10 s.")
             }
         }
         BrowserCall::Screenshot => {
-            let bytes = tokio::time::timeout(SCREENSHOT_TIMEOUT, screenshot::capture(&window))
-                .await
-                .map_err(|_| BrowserError::Timeout.for_model())?
-                .map_err(|message| tools::error("screenshot_unavailable", &message))?;
-            still_on(app, &parsed)?;
-            let url = screenshot::to_data_url(&bytes).map_err(|kind| {
+            let shot = backend.screenshot(None).await.map_err(fail)?;
+            still_on(backend, &parsed).await?;
+            let url = screenshot::to_data_url(&shot).map_err(|kind| {
                 tools::error(
                     kind,
                     "The screenshot could not be used; use browser_read instead.",
@@ -1175,7 +1205,11 @@ async fn run_call(caller: &Caller<'_>, call: BrowserCall) -> Result<ToolRun, Str
 }
 
 /// The page after an action that may have navigated.
-async fn page_after(caller: &Caller<'_>, loaded: bool, summary: &str) -> String {
+async fn page_after<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    loaded: bool,
+    summary: &str,
+) -> String {
     let summary = if loaded {
         summary.to_string()
     } else {

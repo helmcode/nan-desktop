@@ -1,0 +1,198 @@
+//! The browser backends (D07): WHERE the assistant's browser actions run.
+//!
+//! The core ([`super::run_model_tool`]) owns every decision: the address
+//! rules (`url_policy.rs`), the site, typing and submit gates
+//! (`policy.rs`), the approval cards, the read nonce and the label check.
+//! A backend only carries out one primitive at a time and reports what the
+//! browser shows; the same gates therefore apply whichever backend runs.
+//! [`InAppWindow`] is the in-app browser window (phase 1). The browser
+//! extension backend plugs in behind the same trait.
+
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tauri::{AppHandle, Manager, WebviewWindow};
+
+use super::page::{self, Description, ScrollDirection, Snapshot};
+use super::screenshot::{self, Shot};
+use super::{BrowserError, BrowserState, LABEL, SCREENSHOT_TIMEOUT, SETTLE};
+
+/// A part of the viewport, in CSS pixels (`region` of a screenshot, D18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One browser the agent can drive. Every method is one primitive; none of
+/// them asks the user anything or applies a policy. Methods that may start
+/// a navigation answer whether the page finished loading in time.
+pub(crate) trait BrowserBackend {
+    /// Show `url` (opening the browser when needed) and wait for the load.
+    async fn open(&self, url: &tauri::Url) -> Result<bool, BrowserError>;
+    /// The address the browser shows now, from the browser itself (never
+    /// the page's own claim).
+    async fn current_url(&self) -> Result<String, BrowserError>;
+    /// Read the page, tagging the read with the nonce `snap`.
+    async fn read(&self, snap: &str) -> Result<Snapshot, BrowserError>;
+    /// Describe element `element_id` for the policy.
+    async fn describe(&self, element_id: u32) -> Result<Description, BrowserError>;
+    /// Click element `element_id` if its label is still `label` (D16).
+    async fn click(&self, element_id: u32, label: Option<&str>) -> Result<bool, BrowserError>;
+    /// Type `text` into element `element_id` if its label is still `label`;
+    /// `submit` submits its form (the answer is the load only then).
+    async fn type_text(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        text: &str,
+        submit: bool,
+    ) -> Result<bool, BrowserError>;
+    /// Scroll and let the page render the new view.
+    async fn scroll(&self, direction: ScrollDirection) -> Result<(), BrowserError>;
+    /// Go back one page.
+    async fn back(&self) -> Result<bool, BrowserError>;
+    /// Wait up to `within` for `selector` to match a visible element.
+    async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError>;
+    /// Capture the visible page, or only `region` of it.
+    async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError>;
+    /// The tabs the agent may use (D24).
+    #[expect(dead_code, reason = "offered from F4 (D24)")]
+    async fn tabs(&self) -> Result<Value, BrowserError>;
+    /// Recent console messages of the page (D13).
+    #[expect(dead_code, reason = "offered from F4 (D13)")]
+    async fn console(&self) -> Result<Value, BrowserError>;
+    /// Recent network requests of the page (D13).
+    #[expect(dead_code, reason = "offered from F4 (D13)")]
+    async fn network(&self) -> Result<Value, BrowserError>;
+}
+
+/// The in-app browser window (phase 1): page scripts through the engine's
+/// native evaluation callback, the engine's own snapshot for screenshots.
+pub(crate) struct InAppWindow<'a> {
+    pub app: &'a AppHandle,
+}
+
+impl InAppWindow<'_> {
+    fn window(&self) -> Result<WebviewWindow, BrowserError> {
+        self.app
+            .get_webview_window(LABEL)
+            .ok_or(BrowserError::Closed)
+    }
+
+    async fn eval(&self, script: String) -> Result<Value, BrowserError> {
+        super::eval(&self.window()?, script).await
+    }
+
+    fn load_seq(&self) -> u64 {
+        self.app.state::<BrowserState>().load_seq()
+    }
+}
+
+impl BrowserBackend for InAppWindow<'_> {
+    async fn open(&self, url: &tauri::Url) -> Result<bool, BrowserError> {
+        let seq = self.load_seq();
+        super::ensure_window(self.app, url.clone())
+            .await
+            .map_err(|_| BrowserError::Unavailable)?;
+        Ok(super::settle(self.app, seq).await)
+    }
+
+    async fn current_url(&self) -> Result<String, BrowserError> {
+        let url = self.window()?.url().map_err(|_| BrowserError::Closed)?;
+        Ok(url.to_string())
+    }
+
+    async fn read(&self, snap: &str) -> Result<Snapshot, BrowserError> {
+        let value = self.eval(page::read_script(snap)).await?;
+        Snapshot::from_value(value).map_err(BrowserError::Script)
+    }
+
+    async fn describe(&self, element_id: u32) -> Result<Description, BrowserError> {
+        let value = self.eval(page::describe_script(element_id)).await?;
+        Description::from_value(value).map_err(BrowserError::Script)
+    }
+
+    async fn click(&self, element_id: u32, label: Option<&str>) -> Result<bool, BrowserError> {
+        let seq = self.load_seq();
+        self.eval(page::click_script(element_id, label)).await?;
+        Ok(super::settle(self.app, seq).await)
+    }
+
+    async fn type_text(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        text: &str,
+        submit: bool,
+    ) -> Result<bool, BrowserError> {
+        let seq = self.load_seq();
+        self.eval(page::type_script(element_id, label, text, submit))
+            .await?;
+        Ok(!submit || super::settle(self.app, seq).await)
+    }
+
+    async fn scroll(&self, direction: ScrollDirection) -> Result<(), BrowserError> {
+        self.eval(page::scroll_script(direction)).await?;
+        tokio::time::sleep(SETTLE).await;
+        Ok(())
+    }
+
+    async fn back(&self) -> Result<bool, BrowserError> {
+        let seq = self.load_seq();
+        self.eval(page::back_script()).await?;
+        Ok(super::settle(self.app, seq).await)
+    }
+
+    async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError> {
+        let deadline = Instant::now() + within;
+        loop {
+            let found = self
+                .eval(page::wait_selector_script(selector))
+                .await?
+                .get("found")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if found {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError> {
+        if region.is_some() {
+            return Err(BrowserError::Unsupported(
+                "The in-app browser only captures the whole visible page.",
+            ));
+        }
+        let window = self.window()?;
+        tokio::time::timeout(SCREENSHOT_TIMEOUT, screenshot::capture(&window))
+            .await
+            .map_err(|_| BrowserError::Timeout)?
+            .map_err(BrowserError::Screenshot)
+    }
+
+    async fn tabs(&self) -> Result<Value, BrowserError> {
+        Err(BrowserError::Unsupported(
+            "The in-app browser has a single page and no tabs.",
+        ))
+    }
+
+    async fn console(&self) -> Result<Value, BrowserError> {
+        Err(BrowserError::Unsupported(
+            "The in-app browser does not report the page's console.",
+        ))
+    }
+
+    async fn network(&self) -> Result<Value, BrowserError> {
+        Err(BrowserError::Unsupported(
+            "The in-app browser does not report the page's network requests.",
+        ))
+    }
+}
