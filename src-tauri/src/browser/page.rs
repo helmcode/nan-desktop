@@ -146,6 +146,12 @@ pub fn decode_eval_result(raw: &str) -> Result<Value, ScriptError> {
         Value::String(inner) => serde_json::from_str(&inner).map_err(|_| ScriptError::Malformed)?,
         other => other,
     };
+    decode_page_value(value)
+}
+
+/// Check a page script's answer once it is JSON: an object, or the error
+/// it reports (`"stale"` or any other code). Both backends end here.
+pub fn decode_page_value(value: Value) -> Result<Value, ScriptError> {
     let Value::Object(map) = &value else {
         return Err(ScriptError::Malformed);
     };

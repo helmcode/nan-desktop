@@ -26,6 +26,7 @@
 //!   pages get no channel to the app.
 
 mod backend;
+mod extension_backend;
 #[cfg(test)]
 mod mock_backend;
 pub mod page;
@@ -610,6 +611,7 @@ async fn settle(app: &AppHandle, seq_before: u64) -> bool {
 // --------------------------------------------------------------- agent --
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 enum BrowserError {
     Closed,
     Timeout,

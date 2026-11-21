@@ -239,10 +239,6 @@ impl Hub {
     /// `conversation_id`, and wait up to `within` for the result (its
     /// `data` when `ok`). On a timeout, or when the caller drops this
     /// future, the extension is sent a `cancel` for the request.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the extension backend drives it from F4")
-    )]
     pub async fn request(
         &self,
         conversation_id: &str,
