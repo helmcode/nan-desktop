@@ -3,8 +3,12 @@
 //! connects to it, proves it may talk to the app with the token, and from
 //! then on carries framed protocol messages both ways.
 //!
-//! - The token is new on every launch; the relay injects it into `hello`
-//!   (D02), the extension never reads it.
+//! - Endpoint: a Unix domain socket in a `0700` directory (socket `0600`,
+//!   peer uid checked) or, on Windows, a named pipe with an unguessable
+//!   name that refuses remote clients.
+//! - `connection.json` (`0600`, rewritten on every launch) tells the relay
+//!   the endpoint and the token. The extension never reads it: the relay
+//!   injects the token into `hello` (D02).
 //! - A missing or wrong token closes the connection without an answer; an
 //!   incompatible protocol version is answered with
 //!   `welcome{error: "incompatible"}` and remembered for
@@ -21,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::{Either, select};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -29,6 +34,8 @@ use super::ExtensionStatus;
 use super::framing::{self, MAX_FRAME};
 use super::protocol::{self, Body, Message, Update, WelcomeError};
 
+/// The file that tells the relay where the app listens.
+pub const CONNECTION_FILE: &str = "connection.json";
 /// Present once an extension has completed a handshake on this machine.
 pub const SEEN_FILE: &str = "extension-seen";
 /// The relay has this long to send `hello` after connecting.
@@ -36,6 +43,17 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A session with no message for this long is closed (the extension pings
 /// every 20 s).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What `connection.json` holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionInfo {
+    /// Format of this file (not the protocol version).
+    pub v: u32,
+    /// Socket path (Unix) or pipe name (Windows).
+    pub endpoint: String,
+    /// Hex of 32 random bytes, new on every launch.
+    pub token: String,
+}
 
 /// The signed-in account `welcome` describes (both `None` when signed out).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,7 +63,7 @@ pub struct Account {
     pub label: Option<String>,
 }
 
-type AccountFn = Arc<dyn Fn() -> Account + Send + Sync>;
+pub type AccountFn = Arc<dyn Fn() -> Account + Send + Sync>;
 
 /// State shared by the IPC server and the `extension_status` command.
 pub struct Hub {
@@ -100,6 +118,15 @@ impl Hub {
     /// `not_installed`.
     pub fn disabled(app_version: String) -> Self {
         Self::new(String::new(), app_version, None, Arc::new(Account::default))
+    }
+
+    /// The connection info for `endpoint` with this hub's token.
+    pub fn connection_info(&self, endpoint: String) -> ConnectionInfo {
+        ConnectionInfo {
+            v: 1,
+            endpoint,
+            token: self.token.clone(),
+        }
     }
 
     pub fn status(&self) -> ExtensionStatus {
@@ -356,6 +383,174 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(hub: Arc<Hub>, stream: S) 
     }
     hub.deactivate(conn);
 }
+
+/// Bind the endpoint under `dir`, publish `connection.json` and serve
+/// until the app exits. Errors mean "no extension support this launch",
+/// never a failed startup.
+pub async fn listen(hub: Arc<Hub>, dir: PathBuf) -> std::io::Result<()> {
+    platform::listen(hub, &dir).await
+}
+
+/// Pause before the next accept after a failed one.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// Serve every connection `next` yields, forever. `next` takes the
+/// listener state and hands it back with the result, so its future owns
+/// everything it uses. `Ok(None)` is a peer that was turned away. An `Err`
+/// (a failed accept/connect, or no new pipe instance) is logged without
+/// content and retried after [`ACCEPT_RETRY`]: only binding the endpoint,
+/// before this loop, is fatal.
+async fn accept_loop<L, S, F, Fut>(hub: Arc<Hub>, mut listener: L, next: F) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    F: Fn(L) -> Fut,
+    Fut: std::future::Future<Output = (L, std::io::Result<Option<S>>)>,
+{
+    loop {
+        let (returned, accepted) = next(listener).await;
+        listener = returned;
+        match accepted {
+            Ok(Some(stream)) => {
+                tauri::async_runtime::spawn(serve(Arc::clone(&hub), stream));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!(
+                    "helmcode-desktop: native host IPC accept failed ({:?}), retrying",
+                    err.kind()
+                );
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
+}
+
+fn publish(hub: &Hub, dir: &Path, endpoint: String) -> std::io::Result<()> {
+    let info = serde_json::to_vec(&hub.connection_info(endpoint)).map_err(std::io::Error::other)?;
+    crate::skills::write_atomic(&dir.join(CONNECTION_FILE), &info)
+}
+
+#[cfg(unix)]
+pub(crate) mod platform {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use tokio::net::UnixListener;
+
+    use super::Hub;
+
+    /// `sun_path` holds 104 bytes on macOS (108 on Linux) including the
+    /// NUL; stay under both.
+    const MAX_SOCKET_PATH: usize = 100;
+
+    /// The effective uid of this process.
+    pub(crate) fn euid() -> u32 {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() }
+    }
+
+    /// Create `dir` (if needed) as a private directory: a real directory
+    /// (not a symlink) owned by this user, mode `0700`.
+    pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let meta = std::fs::symlink_metadata(dir)?;
+        if !meta.is_dir() {
+            return Err(std::io::Error::other("native host dir is not a directory"));
+        }
+        if meta.uid() != euid() {
+            return Err(std::io::Error::other("native host dir has another owner"));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    }
+
+    /// Where the socket goes: inside `dir` when the path fits in
+    /// `sun_path`, else in a per-user directory under the temp dir.
+    pub(crate) fn socket_path(dir: &Path) -> PathBuf {
+        let preferred = dir.join("ipc.sock");
+        if preferred.as_os_str().len() <= MAX_SOCKET_PATH {
+            return preferred;
+        }
+        let short = std::env::temp_dir()
+            .join(format!("nan-desktop-{}", euid()))
+            .join("ipc.sock");
+        if short.as_os_str().len() <= MAX_SOCKET_PATH {
+            return short;
+        }
+        PathBuf::from(format!("/tmp/nan-desktop-{}/ipc.sock", euid()))
+    }
+
+    pub(super) async fn listen(hub: Arc<Hub>, dir: &Path) -> std::io::Result<()> {
+        ensure_private_dir(dir)?;
+        let socket = socket_path(dir);
+        if let Some(parent) = socket.parent() {
+            ensure_private_dir(parent)?;
+        }
+        match std::fs::remove_file(&socket) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let listener = UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        super::publish(&hub, dir, socket.to_string_lossy().into_owned())?;
+        super::accept_loop(hub, listener, |listener| async move {
+            let accepted = listener.accept().await.map(|(stream, _)| {
+                // Defense in depth on top of the 0700 directory.
+                let ours = stream.peer_cred().map(|cred| cred.uid()).ok() == Some(euid());
+                ours.then_some(stream)
+            });
+            (listener, accepted)
+        })
+        .await
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod platform {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    use super::Hub;
+
+    pub(super) async fn listen(hub: Arc<Hub>, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        // The name is unguessable (random per launch) and only written to
+        // the user's own connection.json; `first_pipe_instance` fails if
+        // anyone else already owns the name.
+        let name = format!(r"\\.\pipe\com.helmcode.nan.desktop-{}", super::new_token()?);
+        let first = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&name)?;
+        super::publish(&hub, dir, name.clone())?;
+        // The listener state is the instance waiting for a client, if any.
+        super::accept_loop(hub, Some(first), move |waiting| {
+            let name = name.clone();
+            async move {
+                let next_instance = || {
+                    ServerOptions::new()
+                        .reject_remote_clients(true)
+                        .create(&name)
+                };
+                let server = match waiting.map_or_else(next_instance, Ok) {
+                    Ok(server) => server,
+                    Err(err) => return (None, Err(err)),
+                };
+                // A failed connect drops this instance; the retry makes a new one.
+                if let Err(err) = server.connect().await {
+                    return (None, Err(err));
+                }
+                // Listen again before serving; on failure the next call retries.
+                (next_instance().ok(), Ok(Some(server)))
+            }
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,6 +851,41 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_accept_is_retried_and_the_next_connection_is_served() {
+        let hub = hub(None);
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let server = Arc::new(std::sync::Mutex::new(Some(server)));
+        let (calls, mut call) = tokio::sync::watch::channel(0);
+        block_on(async {
+            // The listener state counts the calls: an error, a turned-away
+            // peer, then the real connection; the fourth call waits.
+            let accepting =
+                tauri::async_runtime::spawn(accept_loop(Arc::clone(&hub), 0, move |n: usize| {
+                    let server = Arc::clone(&server);
+                    calls.send_replace(n + 1);
+                    async move {
+                        let accepted = match n {
+                            0 => Err(std::io::Error::other("transient")),
+                            1 => Ok(None),
+                            2 => Ok(server.lock().unwrap().take()),
+                            _ => std::future::pending().await,
+                        };
+                        (n + 1, accepted)
+                    }
+                }));
+            send_raw(&mut client, &hello(1, Some(TOKEN))).await;
+            let welcome = recv(&mut client).await.expect("served after the error");
+            assert_eq!(welcome["type"], "welcome");
+            assert!(welcome.get("error").is_none(), "{welcome}");
+            send_raw(&mut client, br#"{"v":1,"type":"ping"}"#).await;
+            assert_eq!(recv(&mut client).await.unwrap()["type"], "pong");
+            // The loop kept going: it is waiting for a fourth connection.
+            call.wait_for(|n| *n == 4).await.unwrap();
+            accepting.abort();
+        });
+    }
+
+    #[test]
     fn a_disabled_hub_accepts_no_one() {
         let hub = Arc::new(Hub::disabled("0.2.16".into()));
         block_on(async {
@@ -664,5 +894,73 @@ mod tests {
             assert_eq!(recv(&mut client).await, None);
         });
         assert_eq!(hub.status(), ExtensionStatus::NotInstalled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_unix_listener_is_private_and_publishes_its_endpoint() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A short base: the socket must fit in sun_path.
+        let base = tempfile::Builder::new()
+            .prefix("nh")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let dir = base.path().join("native-host");
+        let hub = hub(None);
+        block_on(async {
+            let server = tauri::async_runtime::spawn(listen(Arc::clone(&hub), dir.clone()));
+            let file = dir.join(CONNECTION_FILE);
+            for _ in 0..200 {
+                if file.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&file), 0o600);
+            let info: ConnectionInfo =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(info.token, TOKEN);
+            assert_eq!(mode(Path::new(&info.endpoint)), 0o600);
+            let mut client = tokio::net::UnixStream::connect(&info.endpoint)
+                .await
+                .unwrap();
+            framing::write_payload(&mut client, &hello(1, Some(TOKEN)), MAX_FRAME)
+                .await
+                .unwrap();
+            let welcome = framing::read_payload(&mut client, MAX_FRAME)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(String::from_utf8(welcome).unwrap().contains("\"welcome\""));
+            server.abort();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_too_long_socket_path_falls_back_to_a_short_private_one() {
+        let long = Path::new("/").join("x".repeat(120));
+        let socket = platform::socket_path(&long);
+        assert!(socket.as_os_str().len() <= 100, "{}", socket.display());
+        assert!(
+            socket
+                .to_string_lossy()
+                .contains(&format!("nan-desktop-{}", platform::euid()))
+        );
+        let short = Path::new("/tmp/nh");
+        assert_eq!(platform::socket_path(short), short.join("ipc.sock"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_native_host_dir_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let target = base.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        let link = base.path().join("native-host");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(platform::ensure_private_dir(&link).is_err());
     }
 }

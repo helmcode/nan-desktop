@@ -13,7 +13,40 @@ pub mod framing;
 pub mod ipc;
 pub mod protocol;
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use serde::Serialize;
+use tauri::Manager as _;
+
+/// The app's bundle identifier (`tauri.conf.json`): the relay runs before
+/// Tauri starts, so it resolves the app data dir from this constant.
+pub const APP_IDENTIFIER: &str = "com.helmcode.nan.desktop";
+/// Subdirectory of the app data dir for everything in this module.
+pub const DIR_NAME: &str = "native-host";
+
+/// The files the app and the relay share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    pub dir: PathBuf,
+}
+
+impl Paths {
+    /// The native host dir under an app data dir.
+    pub fn under(app_data: &Path) -> Self {
+        Self {
+            dir: app_data.join(DIR_NAME),
+        }
+    }
+
+    pub fn connection_file(&self) -> PathBuf {
+        self.dir.join(ipc::CONNECTION_FILE)
+    }
+
+    pub fn seen_marker(&self) -> PathBuf {
+        self.dir.join(ipc::SEEN_FILE)
+    }
+}
 
 /// What the app knows about the extension (`extension_status`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,10 +67,82 @@ pub enum ExtensionStatus {
     },
 }
 
+/// Start the IPC server (startup, never fails): manages the [`ipc::Hub`]
+/// `extension_status` reads. Without an app data dir the hub accepts no
+/// one and the status stays `not_installed`.
+pub fn init(app: &tauri::App) {
+    let app_version = app.package_info().version.to_string();
+    let launched = app.path().app_data_dir().ok().and_then(|app_data| {
+        let paths = Paths::under(&app_data);
+        let account: ipc::AccountFn = Arc::new(move || active_account(&app_data));
+        launch(paths, app_version.clone(), account).ok()
+    });
+    let hub = match launched {
+        Some((hub, _server)) => hub,
+        None => Arc::new(ipc::Hub::disabled(app_version)),
+    };
+    app.manage(hub);
+}
+
+/// One launch of the IPC server: a NEW token (never the previous launch's),
+/// a hub for it, and the listener that publishes it in `connection.json`.
+pub fn launch(
+    paths: Paths,
+    app_version: String,
+    account: ipc::AccountFn,
+) -> std::io::Result<(Arc<ipc::Hub>, tauri::async_runtime::JoinHandle<()>)> {
+    let hub = Arc::new(ipc::Hub::new(
+        ipc::new_token()?,
+        app_version,
+        Some(paths.seen_marker()),
+        account,
+    ));
+    let server = Arc::clone(&hub);
+    let task = tauri::async_runtime::spawn(async move {
+        if let Err(err) = ipc::listen(server, paths.dir).await {
+            eprintln!("helmcode-desktop: native host IPC unavailable ({err})");
+        }
+    });
+    Ok((hub, task))
+}
+
+/// The signed-in account `welcome` names: the active profile (realm) and
+/// its email, only while signed in (same rule as `profiles_load`).
+fn active_account(app_data: &Path) -> ipc::Account {
+    let Ok(store) = crate::profile::load_or_seed(app_data) else {
+        return ipc::Account::default();
+    };
+    account_of(crate::overview_with(&store, crate::key_status))
+}
+
+fn account_of(overview: crate::ProfileOverview) -> ipc::Account {
+    match overview.active_user {
+        Some(user) => ipc::Account {
+            realm: overview.active_profile,
+            label: user.email,
+        },
+        None => ipc::Account::default(),
+    }
+}
+
+/// The extension's state for the UI: `not_installed`, `disconnected`,
+/// `connected{ext_version}` or `incompatible{ext_version, update}`.
+#[tauri::command]
+pub fn extension_status(hub: tauri::State<'_, Arc<ipc::Hub>>) -> ExtensionStatus {
+    hub.status()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_identifier_matches_tauri_conf() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], APP_IDENTIFIER);
+    }
 
     #[test]
     fn the_status_serializes_with_a_state_tag() {
@@ -64,5 +169,109 @@ mod tests {
             .unwrap(),
             json!({"state": "incompatible", "ext_version": "0.1.0", "update": "extension"})
         );
+    }
+
+    #[test]
+    fn the_account_is_named_only_while_signed_in() {
+        let overview = |active_user| crate::ProfileOverview {
+            profiles: Vec::new(),
+            active_profile: Some("helmcode".into()),
+            active_user,
+            relogin_pending: false,
+        };
+        assert_eq!(account_of(overview(None)), ipc::Account::default());
+        let user = crate::ActiveUser {
+            email: Some("member@example.com".into()),
+            realm: "realm-folder".into(),
+        };
+        assert_eq!(
+            account_of(overview(Some(user))),
+            ipc::Account {
+                realm: Some("helmcode".into()),
+                label: Some("member@example.com".into())
+            }
+        );
+    }
+
+    #[test]
+    fn paths_live_in_the_native_host_dir() {
+        let paths = Paths::under(Path::new("/data/app"));
+        assert_eq!(paths.dir, Path::new("/data/app/native-host"));
+        assert_eq!(
+            paths.connection_file(),
+            Path::new("/data/app/native-host/connection.json")
+        );
+        assert_eq!(
+            paths.seen_marker(),
+            Path::new("/data/app/native-host/extension-seen")
+        );
+    }
+
+    /// Connect to `endpoint`, say `hello` with `token`, return the answer
+    /// (`None`: closed without one).
+    #[cfg(unix)]
+    async fn handshake(endpoint: &str, token: &str) -> Option<serde_json::Value> {
+        let mut stream = tokio::net::UnixStream::connect(endpoint).await.unwrap();
+        let hello = json!({"v": 1, "type": "hello", "ext_version": "0.1.0",
+                           "browser": "chrome", "token": token});
+        framing::write_payload(
+            &mut stream,
+            &serde_json::to_vec(&hello).unwrap(),
+            framing::MAX_FRAME,
+        )
+        .await
+        .unwrap();
+        framing::read_payload(&mut stream, framing::MAX_FRAME)
+            .await
+            .ok()
+            .flatten()
+            .map(|payload| serde_json::from_slice(&payload).unwrap())
+    }
+
+    /// The `connection.json` under `paths` once it holds a token other
+    /// than `previous`.
+    #[cfg(unix)]
+    async fn published(paths: &Paths, previous: Option<&str>) -> ipc::ConnectionInfo {
+        for _ in 0..400 {
+            if let Ok(bytes) = std::fs::read(paths.connection_file())
+                && let Ok(info) = serde_json::from_slice::<ipc::ConnectionInfo>(&bytes)
+                && Some(info.token.as_str()) != previous
+            {
+                return info;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("connection.json was not (re)published");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_launch_publishes_a_new_token_and_the_previous_one_stops_working() {
+        // A short base: the socket must fit in sun_path.
+        let base = tempfile::Builder::new()
+            .prefix("nh")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let paths = Paths::under(base.path());
+        let account: ipc::AccountFn = Arc::new(ipc::Account::default);
+        tauri::async_runtime::block_on(async {
+            let (_, first_server) =
+                launch(paths.clone(), "0.2.16".into(), Arc::clone(&account)).unwrap();
+            let first = published(&paths, None).await;
+            assert!(handshake(&first.endpoint, &first.token).await.is_some());
+            // The app quits and starts again on the same data dir.
+            first_server.abort();
+            let _ = first_server.await;
+            let (_, second_server) = launch(paths.clone(), "0.2.16".into(), account).unwrap();
+            let second = published(&paths, Some(&first.token)).await;
+            assert_ne!(second.token, first.token, "a new token per launch");
+            // The previous launch's token gets no answer at all...
+            assert_eq!(handshake(&second.endpoint, &first.token).await, None);
+            // ...the new one completes the handshake.
+            let welcome = handshake(&second.endpoint, &second.token).await.unwrap();
+            assert_eq!(welcome["type"], "welcome");
+            assert!(welcome.get("error").is_none(), "{welcome}");
+            second_server.abort();
+        });
     }
 }

@@ -79,6 +79,7 @@ const APP_COMMANDS: &[&str] = &[
     "browser_state",
     "browser_control",
     "browser_set_language",
+    "extension_status",
 ];
 
 fn main() {

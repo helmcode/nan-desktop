@@ -298,6 +298,9 @@ pub fn run() {
                 // startup).
                 images::sweep_orphans_in_background(dir);
             }
+            // Browser extension (F1): the local IPC server the native host
+            // relay connects to. Background; never fails startup.
+            native_host::init(app);
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")
@@ -388,7 +391,10 @@ pub fn run() {
             updater::update_install,
             browser::browser_state,
             browser::browser_control,
-            browser::browser_set_language
+            browser::browser_set_language,
+            // Browser extension (F1): not_installed / disconnected /
+            // connected / incompatible.
+            native_host::extension_status
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
