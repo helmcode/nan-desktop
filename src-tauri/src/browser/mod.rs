@@ -42,6 +42,7 @@ use serde::Serialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::tools::grants::BrowserBackendKind;
 use backend::{BrowserBackend, InAppWindow};
 use page::ScriptError;
 use policy::{FieldClass, Gate, Sensitive};
@@ -1059,6 +1060,9 @@ pub(crate) async fn run_model_tool(
             "This model cannot see images. Use browser_read to read the page as text.",
         ));
     }
+    if crate::tools::browser_backend(app) == BrowserBackendKind::Extension {
+        return ToolRun::text(extension_unavailable_error());
+    }
     let state = app.state::<BrowserState>();
     let caller = Caller {
         backend: &InAppWindow { app },
@@ -1118,6 +1122,16 @@ async fn drive(
         run.content = with_download_note(&run.content);
     }
     run
+}
+
+/// The account chose the browser extension, which this version cannot
+/// drive yet: fail closed, never fall back to the in-app window.
+fn extension_unavailable_error() -> String {
+    tools::error(
+        "browser_unavailable",
+        "The assistant's browser is set to the Chrome extension, which this version of the \
+         app cannot use yet. Ask the user to switch it back to the in-app browser.",
+    )
 }
 
 /// Who may drive the browser now (D27). v1 has one driver: a single lock
@@ -1480,6 +1494,20 @@ mod tests {
         assert!(!label.contains("<<<") && !label.contains('\u{7}'));
         assert!(label.chars().count() <= 80);
         assert!(!value["message"].as_str().unwrap().contains("Delete"));
+    }
+
+    #[test]
+    fn the_extension_backend_fails_closed_until_it_exists() {
+        let value: serde_json::Value =
+            serde_json::from_str(&extension_unavailable_error()).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"], "browser_unavailable");
+        assert!(
+            value["message"]
+                .as_str()
+                .unwrap()
+                .contains("in-app browser")
+        );
     }
 
     #[test]

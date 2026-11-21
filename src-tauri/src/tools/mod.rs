@@ -2653,6 +2653,19 @@ pub(crate) fn browser_allows_without_asking(app: &AppHandle) -> bool {
     browser_allows(stored, state.browser_session_allowed())
 }
 
+/// The browser the assistant drives for the running app. Any failure to
+/// read the store reads as the in-app browser. Read-only: a missing store
+/// is the default in memory and nothing is written. Read once per browser
+/// call, before the driver lock; the permission mode stays a separate,
+/// live read at each site gate so a change made while the call waits for
+/// the lock still applies.
+pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
+    data_dir(app)
+        .and_then(|dir| grants::load_or_seed(&dir))
+        .map(|store| store.browser_backend)
+        .unwrap_or_default()
+}
+
 /// The native confirmation for letting the browser work without asking
 /// (`session`: only until the app quits). Spanish like every core dialog.
 fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
