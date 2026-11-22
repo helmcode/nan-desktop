@@ -778,28 +778,31 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_call(BATCH, &batch.to_string(), EXTENSION),
-            Ok(BrowserCall::Batch {
-                steps: vec![
-                    (
-                        BrowserCall::Type {
-                            element_id: 1,
-                            text: "Ana".into(),
-                            submit: false
-                        },
-                        Some("Rellenar el formulario".into())
-                    ),
-                    (
-                        BrowserCall::Type {
-                            element_id: 2,
-                            text: "ana@example.com".into(),
-                            submit: false
-                        },
-                        Some("Poner el correo".into())
-                    ),
-                    (BrowserCall::Read, None),
-                ],
-            })
+            parse_with_summary(BATCH, &batch.to_string(), EXTENSION),
+            Ok((
+                BrowserCall::Batch {
+                    steps: vec![
+                        (
+                            BrowserCall::Type {
+                                element_id: 1,
+                                text: "Ana".into(),
+                                submit: false
+                            },
+                            Some("Rellenar el formulario".into())
+                        ),
+                        (
+                            BrowserCall::Type {
+                                element_id: 2,
+                                text: "ana@example.com".into(),
+                                submit: false
+                            },
+                            Some("Poner el correo".into())
+                        ),
+                        (BrowserCall::Read, None),
+                    ],
+                },
+                Some("Rellenar el formulario".into())
+            ))
         );
         let with =
             |actions: Value| json!({ "action_summary": "s", "actions": actions }).to_string();
@@ -925,32 +928,6 @@ mod tests {
         assert_eq!(
             summary(&long, ext).map(|s| s.chars().count()),
             Some(MAX_SUMMARY_CHARS)
-        );
-    }
-
-    #[test]
-    fn a_batch_keeps_each_steps_own_summary_or_the_batchs() {
-        let batch = json!({
-            "action_summary": "Rellenar el formulario",
-            "actions": [
-                { "tool": TYPE, "args": { "element_id": 1, "text": "Ana" } },
-                { "tool": TYPE, "args": { "element_id": 2, "text": "b", "action_summary": "Poner el correo" } },
-                { "tool": READ }
-            ]
-        });
-        let (call, own) = parse_with_summary(BATCH, &batch.to_string(), EXTENSION).unwrap();
-        assert_eq!(own.as_deref(), Some("Rellenar el formulario"));
-        let BrowserCall::Batch { steps } = call else {
-            panic!("a batch")
-        };
-        let summaries: Vec<_> = steps.into_iter().map(|(_, summary)| summary).collect();
-        assert_eq!(
-            summaries,
-            [
-                Some("Rellenar el formulario".to_string()),
-                Some("Poner el correo".to_string()),
-                None
-            ]
         );
     }
 
