@@ -501,31 +501,36 @@ pub fn compose_messages(
 /// when the plan lacks shared links, nothing otherwise (never mention a
 /// tool the model cannot call).
 pub fn with_share_guidance(
-    mut messages: Vec<serde_json::Value>,
+    messages: Vec<serde_json::Value>,
     offer: tools::share_artifact::ShareOffer,
 ) -> Vec<serde_json::Value> {
-    if let Some(extra) = offer.guidance()
-        && let Some(first) = messages.first_mut()
-        && first["role"] == "system"
-        && let Some(text) = first["content"].as_str()
-    {
-        first["content"] = format!("{text}\n\n{extra}").into();
-    }
-    messages
+    append_system(messages, offer.guidance())
 }
 
 /// Append the Chrome-extension browser rules to the system message when
 /// the extension is this reply's browser (nothing for the in-app one).
 pub fn with_browser_guidance(
-    mut messages: Vec<serde_json::Value>,
+    messages: Vec<serde_json::Value>,
     browser: BrowserBackendKind,
 ) -> Vec<serde_json::Value> {
-    if browser == BrowserBackendKind::Extension
+    append_system(
+        messages,
+        (browser == BrowserBackendKind::Extension)
+            .then_some(crate::browser::tools::EXTENSION_GUIDANCE),
+    )
+}
+
+/// Append `extra` to the leading system message (nothing when there is no
+/// extra text or the conversation does not start with a system message).
+fn append_system(
+    mut messages: Vec<serde_json::Value>,
+    extra: Option<&str>,
+) -> Vec<serde_json::Value> {
+    if let Some(extra) = extra
         && let Some(first) = messages.first_mut()
         && first["role"] == "system"
         && let Some(text) = first["content"].as_str()
     {
-        let extra = crate::browser::tools::EXTENSION_GUIDANCE;
         first["content"] = format!("{text}\n\n{extra}").into();
     }
     messages
