@@ -88,7 +88,7 @@ export function BrowserBar({
   );
   if (view.in_chrome && agent !== null) {
     return (
-      <section className="browser-bar browser-bar-chrome" role="region" aria-label={t.browser.chromeRegion}>
+      <section className="browser-bar" role="region" aria-label={t.browser.chromeRegion}>
         <div className="browser-bar-row">
           <span className="browser-bar-icon" aria-hidden="true">
             <IconGlobe size={15} />
