@@ -4246,7 +4246,6 @@ button:disabled {
     white-space: nowrap;
   }
 }
-/* In-app browser permission mode (same selector as "Carpetas nuevas"). */
 /* Settings > Browser (F5): the extension's state, store link and steps. */
 .settings-subtitle {
   margin: 1rem 0 0.5rem;
@@ -4292,6 +4291,7 @@ button:disabled {
   font-size: 0.85rem;
   color: var(--text-2);
 }
+/* In-app browser permission mode (same selector as "Carpetas nuevas"). */
 .browser-mode {
   display: flex;
   flex-direction: column;
