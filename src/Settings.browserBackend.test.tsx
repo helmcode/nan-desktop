@@ -19,7 +19,7 @@ import { I18nProvider } from "./i18n";
 import type { Locale } from "./i18n/locale";
 import { Settings } from "./Settings";
 import type { SettingsSection } from "./components/UserMenu";
-import type { Workspace } from "./workspace";
+import { emptyWorkspace } from "./test/workspace";
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
 afterEach(() => {
@@ -27,22 +27,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const workspace: Workspace = {
-  folders: [],
-  computerWide: null,
-  modes: {},
-  busy: false,
-  error: "",
-  clearError: vi.fn(),
-  refresh: vi.fn(async () => {}),
-  addFolder: vi.fn(async () => true),
-  pickFolder: vi.fn(async () => null),
-  repickFolder: vi.fn(async () => true),
-  setMode: vi.fn(async () => null),
-  enableComputerWide: vi.fn(async () => true),
-  disableComputerWide: vi.fn(async () => {}),
-  removeGrant: vi.fn(async () => {}),
-};
+const workspace = emptyWorkspace();
 
 type Status = Record<string, unknown>;
 
