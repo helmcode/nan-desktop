@@ -206,10 +206,12 @@ pub fn tool_definitions(offer: Offer) -> Vec<Value> {
                 "required": ["x", "y", "width", "height"]
             });
         }
-        defs[0]["function"]["parameters"]["properties"]["new_tab"] = json!({
-            "type": "boolean",
-            "description": "Open the page in a new tab of this conversation's tab group and work there. Default false (the current tab)."
-        });
+        if let Some(open) = defs.iter_mut().find(|d| d["function"]["name"] == OPEN) {
+            open["function"]["parameters"]["properties"]["new_tab"] = json!({
+                "type": "boolean",
+                "description": "Open the page in a new tab of this conversation's tab group and work there. Default false (the current tab)."
+            });
+        }
         defs.push(def(
             TABS,
             "List the tabs of this conversation's tab group in the user's Chrome, or switch to one of them with switch_to (its id from the list). Switching returns that tab's page.",
