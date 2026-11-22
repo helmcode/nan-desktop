@@ -92,6 +92,16 @@ pub enum BrowserBackendKind {
     Extension,
 }
 
+impl BrowserBackendKind {
+    /// The wire name (the one `Serialize` writes).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InApp => "in_app",
+            Self::Extension => "extension",
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for BrowserBackendKind {
     /// Tolerant: anything but `"extension"` (say, a value a newer version
     /// wrote) loads as `in_app`, which gives the assistant nothing the user

@@ -2798,13 +2798,7 @@ pub(crate) fn apply_browser_backend(
             outcome: "ok".into(),
             grant_id: None,
             profile_id: None,
-            detail: Some(
-                match backend {
-                    grants::BrowserBackendKind::InApp => "in_app",
-                    grants::BrowserBackendKind::Extension => "extension",
-                }
-                .to_string(),
-            ),
+            detail: Some(backend.as_str().to_string()),
         },
     )
 }
