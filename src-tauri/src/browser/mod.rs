@@ -673,6 +673,23 @@ impl BrowserError {
                     "Chrome did not select that option by typing its text; the dropdown may now \
                      show another option. Ask the user to choose it.",
                 ),
+                // The user pressed Parar or took over: the extension
+                // refuses until the answer ends (its pause, D26).
+                "cancelled" => tools::error(
+                    "user_stopped",
+                    "The user stopped the assistant in the browser. Do not use the browser again \
+                     in this answer: tell the user briefly what you did and what is left.",
+                ),
+                "bad_region" => tools::error(
+                    "bad_region",
+                    "That region is not inside the page. Use x, y, width and height inside the \
+                     last screenshot.",
+                ),
+                "overlay_hidden" => tools::error(
+                    "overlay_hidden",
+                    "NaN could not show its frame on that tab, so it did not act. Try once more; \
+                     if it fails again, ask the user to reload the tab.",
+                ),
                 _ => tools::error("page_error", "The page could not do that."),
             },
             Self::Script(ScriptError::Malformed) => {
@@ -1895,5 +1912,10 @@ mod tests {
         assert!(page("restricted_url").contains("restricted_page"));
         let unselected = page("not_selected");
         assert!(unselected.contains("option_not_selected") && unselected.contains("Ask the user"));
+        let stopped = page("cancelled");
+        assert!(stopped.contains("\"user_stopped\"") && stopped.contains("Do not use the browser"));
+        assert!(page("bad_region").contains("\"bad_region\""));
+        let hidden = page("overlay_hidden");
+        assert!(hidden.contains("\"overlay_hidden\"") && hidden.contains("did not act"));
     }
 }
