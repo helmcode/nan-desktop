@@ -70,6 +70,76 @@ pub struct ParsedUrl {
     pub site: String,
     /// Local network / loopback address: always needs an explicit approval.
     pub private: bool,
+    /// On the fixed list of sites that ask in every permission mode
+    /// ([`always_asks`], D09).
+    pub always_ask: bool,
+}
+
+/// Sites the agent never uses without a card, whatever the browser
+/// permission mode (D09): sign-in providers, payment gateways, banks,
+/// password managers, cloud consoles and the Chrome Web Store. Each entry
+/// matches the host and every subdomain of it, whole labels only.
+const ALWAYS_ASK: &[&str] = &[
+    // Sign-in providers.
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "account.microsoft.com",
+    "appleid.apple.com",
+    "login.yahoo.com",
+    "okta.com",
+    "auth0.com",
+    // Payment gateways and wallets.
+    "paypal.com",
+    "stripe.com",
+    "pay.google.com",
+    "wise.com",
+    "revolut.com",
+    "klarna.com",
+    "redsys.es",
+    "bizum.es",
+    // Banks.
+    "bbva.es",
+    "bbva.com",
+    "santander.com",
+    "bancosantander.es",
+    "caixabank.es",
+    "caixabank.com",
+    "bankinter.com",
+    "ing.es",
+    "bancsabadell.com",
+    "openbank.es",
+    "unicajabanco.es",
+    "kutxabank.es",
+    "abanca.com",
+    "ibercaja.es",
+    "n26.com",
+    // Password managers.
+    "1password.com",
+    "bitwarden.com",
+    "lastpass.com",
+    "dashlane.com",
+    "keepersecurity.com",
+    // Cloud consoles.
+    "console.aws.amazon.com",
+    "signin.aws.amazon.com",
+    "portal.azure.com",
+    "console.cloud.google.com",
+    "dash.cloudflare.com",
+    "cloud.digitalocean.com",
+    // Where extensions are installed.
+    "chromewebstore.google.com",
+    "chrome.google.com",
+];
+
+/// Is `host` (lowercase, no trailing dot) on the always-ask list? Pure.
+pub fn always_asks(host: &str) -> bool {
+    ALWAYS_ASK.iter().any(|entry| {
+        host == *entry
+            || host
+                .strip_suffix(entry)
+                .is_some_and(|rest| rest.ends_with('.'))
+    })
 }
 
 /// The approval key of a host: lowercase, without a leading `www.`.
@@ -148,6 +218,7 @@ fn check(url: Url) -> Result<ParsedUrl, UrlRefusal> {
     };
     Ok(ParsedUrl {
         site: site_key(&host),
+        always_ask: always_asks(&host),
         host,
         url,
         private,
@@ -319,6 +390,48 @@ mod tests {
         assert_eq!(parse_agent_url("https://"), Err(UrlRefusal::Invalid));
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL_LEN));
         assert_eq!(parse_agent_url(&long), Err(UrlRefusal::TooLong));
+    }
+
+    #[test]
+    fn sign_in_payment_bank_vault_console_and_store_hosts_always_ask() {
+        for raw in [
+            "https://accounts.google.com/signin",
+            "https://login.microsoftonline.com/",
+            "https://appleid.apple.com/",
+            "https://acme.okta.com/",
+            "https://www.paypal.com/checkout",
+            "https://checkout.stripe.com/c/pay",
+            "https://www.bbva.es/",
+            "https://bancaonline.caixabank.es/",
+            "https://vault.bitwarden.com/",
+            "https://my.1password.com/",
+            "https://console.aws.amazon.com/",
+            "https://portal.azure.com/",
+            "https://console.cloud.google.com/",
+            "https://dash.cloudflare.com/",
+            "https://chromewebstore.google.com/detail/x",
+            "https://ACCOUNTS.GOOGLE.COM./",
+        ] {
+            assert!(ok(raw).always_ask, "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_always_ask_list_matches_whole_labels_only() {
+        for raw in [
+            "https://example.com/",
+            "https://google.com/",
+            "https://mail.google.com/",
+            "https://notpaypal.com/",
+            "https://paypal.com.evil.example/",
+            "https://stripe.com.evil.example/",
+            "https://docs.aws.amazon.com/",
+        ] {
+            assert!(!ok(raw).always_ask, "{raw}");
+        }
+        assert!(always_asks("paypal.com"));
+        assert!(always_asks("www.paypal.com"));
+        assert!(!always_asks("xpaypal.com"));
     }
 
     #[test]

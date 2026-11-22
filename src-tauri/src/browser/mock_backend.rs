@@ -479,6 +479,31 @@ mod core_gates {
     }
 
     #[test]
+    fn an_always_ask_site_asks_even_in_allow_mode_and_once_per_conversation() {
+        let prepare = |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
+            g.allow_mode = true;
+            g.answers.borrow_mut().push_back(true);
+        };
+        let outcome = run(
+            "about:blank",
+            &prepare,
+            BrowserCall::Open {
+                url: "https://accounts.google.com/".into(),
+            },
+        );
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(
+            outcome.asks,
+            [(
+                Ask::Site { private: false },
+                "accounts.google.com".to_string()
+            )]
+        );
+        assert!(outcome.notices.is_empty(), "a card, not a notice");
+        assert_eq!(outcome.calls, ["open", "read"], "asked once for the call");
+    }
+
+    #[test]
     fn allow_mode_runs_public_sites_without_a_card_and_says_so_once() {
         let prepare = |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
             g.allow_mode = true;

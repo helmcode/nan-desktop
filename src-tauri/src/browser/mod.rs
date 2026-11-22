@@ -883,9 +883,12 @@ async fn gate_site<B: BrowserBackend, G: Gates>(
     let approved = state.site_approved(caller.conversation_id, &parsed.site);
     // Public sites run without the card only when the browser permission
     // mode (stored or for this session) allows; folder modes play no part.
-    // A local-network address always asks.
-    let allow_mode =
-        policy::runs_without_site_card(parsed.private, caller.gates.allows_without_asking());
+    // A local-network address and the always-ask list (D09) always ask,
+    // once per conversation.
+    let allow_mode = policy::runs_without_site_card(
+        parsed.private || parsed.always_ask,
+        caller.gates.allows_without_asking(),
+    );
     match policy::site_gate(approved, allow_mode, parsed.private) {
         Gate::Run => {
             // Allow mode is NOT remembered: it is re-evaluated on every
