@@ -12,7 +12,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AttachmentKind, GrantView } from "./types";
+import type { AttachmentKind, BrowserBackend, GrantView } from "./types";
 
 // ---------------------------------------------------------------------------
 // Inline approvals (S14) - src-tauri/src/tools/approvals.rs
@@ -254,9 +254,7 @@ export async function setBrowserMode(mode: GrantMode): Promise<GrantMode> {
   return normalizeGrantMode(await invoke<unknown>("tools_set_browser_mode", { mode }));
 }
 
-/// Where the assistant browses (F5, SPEC §4.6): the built-in browser
-/// window, or the user's Chrome through the NaN extension.
-export type BrowserBackend = "in_app" | "extension";
+export type { BrowserBackend };
 
 export function normalizeBrowserBackend(value: unknown): BrowserBackend {
   return value === "extension" ? "extension" : "in_app";

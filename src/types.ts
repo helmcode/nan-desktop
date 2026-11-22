@@ -1,3 +1,7 @@
+/// Where the assistant browses (F5, SPEC §4.6): the built-in browser
+/// window, or the user's Chrome through the NaN extension.
+export type BrowserBackend = "in_app" | "extension";
+
 // IPC payload shapes shared by the screens. The renderer never sees profile
 // URLs, API keys or session tokens (S4/S12): only ids, names, classified
 // error kinds and the user's own content cross the boundary.
@@ -125,7 +129,7 @@ export interface ToolsSettingsView {
   /// The browser is allowed without asking until the app quits.
   browser_session_allow?: boolean;
   /// Where the assistant browses (F5; older cores omit it: `in_app`).
-  browser_backend?: "in_app" | "extension";
+  browser_backend?: BrowserBackend;
 }
 
 export type MemoryMode = "remote" | "local";
