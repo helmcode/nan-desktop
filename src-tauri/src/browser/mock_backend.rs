@@ -33,6 +33,9 @@ pub(super) struct MockBackend {
     pub description: Description,
     /// The conversation's tabs (D24) and the address each one shows.
     pub tabs: Vec<(TabInfo, String)>,
+    /// What the console / network capture answers (D13).
+    pub console: Value,
+    pub network: Value,
     /// The tab the core picked (`None`: the current one).
     pub selected: RefCell<Option<u64>>,
     pub calls: RefCell<Vec<String>>,
@@ -52,6 +55,8 @@ impl MockBackend {
             },
             description: Description::default(),
             tabs: Vec::new(),
+            console: Value::Null,
+            network: Value::Null,
             selected: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
         }
@@ -141,11 +146,13 @@ impl BrowserBackend for MockBackend {
     }
 
     async fn console(&self) -> Result<Value, BrowserError> {
-        Err(BrowserError::Unsupported("mock"))
+        self.call("console");
+        Ok(self.console.clone())
     }
 
     async fn network(&self) -> Result<Value, BrowserError> {
-        Err(BrowserError::Unsupported("mock"))
+        self.call("network");
+        Ok(self.network.clone())
     }
 }
 
@@ -199,6 +206,8 @@ async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<V
             serde_json::json!({ "loaded": backend.open(&url, new_tab).await.map_err(failed)? })
         }
         "tabs" => serde_json::json!({ "tabs": backend.tabs().await.map_err(failed)? }),
+        "console" => backend.console().await.map_err(failed)?,
+        "network" => backend.network().await.map_err(failed)?,
         "current_url" => serde_json::json!({ "url": backend.current_url().await.map_err(failed)? }),
         "read" => serde_json::to_value(backend.read().await.map_err(failed)?).unwrap(),
         "describe" => {
@@ -721,6 +730,87 @@ mod core_gates {
         let outcome = run(SHOP, &unapproved, call);
         assert_eq!(error_of(&outcome), "declined");
         assert!(outcome.calls.is_empty(), "never captured");
+    }
+
+    #[test]
+    fn console_and_network_ask_once_per_site_in_ask_mode() {
+        let first = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            *g = MockGates::answering(&[true]);
+            b.console = serde_json::json!({"entries": [
+                {"level": "error", "text": "boom token=abc", "origin": "https://shop.example"},
+            ]});
+        };
+        let outcome = run(SHOP, &first, BrowserCall::Console);
+        assert_eq!(outcome.asks, [(Ask::Capture, "shop.example".to_string())]);
+        assert_eq!(outcome.calls, ["console"]);
+        let console = outcome.answer["console"].as_str().unwrap();
+        assert!(
+            console.contains("error: boom token=[redacted]"),
+            "{console}"
+        );
+
+        let again = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            s.allow_capture(CONVERSATION, "shop.example");
+            b.network = serde_json::json!({"entries": []});
+        };
+        let outcome = run(SHOP, &again, BrowserCall::Network);
+        assert!(outcome.asks.is_empty(), "once per site and conversation");
+        assert_eq!(outcome.calls, ["network"]);
+    }
+
+    #[test]
+    fn approving_the_capture_of_a_page_never_returns_what_an_earlier_site_logged() {
+        // The tab was on a.example (its console never approved), then moved
+        // to shop.example; the user approves shop.example's capture only.
+        let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            *g = MockGates::answering(&[true, true]);
+            b.console = serde_json::json!({"entries": [
+                {"level": "log", "text": "a.example secret note", "origin": "https://a.example"},
+                {"level": "log", "text": "shop ready", "origin": "https://shop.example"},
+            ]});
+            b.network = serde_json::json!({"entries": [
+                {"method": "GET", "url": "https://a.example/inbox", "type": "fetch",
+                 "origin": "https://a.example"},
+                {"method": "GET", "url": "https://shop.example/cart", "type": "fetch",
+                 "origin": "https://shop.example"},
+            ]});
+        };
+        let outcome = run(SHOP, &prepare, BrowserCall::Console);
+        assert_eq!(outcome.asks, [(Ask::Capture, "shop.example".to_string())]);
+        let console = outcome.answer["console"].as_str().unwrap();
+        assert!(console.contains("shop ready"), "{console}");
+        assert!(!console.contains("a.example"), "{console}");
+        assert_eq!(outcome.answer["other_pages"], 1);
+
+        let outcome = run(SHOP, &prepare, BrowserCall::Network);
+        let requests = outcome.answer["requests"].to_string();
+        assert!(requests.contains("shop.example/cart"), "{requests}");
+        assert!(!requests.contains("a.example"), "{requests}");
+        assert_eq!(outcome.answer["other_pages"], 1);
+    }
+
+    #[test]
+    fn console_on_an_always_ask_site_asks_every_time_and_a_no_reads_nothing() {
+        let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "accounts.google.com");
+            s.allow_capture(CONVERSATION, "accounts.google.com");
+            g.allow_mode = true;
+            b.console = serde_json::json!({"entries": []});
+        };
+        let outcome = run(
+            "https://accounts.google.com/",
+            &prepare,
+            BrowserCall::Console,
+        );
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(
+            outcome.asks,
+            [(Ask::Capture, "accounts.google.com".to_string())]
+        );
+        assert!(outcome.calls.is_empty(), "never read");
     }
 
     #[test]

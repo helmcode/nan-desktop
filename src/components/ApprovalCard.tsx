@@ -41,6 +41,7 @@ function actionIcon(action: string): ReactNode {
     case "browser_login":
     case "browser_payment":
     case "browser_irreversible":
+    case "browser_devtools":
       return <IconGlobe size={16} />;
     case "read_file":
     case "list_files":

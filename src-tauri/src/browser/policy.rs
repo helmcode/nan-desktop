@@ -289,6 +289,19 @@ pub fn typing_gate(field: &FieldFacts) -> Gate {
     }
 }
 
+/// Whether reading the console or the network activity of a site needs
+/// a card (D13): in `ask` mode the first time per site and conversation;
+/// for a local-network address the first time in every mode; for the
+/// always-ask list (D09) every time.
+pub fn capture_needs_card(
+    allowed_before: bool,
+    browser_allows: bool,
+    private: bool,
+    always_ask: bool,
+) -> bool {
+    always_ask || (!allowed_before && (private || !browser_allows))
+}
+
 /// The submit rule for clicks and `browser_type(submit: true)`.
 /// `browser_allows` is the browser permission mode (stored or for this
 /// session): it skips only the send/publish/delete card; logins and
@@ -319,6 +332,18 @@ mod tests {
             label: label.into(),
             ..field(tag, kind)
         }
+    }
+
+    #[test]
+    fn console_and_network_ask_once_per_site_in_ask_mode_and_always_on_the_list() {
+        // (allowed_before, browser_allows, private, always_ask) -> card
+        assert!(capture_needs_card(false, false, false, false));
+        assert!(!capture_needs_card(true, false, false, false));
+        assert!(!capture_needs_card(false, true, false, false));
+        assert!(capture_needs_card(false, true, true, false));
+        assert!(!capture_needs_card(true, true, true, false));
+        assert!(capture_needs_card(true, true, false, true));
+        assert!(capture_needs_card(true, false, false, true));
     }
 
     #[test]

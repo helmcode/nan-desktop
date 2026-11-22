@@ -295,6 +295,7 @@ export const en = {
       browser_login: "Sign in to your account",
       browser_payment: "Pay or buy on this website",
       browser_irreversible: "Send, publish or delete on this website",
+      browser_devtools: "Read this website's console and network activity",
       unknown: "Use your files",
     } as Record<string, string>,
     details: {
@@ -303,6 +304,7 @@ export const en = {
       browser_login: "Check the browser window before allowing it.",
       browser_payment: "Check the browser window before allowing it.",
       browser_irreversible: "Check the browser window before allowing it.",
+      browser_devtools: "Messages and addresses only, with tokens hidden; never form data.",
     } as Record<string, string>,
     afterBrowsing: "Asked because the assistant visited web pages in this task.",
     to: "to",

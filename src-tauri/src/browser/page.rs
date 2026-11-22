@@ -293,7 +293,9 @@ fn clean(text: &str) -> String {
     out.trim().to_string()
 }
 
-fn clip(text: &str, max: usize) -> String {
+/// Flatten `text` to one line (control characters and runs of white space
+/// become one space) and clip it to `max` characters.
+pub(super) fn clip(text: &str, max: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

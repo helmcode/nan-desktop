@@ -138,6 +138,13 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
     expect(screen.getByRole("group").className).toContain("danger");
     cleanup();
+    renderCard({ action: "browser_devtools", target: "shop.example" });
+    expect(screen.getByText("Read this website's console and network activity")).toBeTruthy();
+    expect(
+      screen.getByText("Messages and addresses only, with tokens hidden; never form data."),
+    ).toBeTruthy();
+    expect(screen.getByRole("group").className).not.toContain("danger");
+    cleanup();
     renderCard({ action: "browser_login", target: "mail.example" });
     expect(screen.getByText("Sign in to your account")).toBeTruthy();
     expect(screen.getByRole("group").className).not.toContain("danger");

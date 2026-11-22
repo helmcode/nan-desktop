@@ -104,10 +104,8 @@ pub(crate) trait BrowserBackend {
     /// The tabs the agent may use (D24).
     async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError>;
     /// Recent console messages of the page (D13).
-    #[cfg_attr(not(test), expect(dead_code, reason = "offered from F4 (D13)"))]
     async fn console(&self) -> Result<Value, BrowserError>;
     /// Recent network requests of the page (D13).
-    #[cfg_attr(not(test), expect(dead_code, reason = "offered from F4 (D13)"))]
     async fn network(&self) -> Result<Value, BrowserError>;
 }
 

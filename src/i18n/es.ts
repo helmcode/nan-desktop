@@ -297,6 +297,7 @@ export const es: Strings = {
       browser_login: "Entrar en tu cuenta",
       browser_payment: "Pagar o comprar en esta web",
       browser_irreversible: "Enviar, publicar o borrar en esta web",
+      browser_devtools: "Leer la consola y la actividad de red de esta web",
       unknown: "Usar tus archivos",
     },
     details: {
@@ -305,6 +306,7 @@ export const es: Strings = {
       browser_login: "Revisa la ventana del navegador antes de permitirlo.",
       browser_payment: "Revisa la ventana del navegador antes de permitirlo.",
       browser_irreversible: "Revisa la ventana del navegador antes de permitirlo.",
+      browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
     } as Record<string, string>,
     afterBrowsing: "Se pregunta porque el asistente ha visitado páginas web en esta tarea.",
     to: "a",

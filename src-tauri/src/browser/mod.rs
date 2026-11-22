@@ -26,6 +26,7 @@
 //!   pages get no channel to the app.
 
 mod backend;
+mod capture;
 mod extension_backend;
 #[cfg(test)]
 mod mock_backend;
@@ -116,6 +117,9 @@ struct Inner {
     closing: bool,
     /// A download was refused since the last tool result.
     download_blocked: bool,
+    /// Sites whose console and network activity the user let this
+    /// conversation read (D13).
+    captures: HashMap<i64, HashSet<String>>,
     /// Per conversation, the tab of its group the agent works in after a
     /// `browser_tabs` switch (D24); none: the group's current tab.
     tabs: HashMap<i64, u64>,
@@ -195,6 +199,25 @@ impl BrowserState {
                 .or_default()
                 .insert(site.to_string())
         })
+    }
+
+    fn capture_allowed(&self, conversation_id: i64, site: &str) -> bool {
+        self.with(|inner| {
+            inner
+                .captures
+                .get(&conversation_id)
+                .is_some_and(|sites| sites.contains(site))
+        })
+    }
+
+    fn allow_capture(&self, conversation_id: i64, site: &str) {
+        self.with(|inner| {
+            inner
+                .captures
+                .entry(conversation_id)
+                .or_default()
+                .insert(site.to_string());
+        });
     }
 
     /// The tab `conversation_id` switched to (D24).
@@ -370,6 +393,7 @@ impl BrowserState {
             inner.closed_by_user = false;
             inner.download_blocked = false;
             inner.tabs.clear();
+            inner.captures.clear();
         });
     }
 }
@@ -838,8 +862,12 @@ struct AppGates<'a> {
 /// What an approval card asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
-    Site { private: bool },
+    Site {
+        private: bool,
+    },
     Sensitive(Sensitive),
+    /// Read the console and network activity (D13).
+    Capture,
 }
 
 impl Ask {
@@ -850,6 +878,7 @@ impl Ask {
             Self::Sensitive(Sensitive::Login) => "browser_login",
             Self::Sensitive(Sensitive::Payment) => "browser_payment",
             Self::Sensitive(Sensitive::Irreversible) => "browser_irreversible",
+            Self::Capture => "browser_devtools",
         }
     }
 
@@ -865,6 +894,7 @@ impl Ask {
             Self::Sensitive(Sensitive::Irreversible) => {
                 format!("Send, publish or delete on {host}")
             }
+            Self::Capture => format!("Read the console and network activity of {host}"),
         }
     }
 }
@@ -1390,6 +1420,44 @@ async fn run_call<B: BrowserBackend, G: Gates>(
                 tools::ok_page("The element is visible.", None)
             } else {
                 tools::error("timeout", "The element did not appear within 10 s.")
+            }
+        }
+        BrowserCall::Console | BrowserCall::Network => {
+            let needs_card = policy::capture_needs_card(
+                caller
+                    .state
+                    .capture_allowed(caller.conversation_id, &parsed.site),
+                caller.gates.allows_without_asking(),
+                parsed.private,
+                parsed.always_ask,
+            );
+            if needs_card {
+                if !caller
+                    .gates
+                    .ask(caller.conversation_id, Ask::Capture, &parsed.host)
+                    .await
+                {
+                    return Err(tools::declined());
+                }
+                caller
+                    .state
+                    .allow_capture(caller.conversation_id, &parsed.site);
+            }
+            let console = call == BrowserCall::Console;
+            let answer = if console {
+                backend.console().await
+            } else {
+                backend.network().await
+            }
+            .map_err(fail)?;
+            still_on(backend, &parsed).await?;
+            // Only what the approved page's own origin logged (D13).
+            let origin = parsed.url.origin().ascii_serialization();
+            if console {
+                let marker = uuid::Uuid::new_v4().simple().to_string();
+                capture::console_result(&answer, &marker, &origin)
+            } else {
+                capture::network_result(&answer, &origin)
             }
         }
         BrowserCall::Screenshot { region } => {
@@ -1946,6 +2014,7 @@ mod tests {
             Ask::Sensitive(Sensitive::Login),
             Ask::Sensitive(Sensitive::Payment),
             Ask::Sensitive(Sensitive::Irreversible),
+            Ask::Capture,
         ] {
             assert!(ask.summary("example.com").contains("example.com"));
             assert!(ask.action().starts_with("browser_"));
