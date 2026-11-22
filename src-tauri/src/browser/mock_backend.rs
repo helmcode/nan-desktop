@@ -660,13 +660,15 @@ mod core_gates {
     fn a_batch_gates_every_step_and_stops_at_the_first_refusal() {
         let steps = || BrowserCall::Batch {
             steps: vec![
-                BrowserCall::Scroll {
-                    direction: ScrollDirection::Down,
-                },
-                BrowserCall::Click { element_id: 6 },
-                BrowserCall::Read,
+                (
+                    BrowserCall::Scroll {
+                        direction: ScrollDirection::Down,
+                    },
+                    None,
+                ),
+                (BrowserCall::Click { element_id: 6 }, None),
+                (BrowserCall::Read, None),
             ],
-            summaries: vec![],
         };
         let irreversible = [(
             Ask::Sensitive(Sensitive::Irreversible),
@@ -771,12 +773,14 @@ mod core_gates {
         };
         let steps = BrowserCall::Batch {
             steps: vec![
-                BrowserCall::WaitSelector {
-                    selector: "#cart".into(),
-                },
-                BrowserCall::Click { element_id: 6 },
+                (
+                    BrowserCall::WaitSelector {
+                        selector: "#cart".into(),
+                    },
+                    None,
+                ),
+                (BrowserCall::Click { element_id: 6 }, None),
             ],
-            summaries: vec![],
         };
         // The mock only: the extension really polls for 10 s.
         let outcome = run_on(Via::Mock, SHOP, &prepare, steps);
@@ -794,8 +798,10 @@ mod core_gates {
             *g = MockGates::answering(&[false]);
         };
         let steps = BrowserCall::Batch {
-            steps: vec![BrowserCall::Click { element_id: 6 }, BrowserCall::Read],
-            summaries: vec![],
+            steps: vec![
+                (BrowserCall::Click { element_id: 6 }, None),
+                (BrowserCall::Read, None),
+            ],
         };
         let outcome = run(SHOP, &prepare, steps);
         assert_eq!(error_of(&outcome), "declined");
@@ -813,8 +819,10 @@ mod core_gates {
     #[test]
     fn a_batch_stops_at_a_stale_element_or_a_page_that_moved() {
         let steps = || BrowserCall::Batch {
-            steps: vec![BrowserCall::Click { element_id: 6 }, BrowserCall::Read],
-            summaries: vec![],
+            steps: vec![
+                (BrowserCall::Click { element_id: 6 }, None),
+                (BrowserCall::Read, None),
+            ],
         };
         let relabeled = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
             next_on_shop(b, s);

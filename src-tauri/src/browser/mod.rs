@@ -1682,9 +1682,7 @@ async fn run_call<B: BrowserBackend, G: Gates>(
     call: BrowserCall,
 ) -> Result<ToolRun, String> {
     match call {
-        BrowserCall::Batch { steps, summaries } => {
-            Ok(ToolRun::text(run_batch(caller, steps, summaries).await))
-        }
+        BrowserCall::Batch { steps } => Ok(ToolRun::text(run_batch(caller, steps).await)),
         call => run_one(caller, call).await,
     }
 }
@@ -1698,19 +1696,16 @@ async fn run_call<B: BrowserBackend, G: Gates>(
 /// have acted (a click whose new page was then declined).
 async fn run_batch<B: BrowserBackend, G: Gates>(
     caller: &Caller<'_, B, G>,
-    steps: Vec<BrowserCall>,
-    summaries: Vec<Option<String>>,
+    steps: Vec<(BrowserCall, Option<String>)>,
 ) -> String {
     let of = steps.len();
     let mut last = tools::ok_page("Nothing ran.", None);
-    for (done, step) in steps.into_iter().enumerate() {
+    for (done, (step, summary)) in steps.into_iter().enumerate() {
         if let Some(refusal) = caller.state.refusal(caller.conversation_id) {
             return with_progress(&refusal, done, of);
         }
         // Each step's cards carry its own summary (or the batch's).
-        caller
-            .gates
-            .set_action_summary(summaries.get(done).cloned().flatten());
+        caller.gates.set_action_summary(summary);
         match run_one(caller, step).await {
             Ok(run) if step_failed(&run.content) => {
                 return with_progress(&run.content, done, of);

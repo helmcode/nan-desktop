@@ -344,9 +344,8 @@ pub enum BrowserCall {
     },
     /// Several calls in order, each through its own gates (D22).
     Batch {
-        steps: Vec<BrowserCall>,
-        /// The card summary of each step (same order, extension only).
-        summaries: Vec<Option<String>>,
+        /// Each step with its own card summary (extension only).
+        steps: Vec<(BrowserCall, Option<String>)>,
     },
 }
 
@@ -421,7 +420,7 @@ fn parse_region(value: &Value) -> Result<Region, String> {
 fn parse_batch(
     args: &serde_json::Map<String, Value>,
     offer: Offer,
-) -> Result<(Vec<BrowserCall>, Vec<Option<String>>), String> {
+) -> Result<Vec<(BrowserCall, Option<String>)>, String> {
     let actions = args
         .get("actions")
         .and_then(Value::as_array)
@@ -456,8 +455,7 @@ fn parse_batch(
             parse_with_summary(tool, &Value::Object(step).to_string(), offer)
                 .map_err(|err| format!("action {n}: {err}"))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|parsed| parsed.into_iter().unzip())
+        .collect()
 }
 
 /// The call's `action_summary` as given: trimmed, `None` when absent,
@@ -543,10 +541,9 @@ fn parse_args(
                     .unwrap_or(false),
         }),
         READ => Ok(BrowserCall::Read),
-        BATCH => {
-            let (steps, summaries) = parse_batch(args, offer)?;
-            Ok(BrowserCall::Batch { steps, summaries })
-        }
+        BATCH => Ok(BrowserCall::Batch {
+            steps: parse_batch(args, offer)?,
+        }),
         CLICK => match point(args, offer)? {
             Some((x, y)) => Ok(BrowserCall::ClickAt { x, y }),
             None => Ok(BrowserCall::Click {
@@ -784,22 +781,23 @@ mod tests {
             parse_call(BATCH, &batch.to_string(), EXTENSION),
             Ok(BrowserCall::Batch {
                 steps: vec![
-                    BrowserCall::Type {
-                        element_id: 1,
-                        text: "Ana".into(),
-                        submit: false
-                    },
-                    BrowserCall::Type {
-                        element_id: 2,
-                        text: "ana@example.com".into(),
-                        submit: false
-                    },
-                    BrowserCall::Read,
-                ],
-                summaries: vec![
-                    Some("Rellenar el formulario".into()),
-                    Some("Poner el correo".into()),
-                    None,
+                    (
+                        BrowserCall::Type {
+                            element_id: 1,
+                            text: "Ana".into(),
+                            submit: false
+                        },
+                        Some("Rellenar el formulario".into())
+                    ),
+                    (
+                        BrowserCall::Type {
+                            element_id: 2,
+                            text: "ana@example.com".into(),
+                            submit: false
+                        },
+                        Some("Poner el correo".into())
+                    ),
+                    (BrowserCall::Read, None),
                 ],
             })
         );
@@ -942,9 +940,10 @@ mod tests {
         });
         let (call, own) = parse_with_summary(BATCH, &batch.to_string(), EXTENSION).unwrap();
         assert_eq!(own.as_deref(), Some("Rellenar el formulario"));
-        let BrowserCall::Batch { summaries, .. } = call else {
+        let BrowserCall::Batch { steps } = call else {
             panic!("a batch")
         };
+        let summaries: Vec<_> = steps.into_iter().map(|(_, summary)| summary).collect();
         assert_eq!(
             summaries,
             [
