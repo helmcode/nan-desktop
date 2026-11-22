@@ -652,6 +652,27 @@ impl BrowserError {
                 ),
                 "sensitive" => sensitive_field_error(FieldClass::Password),
                 "bad_selector" => tools::error("bad_selector", "That CSS selector is not valid."),
+                // Codes of the Chrome extension (its docs/PROTOCOL.md).
+                "covered" => tools::error(
+                    "covered",
+                    "Another element (a banner or dialog?) covers that one. Close it or scroll, \
+                     then call browser_read.",
+                ),
+                "debugger_unavailable" => tools::error(
+                    "browser_busy",
+                    "Chrome does not let NaN act on this tab right now: DevTools may be open on it, \
+                     or the user cancelled the debugging bar. Ask the user to close DevTools, then \
+                     try again.",
+                ),
+                "restricted_url" => tools::error(
+                    "restricted_page",
+                    "Chrome does not let extensions act on this page. Open a normal web page.",
+                ),
+                "not_selected" => tools::error(
+                    "option_not_selected",
+                    "Chrome did not select that option by typing its text; the dropdown may now \
+                     show another option. Ask the user to choose it.",
+                ),
                 _ => tools::error("page_error", "The page could not do that."),
             },
             Self::Script(ScriptError::Malformed) => {
@@ -1853,5 +1874,15 @@ mod tests {
         assert_eq!(timeout["timed_out"], true);
         let secret = sensitive_field_error(FieldClass::Payment);
         assert!(secret.contains("payment field") && secret.contains("themselves"));
+        // Codes of the Chrome extension (its docs/PROTOCOL.md).
+        let page = |kind: &str| BrowserError::Script(ScriptError::Page(kind.into())).for_model();
+        assert!(
+            page("covered").contains("\"covered\"") && page("covered").contains("browser_read")
+        );
+        let busy = page("debugger_unavailable");
+        assert!(busy.contains("browser_busy") && busy.contains("DevTools"));
+        assert!(page("restricted_url").contains("restricted_page"));
+        let unselected = page("not_selected");
+        assert!(unselected.contains("option_not_selected") && unselected.contains("Ask the user"));
     }
 }

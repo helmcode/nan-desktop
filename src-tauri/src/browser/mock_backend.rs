@@ -187,6 +187,19 @@ async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<V
             backend.scroll(direction).await.map_err(failed)?;
             serde_json::json!({})
         }
+        "click" | "type" => {
+            let id = args["id"].as_u64().ok_or_else(bad_args)?;
+            let id = u32::try_from(id).map_err(|_| bad_args())?;
+            let label = args["label"].as_str();
+            let loaded = if tool == "click" {
+                backend.click(id, label).await
+            } else {
+                let text = args["text"].as_str().ok_or_else(bad_args)?;
+                let submit = args["submit"].as_bool().ok_or_else(bad_args)?;
+                backend.type_text(id, label, text, submit).await
+            };
+            serde_json::json!({ "loaded": loaded.map_err(failed)? })
+        }
         "back" => serde_json::json!({ "loaded": backend.back().await.map_err(failed)? }),
         "wait_selector" => {
             let selector = args["selector"].as_str().ok_or_else(bad_args)?;
@@ -410,29 +423,35 @@ mod core_gates {
             Ask::Sensitive(Sensitive::Payment),
             "shop.example".to_string(),
         )];
-        let outcome = run_on(
-            Via::Mock,
-            SHOP,
-            &prepare,
-            BrowserCall::Click { element_id: 5 },
-        );
+        let outcome = run(SHOP, &prepare, BrowserCall::Click { element_id: 5 });
         assert_eq!(outcome.answer["ok"], true);
         assert_eq!(outcome.asks, payment);
         assert_eq!(
             outcome.calls,
             ["describe 5", "click 5 Some(\"Pay now\")", "read"]
         );
-        // The extension clicks from F3b (trusted CDP input, D20): the same
-        // card, then `not_supported` and never a click.
-        let outcome = run_on(
-            Via::Extension,
+    }
+
+    #[test]
+    fn a_typed_search_submits_on_both_backends() {
+        let prepare = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 2, "Search");
+            b.description.field = field("input", "search", "", "Search");
+        };
+        let outcome = run(
             SHOP,
             &prepare,
-            BrowserCall::Click { element_id: 5 },
+            BrowserCall::Type {
+                element_id: 2,
+                text: "boots".into(),
+                submit: true,
+            },
         );
-        assert_eq!(error_of(&outcome), "not_supported");
-        assert_eq!(outcome.asks, payment);
-        assert_eq!(outcome.calls, ["describe 5"]);
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(
+            outcome.calls,
+            ["describe 2", "type 2 Some(\"Search\") submit=true", "read"]
+        );
     }
 
     #[test]

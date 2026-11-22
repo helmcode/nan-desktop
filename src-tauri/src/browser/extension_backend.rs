@@ -1,13 +1,14 @@
-//! The browser extension backend (D07, phase F3a): the user's Chrome,
-//! driven through the connected nan-browser-extension over the native
-//! host hub ([`Hub::request`]).
+//! The browser extension backend (D07): the user's Chrome, driven through
+//! the connected nan-browser-extension over the native host hub
+//! ([`Hub::request`]).
 //!
 //! Like [`super::backend::InAppWindow`], it only carries out primitives;
-//! every gate stays in the core. F3a covers what the page scripts can do
-//! (open, read, describe, scroll, back, wait). Click and type need trusted
-//! input through the Chrome DevTools Protocol (D20: never synthetic
-//! events), so they arrive with screenshots, tabs, console and network in
-//! F3b; until then they are `Unsupported`.
+//! every gate stays in the core. The page scripts read, describe, scroll
+//! and wait; click and type are checked and aimed by the same scripts
+//! (D16 label check) and carried out by the extension with trusted input
+//! through the Chrome DevTools Protocol (D20, never synthetic events).
+//! Screenshots (D18), tabs (D24), console and network (D13) come from the
+//! extension too.
 // Unused outside tests until F4 wires it into `run_model_tool` (which
 // fails closed for the extension until then). `allow`, not `expect`: an
 // inner `expect(dead_code)` is reported unfulfilled by rustc 1.90.
@@ -15,6 +16,7 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::backend::{BrowserBackend, Region, poll_until};
@@ -30,8 +32,6 @@ const REQUEST_TIMEOUT: Duration = super::EVAL_TIMEOUT;
 /// How long a navigation may take; the extension answers `loaded: false`
 /// itself after 15 s, so this only fires when the extension is gone.
 const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(20);
-
-const NOT_YET: &str = "The Chrome extension cannot do this yet; it arrives in a later update.";
 
 /// The connected Chrome extension, acting for one conversation (its tab).
 pub(crate) struct ChromeExtension<'a> {
@@ -101,18 +101,20 @@ impl BrowserBackend for ChromeExtension<'_> {
         Description::from_value(value).map_err(BrowserError::Script)
     }
 
-    async fn click(&self, _element_id: u32, _label: Option<&str>) -> Result<bool, BrowserError> {
-        Err(BrowserError::Unsupported(NOT_YET))
+    async fn click(&self, element_id: u32, label: Option<&str>) -> Result<bool, BrowserError> {
+        self.navigate("click", json!({ "id": element_id, "label": label }))
+            .await
     }
 
     async fn type_text(
         &self,
-        _element_id: u32,
-        _label: Option<&str>,
-        _text: &str,
-        _submit: bool,
+        element_id: u32,
+        label: Option<&str>,
+        text: &str,
+        submit: bool,
     ) -> Result<bool, BrowserError> {
-        Err(BrowserError::Unsupported(NOT_YET))
+        let args = json!({ "id": element_id, "label": label, "text": text, "submit": submit });
+        self.navigate("type", args).await
     }
 
     async fn scroll(&self, direction: ScrollDirection) -> Result<(), BrowserError> {
@@ -144,20 +146,43 @@ impl BrowserBackend for ChromeExtension<'_> {
         .await
     }
 
-    async fn screenshot(&self, _region: Option<Region>) -> Result<Shot, BrowserError> {
-        Err(BrowserError::Unsupported(NOT_YET))
+    async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError> {
+        let args = match region {
+            Some(Region {
+                x,
+                y,
+                width,
+                height,
+            }) => json!({ "region": { "x": x, "y": y, "width": width, "height": height } }),
+            None => json!({}),
+        };
+        let answer = self.call("screenshot", args, REQUEST_TIMEOUT).await?;
+        // The extension always captures JPEG (its docs/PROTOCOL.md).
+        let malformed = BrowserError::Script(ScriptError::Malformed);
+        if answer.get("mime").and_then(Value::as_str) != Some("image/jpeg") {
+            return Err(malformed);
+        }
+        let data = answer
+            .get("data")
+            .and_then(Value::as_str)
+            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            .ok_or(malformed)?;
+        Ok(Shot {
+            mime: "image/jpeg",
+            data,
+        })
     }
 
     async fn tabs(&self) -> Result<Value, BrowserError> {
-        Err(BrowserError::Unsupported(NOT_YET))
+        self.call("tabs", json!({}), REQUEST_TIMEOUT).await
     }
 
     async fn console(&self) -> Result<Value, BrowserError> {
-        Err(BrowserError::Unsupported(NOT_YET))
+        self.call("console", json!({}), REQUEST_TIMEOUT).await
     }
 
     async fn network(&self) -> Result<Value, BrowserError> {
-        Err(BrowserError::Unsupported(NOT_YET))
+        self.call("network", json!({}), REQUEST_TIMEOUT).await
     }
 }
 
@@ -406,28 +431,138 @@ mod tests {
     }
 
     #[test]
-    fn input_and_screenshots_are_not_offered_until_cdp_lands() {
+    fn click_and_type_send_the_approved_label_and_answer_the_load() {
         let (out, received) = block_on(with_peer(
-            1,
-            async |_tool, _args| Ok(json!({})),
+            5,
+            async |tool, _args| match tool {
+                "click" => Ok(json!({"loaded": true})),
+                _ => Ok(json!({"loaded": false})),
+            },
             async |backend| {
                 (
-                    backend.click(1, Some("Go")).await,
-                    backend.type_text(1, None, "x", true).await,
-                    backend.screenshot(None).await.err(),
+                    backend.click(4, Some("Pay now")).await,
+                    backend.click(4, None).await,
+                    backend
+                        .type_text(2, Some("Email"), "ada@example.com", true)
+                        .await,
                 )
             },
         ));
-        let unsupported = BrowserError::Unsupported(NOT_YET);
+        assert_eq!(out, (Ok(true), Ok(true), Ok(false)));
+        let sent: Vec<(Value, Value)> = received
+            .iter()
+            .map(|m| (m["tool"].clone(), m["args"].clone()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (json!("click"), json!({"id": 4, "label": "Pay now"})),
+                (json!("click"), json!({"id": 4, "label": null})),
+                (
+                    json!("type"),
+                    json!({"id": 2, "label": "Email", "text": "ada@example.com", "submit": true})
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn refusals_of_the_page_scripts_and_the_debugger_reach_the_core() {
+        let (out, _) = block_on(with_peer(
+            1,
+            async |tool, _args| match tool {
+                "click" => Ok(json!({"error": "covered"})),
+                _ => Err("debugger_unavailable".to_string()),
+            },
+            async |backend| {
+                (
+                    backend.click(1, Some("Go")).await,
+                    backend.type_text(1, None, "x", false).await,
+                )
+            },
+        ));
         assert_eq!(
             out,
             (
-                Err(unsupported.clone()),
-                Err(unsupported.clone()),
-                Some(unsupported),
+                Err(BrowserError::Script(ScriptError::Page("covered".into()))),
+                Err(BrowserError::Script(ScriptError::Page(
+                    "debugger_unavailable".into()
+                ))),
             )
         );
-        assert!(received.is_empty(), "nothing reaches the extension");
+    }
+
+    #[test]
+    fn screenshots_arrive_as_jpeg_bytes_of_the_viewport_or_a_region() {
+        let (out, received) = block_on(with_peer(
+            1,
+            async |_tool, args| {
+                Ok(if args.get("region").is_some() {
+                    json!({"mime": "image/png", "data": "AAAA"})
+                } else {
+                    json!({"mime": "image/jpeg", "data": "/9j/2w=="})
+                })
+            },
+            async |backend| {
+                let region = Region {
+                    x: 1,
+                    y: 2,
+                    width: 30,
+                    height: 40,
+                };
+                (
+                    backend
+                        .screenshot(None)
+                        .await
+                        .map(|shot| (shot.mime, shot.data)),
+                    backend.screenshot(Some(region)).await.err(),
+                )
+            },
+        ));
+        assert_eq!(
+            out,
+            (
+                Ok(("image/jpeg", vec![0xff, 0xd8, 0xff, 0xdb])),
+                Some(BrowserError::Script(ScriptError::Malformed)),
+            )
+        );
+        assert_eq!(received[0]["args"], json!({}));
+        assert_eq!(
+            received[1]["args"],
+            json!({"region": {"x": 1, "y": 2, "width": 30, "height": 40}})
+        );
+
+        let (out, _) = block_on(with_peer(
+            1,
+            async |_tool, _args| Ok(json!({"mime": "image/jpeg", "data": "not base64!"})),
+            async |backend| backend.screenshot(None).await.err(),
+        ));
+        assert_eq!(out, Some(BrowserError::Script(ScriptError::Malformed)));
+    }
+
+    #[test]
+    fn tabs_console_and_network_pass_the_extension_answer_on() {
+        let (out, received) = block_on(with_peer(
+            1,
+            async |tool, _args| Ok(json!({"tool": tool})),
+            async |backend| {
+                (
+                    backend.tabs().await,
+                    backend.console().await,
+                    backend.network().await,
+                )
+            },
+        ));
+        assert_eq!(
+            out,
+            (
+                Ok(json!({"tool": "tabs"})),
+                Ok(json!({"tool": "console"})),
+                Ok(json!({"tool": "network"})),
+            )
+        );
+        let tools: Vec<&Value> = received.iter().map(|m| &m["tool"]).collect();
+        assert_eq!(tools, ["tabs", "console", "network"]);
     }
 
     #[test]
