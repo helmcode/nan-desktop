@@ -113,16 +113,8 @@ export function Settings({
 
   // Entry from the user menu: bring the requested section into view.
   useEffect(() => {
-    const target =
-      focusSection === "folders"
-        ? foldersRef.current
-        : focusSection === "browser"
-          ? browserRef.current
-          : focusSection === "memory"
-            ? memoryRef.current
-            : focusSection === "language"
-              ? languageRef.current
-              : null;
+    const refs = { folders: foldersRef, browser: browserRef, memory: memoryRef, language: languageRef } as const;
+    const target = focusSection && focusSection in refs ? refs[focusSection as keyof typeof refs].current : null;
     target?.scrollIntoView?.({ block: "start" });
   }, [focusSection]);
 
