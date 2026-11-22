@@ -345,6 +345,8 @@ pub enum BrowserCall {
     /// Several calls in order, each through its own gates (D22).
     Batch {
         steps: Vec<BrowserCall>,
+        /// The card summary of each step (same order, extension only).
+        summaries: Vec<Option<String>>,
     },
 }
 
@@ -419,7 +421,7 @@ fn parse_region(value: &Value) -> Result<Region, String> {
 fn parse_batch(
     args: &serde_json::Map<String, Value>,
     offer: Offer,
-) -> Result<Vec<BrowserCall>, String> {
+) -> Result<(Vec<BrowserCall>, Vec<Option<String>>), String> {
     let actions = args
         .get("actions")
         .and_then(Value::as_array)
@@ -451,20 +453,26 @@ fn parse_batch(
             {
                 step.insert("action_summary".into(), summary.clone());
             }
-            parse_call(tool, &Value::Object(step).to_string(), offer)
+            parse_with_summary(tool, &Value::Object(step).to_string(), offer)
                 .map_err(|err| format!("action {n}: {err}"))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parsed| parsed.into_iter().unzip())
 }
 
-/// The required one-sentence summary of an acting call (D23). It is not
-/// kept: never audited, never logged (SPEC §4.5.8).
-fn check_summary(args: &serde_json::Map<String, Value>) -> Result<(), String> {
-    let summary = args
-        .get("action_summary")
+/// The call's `action_summary` as given: trimmed, `None` when absent,
+/// not a string or blank.
+fn raw_summary(args: &serde_json::Map<String, Value>) -> Option<&str> {
+    args.get("action_summary")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+/// The required one-sentence summary of an acting call (D23). The core
+/// never audits or logs it (SPEC §4.5.8); it only reaches the card.
+fn check_summary(args: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let summary = raw_summary(args)
         .ok_or("action_summary is required: one short sentence saying what this action does")?;
     if summary.chars().count() > MAX_SUMMARY_CHARS {
         return Err(format!(
@@ -474,22 +482,29 @@ fn check_summary(args: &serde_json::Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// The call's `action_summary` for its approval card (D23): only with the
-/// extension (the in-app browser never asks for one), on one line, bounded
-/// like [`check_summary`]. `None` when absent or blank. Pure.
-pub fn card_summary(arguments: &str, offer: Offer) -> Option<String> {
-    if !offer.extension {
-        return None;
-    }
-    let args: serde_json::Map<String, Value> = serde_json::from_str(arguments).ok()?;
-    let raw = args.get("action_summary")?.as_str()?;
-    let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line: String = line.chars().take(MAX_SUMMARY_CHARS).collect();
-    (!line.is_empty()).then_some(line)
+/// The summary for the approval card (D23): on one line, bounded like
+/// [`check_summary`]. `None` when absent or blank.
+fn summary_of(args: &serde_json::Map<String, Value>) -> Option<String> {
+    let line = raw_summary(args)?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(line.chars().take(MAX_SUMMARY_CHARS).collect())
 }
 
-/// Parse a model call. Errors are fed back to the model.
+/// Parse a model call, without its card summary (tests).
+#[cfg(test)]
 pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCall, String> {
+    parse_with_summary(name, arguments, offer).map(|(call, _)| call)
+}
+
+/// [`parse_call`] plus the call's card summary: only with the extension
+/// (the in-app browser never asks for one). Parsed once, with the call.
+pub fn parse_with_summary(
+    name: &str,
+    arguments: &str,
+    offer: Offer,
+) -> Result<(BrowserCall, Option<String>), String> {
     let raw = if arguments.trim().is_empty() {
         "{}"
     } else {
@@ -497,12 +512,26 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
     };
     let args: serde_json::Map<String, Value> =
         serde_json::from_str(raw).map_err(|_| "arguments are not a JSON object".to_string())?;
+    let summary = if offer.extension {
+        summary_of(&args)
+    } else {
+        None
+    };
+    parse_args(name, &args, offer).map(|call| (call, summary))
+}
+
+/// The call itself, from its checked-for-JSON arguments.
+fn parse_args(
+    name: &str,
+    args: &serde_json::Map<String, Value>,
+    offer: Offer,
+) -> Result<BrowserCall, String> {
     let string = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
     if !offer.extension && EXTENSION_ONLY.contains(&name) {
         return Err(format!("unknown browser tool {name}"));
     }
     if offer.extension && ACTING.contains(&name) {
-        check_summary(&args)?;
+        check_summary(args)?;
     }
     match name {
         OPEN => Ok(BrowserCall::Open {
@@ -514,13 +543,14 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
                     .unwrap_or(false),
         }),
         READ => Ok(BrowserCall::Read),
-        BATCH => Ok(BrowserCall::Batch {
-            steps: parse_batch(&args, offer)?,
-        }),
-        CLICK => match point(&args, offer)? {
+        BATCH => {
+            let (steps, summaries) = parse_batch(args, offer)?;
+            Ok(BrowserCall::Batch { steps, summaries })
+        }
+        CLICK => match point(args, offer)? {
             Some((x, y)) => Ok(BrowserCall::ClickAt { x, y }),
             None => Ok(BrowserCall::Click {
-                element_id: element_id(&args)?,
+                element_id: element_id(args)?,
             }),
         },
         TYPE => {
@@ -529,10 +559,10 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
                 return Err(format!("text is longer than {MAX_TYPE_CHARS} characters"));
             }
             let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
-            match point(&args, offer)? {
+            match point(args, offer)? {
                 Some((x, y)) => Ok(BrowserCall::TypeAt { x, y, text, submit }),
                 None => Ok(BrowserCall::Type {
-                    element_id: element_id(&args)?,
+                    element_id: element_id(args)?,
                     text,
                     submit,
                 }),
@@ -765,7 +795,12 @@ mod tests {
                         submit: false
                     },
                     BrowserCall::Read,
-                ]
+                ],
+                summaries: vec![
+                    Some("Rellenar el formulario".into()),
+                    Some("Poner el correo".into()),
+                    None,
+                ],
             })
         );
         let with =
@@ -870,29 +905,53 @@ mod tests {
             vision: false,
             extension: true,
         };
-        let args = r#"{"element_id": 3, "action_summary": "  Pulsar\n  Comprar\t ahora "}"#;
+        let summary = |args: &str, offer| parse_with_summary(READ, args, offer).unwrap().1;
+        let args = r#"{"action_summary": "  Pulsar\n  Comprar\t ahora "}"#;
         assert_eq!(
-            card_summary(args, ext).as_deref(),
+            summary(args, ext).as_deref(),
             Some("Pulsar Comprar ahora"),
             "one line, spaces collapsed"
         );
         // The in-app browser never asks for one: nothing reaches the card.
-        assert_eq!(card_summary(args, Offer::default()), None);
+        assert_eq!(summary(args, Offer::default()), None);
         for args in [
             "",
-            "not json",
-            "[]",
-            r#"{"element_id": 3}"#,
+            "{}",
             r#"{"action_summary": "   "}"#,
             r#"{"action_summary": 7}"#,
         ] {
-            assert_eq!(card_summary(args, ext), None, "{args}");
+            assert_eq!(summary(args, ext), None, "{args}");
         }
-        // Bounded like the check (a longer one never parses anyway).
+        // Bounded like the check (an acting call that long never parses).
         let long = format!(r#"{{"action_summary": "{}"}}"#, "a".repeat(500));
         assert_eq!(
-            card_summary(&long, ext).map(|s| s.chars().count()),
+            summary(&long, ext).map(|s| s.chars().count()),
             Some(MAX_SUMMARY_CHARS)
+        );
+    }
+
+    #[test]
+    fn a_batch_keeps_each_steps_own_summary_or_the_batchs() {
+        let batch = json!({
+            "action_summary": "Rellenar el formulario",
+            "actions": [
+                { "tool": TYPE, "args": { "element_id": 1, "text": "Ana" } },
+                { "tool": TYPE, "args": { "element_id": 2, "text": "b", "action_summary": "Poner el correo" } },
+                { "tool": READ }
+            ]
+        });
+        let (call, own) = parse_with_summary(BATCH, &batch.to_string(), EXTENSION).unwrap();
+        assert_eq!(own.as_deref(), Some("Rellenar el formulario"));
+        let BrowserCall::Batch { summaries, .. } = call else {
+            panic!("a batch")
+        };
+        assert_eq!(
+            summaries,
+            [
+                Some("Rellenar el formulario".to_string()),
+                Some("Poner el correo".to_string()),
+                None
+            ]
         );
     }
 

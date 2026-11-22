@@ -226,6 +226,10 @@ pub(super) struct MockGates {
     pub allow_mode: bool,
     pub answers: RefCell<VecDeque<bool>>,
     pub asks: RefCell<Vec<(Ask, String)>>,
+    /// The `action_summary` each card in `asks` was shown with.
+    pub summaries: RefCell<Vec<Option<String>>>,
+    /// The `action_summary` set for the running action.
+    current: RefCell<Option<String>>,
     pub notices: RefCell<Vec<String>>,
 }
 
@@ -245,7 +249,13 @@ impl Gates for MockGates {
 
     async fn ask(&self, _conversation_id: i64, ask: Ask, host: &str) -> bool {
         self.asks.borrow_mut().push((ask, host.to_string()));
+        let current = self.current.borrow().clone();
+        self.summaries.borrow_mut().push(current);
         self.answers.borrow_mut().pop_front().unwrap_or(false)
+    }
+
+    fn set_action_summary(&self, summary: Option<String>) {
+        *self.current.borrow_mut() = summary;
     }
 
     fn site_used(&self, _conversation_id: i64, host: &str) {
@@ -364,7 +374,7 @@ mod core_gates {
     use super::super::extension_backend::peer::with_peer;
     use super::super::page::{Element, FieldFacts};
     use super::super::policy::Sensitive;
-    use super::super::tools::BrowserCall;
+    use super::super::tools::{self, BrowserCall};
     use super::super::{BrowserState, Caller, ShotPlace, run_call};
     use super::*;
 
@@ -388,6 +398,7 @@ mod core_gates {
         answer: Value,
         calls: Vec<String>,
         asks: Vec<(Ask, String)>,
+        summaries: Vec<Option<String>>,
         notices: Vec<String>,
         /// The raw answer, as the model gets it.
         raw: String,
@@ -439,6 +450,7 @@ mod core_gates {
             answer,
             calls: backend.calls.take(),
             asks: gates.asks.take(),
+            summaries: gates.summaries.take(),
             notices: gates.notices.take(),
             raw,
         }
@@ -654,6 +666,7 @@ mod core_gates {
                 BrowserCall::Click { element_id: 6 },
                 BrowserCall::Read,
             ],
+            summaries: vec![],
         };
         let irreversible = [(
             Ask::Sensitive(Sensitive::Irreversible),
@@ -698,6 +711,44 @@ mod core_gates {
         }
     }
 
+    #[test]
+    fn each_batch_step_card_shows_its_own_action_summary() {
+        // The batch's sentence covers a step without its own (D22/D23).
+        let batch = serde_json::json!({
+            "action_summary": "Limpiar la cuenta",
+            "actions": [
+                { "tool": "browser_click", "args": { "element_id": 6, "action_summary": "Borrar el primero" } },
+                { "tool": "browser_click", "args": { "element_id": 6 } }
+            ]
+        })
+        .to_string();
+        let offer = tools::Offer {
+            vision: true,
+            extension: true,
+        };
+        let call = tools::parse_call("browser_batch", &batch, offer).unwrap();
+        let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 6, "Delete");
+            *g = MockGates::answering(&[true, true]);
+            b.description.field = field("button", "button", "", "Delete");
+            b.snapshot.elements = vec![Element {
+                id: 6,
+                tag: "button".into(),
+                label: "Delete".into(),
+                ..Element::default()
+            }];
+        };
+        let outcome = run_on(Via::Mock, SHOP, &prepare, call);
+        assert_eq!(outcome.asks.len(), 2, "{}", outcome.raw);
+        assert_eq!(
+            outcome.summaries,
+            [
+                Some("Borrar el primero".to_string()),
+                Some("Limpiar la cuenta".to_string())
+            ]
+        );
+    }
+
     /// The page read after a step still shows element 6, "Next".
     fn next_on_shop(b: &mut MockBackend, s: &BrowserState) {
         on_shop(s, 6, "Next");
@@ -725,6 +776,7 @@ mod core_gates {
                 },
                 BrowserCall::Click { element_id: 6 },
             ],
+            summaries: vec![],
         };
         // The mock only: the extension really polls for 10 s.
         let outcome = run_on(Via::Mock, SHOP, &prepare, steps);
@@ -743,6 +795,7 @@ mod core_gates {
         };
         let steps = BrowserCall::Batch {
             steps: vec![BrowserCall::Click { element_id: 6 }, BrowserCall::Read],
+            summaries: vec![],
         };
         let outcome = run(SHOP, &prepare, steps);
         assert_eq!(error_of(&outcome), "declined");
@@ -761,6 +814,7 @@ mod core_gates {
     fn a_batch_stops_at_a_stale_element_or_a_page_that_moved() {
         let steps = || BrowserCall::Batch {
             steps: vec![BrowserCall::Click { element_id: 6 }, BrowserCall::Read],
+            summaries: vec![],
         };
         let relabeled = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
             next_on_shop(b, s);

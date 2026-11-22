@@ -1073,14 +1073,18 @@ trait Gates {
     /// Tell the chat that the assistant started using `host` without a
     /// card.
     fn site_used(&self, conversation_id: i64, host: &str);
+    /// The `action_summary` the cards of the next action carry (a batch
+    /// sets it before each of its steps).
+    fn set_action_summary(&self, summary: Option<String>);
 }
 
 /// The running app's [`Gates`].
 struct AppGates<'a> {
     app: &'a AppHandle,
     profile_id: &'a str,
-    /// The call's `action_summary` (extension only), for its cards.
-    action_summary: Option<String>,
+    /// The running action's `action_summary` (extension only), for its
+    /// cards.
+    action_summary: Mutex<Option<String>>,
 }
 
 /// What an approval card asks.
@@ -1131,8 +1135,8 @@ impl Gates for AppGates<'_> {
     /// Audited (host only; never the action summary).
     async fn ask(&self, conversation_id: i64, ask: Ask, host: &str) -> bool {
         use crate::tools::Approver;
-        let request =
-            browser_approval_request(conversation_id, ask, host, self.action_summary.as_deref());
+        let summary = self.action_summary.lock().unwrap().clone();
+        let request = browser_approval_request(conversation_id, ask, host, summary.as_deref());
         let approver = crate::tools::AppApprover {
             app: self.app.clone(),
         };
@@ -1145,6 +1149,10 @@ impl Gates for AppGates<'_> {
         state.set_awaiting(None);
         crate::tools::audit_browser(self.app, self.profile_id, ask.action(), granted, host);
         granted
+    }
+
+    fn set_action_summary(&self, summary: Option<String>) {
+        *self.action_summary.lock().unwrap() = summary;
     }
 
     fn site_used(&self, conversation_id: i64, host: &str) {
@@ -1393,8 +1401,8 @@ pub(crate) async fn run_model_tool(
     } else {
         BrowserBackendKind::InApp
     };
-    let call = match tools::parse_call(name, arguments, offer) {
-        Ok(call) => call,
+    let (call, action_summary) = match tools::parse_with_summary(name, arguments, offer) {
+        Ok(parsed) => parsed,
         Err(message) => return ToolRun::text(tools::error("invalid_call", &message)),
     };
     if matches!(call, BrowserCall::Screenshot { .. }) && !offer.vision {
@@ -1409,7 +1417,7 @@ pub(crate) async fn run_model_tool(
     let gates = AppGates {
         app,
         profile_id,
-        action_summary: tools::card_summary(arguments, offer),
+        action_summary: Mutex::new(action_summary),
     };
     match backend_kind {
         BrowserBackendKind::InApp => {
@@ -1674,7 +1682,9 @@ async fn run_call<B: BrowserBackend, G: Gates>(
     call: BrowserCall,
 ) -> Result<ToolRun, String> {
     match call {
-        BrowserCall::Batch { steps } => Ok(ToolRun::text(run_batch(caller, steps).await)),
+        BrowserCall::Batch { steps, summaries } => {
+            Ok(ToolRun::text(run_batch(caller, steps, summaries).await))
+        }
         call => run_one(caller, call).await,
     }
 }
@@ -1689,6 +1699,7 @@ async fn run_call<B: BrowserBackend, G: Gates>(
 async fn run_batch<B: BrowserBackend, G: Gates>(
     caller: &Caller<'_, B, G>,
     steps: Vec<BrowserCall>,
+    summaries: Vec<Option<String>>,
 ) -> String {
     let of = steps.len();
     let mut last = tools::ok_page("Nothing ran.", None);
@@ -1696,6 +1707,10 @@ async fn run_batch<B: BrowserBackend, G: Gates>(
         if let Some(refusal) = caller.state.refusal(caller.conversation_id) {
             return with_progress(&refusal, done, of);
         }
+        // Each step's cards carry its own summary (or the batch's).
+        caller
+            .gates
+            .set_action_summary(summaries.get(done).cloned().flatten());
         match run_one(caller, step).await {
             Ok(run) if step_failed(&run.content) => {
                 return with_progress(&run.content, done, of);
