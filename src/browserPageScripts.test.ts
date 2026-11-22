@@ -172,6 +172,123 @@ describe("page scripts: act", () => {
   });
 });
 
+describe("page scripts: aiming trusted input (D20)", () => {
+  it("aims a click at the element's centre after the same checks as a click", () => {
+    document.body.innerHTML = `<button>Archive</button><button disabled>Locked</button>`;
+    const button = document.querySelector("button")!;
+    const clicks: string[] = [];
+    button.addEventListener("click", () => clicks.push("click"));
+    stub(document, "elementFromPoint", { value: () => button });
+    const page = read();
+    const id = idOf(page, "Archive");
+    expect(run("aimClick", { id, label: "Archive" })).toEqual({ ok: true, x: 60, y: 20 });
+    expect(clicks, "aiming never clicks").toEqual([]);
+    button.textContent = "Delete";
+    expect(run("aimClick", { id, label: "Archive" }).error).toBe("stale");
+    expect(run("aimClick", { id: idOf(page, "Locked"), label: null }).error).toBe("disabled");
+  });
+
+  it("refuses to aim at a point where another element would get the click", () => {
+    document.body.innerHTML = `<button><span>Buy</span></button><div id="banner">Cookies</div>`;
+    let hit: Element = document.getElementById("banner")!;
+    stub(document, "elementFromPoint", { value: () => hit });
+    const id = idOf(read(), "Buy");
+    expect(run("aimClick", { id, label: "Buy" }).error).toBe("covered");
+    hit = document.querySelector("span")!;
+    expect(run("aimClick", { id, label: "Buy" }).ok).toBe(true);
+  });
+
+  it("scrolls instantly, so the aimed point is where the element already is", () => {
+    // A page with `scroll-behavior: smooth` would still be scrolling when the
+    // trusted click lands; the extension's browser test checks the real scroll.
+    document.body.innerHTML = `<button>Archive</button><input aria-label="Note">`;
+    const scrolls: unknown[] = [];
+    stub(Element.prototype, "scrollIntoView", {
+      value(options: unknown) {
+        scrolls.push(options);
+      },
+    });
+    stub(document, "elementFromPoint", { value: () => document.querySelector("button") });
+    const page = read();
+    expect(run("aimClick", { id: idOf(page, "Archive"), label: "Archive" }).ok).toBe(true);
+    expect(run("aimType", { id: idOf(page, "Note"), label: "Note" }).ok).toBe(true);
+    expect(scrolls).toEqual([
+      { block: "center", inline: "center", behavior: "instant" },
+      { block: "center", behavior: "instant" },
+    ]);
+  });
+
+  it("aims typing by focusing and selecting the field, without changing it", () => {
+    document.body.innerHTML = `<input aria-label="Note" value="old"><div aria-label="Body" contenteditable="true" role="textbox">draft</div>`;
+    const input = document.querySelector("input")!;
+    const page = read();
+    expect(run("aimType", { id: idOf(page, "Note"), label: "Note" })).toEqual({ ok: true });
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 3]);
+    expect(input.value).toBe("old");
+    expect(read().elements.find((e) => e.label === "Note")?.value).toBe("old");
+    const body = document.querySelector("div")!;
+    // jsdom has no editing: report what a browser does for contenteditable.
+    stub(HTMLElement.prototype, "isContentEditable", {
+      get(this: HTMLElement) {
+        return this.getAttribute("contenteditable") === "true";
+      },
+    });
+    expect(run("aimType", { id: idOf(page, "Body"), label: "Body" })).toEqual({ ok: true });
+    expect(window.getSelection()?.toString()).toBe("draft");
+    expect(body.textContent).toBe("draft");
+  });
+
+  it("refuses to aim at a secret, relabelled, disabled or non-text field", () => {
+    document.body.innerHTML = `
+      <input aria-label="Pass" type="password">
+      <input aria-label="Ro" readonly>
+      <input aria-label="Agree" type="checkbox">
+      <input aria-label="Note">`;
+    const page = read();
+    expect(run("aimType", { id: idOf(page, "Pass"), label: "Pass" }).error).toBe("sensitive");
+    expect(run("aimType", { id: idOf(page, "Ro"), label: "Ro" }).error).toBe("disabled");
+    expect(run("aimType", { id: idOf(page, "Agree"), label: "Agree" }).error).toBe("not_text");
+    document.querySelector("[aria-label=Note]")!.setAttribute("aria-label", "To");
+    expect(run("aimType", { id: idOf(page, "Note"), label: "Note" }).error).toBe("stale");
+  });
+
+  it("aims at a dropdown option without picking it: Chrome picks it from trusted typing", () => {
+    document.body.innerHTML = `<select aria-label="Size"><option value="s">Small</option><option value="l"> Large </option></select>`;
+    const select = document.querySelector("select")!;
+    const events: string[] = [];
+    for (const kind of ["input", "change", "blur", "focus"]) {
+      select.addEventListener(kind, () => events.push(kind));
+    }
+    const id = idOf(read(), "Size");
+    expect(run("aimType", { id, label: "Size", text: "l" })).toEqual({ ok: true, option: "Large", index: 1 });
+    expect(select.value, "aiming never selects").toBe("s");
+    expect(document.activeElement).toBe(select);
+    // A blur and a focus start a fresh type-ahead, even on a focused select.
+    run("aimType", { id, label: "Size", text: "large" });
+    expect(events.slice(-2)).toEqual(["blur", "focus"]);
+    expect(events.filter((kind) => kind === "input" || kind === "change")).toEqual([]);
+    expect(run("aimType", { id, label: "Size", text: "huge" }).error).toBe("no_option");
+    // The in-app backend's `type` still picks the option itself.
+    expect(run("type", { id, label: "Size", text: "large", submit: false }).ok).toBe(true);
+    expect(select.value).toBe("l");
+  });
+
+  it("tells whether the trusted typing landed on the aimed option", () => {
+    document.body.innerHTML = `<select aria-label="Size"><option>Small</option><option>Large</option></select><button>Go</button>`;
+    const select = document.querySelector("select")!;
+    const page = read();
+    const id = idOf(page, "Size");
+    expect(run("chosen", { id, index: 1 })).toEqual({ ok: true, done: false });
+    // What Chrome's type-ahead does with the trusted keys.
+    select.selectedIndex = 1;
+    expect(run("chosen", { id, index: 1 })).toEqual({ ok: true, done: true });
+    expect(run("chosen", { id: idOf(page, "Go"), index: 1 }).error).toBe("stale");
+    select.remove();
+    expect(run("chosen", { id, index: 1 }).error).toBe("stale");
+  });
+});
+
 describe("page scripts: stable ids (D15)", () => {
   it("keeps an element's number across reads while it stays on the page", () => {
     document.body.innerHTML = `<button>One</button><button>Two</button>`;

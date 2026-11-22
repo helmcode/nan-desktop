@@ -150,12 +150,21 @@ function nanPageScripts(d, w) {
     };
   }
 
-  // Click element P.id; P.label is the label the core approved (null: no check).
-  function click(P) {
+  // Element P.id if it may be clicked: still there, still labelled as the
+  // core approved (P.label, null: no check), enabled; scrolled into view
+  // at once, never smoothly, so a point measured now is where it stays.
+  function clickable(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
     if (relabeled(el, P)) return { error: 'stale' };
     if (el.disabled) return { error: 'disabled' };
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    return { el: el };
+  }
+
+  // Click element P.id; P.label is the label the core approved (null: no check).
+  function click(P) {
+    var c = clickable(P); if (c.error) return c;
+    var el = c.el;
     if (el.focus) el.focus({ preventScroll: true });
     var r = el.getBoundingClientRect(), o = { bubbles: true, cancelable: true, view: w, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function (k) { try { el.dispatchEvent(k.indexOf('pointer') === 0 ? new PointerEvent(k, o) : new MouseEvent(k, o)); } catch (x) { } });
@@ -163,34 +172,77 @@ function nanPageScripts(d, w) {
     return { ok: true };
   }
 
-  // Type P.text into element P.id (a select picks the matching option).
-  function type(P) {
+  // Where a trusted click on element P.id lands (D20): the same checks as
+  // click, then the centre of its box in viewport CSS pixels. Refused when
+  // another element (a banner, a dialog) would get the click there.
+  function aimClick(P) {
+    var c = clickable(P); if (c.error) return c;
+    var r = c.el.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+    var hit = d.elementFromPoint(x, y);
+    if (!hit || (hit !== c.el && !c.el.contains(hit))) return { error: 'covered' };
+    return { ok: true, x: x, y: y };
+  }
+
+  // Element P.id if text may be typed into it (the checks of click, plus
+  // read-only, secret and non-text fields); scrolled into view, focused.
+  function typable(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
     if (relabeled(el, P)) return { error: 'stale' };
     if (el.disabled || el.readOnly) return { error: 'disabled' };
     var f = fieldInfo(el);
     if (secret(el, f)) return { error: 'sensitive' };
     if (f.type === 'checkbox' || f.type === 'radio' || f.type === 'file' || f.type === 'submit' || f.type === 'button') return { error: 'not_text' };
-    el.scrollIntoView({ block: 'center' });
+    if (f.tag !== 'select' && f.tag !== 'input' && f.tag !== 'textarea' && !el.isContentEditable) return { error: 'not_text' };
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
     if (el.focus) el.focus({ preventScroll: true });
+    return { el: el, f: f };
+  }
+
+  // The option of select `el` matching `text` (exact text or value, then
+  // a part of the text); -1 when none does.
+  function optionIndex(el, text) {
+    var want = String(text).trim().toLowerCase();
+    for (var i = 0; i < el.options.length; i++) { var o = el.options[i]; if (o.text.trim().toLowerCase() === want || String(o.value).toLowerCase() === want) return i; }
+    for (var j = 0; j < el.options.length; j++) { if (el.options[j].text.toLowerCase().indexOf(want) >= 0) return j; }
+    return -1;
+  }
+
+  // Select the option of `el` matching `text`.
+  function choose(el, text) {
+    var idx = optionIndex(el, text);
+    if (idx < 0) return { error: 'no_option' };
+    el.selectedIndex = idx; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true };
+  }
+
+  function markTyped(el) {
+    if (!w.__nanTyped) Object.defineProperty(w, '__nanTyped', { value: new WeakSet(), configurable: true, enumerable: false });
+    w.__nanTyped.add(el);
+  }
+
+  // Select everything in a text field, so typed text replaces it.
+  function selectAll(el, f) {
+    if (f.tag === 'input' || f.tag === 'textarea') { el.select(); return; }
+    var sel = w.getSelection(), rg = d.createRange(); rg.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rg);
+  }
+
+  // Type P.text into element P.id (a select picks the matching option).
+  function type(P) {
+    var t = typable(P); if (t.error) return t;
+    var el = t.el, f = t.f;
     if (f.tag === 'select') {
-      var want = String(P.text).trim().toLowerCase(), idx = -1;
-      for (var i = 0; i < el.options.length; i++) { var o = el.options[i]; if (o.text.trim().toLowerCase() === want || String(o.value).toLowerCase() === want) { idx = i; break; } }
-      if (idx < 0) for (var j = 0; j < el.options.length; j++) { if (el.options[j].text.toLowerCase().indexOf(want) >= 0) { idx = j; break; } }
-      if (idx < 0) return { error: 'no_option' };
-      el.selectedIndex = idx; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      var chosen = choose(el, P.text); if (chosen.error) return chosen;
     } else if (f.tag === 'input' || f.tag === 'textarea') {
       var proto = f.tag === 'textarea' ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype;
       var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
       setter.call(el, P.text);
       el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: P.text }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-    } else if (el.isContentEditable) {
-      var sel = w.getSelection(), rg = d.createRange(); rg.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rg);
+    } else {
+      selectAll(el, f);
       if (!d.execCommand('insertText', false, P.text)) { el.textContent = P.text; el.dispatchEvent(new InputEvent('input', { bubbles: true })); }
-    } else { return { error: 'not_text' }; }
-    if (!w.__nanTyped) Object.defineProperty(w, '__nanTyped', { value: new WeakSet(), configurable: true, enumerable: false });
-    w.__nanTyped.add(el);
+    }
+    markTyped(el);
     if (P.submit) {
       var form = el.form || el.closest('form');
       if (form && form.requestSubmit) { form.requestSubmit(); }
@@ -198,6 +250,32 @@ function nanPageScripts(d, w) {
       else { ['keydown', 'keypress', 'keyup'].forEach(function (k) { el.dispatchEvent(new KeyboardEvent(k, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })); }); }
     }
     return { ok: true };
+  }
+
+  // Get element P.id ready for trusted typing (D20): the same checks as
+  // type, then focus it and select its content, so the text the browser
+  // inserts replaces it. A dropdown is never changed here: the answer
+  // names the option matching P.text, whose text the browser types for
+  // Chrome's own type-ahead to pick; a blur and a focus start a fresh
+  // type-ahead, so earlier keys do not count.
+  function aimType(P) {
+    var t = typable(P); if (t.error) return t;
+    if (t.f.tag === 'select') {
+      var idx = optionIndex(t.el, P.text); if (idx < 0) return { error: 'no_option' };
+      t.el.blur(); t.el.focus({ preventScroll: true });
+      markTyped(t.el);
+      return { ok: true, option: t.el.options[idx].text.trim(), index: idx };
+    }
+    selectAll(t.el, t.f);
+    markTyped(t.el);
+    return { ok: true };
+  }
+
+  // Whether select P.id now has option P.index selected: the trusted
+  // typing aimType prepared landed there.
+  function chosen(P) {
+    var el = pick(P); if (!el || !el.options) return { error: 'stale' };
+    return { ok: true, done: el.selectedIndex === P.index };
   }
 
   function scroll(P) {
@@ -232,5 +310,5 @@ function nanPageScripts(d, w) {
     var before = String(w.location.href); w.history.back(); return { ok: true, before: before };
   }
 
-  return { read: read, describe: describe, click: click, type: type, scroll: scroll, waitSelector: waitSelector, point: point, back: back };
+  return { read: read, describe: describe, click: click, aimClick: aimClick, type: type, aimType: aimType, chosen: chosen, scroll: scroll, waitSelector: waitSelector, point: point, back: back };
 }
