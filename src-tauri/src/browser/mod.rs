@@ -907,8 +907,9 @@ impl BrowserError {
                 ),
                 "debugger_unavailable" => tools::error(
                     "browser_busy",
-                    "Chrome does not let NaN act on this tab right now: DevTools may be open on it, \
-                     or the user cancelled the debugging bar. Ask the user to close DevTools, then \
+                    "Chrome does not let NaN act on this tab right now: another debugger may be \
+                     attached to it, it may be a protected Chrome page, or the user cancelled the \
+                     debugging bar. Ask the user to check the tab or open a normal web page, then \
                      try again.",
                 ),
                 "restricted_url" => tools::error(
@@ -2906,7 +2907,11 @@ mod tests {
             page("covered").contains("\"covered\"") && page("covered").contains("browser_read")
         );
         let busy = page("debugger_unavailable");
-        assert!(busy.contains("browser_busy") && busy.contains("DevTools"));
+        assert!(busy.contains("browser_busy") && busy.contains("another debugger"));
+        // F5 copy rule: the advice names every cause the user can act on
+        // and never tells them to close DevTools.
+        assert!(busy.contains("debugging bar") && busy.contains("normal web page"));
+        assert!(!busy.to_lowercase().contains("close devtools"));
         assert!(page("restricted_url").contains("restricted_page"));
         let unselected = page("not_selected");
         assert!(unselected.contains("option_not_selected") && unselected.contains("Ask the user"));
