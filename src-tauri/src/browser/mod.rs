@@ -1130,7 +1130,7 @@ pub(crate) async fn run_model_tool(
         Ok(call) => call,
         Err(message) => return ToolRun::text(tools::error("invalid_call", &message)),
     };
-    if call == BrowserCall::Screenshot && !offer.vision {
+    if matches!(call, BrowserCall::Screenshot { .. }) && !offer.vision {
         return ToolRun::text(tools::error(
             "not_supported",
             "This model cannot see images. Use browser_read to read the page as text.",
@@ -1392,8 +1392,8 @@ async fn run_call<B: BrowserBackend, G: Gates>(
                 tools::error("timeout", "The element did not appear within 10 s.")
             }
         }
-        BrowserCall::Screenshot => {
-            let shot = backend.screenshot(None).await.map_err(fail)?;
+        BrowserCall::Screenshot { region } => {
+            let shot = backend.screenshot(region).await.map_err(fail)?;
             still_on(backend, &parsed).await?;
             let url = screenshot::to_data_url(&shot).map_err(|kind| {
                 tools::error(

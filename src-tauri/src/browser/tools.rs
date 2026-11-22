@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 
+use super::backend::Region;
 use super::page::{MAX_TYPE_CHARS, ScrollDirection};
 
 pub const OPEN: &str = "browser_open";
@@ -31,6 +32,9 @@ pub fn is_browser_tool(name: &str) -> bool {
 
 /// Longest wait the model may ask for.
 pub const MAX_WAIT_MS: u64 = 10_000;
+
+/// Largest side of a screenshot `region`, in CSS pixels (D18).
+pub const MAX_REGION_SIDE: u32 = 10_000;
 
 /// Longest `action_summary` (one sentence, D23).
 pub const MAX_SUMMARY_CHARS: usize = 200;
@@ -150,6 +154,22 @@ pub fn tool_definitions(offer: Offer) -> Vec<Value> {
         ));
     }
     if offer.extension {
+        if let Some(screenshot) = defs
+            .iter_mut()
+            .find(|d| d["function"]["name"] == SCREENSHOT)
+        {
+            screenshot["function"]["parameters"]["properties"]["region"] = json!({
+                "type": "object",
+                "description": "Only this part of the visible page, in CSS pixels from its top-left corner (e.g. to read small text). Omit it for the whole visible page.",
+                "properties": {
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" }
+                },
+                "required": ["x", "y", "width", "height"]
+            });
+        }
         defs[0]["function"]["parameters"]["properties"]["new_tab"] = json!({
             "type": "boolean",
             "description": "Open the page in a new tab of this conversation's tab group and work there. Default false (the current tab)."
@@ -203,7 +223,10 @@ pub enum BrowserCall {
         direction: ScrollDirection,
     },
     Back,
-    Screenshot,
+    /// The visible page, or only `region` of it (extension only, D18).
+    Screenshot {
+        region: Option<Region>,
+    },
     WaitMs {
         ms: u64,
     },
@@ -223,6 +246,29 @@ fn element_id(args: &serde_json::Map<String, Value>) -> Result<u32, String> {
         .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
         .ok_or("element_id must be a number from browser_read")?;
     u32::try_from(id).map_err(|_| "element_id is out of range".to_string())
+}
+
+/// A screenshot `region`: whole CSS pixels, a non-empty size. Whether it
+/// fits the viewport is the browser's check (`bad_region`).
+fn parse_region(value: &Value) -> Result<Region, String> {
+    let bad = || "region needs whole numbers x, y, width and height (CSS pixels)".to_string();
+    let side = |key: &str| -> Result<u32, String> {
+        let n = value.get(key).and_then(Value::as_u64).ok_or_else(bad)?;
+        u32::try_from(n)
+            .ok()
+            .filter(|n| *n <= MAX_REGION_SIDE)
+            .ok_or_else(bad)
+    };
+    let region = Region {
+        x: side("x")?,
+        y: side("y")?,
+        width: side("width")?,
+        height: side("height")?,
+    };
+    if region.width == 0 || region.height == 0 {
+        return Err("region width and height must be at least 1".into());
+    }
+    Ok(region)
 }
 
 /// The required one-sentence summary of an acting call (D23). It is not
@@ -289,7 +335,12 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
             Ok(BrowserCall::Scroll { direction })
         }
         BACK => Ok(BrowserCall::Back),
-        SCREENSHOT => Ok(BrowserCall::Screenshot),
+        SCREENSHOT => Ok(BrowserCall::Screenshot {
+            region: match args.get("region") {
+                Some(region) if offer.extension && !region.is_null() => Some(parse_region(region)?),
+                _ => None,
+            },
+        }),
         WAIT => {
             if let Some(selector) = string("selector").filter(|s| !s.trim().is_empty()) {
                 if selector.len() > 300 {
@@ -507,6 +558,45 @@ mod tests {
             Ok(BrowserCall::Read),
             "reading does not act"
         );
+    }
+
+    #[test]
+    fn a_screenshot_region_comes_only_with_the_extension_and_must_be_sane() {
+        let region = |defs: &[Value]| {
+            defs.iter()
+                .find(|d| d["function"]["name"] == SCREENSHOT)
+                .unwrap()["function"]["parameters"]["properties"]
+                .get("region")
+                .is_some()
+        };
+        assert!(region(&tool_definitions(EXTENSION)));
+        assert!(!region(&tool_definitions(VISION)));
+        let args = r#"{"region":{"x":10,"y":20,"width":300,"height":200}}"#;
+        let wanted = Region {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(
+            parse_call(SCREENSHOT, args, EXTENSION),
+            Ok(BrowserCall::Screenshot {
+                region: Some(wanted)
+            })
+        );
+        assert_eq!(
+            parse_call(SCREENSHOT, args, VISION),
+            Ok(BrowserCall::Screenshot { region: None }),
+            "the in-app browser captures the whole page"
+        );
+        for bad in [
+            r#"{"region":{"x":1,"y":1,"width":0,"height":5}}"#,
+            r#"{"region":{"x":-1,"y":1,"width":5,"height":5}}"#,
+            r#"{"region":{"x":1,"y":1,"width":5}}"#,
+            r#"{"region":{"x":1,"y":1,"width":99999,"height":5}}"#,
+        ] {
+            assert!(parse_call(SCREENSHOT, bad, EXTENSION).is_err(), "{bad}");
+        }
     }
 
     #[test]

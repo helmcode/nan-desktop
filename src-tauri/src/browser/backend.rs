@@ -41,8 +41,8 @@ where
     }
 }
 
-/// A part of the viewport, in CSS pixels (`region` of a screenshot, D18).
-/// Region captures are requested by the extension backend from F3 (D18).
+/// A part of the viewport, in CSS pixels (`region` of a screenshot, D18;
+/// only the extension backend captures one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     pub x: u32,

@@ -127,8 +127,11 @@ impl BrowserBackend for MockBackend {
         Ok(true)
     }
 
-    async fn screenshot(&self, _region: Option<Region>) -> Result<Shot, BrowserError> {
-        self.call("screenshot");
+    async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError> {
+        self.call(match region {
+            Some(r) => format!("screenshot {},{} {}x{}", r.x, r.y, r.width, r.height),
+            None => "screenshot".into(),
+        });
         Err(BrowserError::Closed)
     }
 
@@ -223,6 +226,26 @@ async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<V
             serde_json::json!({ "loaded": loaded.map_err(failed)? })
         }
         "back" => serde_json::json!({ "loaded": backend.back().await.map_err(failed)? }),
+        "screenshot" => {
+            let region = match args.get("region") {
+                Some(r) => {
+                    let side = |k: &str| r[k].as_u64().and_then(|n| u32::try_from(n).ok());
+                    Some(Region {
+                        x: side("x").ok_or_else(bad_args)?,
+                        y: side("y").ok_or_else(bad_args)?,
+                        width: side("width").ok_or_else(bad_args)?,
+                        height: side("height").ok_or_else(bad_args)?,
+                    })
+                }
+                None => None,
+            };
+            // The mock never captures: the tab went away.
+            backend
+                .screenshot(region)
+                .await
+                .map_err(|_| "tab_closed".to_string())?;
+            serde_json::json!({})
+        }
         "wait_selector" => {
             let selector = args["selector"].as_str().ok_or_else(bad_args)?;
             serde_json::json!({ "found": backend.wait(selector, Duration::ZERO).await.map_err(failed)? })
@@ -677,6 +700,27 @@ mod core_gates {
         );
         assert_eq!(outcome.answer["ok"], true);
         assert_eq!(outcome.calls, ["open new_tab", "read"]);
+    }
+
+    #[test]
+    fn a_screenshot_region_reaches_the_browser_after_the_site_gate() {
+        let region = Region {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        };
+        let call = BrowserCall::Screenshot {
+            region: Some(region),
+        };
+        let approved =
+            |_: &mut MockBackend, _: &mut MockGates, s: &BrowserState| on_shop(s, 1, "A");
+        let outcome = run(SHOP, &approved, call.clone());
+        assert_eq!(outcome.calls, ["screenshot 10,20 300x200"]);
+        let unapproved = |_: &mut MockBackend, _: &mut MockGates, _: &BrowserState| {};
+        let outcome = run(SHOP, &unapproved, call);
+        assert_eq!(error_of(&outcome), "declined");
+        assert!(outcome.calls.is_empty(), "never captured");
     }
 
     #[test]
