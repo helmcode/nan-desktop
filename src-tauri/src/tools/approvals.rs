@@ -59,6 +59,10 @@ pub struct ApprovalRequest {
     /// host. Model text: never audited, never part of `title`/`text`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_summary: Option<String>,
+    /// Browser cards: the request came from the user's Chrome (the
+    /// extension backend), so the card points at a Chrome tab, not at the
+    /// app's browser window. `false` on every other card.
+    pub in_chrome: bool,
 }
 
 /// The share an inline `share_artifact` card asks about, built by the core

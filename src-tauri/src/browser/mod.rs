@@ -1085,6 +1085,8 @@ struct AppGates<'a> {
     /// The running action's `action_summary` (extension only), for its
     /// cards.
     action_summary: Mutex<Option<String>>,
+    /// The reply drives the user's Chrome (the extension backend).
+    in_chrome: bool,
 }
 
 /// What an approval card asks.
@@ -1136,7 +1138,13 @@ impl Gates for AppGates<'_> {
     async fn ask(&self, conversation_id: i64, ask: Ask, host: &str) -> bool {
         use crate::tools::Approver;
         let summary = self.action_summary.lock().unwrap().clone();
-        let request = browser_approval_request(conversation_id, ask, host, summary.as_deref());
+        let request = browser_approval_request(
+            conversation_id,
+            ask,
+            host,
+            summary.as_deref(),
+            self.in_chrome,
+        );
         let approver = crate::tools::AppApprover {
             app: self.app.clone(),
         };
@@ -1174,6 +1182,7 @@ fn browser_approval_request(
     ask: Ask,
     host: &str,
     action_summary: Option<&str>,
+    in_chrome: bool,
 ) -> crate::tools::ApprovalRequest {
     let summary = ask.summary(host);
     crate::tools::ApprovalRequest {
@@ -1192,6 +1201,7 @@ fn browser_approval_request(
         after_browsing: false,
         share: None,
         action_summary: action_summary.map(str::to_string),
+        in_chrome,
     }
 }
 
@@ -1418,6 +1428,7 @@ pub(crate) async fn run_model_tool(
         app,
         profile_id,
         action_summary: Mutex::new(action_summary),
+        in_chrome: backend_kind == BrowserBackendKind::Extension,
     };
     match backend_kind {
         BrowserBackendKind::InApp => {
@@ -2833,7 +2844,8 @@ mod tests {
     #[test]
     fn a_browser_card_carries_the_action_summary_apart_from_its_own_copy() {
         let ask = Ask::Sensitive(Sensitive::Payment);
-        let request = browser_approval_request(4, ask, "shop.example", Some("Pagar el pedido"));
+        let request =
+            browser_approval_request(4, ask, "shop.example", Some("Pagar el pedido"), true);
         assert_eq!(request.conversation_id, Some(4));
         assert_eq!(request.action, "browser_payment");
         assert_eq!(request.path.as_deref(), Some("shop.example"));
@@ -2845,9 +2857,23 @@ mod tests {
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["action_summary"], "Pagar el pedido");
         // Without one (the in-app browser) the field is absent.
-        let plain = browser_approval_request(4, Ask::Site { private: false }, "a.example", None);
+        let plain =
+            browser_approval_request(4, Ask::Site { private: false }, "a.example", None, false);
         let json = serde_json::to_value(&plain).unwrap();
         assert!(json.get("action_summary").is_none());
+    }
+
+    #[test]
+    fn a_browser_card_says_which_backend_asked() {
+        let ask = Ask::Sensitive(Sensitive::Login);
+        let chrome = browser_approval_request(4, ask, "shop.example", None, true);
+        assert!(chrome.in_chrome);
+        assert_eq!(serde_json::to_value(&chrome).unwrap()["in_chrome"], true);
+        // Not keyed on the model's summary: a Chrome card without one still says so.
+        assert!(chrome.action_summary.is_none());
+        let in_app = browser_approval_request(4, ask, "shop.example", Some("Entrar"), false);
+        assert!(!in_app.in_chrome);
+        assert_eq!(serde_json::to_value(&in_app).unwrap()["in_chrome"], false);
     }
 
     #[test]

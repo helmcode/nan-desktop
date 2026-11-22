@@ -186,6 +186,28 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.queryByText(/The assistant says/)).toBeNull();
   });
 
+  it("points sensitive Chrome cards at the Chrome tab, in-app ones at the browser window", () => {
+    for (const action of ["browser_login", "browser_payment", "browser_irreversible"]) {
+      renderCard({ action, target: "shop.example", inChrome: true });
+      expect(screen.getByText("Check the tab in your Chrome before allowing it.")).toBeTruthy();
+      expect(screen.queryByText(/browser window/)).toBeNull();
+      cleanup();
+      renderCard({ action, target: "shop.example" });
+      expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
+      cleanup();
+    }
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("Revisa la pestaña en tu Chrome antes de permitirlo.")).toBeTruthy();
+    cleanup();
+    // Cards whose detail never mentions a window keep it on Chrome.
+    renderCard({ action: "browser_site", target: "a.example", inChrome: true });
+    expect(screen.getByText("You will see what it does and can stop it.")).toBeTruthy();
+  });
+
   it("renders an allow-mode notice as a plain line with no buttons", () => {
     renderCard({ action: "browser_site_used", target: "example.com", status: "granted", notice: true });
     expect(screen.getByRole("status").textContent).toBe("Usingexample.com");

@@ -107,7 +107,7 @@ export function ApprovalCard({
     card.action === "run_command" ||
     card.action === "browser_payment" ||
     card.action === "browser_irreversible";
-  const detail = t.approval.details[card.action];
+  const detail = (card.inChrome ? t.approval.chromeDetails[card.action] : undefined) ?? t.approval.details[card.action];
 
   if (card.notice) {
     return (

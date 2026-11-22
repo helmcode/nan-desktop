@@ -3229,6 +3229,7 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
         after_browsing: false,
         share: None,
         action_summary: None,
+        in_chrome: false,
     }
 }
 

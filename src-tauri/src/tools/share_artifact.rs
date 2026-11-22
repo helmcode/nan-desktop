@@ -866,6 +866,7 @@ fn approval_request(
         after_browsing: false,
         share: Some(ask),
         action_summary: None,
+        in_chrome: false,
     }
 }
 

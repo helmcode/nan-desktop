@@ -65,6 +65,9 @@ export interface ApprovalRequest {
   /// Browser cards with the Chrome extension: the assistant's one-sentence
   /// description of the action (D23). Model text, shown as its claim.
   action_summary?: string;
+  /// Browser cards: the request comes from the user's Chrome (the core
+  /// knows the backend), so the card points at a Chrome tab.
+  in_chrome?: boolean;
 }
 
 /// The share a `share_artifact` card asks about (`ShareAsk` in the core).

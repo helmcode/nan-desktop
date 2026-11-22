@@ -308,6 +308,12 @@ export const es: Strings = {
       browser_irreversible: "Revisa la ventana del navegador antes de permitirlo.",
       browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
     } as Record<string, string>,
+    // The same cards on a Chrome reply: there is no app browser window.
+    chromeDetails: {
+      browser_login: "Revisa la pestaña en tu Chrome antes de permitirlo.",
+      browser_payment: "Revisa la pestaña en tu Chrome antes de permitirlo.",
+      browser_irreversible: "Revisa la pestaña en tu Chrome antes de permitirlo.",
+    } as Record<string, string>,
     afterBrowsing: "Se pregunta porque el asistente ha visitado páginas web en esta tarea.",
     actionSummary: (text: string) => `El asistente dice: «${text}»`,
     to: "a",

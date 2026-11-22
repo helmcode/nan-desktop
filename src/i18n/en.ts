@@ -306,6 +306,12 @@ export const en = {
       browser_irreversible: "Check the browser window before allowing it.",
       browser_devtools: "Messages and addresses only, with tokens hidden; never form data.",
     } as Record<string, string>,
+    // The same cards on a Chrome reply: there is no app browser window.
+    chromeDetails: {
+      browser_login: "Check the tab in your Chrome before allowing it.",
+      browser_payment: "Check the tab in your Chrome before allowing it.",
+      browser_irreversible: "Check the tab in your Chrome before allowing it.",
+    } as Record<string, string>,
     afterBrowsing: "Asked because the assistant visited web pages in this task.",
     // D23: the assistant's own sentence, quoted (model text, not a fact).
     actionSummary: (text: string) => `The assistant says: “${text}”`,

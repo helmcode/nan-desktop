@@ -39,6 +39,9 @@ export interface ApprovalCardState {
   /// Chrome extension browser cards: what the assistant says the action
   /// does (D23), shown quoted next to the host.
   actionSummary?: string;
+  /// The request comes from the user's Chrome: the detail line points at
+  /// the Chrome tab, not at the app's browser window.
+  inChrome?: true;
 }
 
 export type ApprovalEvent =
@@ -70,6 +73,7 @@ export function cardFromRequest(request: ApprovalRequest, anchorIndex: number | 
     ...(request.after_browsing === true ? { afterBrowsing: true as const } : {}),
     ...(share ? { share } : {}),
     ...(actionSummary ? { actionSummary } : {}),
+    ...(request.in_chrome === true ? { inChrome: true as const } : {}),
   };
 }
 
