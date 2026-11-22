@@ -1148,15 +1148,49 @@ returns `browser_mode` and `browser_session_allow`. The renderer's
 allow-mode suggestion (`chat/allowNudge.ts`, `browser` target) counts
 granted `browser_site` cards and `after_browsing` approvals and offers both.
 Approvals reuse the inline approval broker (`tools::AppApprover`), with
-the actions `browser_site`, `browser_local_site`, `browser_login` and
-`browser_payment`.
+the actions `browser_site`, `browser_local_site`, `browser_login`,
+`browser_payment` and `browser_irreversible` (a send/publish/delete click,
+or typing with `submit` into a form whose submit control reads like one:
+`page::Description::submit_label`, from the default submit button or the
+form's name/id/action; D11: asks in `ask` mode only; sign-in and payment
+ask in both modes).
 
 **Browser backend**: `GrantsStore::browser_backend` (`in_app` default,
 `extension`), per account in `tools.json`. Stores written before the
 setting, and any value but `extension`, load as `in_app` without failing
-the store. Until the extension backend exists, `extension` makes every
-browser tool answer `browser_unavailable` (never a silent fallback to the
-in-app window). No command sets it yet.
+the store. With `extension` the browser tools go to
+`browser::extension_backend` over the native host (`native_host::ipc::Hub`);
+with no extension connected they answer `browser_unavailable` (never a
+silent fallback to the in-app window). No command sets it yet.
+
+Extension-only tools and arguments (`browser/tools.rs`, `Offer`):
+`browser_tabs` and `browser_open{new_tab}` (D24), `browser_console` and
+`browser_network` (D13, filtered by `browser/capture.rs`: only entries
+whose recorded origin is the approved page's origin, the rest counted as
+`other_pages`; redaction after percent-decoding), `browser_batch`
+(D22, up to 10 steps, each through the gates, stopping at the first
+error or `ok: false` answer, with `done` of `of` steps that succeeded),
+screenshot `region` (D18) and `x`/`y` on click and type (D21, with vision
+only: the core keeps each conversation's last screenshot place, scale and
+selected tab, drops it on any change of tab, refuses a point once the
+address or scroll changed, and sends the pointed
+CSS pixel as `at` with the element number: `BrowserBackend::click_at` /
+`type_at`; the page acts there and refuses with `covered` if another
+element is at that point after any scroll). Every
+acting tool requires `action_summary` (D23), checked and then dropped:
+never kept, logged or audited (the card shows it in F5). The system prompt gains
+`browser::tools::EXTENSION_GUIDANCE` (`chat::with_browser_guidance`).
+
+Extension events (`native_host::ipc::Hub::on_event`, active session only)
+reach `browser::extension_event`: `user_stopped` and
+`group_changed{closed}` stop the reply and refuse the browser until the
+user's next message; `user_took_over` refuses it for the rest of the reply;
+`tab_closed` and `navigated` forget what the agent saw there;
+`dialog_opened` and `download_blocked` are reported with the next tool
+result (undelivered notes are dropped when the reply ends or the user
+sends a message). When a reply that drove the browser ends with the
+extension backend, `ReplyGuard` sends `cancel` for its conversation; a
+realm switch sends `cancel_all`.
 
 Chat integration (`chat.rs`): `offered_tool_definitions` adds the browser
 tools to every reply (`browser_screenshot` only when
