@@ -1104,21 +1104,27 @@ pub(crate) async fn run_model_tool(
     name: &str,
     arguments: &str,
 ) -> ToolRun {
-    let call = match tools::parse_call(name, arguments) {
+    // Read once per call, before the driver lock.
+    let backend_kind = crate::tools::browser_backend(app);
+    let offer = tools::Offer {
+        vision: tools::model_sees_images(model),
+        extension: backend_kind == BrowserBackendKind::Extension,
+    };
+    let call = match tools::parse_call(name, arguments, offer) {
         Ok(call) => call,
         Err(message) => return ToolRun::text(tools::error("invalid_call", &message)),
     };
-    if call == BrowserCall::Screenshot && !tools::model_sees_images(model) {
+    if call == BrowserCall::Screenshot && !offer.vision {
         return ToolRun::text(tools::error(
             "not_supported",
             "This model cannot see images. Use browser_read to read the page as text.",
         ));
     }
-    // Read once per call, before the driver lock. The permission mode is
-    // NOT read here: each site gate reads it live on purpose, so a change
-    // made while the call waits for the lock still applies.
+    // The permission mode is NOT read here: each site gate reads it live
+    // on purpose, so a change made while the call waits for the lock
+    // still applies.
     let gates = AppGates { app, profile_id };
-    match crate::tools::browser_backend(app) {
+    match backend_kind {
         BrowserBackendKind::InApp => {
             run_in(app, &InAppWindow { app }, &gates, conversation_id, call).await
         }

@@ -25,6 +25,23 @@ pub fn is_browser_tool(name: &str) -> bool {
 /// Longest wait the model may ask for.
 pub const MAX_WAIT_MS: u64 = 10_000;
 
+/// Longest `action_summary` (one sentence, D23).
+pub const MAX_SUMMARY_CHARS: usize = 200;
+
+/// What the browser tools offer in one reply: `vision` (the model sees
+/// images: screenshots) and `extension` (the account drives the user's
+/// Chrome: the extension-only tools and arguments, and the required
+/// `action_summary`; pending decision 7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub vision: bool,
+    pub extension: bool,
+}
+
+/// The tools that act on a page (they carry an `action_summary` with the
+/// extension, D23).
+const ACTING: &[&str] = &[OPEN, CLICK, TYPE, SCROLL, BACK];
+
 /// The system-prompt paragraph about the browser.
 pub const GUIDANCE: &str = "In-app browser: you can open web pages in a browser window inside the \
 app with browser_open and work in them with browser_read, browser_click, browser_type, \
@@ -63,7 +80,7 @@ fn def(name: &str, description: &str, properties: Value, required: &[&str]) -> V
 
 /// The browser tools offered for one reply. `browser_screenshot` only for
 /// a model that can see images.
-pub fn tool_definitions(vision: bool) -> Vec<Value> {
+pub fn tool_definitions(offer: Offer) -> Vec<Value> {
     let element_id =
         json!({ "type": "integer", "description": "Element number from the latest browser_read." });
     let mut defs = vec![
@@ -117,13 +134,27 @@ pub fn tool_definitions(vision: bool) -> Vec<Value> {
             &[],
         ),
     ];
-    if vision {
+    if offer.vision {
         defs.push(def(
             SCREENSHOT,
             "Take a screenshot of the visible part of the page in the in-app browser. The image is attached for you to look at.",
             json!({}),
             &[],
         ));
+    }
+    if offer.extension {
+        for def in &mut defs {
+            let function = &mut def["function"];
+            if ACTING.iter().any(|name| function["name"] == *name) {
+                function["parameters"]["properties"]["action_summary"] = json!({
+                    "type": "string",
+                    "description": "One short sentence, in the user's language, saying what this action does (e.g. \"Abrir el formulario de contacto\"). The user sees it."
+                });
+                if let Some(required) = function["parameters"]["required"].as_array_mut() {
+                    required.push("action_summary".into());
+                }
+            }
+        }
     }
     defs
 }
@@ -171,8 +202,25 @@ fn element_id(args: &serde_json::Map<String, Value>) -> Result<u32, String> {
     u32::try_from(id).map_err(|_| "element_id is out of range".to_string())
 }
 
+/// The required one-sentence summary of an acting call (D23). It is not
+/// kept: never audited, never logged (SPEC §4.5.8).
+fn check_summary(args: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let summary = args
+        .get("action_summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("action_summary is required: one short sentence saying what this action does")?;
+    if summary.chars().count() > MAX_SUMMARY_CHARS {
+        return Err(format!(
+            "action_summary is longer than {MAX_SUMMARY_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
 /// Parse a model call. Errors are fed back to the model.
-pub fn parse_call(name: &str, arguments: &str) -> Result<BrowserCall, String> {
+pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCall, String> {
     let raw = if arguments.trim().is_empty() {
         "{}"
     } else {
@@ -181,6 +229,9 @@ pub fn parse_call(name: &str, arguments: &str) -> Result<BrowserCall, String> {
     let args: serde_json::Map<String, Value> =
         serde_json::from_str(raw).map_err(|_| "arguments are not a JSON object".to_string())?;
     let string = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
+    if offer.extension && ACTING.contains(&name) {
+        check_summary(&args)?;
+    }
     match name {
         OPEN => Ok(BrowserCall::Open {
             url: string("url").ok_or("url is required")?,
@@ -259,6 +310,15 @@ pub fn declined() -> String {
 mod tests {
     use super::*;
 
+    const VISION: Offer = Offer {
+        vision: true,
+        extension: false,
+    };
+    const EXTENSION: Offer = Offer {
+        vision: true,
+        extension: true,
+    };
+
     fn names(defs: &[Value]) -> Vec<String> {
         defs.iter()
             .map(|d| d["function"]["name"].as_str().unwrap().to_string())
@@ -267,8 +327,8 @@ mod tests {
 
     #[test]
     fn screenshot_is_offered_only_to_models_that_see_images() {
-        let with = names(&tool_definitions(true));
-        let without = names(&tool_definitions(false));
+        let with = names(&tool_definitions(VISION));
+        let without = names(&tool_definitions(Offer::default()));
         assert!(with.contains(&SCREENSHOT.to_string()));
         assert!(!without.contains(&SCREENSHOT.to_string()));
         assert_eq!(with.len(), TOOL_NAMES.len());
@@ -287,7 +347,7 @@ mod tests {
 
     #[test]
     fn the_screenshot_tool_can_be_withdrawn_mid_reply() {
-        let mut defs = tool_definitions(true);
+        let mut defs = tool_definitions(VISION);
         drop_screenshot_tool(&mut defs);
         assert_eq!(names(&defs).len(), TOOL_NAMES.len() - 1);
         assert!(!names(&defs).contains(&SCREENSHOT.to_string()));
@@ -297,18 +357,25 @@ mod tests {
     #[test]
     fn calls_parse_with_strict_arguments() {
         assert_eq!(
-            parse_call(OPEN, r#"{"url":"example.com"}"#),
+            parse_call(OPEN, r#"{"url":"example.com"}"#, Offer::default()),
             Ok(BrowserCall::Open {
                 url: "example.com".into()
             })
         );
-        assert_eq!(parse_call(READ, ""), Ok(BrowserCall::Read));
         assert_eq!(
-            parse_call(CLICK, r#"{"element_id":"4"}"#),
+            parse_call(READ, "", Offer::default()),
+            Ok(BrowserCall::Read)
+        );
+        assert_eq!(
+            parse_call(CLICK, r#"{"element_id":"4"}"#, Offer::default()),
             Ok(BrowserCall::Click { element_id: 4 })
         );
         assert_eq!(
-            parse_call(TYPE, r#"{"element_id":2,"text":"hola","submit":true}"#),
+            parse_call(
+                TYPE,
+                r#"{"element_id":2,"text":"hola","submit":true}"#,
+                Offer::default()
+            ),
             Ok(BrowserCall::Type {
                 element_id: 2,
                 text: "hola".into(),
@@ -316,17 +383,17 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_call(SCROLL, r#"{"direction":"down"}"#),
+            parse_call(SCROLL, r#"{"direction":"down"}"#, Offer::default()),
             Ok(BrowserCall::Scroll {
                 direction: ScrollDirection::Down
             })
         );
         assert_eq!(
-            parse_call(WAIT, r#"{"ms":999999}"#),
+            parse_call(WAIT, r#"{"ms":999999}"#, Offer::default()),
             Ok(BrowserCall::WaitMs { ms: MAX_WAIT_MS })
         );
         assert_eq!(
-            parse_call(WAIT, r##"{"selector":"#results"}"##),
+            parse_call(WAIT, r##"{"selector":"#results"}"##, Offer::default()),
             Ok(BrowserCall::WaitSelector {
                 selector: "#results".into()
             })
@@ -341,10 +408,61 @@ mod tests {
             (READ, "[1]"),
             ("browser_hack", "{}"),
         ] {
-            assert!(parse_call(name, args).is_err(), "{name} {args}");
+            assert!(
+                parse_call(name, args, Offer::default()).is_err(),
+                "{name} {args}"
+            );
         }
         let long = json!({ "element_id": 1, "text": "x".repeat(MAX_TYPE_CHARS + 1) }).to_string();
-        assert!(parse_call(TYPE, &long).is_err());
+        assert!(parse_call(TYPE, &long, Offer::default()).is_err());
+    }
+
+    fn required(defs: &[Value], name: &str) -> Vec<String> {
+        let def = defs
+            .iter()
+            .find(|d| d["function"]["name"] == name)
+            .unwrap_or_else(|| panic!("{name} offered"));
+        def["function"]["parameters"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn with_the_extension_every_acting_tool_needs_an_action_summary() {
+        let summary = "action_summary".to_string();
+        let ext = tool_definitions(EXTENSION);
+        let in_app = tool_definitions(VISION);
+        for name in [OPEN, CLICK, TYPE, SCROLL, BACK] {
+            assert!(required(&ext, name).contains(&summary), "{name}");
+            assert!(!required(&in_app, name).contains(&summary), "{name}");
+        }
+        for name in [READ, WAIT, SCREENSHOT] {
+            assert!(!required(&ext, name).contains(&summary), "{name}");
+        }
+        let missing = parse_call(CLICK, r#"{"element_id":1}"#, EXTENSION).unwrap_err();
+        assert!(missing.contains("action_summary"), "{missing}");
+        let blank = r#"{"element_id":1,"action_summary":"  "}"#;
+        assert!(parse_call(CLICK, blank, EXTENSION).is_err());
+        let long = json!({ "element_id": 1, "action_summary": "x".repeat(MAX_SUMMARY_CHARS + 1) });
+        assert!(parse_call(CLICK, &long.to_string(), EXTENSION).is_err());
+        let fine = r#"{"element_id":1,"action_summary":"Open the contact form"}"#;
+        assert_eq!(
+            parse_call(CLICK, fine, EXTENSION),
+            Ok(BrowserCall::Click { element_id: 1 })
+        );
+        assert_eq!(
+            parse_call(CLICK, r#"{"element_id":1}"#, VISION),
+            Ok(BrowserCall::Click { element_id: 1 }),
+            "the in-app browser does not ask for it"
+        );
+        assert_eq!(
+            parse_call(READ, "", EXTENSION),
+            Ok(BrowserCall::Read),
+            "reading does not act"
+        );
     }
 
     #[test]

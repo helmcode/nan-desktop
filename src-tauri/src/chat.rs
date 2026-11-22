@@ -90,6 +90,7 @@ use crate::skills;
 use crate::skills_team;
 use crate::sse::{flush_sse_buffer, parse_sse_buffer};
 use crate::tool_markup::{self, MarkupFilter};
+use crate::tools::grants::BrowserBackendKind;
 use crate::turn::{self, RoundEnd, TurnEndReason, TurnTracker};
 use crate::{images, tools, web_search};
 
@@ -426,15 +427,19 @@ pub fn send_starts_new_task(continuation: Option<bool>) -> bool {
 }
 
 /// Every tool offered for one reply with `model`: [`tool_definitions`]
-/// plus the in-app browser tools (`browser_screenshot` only for a model
-/// that can see images).
+/// plus the browser tools (`browser_screenshot` only for a model that can
+/// see images; the extension-only tools only with the Chrome extension).
 pub fn offered_tool_definitions(
     workspace: Option<&tools::Workspace>,
     model: &str,
+    browser: BrowserBackendKind,
 ) -> Vec<serde_json::Value> {
     let mut defs = tool_definitions(workspace);
     defs.extend(crate::browser::tools::tool_definitions(
-        crate::browser::tools::model_sees_images(model),
+        crate::browser::tools::Offer {
+            vision: crate::browser::tools::model_sees_images(model),
+            extension: browser == BrowserBackendKind::Extension,
+        },
     ));
     defs
 }
@@ -1482,7 +1487,10 @@ async fn run_chat_stream(
     let mut messages = compose(traced_history);
     // Where the history ends and this reply's own tool rounds begin.
     let mut prefix_len = messages.len();
-    let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model);
+    // Read once per reply: the offered tools and the browser guidance
+    // follow the backend chosen when the reply started.
+    let browser_backend = crate::tools::browser_backend(&app);
+    let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model, browser_backend);
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
@@ -3293,7 +3301,7 @@ mod tests {
     #[test]
     fn browser_tools_are_always_offered_and_screenshots_only_to_vision_models() {
         let names = |model: &str| -> Vec<String> {
-            offered_tool_definitions(None, model)
+            offered_tool_definitions(None, model, BrowserBackendKind::InApp)
                 .iter()
                 .map(|d| d["function"]["name"].as_str().unwrap().to_string())
                 .collect()
@@ -3741,15 +3749,16 @@ mod tests {
 
     #[test]
     fn the_share_tool_is_never_in_the_default_set() {
-        let names: Vec<String> = offered_tool_definitions(None, "glm5.3")
-            .iter()
-            .map(|d| {
-                d["function"]["name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
+        let names: Vec<String> =
+            offered_tool_definitions(None, "glm5.3", BrowserBackendKind::InApp)
+                .iter()
+                .map(|d| {
+                    d["function"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
         assert!(!names.contains(&tools::share_artifact::TOOL_NAME.to_string()));
     }
 
