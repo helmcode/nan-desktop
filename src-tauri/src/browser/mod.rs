@@ -1529,17 +1529,32 @@ fn dialog_note(data: &Value) -> String {
     )
 }
 
+/// A tool result's JSON (`fallback` when it is not JSON) with `fields`
+/// added, serialized again (pure).
+fn with_fields<'a>(
+    content: &str,
+    fallback: Value,
+    fields: impl IntoIterator<Item = (&'a str, Value)>,
+) -> String {
+    let mut value: Value = serde_json::from_str(content).unwrap_or(fallback);
+    if let Some(map) = value.as_object_mut() {
+        for (key, field) in fields {
+            map.insert(key.into(), field);
+        }
+    }
+    value.to_string()
+}
+
 /// Add the dialog notes to a tool result (pure).
 fn with_dialog_notes(content: &str, notes: Vec<String>) -> String {
     if notes.is_empty() {
         return content.to_string();
     }
-    let mut value: Value =
-        serde_json::from_str(content).unwrap_or_else(|_| serde_json::json!({ "ok": true }));
-    if let Some(map) = value.as_object_mut() {
-        map.insert("dialogs".into(), notes.into());
-    }
-    value.to_string()
+    with_fields(
+        content,
+        serde_json::json!({ "ok": true }),
+        [("dialogs", notes.into())],
+    )
 }
 
 /// An extension event (the hub's sink): update the state and, when the
@@ -1567,18 +1582,19 @@ fn user_closed_error() -> String {
 
 /// Add the blocked-download note to a tool result (pure).
 pub fn with_download_note(content: &str) -> String {
-    let mut value: serde_json::Value =
-        serde_json::from_str(content).unwrap_or_else(|_| serde_json::json!({ "ok": true }));
-    if let Some(map) = value.as_object_mut() {
-        map.insert("download_blocked".into(), true.into());
-        map.insert(
-            "download_note".into(),
-            "The page tried to download a file and it was blocked: this browser does not download files. \
-             Tell the user to download it from their own browser if they need it."
-                .into(),
-        );
-    }
-    value.to_string()
+    with_fields(
+        content,
+        serde_json::json!({ "ok": true }),
+        [
+            ("download_blocked", true.into()),
+            (
+                "download_note",
+                "The page tried to download a file and it was blocked: this browser does not download files. \
+                 Tell the user to download it from their own browser if they need it."
+                    .into(),
+            ),
+        ],
+    )
 }
 
 async fn run_call<B: BrowserBackend, G: Gates>(
@@ -1627,11 +1643,11 @@ fn step_failed(content: &str) -> bool {
 
 /// A step's answer with the batch's progress: `done` steps of `of` succeeded.
 fn with_progress(answer: &str, done: usize, of: usize) -> String {
-    let mut value: serde_json::Value = serde_json::from_str(answer)
-        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "message": answer }));
-    value["done"] = done.into();
-    value["of"] = of.into();
-    value.to_string()
+    with_fields(
+        answer,
+        serde_json::json!({ "ok": false, "message": answer }),
+        [("done", done.into()), ("of", of.into())],
+    )
 }
 
 async fn run_one<B: BrowserBackend, G: Gates>(
