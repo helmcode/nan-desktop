@@ -1204,8 +1204,9 @@ CSS pixel as `at` with the element number: `BrowserBackend::click_at` /
 element is at that point after any scroll). Every
 acting tool requires `action_summary` (D23), checked and then dropped:
 never logged or audited. The only place it goes is the approval card:
-`browser::tools::card_summary` (extension calls only; whitespace collapsed,
-200 characters) fills `ApprovalRequest.action_summary`, which the card
+`browser::tools::parse_with_summary` (extension calls only; whitespace
+collapsed, bounded by `MAX_SUMMARY_CHARS`; a `browser_batch` step carries its
+own, or the batch's) fills `ApprovalRequest.action_summary`, which the card
 shows next to the host as the assistant's own words ("The assistant says:
 ..."), never as the card's title or text. The system prompt gains
 `browser::tools::EXTENSION_GUIDANCE` (`chat::with_browser_guidance`).
