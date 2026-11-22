@@ -244,11 +244,11 @@ pub fn tool_definitions(offer: Offer) -> Vec<Value> {
                 let parameters = &mut function["parameters"];
                 parameters["properties"]["x"] = json!({
                     "type": "integer",
-                    "description": "Instead of element_id: CSS pixels from the left of your last browser_screenshot (pass y too). Only when the element has no number in browser_read."
+                    "description": "Instead of element_id: pixels from the left edge of your last browser_screenshot image (pass y too). Only when the element has no number in browser_read."
                 });
                 parameters["properties"]["y"] = json!({
                     "type": "integer",
-                    "description": "Instead of element_id: CSS pixels from the top of your last browser_screenshot."
+                    "description": "Instead of element_id: pixels from the top edge of your last browser_screenshot image."
                 });
                 if let Some(required) = parameters["required"].as_array_mut() {
                     required.retain(|name| name != "element_id");
@@ -359,7 +359,7 @@ fn point(
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .filter(|n| *n <= MAX_REGION_SIDE)
-                .ok_or_else(|| format!("{key} must be a whole number of CSS pixels")),
+                .ok_or_else(|| format!("{key} must be a whole number of pixels of the screenshot")),
         )
     };
     match (coordinate("x"), coordinate("y")) {

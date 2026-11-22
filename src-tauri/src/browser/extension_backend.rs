@@ -218,6 +218,11 @@ impl BrowserBackend for ChromeExtension<'_> {
             mime: "image/jpeg",
             data,
             scroll_y: answer.get("scroll_y").and_then(Value::as_i64),
+            image_scale: answer
+                .get("image_scale")
+                .and_then(Value::as_f64)
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .unwrap_or(1.0),
         })
     }
 
@@ -744,17 +749,23 @@ mod tests {
                         "url": "https://a.example/map",
                         "scroll_y": 40
                     }),
-                    _ => json!({"mime": "image/jpeg", "data": "AQID", "scroll_y": 40}),
+                    _ => json!({
+                        "mime": "image/jpeg",
+                        "data": "AQID",
+                        "scroll_y": 40,
+                        "image_scale": 2.0
+                    }),
                 })
             },
             async |backend| {
                 let shot = backend.screenshot(None).await.unwrap();
                 let point = backend.point(30, 60).await.unwrap();
-                (shot.scroll_y, point)
+                ((shot.scroll_y, shot.image_scale), point)
             },
         ));
-        let (scroll_y, point) = result;
+        let ((scroll_y, image_scale), point) = result;
         assert_eq!(scroll_y, Some(40));
+        assert_eq!(image_scale, 2.0);
         assert_eq!(point.id, 12);
         assert_eq!(point.url, "https://a.example/map");
         assert_eq!(point.scroll_y, 40);

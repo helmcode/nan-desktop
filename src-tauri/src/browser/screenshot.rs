@@ -20,6 +20,10 @@ pub struct Shot {
     /// when the browser says (the extension, D21: pointing at x/y of this
     /// capture is refused once the page scrolled).
     pub scroll_y: Option<i64>,
+    /// Image pixels per CSS pixel of the capture (device ratio times any
+    /// scaling down): the model points in image pixels, the page in CSS
+    /// pixels (D21). 1 when the browser does not say.
+    pub image_scale: f64,
 }
 
 type Reply = tokio::sync::oneshot::Sender<Result<Shot, String>>;
@@ -106,6 +110,7 @@ mod platform {
             mime: "image/jpeg",
             data: data.to_vec(),
             scroll_y: None,
+            image_scale: 1.0,
         })
     }
 
@@ -190,6 +195,7 @@ mod platform {
                                 mime: "image/jpeg",
                                 data,
                                 scroll_y: None,
+                                image_scale: 1.0,
                             })
                             .map_err(|_| "the page could not be captured".to_string()),
                     );
@@ -261,6 +267,7 @@ mod platform {
                             mime: "image/png",
                             data,
                             scroll_y: None,
+                            image_scale: 1.0,
                         })
                     });
                 send(encoded);
@@ -291,6 +298,7 @@ mod tests {
             mime: "image/png",
             data: vec![1],
             scroll_y: None,
+            image_scale: 1.0,
         }));
         again(Err("late".into()));
         let first = receiver.try_recv().unwrap().unwrap();
@@ -303,12 +311,14 @@ mod tests {
             mime: "image/jpeg",
             data: vec![0xff, 0xd8],
             scroll_y: None,
+            image_scale: 1.0,
         };
         assert_eq!(to_data_url(&jpeg).unwrap(), "data:image/jpeg;base64,/9g=");
         let png = Shot {
             mime: "image/png",
             data: vec![0x89],
             scroll_y: None,
+            image_scale: 1.0,
         };
         assert!(
             to_data_url(&png)
@@ -319,18 +329,21 @@ mod tests {
             mime: "image/png",
             data: vec![0; MAX_BYTES + 1],
             scroll_y: None,
+            image_scale: 1.0,
         };
         assert_eq!(to_data_url(&huge), Err("screenshot_too_large"));
         let empty = Shot {
             mime: "image/png",
             data: vec![],
             scroll_y: None,
+            image_scale: 1.0,
         };
         assert_eq!(to_data_url(&empty), Err("screenshot_empty"));
         let other = Shot {
             mime: "image/gif",
             data: vec![1],
             scroll_y: None,
+            image_scale: 1.0,
         };
         assert_eq!(to_data_url(&other), Err("screenshot_format"));
     }

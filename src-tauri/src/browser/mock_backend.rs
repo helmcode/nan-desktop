@@ -43,6 +43,8 @@ pub(super) struct MockBackend {
     pub wait_found: bool,
     /// Where a click lands (a link to another site); `None` stays.
     pub click_lands_on: Option<String>,
+    /// Image pixels per CSS pixel its screenshots report (D21).
+    pub image_scale: f64,
     /// The element at any point (D21): its number and description are
     /// `point_id` and `description`, at the address and `scroll_y` the
     /// browser shows then.
@@ -71,6 +73,7 @@ impl MockBackend {
             scroll_y: None,
             wait_found: true,
             click_lands_on: None,
+            image_scale: 1.0,
             point_id: 0,
             selected: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
@@ -160,6 +163,7 @@ impl BrowserBackend for MockBackend {
             mime: "image/jpeg",
             data: vec![0xFF, 0xD8, 0xFF, 0xD9],
             scroll_y: Some(scroll_y),
+            image_scale: self.image_scale,
         })
     }
 
@@ -332,6 +336,7 @@ async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<V
                 "mime": shot.mime,
                 "data": base64::engine::general_purpose::STANDARD.encode(&shot.data),
                 "scroll_y": shot.scroll_y,
+                "image_scale": shot.image_scale,
             })
         }
         "point" => {
@@ -514,9 +519,39 @@ mod core_gates {
             url: tauri::Url::parse(SHOP).unwrap(),
             scroll_y: 0,
             origin,
+            scale: 1.0,
             tab: None,
         };
         state.remember_shot(CONVERSATION, Some(place));
+    }
+
+    #[test]
+    fn a_point_on_a_scaled_screenshot_reaches_the_page_in_css_pixels() {
+        // The model points in image pixels; the page takes CSS pixels
+        // from the viewport's corner: region origin + point / scale.
+        // The click goes to that same CSS pixel.
+        for (scale, at) in [(2.0, "105,60"), (0.5, "120,90")] {
+            let prepare = move |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+                s.approve_site(CONVERSATION, "shop.example");
+                let place = ShotPlace {
+                    url: tauri::Url::parse(SHOP).unwrap(),
+                    scroll_y: 0,
+                    origin: (100, 50),
+                    scale,
+                    tab: None,
+                };
+                s.remember_shot(CONVERSATION, Some(place));
+                b.scroll_y = Some(0);
+                b.point_id = 9;
+                b.description.field = field("button", "button", "", "Map");
+            };
+            let outcome = run(SHOP, &prepare, BrowserCall::ClickAt { x: 10, y: 20 });
+            let clicked = format!("click 9 Some(\"Map\") at {at}");
+            assert_eq!(
+                outcome.calls,
+                [format!("point {at}"), clicked, "read".into()]
+            );
+        }
     }
 
     #[test]
@@ -774,6 +809,7 @@ mod core_gates {
         for via in [Via::Mock, Via::Extension] {
             let mut backend = MockBackend::new(SHOP);
             backend.scroll_y = Some(120);
+            backend.image_scale = 2.0;
             let gates = MockGates::default();
             let state = BrowserState::default();
             state.approve_site(CONVERSATION, "shop.example");
@@ -794,6 +830,7 @@ mod core_gates {
                     url: tauri::Url::parse(SHOP).unwrap(),
                     scroll_y: 120,
                     origin: (40, 30),
+                    scale: 2.0,
                     tab: None,
                 })
             );
@@ -870,6 +907,7 @@ mod core_gates {
                 url: tauri::Url::parse(SHOP).unwrap(),
                 scroll_y: 0,
                 origin: (0, 0),
+                scale: 1.0,
                 tab: Some(1),
             };
             state.remember_shot(CONVERSATION, Some(place));

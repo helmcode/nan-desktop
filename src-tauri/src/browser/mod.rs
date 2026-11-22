@@ -141,14 +141,28 @@ struct Inner {
 }
 
 /// Where a screenshot was taken (D21): the page address, its scroll, the
-/// top-left corner of the captured region in the viewport, and the tab
-/// the conversation had selected (none: the group's current tab).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// top-left corner of the captured region in the viewport (CSS pixels),
+/// the image pixels per CSS pixel, and the tab the conversation had
+/// selected (none: the group's current tab).
+#[derive(Debug, Clone, PartialEq)]
 struct ShotPlace {
     url: tauri::Url,
     scroll_y: i64,
     origin: (u32, u32),
+    scale: f64,
     tab: Option<u64>,
+}
+
+impl ShotPlace {
+    /// The viewport CSS pixel under image pixel (`x`, `y`).
+    fn css_point(&self, x: u32, y: u32) -> (u32, u32) {
+        let css = |origin: u32, at: u32| {
+            let offset = (f64::from(at) / self.scale).round();
+            // `as` saturates: a huge offset clamps to u32::MAX.
+            origin.saturating_add(offset as u32)
+        };
+        (css(self.origin.0, x), css(self.origin.1, y))
+    }
 }
 
 /// Why a conversation's browsing is halted (D26).
@@ -1761,6 +1775,7 @@ async fn run_one<B: BrowserBackend, G: Gates>(
                 url: parsed.url.clone(),
                 scroll_y,
                 origin: region.map_or((0, 0), |r| (r.x, r.y)),
+                scale: shot.image_scale,
                 tab: caller.state.selected_tab(caller.conversation_id),
             });
             caller.state.remember_shot(caller.conversation_id, place);
@@ -1863,9 +1878,10 @@ async fn type_text<B: BrowserBackend, G: Gates>(
 }
 
 /// The element at x/y of this conversation's last screenshot (D21), with
-/// its element number and the viewport point the action goes to. Refused when there is no screenshot to point at,
-/// or when the page changed or scrolled since it was taken: the point
-/// would hit something the model did not see.
+/// its element number and the viewport point (CSS pixels) the action goes
+/// to. Refused when there is no screenshot to point at, or when the page
+/// changed or scrolled since it was taken: the point would hit something
+/// the model did not see.
 async fn at_point<B: BrowserBackend, G>(
     caller: &Caller<'_, B, G>,
     x: u32,
@@ -1883,10 +1899,7 @@ async fn at_point<B: BrowserBackend, G>(
                 "x and y point at your last browser_screenshot of this page in this tab; take one first.",
             )
         })?;
-    let at = (
-        place.origin.0.saturating_add(x),
-        place.origin.1.saturating_add(y),
-    );
+    let at = place.css_point(x, y);
     let point = caller
         .backend
         .point(at.0, at.1)
@@ -2397,6 +2410,7 @@ mod tests {
                 url: tauri::Url::parse("https://e.com/").unwrap(),
                 scroll_y: 0,
                 origin: (0, 0),
+                scale: 1.0,
                 tab: None,
             };
             state.remember_shot(4, Some(place));
