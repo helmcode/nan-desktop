@@ -1377,7 +1377,7 @@ async fn run_chat_stream(
     // An aborted task (Stop, a new send, a realm switch) ends the command
     // its tool call was running instead of leaving it to its timeout.
     let commands = crate::process::StopCommandsOnDrop::new(conversation_id);
-    // Once this reply uses the in-app browser, the bar shows it driving
+    // Once this reply uses the browser, the bar shows it driving
     // until the reply ends, however it ends.
     let _browser_reply = crate::browser::ReplyGuard::new(&app, conversation_id);
     let emit_error = |kind: ErrorKind| {
