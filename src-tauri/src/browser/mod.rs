@@ -1794,6 +1794,26 @@ async fn run_one<B: BrowserBackend, G: Gates>(
     Ok(ToolRun::text(content))
 }
 
+/// Ask the user before an action that submits a form when the submit gate
+/// says it is sensitive; declined means the action must not run.
+async fn confirm_submit<B, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    host: &str,
+    description: &page::Description,
+    submits: bool,
+) -> Result<(), String> {
+    if let Gate::AskSensitive(kind) =
+        policy::submit_gate(description, submits, caller.gates.allows_without_asking())
+        && !caller
+            .gates
+            .ask(caller.conversation_id, Ask::Sensitive(kind), host)
+            .await
+    {
+        return Err(tools::declined());
+    }
+    Ok(())
+}
+
 /// Click element `element_id` (described just now), after the submit gate;
 /// `at` (D21): at that viewport point of it, not at its centre.
 async fn click<B: BrowserBackend, G: Gates>(
@@ -1803,17 +1823,7 @@ async fn click<B: BrowserBackend, G: Gates>(
     description: page::Description,
     at: Option<(u32, u32)>,
 ) -> Result<String, String> {
-    if let Gate::AskSensitive(kind) = policy::submit_gate(
-        &description,
-        description.is_submit,
-        caller.gates.allows_without_asking(),
-    ) && !caller
-        .gates
-        .ask(caller.conversation_id, Ask::Sensitive(kind), host)
-        .await
-    {
-        return Err(tools::declined());
-    }
+    confirm_submit(caller, host, &description, description.is_submit).await?;
     let label = Some(description.field.label.as_str());
     let loaded = match at {
         None => caller.backend.click(element_id, label).await,
@@ -1844,15 +1854,8 @@ async fn type_text<B: BrowserBackend, G: Gates>(
     if let Gate::Block(class) = policy::typing_gate(&description.field) {
         return Err(sensitive_field_error(class));
     }
-    if submit
-        && let Gate::AskSensitive(kind) =
-            policy::submit_gate(&description, true, caller.gates.allows_without_asking())
-        && !caller
-            .gates
-            .ask(caller.conversation_id, Ask::Sensitive(kind), host)
-            .await
-    {
-        return Err(tools::declined());
+    if submit {
+        confirm_submit(caller, host, &description, true).await?;
     }
     let label = Some(description.field.label.as_str());
     let loaded = match at {
