@@ -9,10 +9,6 @@
 //! through the Chrome DevTools Protocol (D20, never synthetic events).
 //! Screenshots (D18), tabs (D24), console and network (D13) come from the
 //! extension too.
-// Unused outside tests until F4 wires it into `run_model_tool` (which
-// fails closed for the extension until then). `allow`, not `expect`: an
-// inner `expect(dead_code)` is reported unfulfilled by rustc 1.90.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::time::Duration;
 
@@ -34,10 +30,31 @@ const REQUEST_TIMEOUT: Duration = super::EVAL_TIMEOUT;
 /// itself after 15 s, so this only fires when the extension is gone.
 const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The connected Chrome extension, acting for one conversation (its tab).
+/// Longest tab-group name the app sends with `open` (the extension shows
+/// it as "NaN · <title>").
+pub const MAX_GROUP_TITLE_CHARS: usize = 32;
+
+/// The connected Chrome extension, acting for one conversation (its tab
+/// group).
 pub(crate) struct ChromeExtension<'a> {
     pub hub: &'a Hub,
     pub conversation_id: i64,
+    /// The conversation's title; `open` sends it, shortened, to name the
+    /// tab group (empty: the extension picks a name).
+    pub title: String,
+}
+
+/// The conversation title as a short tab-group name (pure).
+pub fn short_title(title: &str) -> Option<String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return None;
+    }
+    if title.chars().count() <= MAX_GROUP_TITLE_CHARS {
+        return Some(title);
+    }
+    let cut: String = title.chars().take(MAX_GROUP_TITLE_CHARS - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
 }
 
 impl ChromeExtension<'_> {
@@ -65,7 +82,7 @@ impl ChromeExtension<'_> {
 /// extension lists the codes).
 fn from_request(error: RequestError) -> BrowserError {
     match error {
-        RequestError::NotConnected | RequestError::Disconnected => BrowserError::Unavailable,
+        RequestError::NotConnected | RequestError::Disconnected => BrowserError::NotConnected,
         RequestError::Timeout => BrowserError::Timeout,
         RequestError::Tool(code) => match code.as_str() {
             "timeout" => BrowserError::Timeout,
@@ -77,7 +94,11 @@ fn from_request(error: RequestError) -> BrowserError {
 
 impl BrowserBackend for ChromeExtension<'_> {
     async fn open(&self, url: &tauri::Url) -> Result<bool, BrowserError> {
-        self.navigate("open", json!({ "url": url.as_str() })).await
+        let mut args = json!({ "url": url.as_str() });
+        if let Some(title) = short_title(&self.title) {
+            args["title"] = title.into();
+        }
+        self.navigate("open", args).await
     }
 
     async fn current_url(&self) -> Result<String, BrowserError> {
@@ -256,6 +277,7 @@ pub(super) mod peer {
             let backend = ChromeExtension {
                 hub: &hub,
                 conversation_id,
+                title: String::new(),
             };
             core(&backend).await
         };
@@ -288,12 +310,14 @@ mod tests {
         let tool = |code: &str| from_request(RequestError::Tool(code.into()));
         assert_eq!(
             from_request(RequestError::NotConnected),
-            BrowserError::Unavailable
+            BrowserError::NotConnected
         );
         assert_eq!(
             from_request(RequestError::Disconnected),
-            BrowserError::Unavailable
+            BrowserError::NotConnected
         );
+        let away = BrowserError::NotConnected.for_model();
+        assert!(away.contains("extension_not_connected") && away.contains("Chrome"));
         assert_eq!(from_request(RequestError::Timeout), BrowserError::Timeout);
         assert_eq!(tool("timeout"), BrowserError::Timeout);
         assert_eq!(tool("no_tab"), BrowserError::Closed);
@@ -572,7 +596,31 @@ mod tests {
         let backend = ChromeExtension {
             hub: &hub,
             conversation_id: 1,
+            title: String::new(),
         };
-        assert_eq!(block_on(backend.read()), Err(BrowserError::Unavailable));
+        assert_eq!(block_on(backend.read()), Err(BrowserError::NotConnected));
+    }
+
+    #[test]
+    fn open_names_the_tab_group_after_the_conversation() {
+        let long = "Comprar unas botas de montaña impermeables para el viaje de invierno";
+        let (_, received) = block_on(with_peer(
+            9,
+            async |_, _| Ok(json!({"loaded": true})),
+            async |backend| {
+                let url = tauri::Url::parse("https://a.example/").unwrap();
+                let titled = ChromeExtension {
+                    hub: backend.hub,
+                    conversation_id: 9,
+                    title: long.into(),
+                };
+                titled.open(&url).await.unwrap();
+            },
+        ));
+        let title = received[0]["args"]["title"].as_str().unwrap();
+        assert!(title.chars().count() <= MAX_GROUP_TITLE_CHARS, "{title}");
+        assert!(title.starts_with("Comprar unas botas") && title.ends_with('…'));
+        assert_eq!(short_title("Botas"), Some("Botas".to_string()));
+        assert_eq!(short_title("   "), None, "no title: the extension names it");
     }
 }

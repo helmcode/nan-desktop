@@ -45,6 +45,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 use crate::tools::grants::BrowserBackendKind;
 use backend::{BrowserBackend, InAppWindow};
+use extension_backend::ChromeExtension;
 use page::ScriptError;
 use policy::{FieldClass, Gate, Sensitive};
 use tools::BrowserCall;
@@ -618,6 +619,8 @@ enum BrowserError {
     Script(ScriptError),
     /// The browser could not be opened.
     Unavailable,
+    /// The Chrome extension is not connected to the app.
+    NotConnected,
     /// The backend cannot do this (the text says what it can do).
     Unsupported(&'static str),
     /// The screenshot could not be taken.
@@ -698,6 +701,12 @@ impl BrowserError {
             Self::Unavailable => tools::error(
                 "browser_unavailable",
                 "The browser window could not be opened.",
+            ),
+            Self::NotConnected => tools::error(
+                "extension_not_connected",
+                "NaN's extension in Chrome is not connected. Ask the user to open Chrome with the \
+                 NaN extension (or to switch the assistant's browser back to the in-app one in \
+                 Settings), then try again.",
             ),
             Self::Unsupported(what) => tools::error("not_supported", what),
             Self::Screenshot(message) => tools::error("screenshot_unavailable", message),
@@ -1091,6 +1100,7 @@ pub(crate) async fn run_model_tool(
     profile_id: &str,
     conversation_id: i64,
     model: &str,
+    title: &str,
     name: &str,
     arguments: &str,
 ) -> ToolRun {
@@ -1107,13 +1117,35 @@ pub(crate) async fn run_model_tool(
     // Read once per call, before the driver lock. The permission mode is
     // NOT read here: each site gate reads it live on purpose, so a change
     // made while the call waits for the lock still applies.
-    if crate::tools::browser_backend(app) == BrowserBackendKind::Extension {
-        return ToolRun::text(extension_unavailable_error());
+    let gates = AppGates { app, profile_id };
+    match crate::tools::browser_backend(app) {
+        BrowserBackendKind::InApp => {
+            run_in(app, &InAppWindow { app }, &gates, conversation_id, call).await
+        }
+        BrowserBackendKind::Extension => {
+            let hub = app.state::<std::sync::Arc<crate::native_host::ipc::Hub>>();
+            let extension = ChromeExtension {
+                hub: &hub,
+                conversation_id,
+                title: title.to_string(),
+            };
+            run_in(app, &extension, &gates, conversation_id, call).await
+        }
     }
+}
+
+/// Run `call` in `backend` inside the [`drive`] frame.
+async fn run_in<B: BrowserBackend>(
+    app: &AppHandle,
+    backend: &B,
+    gates: &AppGates<'_>,
+    conversation_id: i64,
+    call: BrowserCall,
+) -> ToolRun {
     let state = app.state::<BrowserState>();
     let caller = Caller {
-        backend: &InAppWindow { app },
-        gates: &AppGates { app, profile_id },
+        backend,
+        gates,
         state: &state,
         conversation_id,
     };
@@ -1169,16 +1201,6 @@ async fn drive(
         run.content = with_download_note(&run.content);
     }
     run
-}
-
-/// The account chose the browser extension, which this version cannot
-/// drive yet: fail closed, never fall back to the in-app window.
-fn extension_unavailable_error() -> String {
-    tools::error(
-        "browser_unavailable",
-        "The assistant's browser is set to the Chrome extension, which this version of the \
-         app cannot use yet. Ask the user to switch it back to the in-app browser.",
-    )
 }
 
 /// Who may drive the browser now (D27). v1 has one driver: a single lock
@@ -1557,20 +1579,6 @@ mod tests {
         assert!(!label.contains("<<<") && !label.contains('\u{7}'));
         assert!(label.chars().count() <= page::MAX_LABEL_CHARS);
         assert!(!value["message"].as_str().unwrap().contains("Delete"));
-    }
-
-    #[test]
-    fn the_extension_backend_fails_closed_until_it_exists() {
-        let value: serde_json::Value =
-            serde_json::from_str(&extension_unavailable_error()).unwrap();
-        assert_eq!(value["ok"], false);
-        assert_eq!(value["error"], "browser_unavailable");
-        assert!(
-            value["message"]
-                .as_str()
-                .unwrap()
-                .contains("in-app browser")
-        );
     }
 
     #[test]

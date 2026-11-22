@@ -1356,6 +1356,17 @@ async fn run_chat_stream(
     // Once this reply uses the in-app browser, the bar shows it driving
     // until the reply ends, however it ends.
     let _browser_reply = crate::browser::ReplyGuard::new(&app, conversation_id);
+    // Names the conversation's tab group when the browser is the Chrome
+    // extension (read once: a rename mid-reply keeps the group's name).
+    let browser_title = chat_store::open_db(&dir)
+        .ok()
+        .and_then(|conn| {
+            chat_store::conversation_get(&conn, conversation_id)
+                .ok()
+                .flatten()
+        })
+        .map(|conversation| conversation.title)
+        .unwrap_or_default();
 
     let emit_error = |kind: ErrorKind| {
         crate::telemetry::record(
@@ -1684,6 +1695,7 @@ async fn run_chat_stream(
                         &profile_id,
                         conversation_id,
                         &model,
+                        &browser_title,
                         &call.name,
                         &call.arguments,
                     )
