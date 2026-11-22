@@ -1359,6 +1359,59 @@ async fn run_call<B: BrowserBackend, G: Gates>(
     caller: &Caller<'_, B, G>,
     call: BrowserCall,
 ) -> Result<ToolRun, String> {
+    match call {
+        BrowserCall::Batch { steps } => Ok(ToolRun::text(run_batch(caller, steps).await)),
+        call => run_one(caller, call).await,
+    }
+}
+
+/// `browser_batch` (D22): the steps in order, each through every gate of
+/// its own call (a card pauses the batch until it is answered). It stops
+/// at the first step that fails (an error, or an answer with `ok: false`:
+/// a timeout, a declined card, a page that moved; SPEC 4.5.11), or when
+/// the user closed the browser, and answers like that step, plus how far
+/// it got: `done` of `of` steps succeeded. The step that failed may still
+/// have acted (a click whose new page was then declined).
+async fn run_batch<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    steps: Vec<BrowserCall>,
+) -> String {
+    let of = steps.len();
+    let mut last = tools::ok_page("Nothing ran.", None);
+    for (done, step) in steps.into_iter().enumerate() {
+        if caller.state.closed_by_user() {
+            return with_progress(&user_closed_error(), done, of);
+        }
+        match run_one(caller, step).await {
+            Ok(run) if step_failed(&run.content) => {
+                return with_progress(&run.content, done, of);
+            }
+            Ok(run) => last = run.content,
+            Err(error) => return with_progress(&error, done, of),
+        }
+    }
+    with_progress(&last, of, of)
+}
+
+/// A step answered, but as a failure (`ok: false`). Pure.
+fn step_failed(content: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(content)
+        .is_ok_and(|value| value["ok"] == serde_json::Value::Bool(false))
+}
+
+/// A step's answer with the batch's progress: `done` steps of `of` succeeded.
+fn with_progress(answer: &str, done: usize, of: usize) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(answer)
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "message": answer }));
+    value["done"] = done.into();
+    value["of"] = of.into();
+    value.to_string()
+}
+
+async fn run_one<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    call: BrowserCall,
+) -> Result<ToolRun, String> {
     let backend = caller.backend;
     let fail = |err: BrowserError| err.for_model();
     if let BrowserCall::Tabs { switch_to } = call {
@@ -1385,7 +1438,9 @@ async fn run_call<B: BrowserBackend, G: Gates>(
         return Err(tools::declined());
     }
     let content = match call {
-        BrowserCall::Open { .. } | BrowserCall::Tabs { .. } => unreachable!("handled above"),
+        BrowserCall::Open { .. } | BrowserCall::Tabs { .. } | BrowserCall::Batch { .. } => {
+            unreachable!("handled above")
+        }
         BrowserCall::Read => read_checked(caller, "Page read.").await,
         BrowserCall::Click { element_id } => {
             let description = describe(caller, element_id).await?;
@@ -1834,6 +1889,16 @@ pub fn browser_set_language(app: AppHandle, language: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_step_fails_only_on_an_explicit_ok_false() {
+        assert!(step_failed(&tools::error("timeout", "slow")));
+        assert!(step_failed(&navigated_unapproved("evil.example")));
+        assert!(step_failed(&moved_during_read("evil.example")));
+        assert!(!step_failed(&tools::ok_page("Clicked.", None)));
+        assert!(!step_failed("not json"), "a text answer is not a failure");
+        assert!(!step_failed(r#"{"ok":"false"}"#), "only the boolean");
+    }
 
     #[test]
     fn sites_are_approved_per_conversation_and_forgotten_on_realm_switch() {

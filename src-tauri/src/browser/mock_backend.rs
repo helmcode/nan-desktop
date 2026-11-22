@@ -39,6 +39,10 @@ pub(super) struct MockBackend {
     /// Where the page is scrolled: `Some` makes screenshots succeed and
     /// report it (D21); `None` makes them fail (the tab went away).
     pub scroll_y: Option<i64>,
+    /// Whether `wait` sees the selector before its time runs out.
+    pub wait_found: bool,
+    /// Where a click lands (a link to another site); `None` stays.
+    pub click_lands_on: Option<String>,
     /// The element at any point (D21): its number and description are
     /// `point_id` and `description`, at the address and `scroll_y` the
     /// browser shows then.
@@ -65,6 +69,8 @@ impl MockBackend {
             console: Value::Null,
             network: Value::Null,
             scroll_y: None,
+            wait_found: true,
+            click_lands_on: None,
             point_id: 0,
             selected: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
@@ -112,6 +118,9 @@ impl BrowserBackend for MockBackend {
 
     async fn click(&self, element_id: u32, label: Option<&str>) -> Result<bool, BrowserError> {
         self.call(format!("click {element_id} {label:?}"));
+        if let Some(lands_on) = &self.click_lands_on {
+            *self.url.borrow_mut() = lands_on.clone();
+        }
         Ok(true)
     }
 
@@ -138,7 +147,7 @@ impl BrowserBackend for MockBackend {
 
     async fn wait(&self, _selector: &str, _within: Duration) -> Result<bool, BrowserError> {
         self.call("wait");
-        Ok(true)
+        Ok(self.wait_found)
     }
 
     async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError> {
@@ -598,6 +607,147 @@ mod core_gates {
                 "type 3 Some(\"Notes\") submit=false at 12,34"
             ]
         );
+    }
+
+    #[test]
+    fn a_batch_gates_every_step_and_stops_at_the_first_refusal() {
+        let steps = || BrowserCall::Batch {
+            steps: vec![
+                BrowserCall::Scroll {
+                    direction: ScrollDirection::Down,
+                },
+                BrowserCall::Click { element_id: 6 },
+                BrowserCall::Read,
+            ],
+        };
+        let irreversible = [(
+            Ask::Sensitive(Sensitive::Irreversible),
+            "shop.example".to_string(),
+        )];
+        for (answer, calls, done) in [
+            (false, vec!["scroll", "read", "describe 6"], 1),
+            (
+                true,
+                vec![
+                    "scroll",
+                    "read",
+                    "describe 6",
+                    "click 6 Some(\"Delete\")",
+                    "read",
+                    "read",
+                ],
+                3,
+            ),
+        ] {
+            let prepare = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+                on_shop(s, 6, "Delete");
+                *g = MockGates::answering(&[answer]);
+                b.description.field = field("button", "button", "", "Delete");
+                // The page read after the scroll still shows element 6.
+                b.snapshot.elements = vec![Element {
+                    id: 6,
+                    tag: "button".into(),
+                    label: "Delete".into(),
+                    ..Element::default()
+                }];
+            };
+            let outcome = run(SHOP, &prepare, steps());
+            assert_eq!(outcome.asks, irreversible, "the card pauses the batch");
+            assert_eq!(outcome.calls, calls);
+            assert_eq!(outcome.answer["done"], done);
+            assert_eq!(outcome.answer["of"], 3);
+            assert_eq!(outcome.answer["ok"], answer);
+            if !answer {
+                assert_eq!(error_of(&outcome), "declined");
+            }
+        }
+    }
+
+    /// The page read after a step still shows element 6, "Next".
+    fn next_on_shop(b: &mut MockBackend, s: &BrowserState) {
+        on_shop(s, 6, "Next");
+        b.description.field = field("button", "button", "", "Next");
+        b.snapshot.elements = vec![Element {
+            id: 6,
+            tag: "button".into(),
+            label: "Next".into(),
+            ..Element::default()
+        }];
+    }
+
+    #[test]
+    fn a_batch_stops_when_a_wait_times_out() {
+        // SPEC 4.5.11: a step that answers ok:false stops the batch, so
+        // the click meant for after the wait never runs.
+        let prepare = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            next_on_shop(b, s);
+            b.wait_found = false;
+        };
+        let steps = BrowserCall::Batch {
+            steps: vec![
+                BrowserCall::WaitSelector {
+                    selector: "#cart".into(),
+                },
+                BrowserCall::Click { element_id: 6 },
+            ],
+        };
+        // The mock only: the extension really polls for 10 s.
+        let outcome = run_on(Via::Mock, SHOP, &prepare, steps);
+        assert_eq!(error_of(&outcome), "timeout");
+        assert_eq!(outcome.calls, ["wait"], "nothing clicked");
+        assert_eq!(outcome.answer["done"], 0);
+        assert_eq!(outcome.answer["of"], 2);
+    }
+
+    #[test]
+    fn a_batch_stops_when_a_click_lands_on_a_site_the_user_declined() {
+        let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            next_on_shop(b, s);
+            b.click_lands_on = Some("https://evil.example/".into());
+            *g = MockGates::answering(&[false]);
+        };
+        let steps = BrowserCall::Batch {
+            steps: vec![BrowserCall::Click { element_id: 6 }, BrowserCall::Read],
+        };
+        let outcome = run(SHOP, &prepare, steps);
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(
+            outcome.asks,
+            [(Ask::Site { private: false }, "evil.example".to_string())],
+            "one card, not one per later step"
+        );
+        assert_eq!(outcome.calls, ["describe 6", "click 6 Some(\"Next\")"]);
+        // The click itself ran; the batch stopped before the read.
+        assert_eq!(outcome.answer["done"], 0);
+        assert_eq!(outcome.answer["of"], 2);
+    }
+
+    #[test]
+    fn a_batch_stops_at_a_stale_element_or_a_page_that_moved() {
+        let steps = || BrowserCall::Batch {
+            steps: vec![BrowserCall::Click { element_id: 6 }, BrowserCall::Read],
+        };
+        let relabeled = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            next_on_shop(b, s);
+            b.description.field.label = "Delete account".into();
+        };
+        let outcome = run(SHOP, &relabeled, steps());
+        assert_eq!(error_of(&outcome), "stale_element");
+        assert_eq!(outcome.calls, ["describe 6"]);
+        assert_eq!(outcome.answer["done"], 0);
+        let moved = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            next_on_shop(b, s);
+            b.read_moves_to = Some("https://evil.example/".into());
+        };
+        let outcome = run(SHOP, &moved, steps());
+        assert_eq!(error_of(&outcome), "page_moved");
+        assert_eq!(
+            outcome.calls,
+            ["describe 6", "click 6 Some(\"Next\")", "read"],
+            "the read after the click moved, so the batch stops there"
+        );
+        assert_eq!(outcome.answer["done"], 0);
+        assert_eq!(outcome.answer["of"], 2);
     }
 
     #[test]

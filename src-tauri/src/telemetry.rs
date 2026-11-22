@@ -188,6 +188,7 @@ pub const TOOL_NAMES: &[&str] = &[
     crate::browser::tools::WAIT,
     crate::browser::tools::TABS,
     crate::browser::tools::CONSOLE,
+    crate::browser::tools::BATCH,
     crate::browser::tools::NETWORK,
 ];
 
