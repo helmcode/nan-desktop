@@ -1808,7 +1808,7 @@ async fn run_one<B: BrowserBackend, G: Gates>(
 
 /// Ask the user before an action that submits a form when the submit gate
 /// says it is sensitive; declined means the action must not run.
-async fn confirm_submit<B, G: Gates>(
+async fn confirm_submit<B: BrowserBackend, G: Gates>(
     caller: &Caller<'_, B, G>,
     host: &str,
     description: &page::Description,
