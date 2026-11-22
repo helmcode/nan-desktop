@@ -126,6 +126,10 @@ pub fn init(app: &tauri::App) {
         Some((hub, _server)) => hub,
         None => Arc::new(ipc::Hub::disabled(app_version)),
     };
+    let handle = app.handle().clone();
+    hub.on_event(Arc::new(move |event| {
+        crate::browser::extension_event(&handle, event)
+    }));
     app.manage(hub);
 }
 

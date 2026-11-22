@@ -271,10 +271,6 @@ impl Hub {
     }
 
     /// Send the active session's events to `sink` from now on.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the browser core subscribes in the next step")
-    )]
     pub fn on_event(&self, sink: EventSink) {
         *self.events.lock().unwrap_or_else(|p| p.into_inner()) = Some(sink);
     }
