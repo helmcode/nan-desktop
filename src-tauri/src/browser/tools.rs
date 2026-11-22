@@ -40,8 +40,9 @@ pub fn is_browser_tool(name: &str) -> bool {
 /// Longest wait the model may ask for.
 pub const MAX_WAIT_MS: u64 = 10_000;
 
-/// Largest side of a screenshot `region`, in CSS pixels (D18).
-pub const MAX_REGION_SIDE: u32 = 10_000;
+/// Largest pixel coordinate or region side of a screenshot, in CSS pixels
+/// (D18).
+pub const MAX_PIXEL: u32 = 10_000;
 
 /// Longest `action_summary` (one sentence, D23).
 pub const MAX_SUMMARY_CHARS: usize = 200;
@@ -369,10 +370,7 @@ fn point(
     let coordinate = |key: &str| -> Option<Result<u32, String>> {
         let value = args.get(key).filter(|v| !v.is_null())?;
         Some(
-            value
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| *n <= MAX_REGION_SIDE)
+            pixel(value)
                 .ok_or_else(|| format!("{key} must be a whole number of pixels of the screenshot")),
         )
     };
@@ -388,17 +386,20 @@ fn point(
     }
 }
 
+/// A whole number of CSS pixels, at most [`MAX_PIXEL`].
+fn pixel(value: &Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n <= MAX_PIXEL)
+}
+
 /// A screenshot `region`: whole CSS pixels, a non-empty size. Whether it
 /// fits the viewport is the browser's check (`bad_region`).
 fn parse_region(value: &Value) -> Result<Region, String> {
     let bad = || "region needs whole numbers x, y, width and height (CSS pixels)".to_string();
-    let side = |key: &str| -> Result<u32, String> {
-        let n = value.get(key).and_then(Value::as_u64).ok_or_else(bad)?;
-        u32::try_from(n)
-            .ok()
-            .filter(|n| *n <= MAX_REGION_SIDE)
-            .ok_or_else(bad)
-    };
+    let side =
+        |key: &str| -> Result<u32, String> { value.get(key).and_then(pixel).ok_or_else(bad) };
     let region = Region {
         x: side("x")?,
         y: side("y")?,
@@ -853,7 +854,7 @@ mod tests {
             format!(r#"{{"x":10,{s}}}"#),
             format!(r#"{{"x":10,"y":-1,{s}}}"#),
             format!(r#"{{"x":10,"y":20,"element_id":3,{s}}}"#),
-            format!(r#"{{"x":10,"y":{},{s}}}"#, MAX_REGION_SIDE + 1),
+            format!(r#"{{"x":10,"y":{},{s}}}"#, MAX_PIXEL + 1),
         ] {
             assert!(parse_call(CLICK, &bad, EXTENSION).is_err(), "{bad}");
         }
