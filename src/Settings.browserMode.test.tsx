@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// In-app browser permission mode (owner feedback: one simple selector like
-// "Carpetas nuevas"): the "Carpetas de trabajo" section shows a "Navegador"
-// row with "Preguntar siempre" / "Permitir sin preguntar", a one-line hint
+// Browser permission mode (owner feedback: one simple selector like
+// "Carpetas nuevas"): the "Navegador" section (F5; it lived in "Carpetas de
+// trabajo" before) shows a "Webs nuevas" row with "Preguntar siempre" /
+// "Permitir sin preguntar", a one-line hint
 // (warn-colored in allow), reflects the stored mode, forwards changes to
 // the core (which confirms `allow` natively and keeps the mode when
 // declined) and notes a session allow with a way back to ask.
@@ -58,12 +59,12 @@ async function mount(
         onBack={vi.fn()}
         onSignOut={vi.fn()}
         signingOut={false}
-        focusSection="folders"
+        focusSection="browser"
       />
     </I18nProvider>,
   );
   await act(async () => {});
-  return screen.getByRole("radiogroup", { name: locale === "es" ? "Navegador" : "Browser" });
+  return screen.getByRole("radiogroup", { name: locale === "es" ? "Webs nuevas" : "New websites" });
 }
 
 const radio = (group: HTMLElement, name: string) => within(group).getByRole("radio", { name }) as HTMLButtonElement;
@@ -71,7 +72,7 @@ const radio = (group: HTMLElement, name: string) => within(group).getByRole("rad
 describe("browser permission mode setting", () => {
   it("defaults to ask (also when an older core does not report it) with a calm hint", async () => {
     const group = await mount({ tools_allow_run_command: true });
-    expect(screen.getByText("Navegador")).toBeTruthy();
+    expect(screen.getByText("Webs nuevas")).toBeTruthy();
     expect(radio(group, "Preguntar siempre").getAttribute("aria-checked")).toBe("true");
     expect(radio(group, "Permitir sin preguntar").getAttribute("aria-checked")).toBe("false");
     const hint = document.querySelector(".browser-mode-hint");

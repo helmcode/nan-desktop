@@ -370,8 +370,34 @@ export const en = {
       newFolderMode: "New folders",
     },
     // In-app browser permission mode (one selector like "New folders").
+    browser: {
+      title: "Browser",
+      lede: "Choose where the assistant browses when it needs a website, and how often it asks you.",
+      where: "Where the assistant browses",
+      inAppTitle: "Built-in browser",
+      inAppBody: "A window inside the app, without your accounts. The simplest choice.",
+      extensionTitle: "Your Chrome (extension)",
+      extensionBody: "Your own Chrome, with the accounts you already use, in a tab group of its own.",
+      status: {
+        notInstalled: "We can't find the NaN extension in your Chrome.",
+        disconnected: "The extension is installed but not connected. Open Chrome and it connects on its own.",
+        connected: (version: string) => `Connected · version ${version}`,
+        updateApp: "The extension is newer than this app. Update the NaN app.",
+        updateExtension: "The extension needs an update. Chrome usually updates it on its own.",
+      },
+      install: "Install from the Chrome Web Store",
+      update: "Update in the Chrome Web Store",
+      stepsTitle: "How it works",
+      steps: {
+        install: "Install the NaN extension in Chrome.",
+        connect: "Keep the NaN app open: the extension connects on its own and this page shows Connected.",
+        debugBar:
+          "When the assistant uses a tab, Chrome shows a bar at the top saying the NaN extension is debugging this browser. That is expected: it is how Chrome tells you an extension drives that tab. If you press Cancel on that bar, the assistant can no longer use the tab.",
+        busy: "If Chrome won't let the assistant use a tab, another debugging tool may already be attached to it, it may be a protected Chrome page, or you cancelled the bar. Try again on a normal tab.",
+      },
+    },
     browserMode: {
-      label: "Browser",
+      label: "New websites",
       askHint:
         "Asks before using each new website in a conversation and, after browsing, before running commands or changing files.",
       allowHint:

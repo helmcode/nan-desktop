@@ -11,9 +11,12 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import {
   addGrant,
   fetchWebPreview,
+  getExtensionStatus,
   getGrantMode,
+  normalizeExtensionStatus,
   readFileForPreview,
   respondToApproval,
+  setBrowserBackend,
   setGrantMode,
 } from "./core";
 import { foldersStillAsking, loadGrants, useWorkspace } from "./workspace";
@@ -62,6 +65,35 @@ describe("core IPC contract", () => {
     expect(invokedWith("web_preview_fetch")).toEqual([{ profileId: "nan", url: "https://example.com/" }]);
     expect(Array.from(await readFileForPreview("nan", "/Users/ana/Proyecto/a.bin"))).toEqual([0, 255, 65, 66]);
     expect(invokedWith("preview_read_file")).toEqual([{ profileId: "nan", path: "/Users/ana/Proyecto/a.bin" }]);
+  });
+
+  it("sets the browser backend and reads the extension status (F5)", async () => {
+    resetTauri({
+      tools_set_browser_backend: (args) => args?.backend,
+      extension_status: () => ({ state: "connected", ext_version: "0.1.0" }),
+    });
+    expect(await setBrowserBackend("extension")).toBe("extension");
+    expect(invokedWith("tools_set_browser_backend")).toEqual([{ backend: "extension" }]);
+    expect(await getExtensionStatus()).toEqual({ state: "connected", ext_version: "0.1.0" });
+    expect(invokedWith("extension_status")).toEqual([undefined]);
+  });
+
+  it("reads an unknown or malformed extension status as not installed", () => {
+    expect(normalizeExtensionStatus({ state: "disconnected" })).toEqual({ state: "disconnected" });
+    expect(normalizeExtensionStatus({ state: "incompatible", ext_version: "9.0.0", update: "app" })).toEqual({
+      state: "incompatible",
+      ext_version: "9.0.0",
+      update: "app",
+    });
+    // An unknown side to update means the extension (the safer advice).
+    expect(normalizeExtensionStatus({ state: "incompatible", ext_version: 3, update: "x" })).toEqual({
+      state: "incompatible",
+      ext_version: "",
+      update: "extension",
+    });
+    expect(normalizeExtensionStatus({ state: "connected" })).toEqual({ state: "connected", ext_version: "" });
+    expect(normalizeExtensionStatus({ state: "debugging" })).toEqual({ state: "not_installed" });
+    expect(normalizeExtensionStatus(null)).toEqual({ state: "not_installed" });
   });
 });
 

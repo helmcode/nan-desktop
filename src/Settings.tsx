@@ -1,5 +1,6 @@
-// Settings: working folders (with per-grant approval mode), commands,
-// memory, language, voice (hidden this round) and about/sign-out.
+// Settings: working folders (with per-grant approval mode), commands, the
+// browser (where it browses, the Chrome extension, its permission), memory,
+// language, voice (hidden this round) and about/sign-out.
 // Plain language only; the target user is not technical.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -8,12 +9,34 @@ import { BrandMark } from "./brand";
 import type { SettingsSection } from "./components/UserMenu";
 import { UpdateAction } from "./components/UpdateAction";
 import { VOICES, folderName, grantErrorLabel, profileTitle } from "./copy";
-import { DEFAULT_GRANT_MODE, NEW_FOLDER_MODE, normalizeGrantMode, setBrowserMode, type GrantMode } from "./core";
+import {
+  DEFAULT_GRANT_MODE,
+  EXTENSION_STATUS_POLL_MS,
+  NEW_FOLDER_MODE,
+  getExtensionStatus,
+  normalizeBrowserBackend,
+  normalizeGrantMode,
+  setBrowserBackend,
+  setBrowserMode,
+  type BrowserBackend,
+  type ExtensionStatus,
+  type GrantMode,
+} from "./core";
 import { ModeSwitch } from "./components/ModeSwitch";
 import { VOICE_UI } from "./flags";
-import { LOCALES, useI18n } from "./i18n";
-import { REPORT_ISSUE_URL, REPOSITORY_URL } from "./communityLinks";
-import { IconArrowLeft, IconCheck, IconComputer, IconFolder, IconIssue, IconPlus, IconStar, IconWarning } from "./icons";
+import { LOCALES, useI18n, type Strings } from "./i18n";
+import { EXTENSION_STORE_URL, REPORT_ISSUE_URL, REPOSITORY_URL } from "./communityLinks";
+import {
+  IconArrowLeft,
+  IconCheck,
+  IconComputer,
+  IconExternal,
+  IconFolder,
+  IconIssue,
+  IconPlus,
+  IconStar,
+  IconWarning,
+} from "./icons";
 import { openExternal } from "./Markdown";
 import type { AppInfo, MemoryMode, MemorySettingsView, ProfileView, ToolsSettingsView } from "./types";
 import { foldersStillAsking, type Workspace } from "./workspace";
@@ -55,11 +78,17 @@ export function Settings({
   const [browserMode, setBrowserModeState] = useState<GrantMode>("ask");
   const [browserSession, setBrowserSession] = useState(false);
   const [browserBusy, setBrowserBusy] = useState(false);
+  // F5: where the assistant browses, and the Chrome extension's state while
+  // the user's Chrome is chosen and the Browser section is open.
+  const [browserBackend, setBrowserBackendState] = useState<BrowserBackend>("in_app");
+  const [backendBusy, setBackendBusy] = useState(false);
+  const [extension, setExtension] = useState<ExtensionStatus | null>(null);
   const [memoryMode, setMemoryMode] = useState<MemoryMode>("remote");
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [newFolderMode, setNewFolderMode] = useState<GrantMode>(NEW_FOLDER_MODE);
   const [version, setVersion] = useState("");
   const foldersRef = useRef<HTMLElement | null>(null);
+  const browserRef = useRef<HTMLElement | null>(null);
   const memoryRef = useRef<HTMLElement | null>(null);
   const languageRef = useRef<HTMLElement | null>(null);
 
@@ -70,6 +99,7 @@ export function Settings({
         setRunCommand(s.tools_allow_run_command);
         setBrowserModeState(normalizeGrantMode(s.browser_mode));
         setBrowserSession(s.browser_session_allow === true);
+        setBrowserBackendState(normalizeBrowserBackend(s.browser_backend));
       })
       .catch(() => {});
     invoke<MemorySettingsView>("memory_settings_get")
@@ -86,13 +116,37 @@ export function Settings({
     const target =
       focusSection === "folders"
         ? foldersRef.current
-        : focusSection === "memory"
-          ? memoryRef.current
-          : focusSection === "language"
-            ? languageRef.current
-            : null;
+        : focusSection === "browser"
+          ? browserRef.current
+          : focusSection === "memory"
+            ? memoryRef.current
+            : focusSection === "language"
+              ? languageRef.current
+              : null;
     target?.scrollIntoView?.({ block: "start" });
   }, [focusSection]);
+
+  // The core sends no event when the extension connects: while the user's
+  // Chrome is chosen and this section is the open one, ask every few
+  // seconds, so a fresh install shows up on its own (onboarding, F5).
+  const pollExtension = browserBackend === "extension" && focusSection === "browser";
+  useEffect(() => {
+    if (!pollExtension) return;
+    let alive = true;
+    const read = () => {
+      getExtensionStatus()
+        .then((status) => {
+          if (alive) setExtension(status);
+        })
+        .catch(() => {});
+    };
+    read();
+    const timer = window.setInterval(read, EXTENSION_STATUS_POLL_MS);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [pollExtension]);
 
   // Round 14 (C2): Escape returns to the chat from the Settings surface in
   // App.tsx, so every section (Skills included) behaves the same and an inner
@@ -126,6 +180,22 @@ export function Settings({
     }
   };
 
+  // The core confirms the switch to the user's Chrome natively; a cancel
+  // keeps the shown choice. Back to the built-in browser needs no confirm.
+  const chooseBrowserBackend = async (backend: BrowserBackend): Promise<void> => {
+    if (backend === browserBackend) return;
+    setBackendBusy(true);
+    try {
+      const stored = await setBrowserBackend(backend);
+      setExtension(null);
+      setBrowserBackendState(stored);
+    } catch {
+      // Declined or failed: nothing changed.
+    } finally {
+      setBackendBusy(false);
+    }
+  };
+
   const chooseMemory = async (mode: MemoryMode): Promise<void> => {
     if (!profile || mode === memoryMode) return;
     setMemoryBusy(true);
@@ -146,6 +216,8 @@ export function Settings({
   };
 
   const f = t.settings.folders;
+  const b = t.settings.browser;
+  const storeLabel = extension ? storeLinkLabel(b, extension) : null;
   const errorText = grantErrorLabel(t, workspace.error);
   const wideId = workspace.computerWide?.id ?? null;
   const wideMode = wideId ? (workspace.modes[wideId] ?? DEFAULT_GRANT_MODE) : DEFAULT_GRANT_MODE;
@@ -299,6 +371,78 @@ export function Settings({
             </p>
           )}
 
+          <div className="danger-option">
+            <label className="switch-row">
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={runCommand}
+                  onChange={(e) => void toggleRunCommand(e.currentTarget.checked)}
+                  disabled={runCommandBusy}
+                />
+                <span className="switch-track" aria-hidden="true" />
+              </span>
+              <span className="switch-label">
+                <strong>{t.settings.commands.title}</strong>
+              </span>
+            </label>
+            <p className="danger-note">
+              <IconWarning size={16} />
+              <span>{t.settings.commands.body}</span>
+            </p>
+          </div>
+        </section>
+
+        {/* ---- Browser (F5) --------------------------------------------- */}
+        <section className="settings-section" aria-labelledby="browser-title" ref={browserRef}>
+          <h1 id="browser-title">{b.title}</h1>
+          <p className="section-lede">{b.lede}</p>
+          <h2 id="browser-where" className="settings-subtitle">
+            {b.where}
+          </h2>
+          <div className="choice-list" role="radiogroup" aria-labelledby="browser-where">
+            <ChoiceCard
+              selected={browserBackend === "in_app"}
+              disabled={backendBusy}
+              onSelect={() => void chooseBrowserBackend("in_app")}
+              title={b.inAppTitle}
+              description={b.inAppBody}
+            />
+            <ChoiceCard
+              selected={browserBackend === "extension"}
+              disabled={backendBusy}
+              onSelect={() => void chooseBrowserBackend("extension")}
+              title={b.extensionTitle}
+              description={b.extensionBody}
+            />
+          </div>
+
+          {browserBackend === "extension" && (
+            <div className="extension-panel">
+              {extension && (
+                <p className={`extension-status extension-status-${extension.state}`} role="status">
+                  <span className="extension-status-dot" aria-hidden="true" />
+                  <span>{extensionStatusText(b, extension)}</span>
+                </p>
+              )}
+              {storeLabel && (
+                <div className="extension-store">
+                  <CommunityLink href={EXTENSION_STORE_URL} icon={<IconExternal />} label={storeLabel} />
+                </div>
+              )}
+              <h2 id="browser-steps" className="settings-subtitle">
+                {b.stepsTitle}
+              </h2>
+              <ol className="extension-steps" aria-labelledby="browser-steps">
+                <li>{b.steps.install}</li>
+                <li>{b.steps.connect}</li>
+                <li>{b.steps.debugBar}</li>
+                <li>{b.steps.busy}</li>
+              </ol>
+            </div>
+          )}
+
           <div className="browser-mode">
             <ModeSwitch
               label={t.settings.browserMode.label}
@@ -324,28 +468,6 @@ export function Settings({
                 </button>
               </p>
             )}
-          </div>
-
-          <div className="danger-option">
-            <label className="switch-row">
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={runCommand}
-                  onChange={(e) => void toggleRunCommand(e.currentTarget.checked)}
-                  disabled={runCommandBusy}
-                />
-                <span className="switch-track" aria-hidden="true" />
-              </span>
-              <span className="switch-label">
-                <strong>{t.settings.commands.title}</strong>
-              </span>
-            </label>
-            <p className="danger-note">
-              <IconWarning size={16} />
-              <span>{t.settings.commands.body}</span>
-            </p>
           </div>
         </section>
 
@@ -441,6 +563,29 @@ export function Settings({
       </div>
     </section>
   );
+}
+
+/// The extension's state in one sentence (Settings > Browser, F5).
+function extensionStatusText(b: Strings["settings"]["browser"], status: ExtensionStatus): string {
+  switch (status.state) {
+    case "not_installed":
+      return b.status.notInstalled;
+    case "disconnected":
+      return b.status.disconnected;
+    case "connected":
+      return b.status.connected(status.ext_version);
+    case "incompatible":
+      return status.update === "app" ? b.status.updateApp : b.status.updateExtension;
+  }
+}
+
+/// The Web Store link's text when the extension is missing or too old;
+/// null when the store has nothing to offer (connected, disconnected, or
+/// the app is the side to update).
+function storeLinkLabel(b: Strings["settings"]["browser"], status: ExtensionStatus): string | null {
+  if (status.state === "not_installed") return b.install;
+  if (status.state === "incompatible" && status.update === "extension") return b.update;
+  return null;
 }
 
 /// R22: an Account-section link to the public repository. The href is real

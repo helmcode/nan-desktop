@@ -254,6 +254,54 @@ export async function setBrowserMode(mode: GrantMode): Promise<GrantMode> {
   return normalizeGrantMode(await invoke<unknown>("tools_set_browser_mode", { mode }));
 }
 
+/// Where the assistant browses (F5, SPEC §4.6): the built-in browser
+/// window, or the user's Chrome through the NaN extension.
+export type BrowserBackend = "in_app" | "extension";
+
+export function normalizeBrowserBackend(value: unknown): BrowserBackend {
+  return value === "extension" ? "extension" : "in_app";
+}
+
+/// Choose the browser backend. Switching to the extension shows a native
+/// confirmation in the core and rejects (`declined`) when the user cancels.
+/// Resolves to the stored backend.
+export async function setBrowserBackend(backend: BrowserBackend): Promise<BrowserBackend> {
+  return normalizeBrowserBackend(await invoke<unknown>("tools_set_browser_backend", { backend }));
+}
+
+/// What the app knows about the Chrome extension (`extension_status` in the
+/// core). The core sends no change event: the Browser section polls.
+export type ExtensionStatus =
+  | { state: "not_installed" }
+  | { state: "disconnected" }
+  | { state: "connected"; ext_version: string }
+  | { state: "incompatible"; ext_version: string; update: "app" | "extension" };
+
+/// How often the open Browser section asks for the extension's state, so a
+/// fresh install shows up without a reload.
+export const EXTENSION_STATUS_POLL_MS = 2000;
+
+export function normalizeExtensionStatus(value: unknown): ExtensionStatus {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  const ext_version = typeof raw.ext_version === "string" ? raw.ext_version : "";
+  switch (raw.state) {
+    case "disconnected":
+      return { state: "disconnected" };
+    case "connected":
+      return { state: "connected", ext_version };
+    case "incompatible":
+      // An unknown side reads as the extension: updating it is the advice
+      // that never asks for an app the user may already have up to date.
+      return { state: "incompatible", ext_version, update: raw.update === "app" ? "app" : "extension" };
+    default:
+      return { state: "not_installed" };
+  }
+}
+
+export async function getExtensionStatus(): Promise<ExtensionStatus> {
+  return normalizeExtensionStatus(await invoke<unknown>("extension_status"));
+}
+
 /// Let the in-app browser work without asking until the app quits (the
 /// core confirms natively and rejects when the user cancels).
 export function allowBrowserForSession(): Promise<void> {

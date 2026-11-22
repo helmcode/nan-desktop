@@ -124,6 +124,8 @@ export interface ToolsSettingsView {
   browser_mode?: "ask" | "allow";
   /// The browser is allowed without asking until the app quits.
   browser_session_allow?: boolean;
+  /// Where the assistant browses (F5; older cores omit it: `in_app`).
+  browser_backend?: "in_app" | "extension";
 }
 
 export type MemoryMode = "remote" | "local";

@@ -370,8 +370,34 @@ export const es: Strings = {
       newFolderMode: "Carpetas nuevas",
     },
     // In-app browser permission mode (one selector like "Carpetas nuevas").
+    browser: {
+      title: "Navegador",
+      lede: "Elige dónde navega el asistente cuando necesita una web y cuánto te pregunta.",
+      where: "Dónde navega el asistente",
+      inAppTitle: "Navegador integrado",
+      inAppBody: "Una ventana de la app, sin tus cuentas. Lo más sencillo.",
+      extensionTitle: "Tu Chrome (extensión)",
+      extensionBody: "Tu propio Chrome, con las cuentas que ya usas, en un grupo de pestañas propio.",
+      status: {
+        notInstalled: "No encontramos la extensión NaN en tu Chrome.",
+        disconnected: "La extensión está instalada pero no conectada. Abre Chrome y se conectará sola.",
+        connected: (version: string) => `Conectada · versión ${version}`,
+        updateApp: "La extensión es más nueva que esta app. Actualiza la app NaN.",
+        updateExtension: "La extensión necesita actualizarse. Chrome suele actualizarla solo.",
+      },
+      install: "Instalar desde la Chrome Web Store",
+      update: "Actualizar en la Chrome Web Store",
+      stepsTitle: "Cómo se usa",
+      steps: {
+        install: "Instala la extensión NaN en Chrome.",
+        connect: "Ten la app NaN abierta: la extensión se conecta sola y aquí verás Conectada.",
+        debugBar:
+          "Cuando el asistente use una pestaña, Chrome mostrará arriba un aviso de que la extensión NaN está depurando este navegador. Es normal: así te avisa Chrome de que una extensión maneja esa pestaña. Si pulsas Cancelar en ese aviso, el asistente deja de poder usarla.",
+        busy: "Si Chrome no deja al asistente usar una pestaña, puede que otra herramienta de depuración ya esté conectada a ella, que sea una página protegida de Chrome o que hayas cancelado el aviso. Vuelve a probar en una pestaña normal.",
+      },
+    },
     browserMode: {
-      label: "Navegador",
+      label: "Webs nuevas",
       askHint:
         "Pregunta antes de usar cada web nueva en una conversación y, después de navegar, antes de ejecutar órdenes o cambiar archivos.",
       allowHint:
