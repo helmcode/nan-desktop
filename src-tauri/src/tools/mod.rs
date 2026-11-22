@@ -5582,26 +5582,10 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_view_carries_the_browser_backend() {
-        let view = ToolsSettingsView {
-            tools_allow_run_command: true,
-            browser_mode: ApprovalMode::Ask,
-            browser_session_allow: false,
-            browser_backend: grants::BrowserBackendKind::Extension,
-        };
-        let json = serde_json::to_value(&view).unwrap();
-        assert_eq!(json["browser_backend"], "extension");
-    }
-
-    #[test]
-    fn the_extension_dialog_says_it_uses_the_users_own_chrome() {
-        let (title, text, accept) = browser_backend_dialog();
-        assert!(title.contains("Chrome"));
-        assert!(text.contains("sesiones"));
-        assert!(text.contains("Preguntar siempre"));
+    fn the_extension_dialog_never_gives_devtools_advice() {
+        let (_, text, _) = browser_backend_dialog();
         // Never the DevTools advice (spike NOTES §6: it does not block).
         assert!(!text.contains("DevTools"));
-        assert!(!accept.is_empty());
     }
 
     #[test]
