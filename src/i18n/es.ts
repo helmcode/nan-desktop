@@ -369,7 +369,7 @@ export const es: Strings = {
       modeAllowHint: "Las acciones cubiertas se hacen sin preguntar, también los borrados.",
       newFolderMode: "Carpetas nuevas",
     },
-    // In-app browser permission mode (one selector like "Carpetas nuevas").
+    // Settings > Browser (F5): where it browses, the extension, onboarding.
     browser: {
       title: "Navegador",
       lede: "Elige dónde navega el asistente cuando necesita una web y cuánto te pregunta.",
@@ -396,6 +396,7 @@ export const es: Strings = {
         busy: "Si Chrome no deja al asistente usar una pestaña, puede que otra herramienta de depuración ya esté conectada a ella, que sea una página protegida de Chrome o que hayas cancelado el aviso. Vuelve a probar en una pestaña normal.",
       },
     },
+    // In-app browser permission mode (one selector like "Carpetas nuevas").
     browserMode: {
       label: "Webs nuevas",
       askHint:

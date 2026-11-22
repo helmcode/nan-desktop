@@ -369,7 +369,7 @@ export const en = {
       modeAllowHint: "Covered actions run without asking, including deletes.",
       newFolderMode: "New folders",
     },
-    // In-app browser permission mode (one selector like "New folders").
+    // Settings > Browser (F5): where it browses, the extension, onboarding.
     browser: {
       title: "Browser",
       lede: "Choose where the assistant browses when it needs a website, and how often it asks you.",
@@ -396,6 +396,7 @@ export const en = {
         busy: "If Chrome won't let the assistant use a tab, another debugging tool may already be attached to it, it may be a protected Chrome page, or you cancelled the bar. Try again on a normal tab.",
       },
     },
+    // In-app browser permission mode (one selector like "New folders").
     browserMode: {
       label: "New websites",
       askHint:
