@@ -17,6 +17,7 @@
 use std::time::Duration;
 
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use super::backend::{BrowserBackend, Region, poll_until};
@@ -165,7 +166,7 @@ impl BrowserBackend for ChromeExtension<'_> {
         let data = answer
             .get("data")
             .and_then(Value::as_str)
-            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            .and_then(|data| BASE64_STANDARD.decode(data).ok())
             .ok_or(malformed)?;
         Ok(Shot {
             mime: "image/jpeg",
