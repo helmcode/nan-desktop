@@ -332,6 +332,10 @@ export const en = {
     downloadBlocked:
       "A download was blocked: this browser does not download files. If you need it, download it from your usual browser.",
     failed: "That did not work. Try again.",
+    // The assistant drives the user's Chrome (browser extension).
+    chromeRegion: "Assistant in your Chrome",
+    chromeLabel: "Your Chrome",
+    chromeActive: "The assistant is using a tab group in your Chrome. You can watch it there or stop it here.",
   },
   settings: {
     surfaceCrashed: "This section stopped working. Your work is saved; try again.",

@@ -474,6 +474,10 @@ export interface BrowserView {
   loading: boolean;
   /// The conversation whose reply is using the browser right now.
   agent_conversation: number | null;
+  /// That reply drives the user's Chrome through the extension.
+  in_chrome: boolean;
+  /// With Chrome: the site of the page the assistant last read, or null.
+  agent_host: string | null;
 }
 
 export type BrowserControl = "back" | "forward" | "reload" | "show" | "close";
@@ -484,6 +488,8 @@ export const CLOSED_BROWSER: BrowserView = {
   title: null,
   loading: false,
   agent_conversation: null,
+  in_chrome: false,
+  agent_host: null,
 };
 
 /// A well-formed view from whatever the core sent (anything else reads as
@@ -497,6 +503,8 @@ export function normalizeBrowserView(raw: unknown): BrowserView {
     title: typeof v.title === "string" ? v.title : null,
     loading: v.loading === true,
     agent_conversation: typeof v.agent_conversation === "number" ? v.agent_conversation : null,
+    in_chrome: v.in_chrome === true,
+    agent_host: typeof v.agent_host === "string" ? v.agent_host : null,
   };
 }
 
@@ -540,6 +548,12 @@ export function browserHost(url: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+/// The host for "Using the browser on <host>…": the in-app window's page,
+/// else the Chrome tab the assistant last read, or null.
+export function browsingHostOf(view: BrowserView): string | null {
+  return browserHost(view.url) ?? view.agent_host;
 }
 
 export function onBrowserDownloadBlocked(handler: () => void): Promise<UnlistenFn> {

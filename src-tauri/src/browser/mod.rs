@@ -88,6 +88,12 @@ pub struct BrowserView {
     pub loading: bool,
     /// The conversation whose reply is using the browser right now.
     pub agent_conversation: Option<i64>,
+    /// That reply drives the user's Chrome through the extension (the bar
+    /// shows the Chrome variant, not the in-app window).
+    pub in_chrome: bool,
+    /// With Chrome: the site of the page the assistant last read (gated
+    /// and still shown), never page text. Unknown after a navigation.
+    pub agent_host: Option<String>,
 }
 
 #[derive(Default)]
@@ -380,13 +386,32 @@ impl BrowserState {
         self.with(|inner| inner.view.open = true);
     }
 
-    /// A reply started driving the browser (kept for the whole reply).
-    fn set_agent(&self, conversation_id: i64) -> bool {
+    /// A reply started driving the browser (kept for the whole reply);
+    /// `in_chrome`: through the extension. Returns whether the view changed.
+    fn set_agent(&self, conversation_id: i64, in_chrome: bool) -> bool {
         self.with(|inner| {
-            let changed = inner.view.agent_conversation != Some(conversation_id);
-            inner.view.agent_conversation = Some(conversation_id);
+            let view = &mut inner.view;
+            let changed =
+                view.agent_conversation != Some(conversation_id) || view.in_chrome != in_chrome;
+            if view.agent_conversation != Some(conversation_id) {
+                view.agent_host = None;
+            }
+            view.agent_conversation = Some(conversation_id);
+            view.in_chrome = in_chrome;
             changed
         })
+    }
+
+    /// The reply of `conversation_id` read a page of `host` in Chrome: the
+    /// bar names it. Ignored for any other reply and for the in-app
+    /// browser (its bar shows the window's own address).
+    fn set_agent_host(&self, conversation_id: i64, host: &str) {
+        self.with(|inner| {
+            let view = &mut inner.view;
+            if view.in_chrome && view.agent_conversation == Some(conversation_id) {
+                view.agent_host = Some(host.to_string());
+            }
+        });
     }
 
     /// Whether the reply of `conversation_id` drove the browser, forgotten
@@ -401,6 +426,8 @@ impl BrowserState {
         self.with(|inner| {
             if inner.view.agent_conversation == Some(conversation_id) {
                 inner.view.agent_conversation = None;
+                inner.view.in_chrome = false;
+                inner.view.agent_host = None;
                 true
             } else {
                 false
@@ -487,6 +514,9 @@ impl BrowserState {
                 inner.snap = None;
                 inner.labels.remove(&conversation_id);
                 inner.shots.remove(&conversation_id);
+                if inner.view.agent_conversation == Some(conversation_id) {
+                    inner.view.agent_host = None;
+                }
             };
             match event {
                 "user_stopped" => {}
@@ -1249,6 +1279,9 @@ async fn read_checked<B: BrowserBackend, G: Gates>(
                 caller.conversation_id,
                 snapshot.elements.iter().map(|e| (e.id, e.label.clone())),
             );
+            caller
+                .state
+                .set_agent_host(caller.conversation_id, &parsed.host);
             // The content markers use their own nonce, never sent to the
             // page.
             let marker = uuid::Uuid::new_v4().simple().to_string();
@@ -1379,7 +1412,15 @@ pub(crate) async fn run_model_tool(
     };
     match backend_kind {
         BrowserBackendKind::InApp => {
-            run_in(app, &InAppWindow { app }, &gates, conversation_id, call).await
+            run_in(
+                app,
+                &InAppWindow { app },
+                &gates,
+                conversation_id,
+                false,
+                call,
+            )
+            .await
         }
         BrowserBackendKind::Extension => {
             let hub = app.state::<Arc<Hub>>();
@@ -1389,7 +1430,7 @@ pub(crate) async fn run_model_tool(
                 title: title.to_string(),
                 tab: Mutex::new(app.state::<BrowserState>().selected_tab(conversation_id)),
             };
-            run_in(app, &extension, &gates, conversation_id, call).await
+            run_in(app, &extension, &gates, conversation_id, true, call).await
         }
     }
 }
@@ -1400,6 +1441,7 @@ async fn run_in<B: BrowserBackend>(
     backend: &B,
     gates: &AppGates<'_>,
     conversation_id: i64,
+    in_chrome: bool,
     call: BrowserCall,
 ) -> ToolRun {
     let state = app.state::<BrowserState>();
@@ -1413,6 +1455,7 @@ async fn run_in<B: BrowserBackend>(
         &state,
         &app.state::<crate::tools::ToolsState>(),
         conversation_id,
+        in_chrome,
         || emit_state(app),
         async {
             match run_call(&caller, call).await {
@@ -1427,12 +1470,14 @@ async fn run_in<B: BrowserBackend>(
 /// The frame of every browser call, without the window (testable): the
 /// user-closed check, one action at a time, the driving marker, the
 /// post-browsing mark (set BEFORE the action, so a call that fails still
-/// counts) and the blocked-download note.
+/// counts) and the blocked-download note. `on_change` tells the bar: when
+/// the reply starts driving and when the action changed what it shows.
 async fn drive(
     state: &BrowserState,
     tools_state: &crate::tools::ToolsState,
     conversation_id: i64,
-    on_driving: impl FnOnce(),
+    in_chrome: bool,
+    mut on_change: impl FnMut(),
     action: impl std::future::Future<Output = ToolRun>,
 ) -> ToolRun {
     if let Some(refusal) = state.refusal(conversation_id) {
@@ -1450,14 +1495,18 @@ async fn drive(
             None => return ToolRun::text(busy_error()),
         },
     };
-    if state.set_agent(conversation_id) {
-        on_driving();
+    if state.set_agent(conversation_id, in_chrome) {
+        on_change();
     }
+    let shown = state.view();
     state.with(|inner| inner.used.insert(conversation_id));
     // From here on page content may reach the model: commands and file
     // changes of this conversation ask until the user's next message.
     tools_state.mark_browsed(conversation_id);
     let mut run = action.await;
+    if state.view() != shown {
+        on_change();
+    }
     // Halted while it ran: the extension cancelled it; say why.
     if let Some(refusal) = state.refusal(conversation_id) {
         return ToolRun::text(refusal);
@@ -1583,9 +1632,12 @@ pub fn extension_event(app: &AppHandle, event: crate::native_host::ipc::Extensio
         return;
     };
     let state = app.state::<BrowserState>();
-    if state.on_extension_event(conversation_id, &event.event, &event.data)
-        == EventEffect::StopReply
-    {
+    let shown = state.view();
+    let effect = state.on_extension_event(conversation_id, &event.event, &event.data);
+    if state.view() != shown {
+        emit_state(app);
+    }
+    if effect == EventEffect::StopReply {
         let _ = crate::chat::stop_reply(app, conversation_id);
     }
 }
@@ -2257,7 +2309,7 @@ mod tests {
         state.opened();
         state.page_load("https://e.com", false);
         state.set_title("E");
-        assert!(state.set_agent(4));
+        assert!(state.set_agent(4, false));
         assert_eq!(state.closed(), Some(4), "the driving reply must stop");
         assert_eq!(state.view(), BrowserView::default());
         assert!(state.closed_by_user());
@@ -2265,7 +2317,7 @@ mod tests {
         assert!(!state.closed_by_user());
         // A close by the app itself (realm switch) is not the user's.
         state.opened();
-        state.set_agent(5);
+        state.set_agent(5, false);
         state.with(|inner| inner.closing_by_app = true);
         assert_eq!(state.closed(), None);
         assert!(!state.closed_by_user());
@@ -2325,6 +2377,7 @@ mod tests {
             &state,
             &tools_state,
             7,
+            false,
             || driving = true,
             async { ToolRun::text(tools::error("timeout", "slow page")) },
         ));
@@ -2334,7 +2387,7 @@ mod tests {
         // A user-closed browser refuses before anything runs.
         state.closed();
         let refused =
-            tauri::async_runtime::block_on(drive(&state, &tools_state, 8, || {}, async {
+            tauri::async_runtime::block_on(drive(&state, &tools_state, 8, false, || {}, async {
                 unreachable!("must not run")
             }));
         assert!(refused.content.contains("user_closed_browser"));
@@ -2346,13 +2399,13 @@ mod tests {
         let state = BrowserState::default();
         let tools_state = crate::tools::ToolsState::default();
         assert!(!state.take_used(7), "a reply that never used the browser");
-        tauri::async_runtime::block_on(drive(&state, &tools_state, 7, || {}, async {
+        tauri::async_runtime::block_on(drive(&state, &tools_state, 7, false, || {}, async {
             ToolRun::text(tools::ok_page("ok", None))
         }));
         assert!(!state.take_used(8), "per conversation");
         assert!(state.take_used(7));
         assert!(!state.take_used(7), "taken once, at the end of that reply");
-        tauri::async_runtime::block_on(drive(&state, &tools_state, 7, || {}, async {
+        tauri::async_runtime::block_on(drive(&state, &tools_state, 7, false, || {}, async {
             ToolRun::text(tools::ok_page("ok", None))
         }));
         state.reset();
@@ -2403,6 +2456,82 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_names_the_chrome_tab_only_while_its_reply_drives_chrome() {
+        let state = BrowserState::default();
+        // The in-app browser has its own bar: no Chrome host there.
+        assert!(state.set_agent(4, false));
+        state.set_agent_host(4, "shop.example");
+        assert_eq!(state.view().agent_host, None);
+        assert!(!state.view().in_chrome);
+        // A reply that drives the user's Chrome.
+        assert!(state.set_agent(4, true), "moving to Chrome is a change");
+        assert!(state.view().in_chrome);
+        state.set_agent_host(5, "other.example");
+        assert_eq!(state.view().agent_host, None, "only the driving reply");
+        state.set_agent_host(4, "shop.example");
+        assert_eq!(state.view().agent_host.as_deref(), Some("shop.example"));
+        assert!(!state.set_agent(4, true), "same reply, same browser");
+        // A navigation of the agent's tab: the host is unknown until read.
+        let tab = serde_json::json!({ "tab": 3 });
+        state.on_extension_event(4, "navigated", &tab);
+        assert_eq!(state.view().agent_host, None);
+        state.set_agent_host(4, "shop.example");
+        // A navigation of another conversation's or another tab changes nothing.
+        state.on_extension_event(5, "navigated", &tab);
+        state.select_tab(4, Some(9));
+        state.on_extension_event(4, "navigated", &tab);
+        assert_eq!(state.view().agent_host.as_deref(), Some("shop.example"));
+        // The tab closed, or the user stopped it in Chrome: forgotten.
+        state.on_extension_event(4, "tab_closed", &tab);
+        assert_eq!(state.view().agent_host, None);
+        state.set_agent_host(4, "shop.example");
+        state.on_extension_event(4, "user_stopped", &tab);
+        assert_eq!(state.view().agent_host, None);
+        // The reply ends: nothing of it is left on the bar.
+        state.set_agent_host(4, "shop.example");
+        assert!(state.clear_agent(4));
+        assert_eq!(state.view(), BrowserView::default());
+        // A realm switch forgets it too.
+        state.set_agent(4, true);
+        state.set_agent_host(4, "shop.example");
+        state.reset();
+        assert_eq!(state.view(), BrowserView::default());
+    }
+
+    #[test]
+    fn a_call_that_changes_the_bar_tells_it_after_the_action() {
+        let state = BrowserState::default();
+        let tools_state = crate::tools::ToolsState::default();
+        let changes = std::cell::Cell::new(0);
+        tauri::async_runtime::block_on(drive(
+            &state,
+            &tools_state,
+            4,
+            true,
+            || changes.set(changes.get() + 1),
+            async {
+                state.set_agent_host(4, "shop.example");
+                ToolRun::text(tools::ok_page("ok", None))
+            },
+        ));
+        assert_eq!(changes.get(), 2, "driving, then the host");
+        assert_eq!(state.view().agent_host.as_deref(), Some("shop.example"));
+        // The same host again: nothing new to tell.
+        tauri::async_runtime::block_on(drive(
+            &state,
+            &tools_state,
+            4,
+            true,
+            || changes.set(changes.get() + 1),
+            async {
+                state.set_agent_host(4, "shop.example");
+                ToolRun::text(tools::ok_page("ok", None))
+            },
+        ));
+        assert_eq!(changes.get(), 2);
+    }
+
+    #[test]
     fn a_takeover_pauses_the_browser_without_ending_the_reply() {
         let state = BrowserState::default();
         let tab = serde_json::json!({ "tab": 3 });
@@ -2420,13 +2549,14 @@ mod tests {
         // A takeover while an action runs: its result says so.
         state.user_message();
         let tools_state = crate::tools::ToolsState::default();
-        let run = tauri::async_runtime::block_on(drive(&state, &tools_state, 4, || {}, async {
-            state.on_extension_event(4, "user_took_over", &tab);
-            ToolRun::text(tools::error("cancelled", "cancelled"))
-        }));
+        let run =
+            tauri::async_runtime::block_on(drive(&state, &tools_state, 4, false, || {}, async {
+                state.on_extension_event(4, "user_took_over", &tab);
+                ToolRun::text(tools::error("cancelled", "cancelled"))
+            }));
         assert!(run.content.contains("user_took_over"), "{}", run.content);
         let refused =
-            tauri::async_runtime::block_on(drive(&state, &tools_state, 4, || {}, async {
+            tauri::async_runtime::block_on(drive(&state, &tools_state, 4, false, || {}, async {
                 unreachable!("must not run")
             }));
         assert!(refused.content.contains("user_took_over"));
@@ -2500,9 +2630,10 @@ mod tests {
         }
         state.on_extension_event(4, "download_blocked", &serde_json::json!({}));
         let tools_state = crate::tools::ToolsState::default();
-        let run = tauri::async_runtime::block_on(drive(&state, &tools_state, 4, || {}, async {
-            ToolRun::text(tools::ok_page("Clicked.", None))
-        }));
+        let run =
+            tauri::async_runtime::block_on(drive(&state, &tools_state, 4, false, || {}, async {
+                ToolRun::text(tools::ok_page("Clicked.", None))
+            }));
         let answer: Value = serde_json::from_str(&run.content).unwrap();
         assert_eq!(answer["ok"], true);
         assert_eq!(answer["download_blocked"], true);
@@ -2586,8 +2717,8 @@ mod tests {
     #[test]
     fn another_replys_end_never_clears_the_driving_reply() {
         let state = BrowserState::default();
-        assert!(state.set_agent(1), "A drives");
-        assert!(state.set_agent(2), "B takes over");
+        assert!(state.set_agent(1, false), "A drives");
+        assert!(state.set_agent(2, false), "B takes over");
         assert!(!state.clear_agent(1), "A's guard drops: B keeps driving");
         assert_eq!(state.view().agent_conversation, Some(2));
         assert!(state.clear_agent(2));
@@ -2596,9 +2727,9 @@ mod tests {
     #[test]
     fn the_agent_drives_for_the_whole_reply_not_per_tool_call() {
         let state = BrowserState::default();
-        assert!(state.set_agent(1));
+        assert!(state.set_agent(1, false));
         assert!(
-            !state.set_agent(1),
+            !state.set_agent(1, false),
             "later calls of the same reply change nothing"
         );
         assert!(

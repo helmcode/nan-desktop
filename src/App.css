@@ -4217,6 +4217,20 @@ button:disabled {
 .browser-bar-notice {
   color: var(--warn);
 }
+/* The assistant in the user's Chrome (extension): where it works + Stop. */
+.browser-bar-where {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+.browser-bar-host {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
 .approval-detail {
   color: var(--text-2);
   font-size: 0.82rem;

@@ -69,7 +69,7 @@ import {
   discardAttachment,
   onApprovalRequest,
   onBrowserSiteUsed,
-  browserHost,
+  browsingHostOf,
   onApprovalResolved,
   onNativeDecision,
   allowBrowserForSession,
@@ -1759,7 +1759,7 @@ function ChatShell({
   const visibleDraft = activeDraft !== undefined ? stripToolMarkup(activeDraft, { streaming: true }) : undefined;
   const activeActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
   const browser = useBrowserView();
-  const browsingHost = browserHost(browser.view.url);
+  const browsingHost = browsingHostOf(browser.view);
   const imageGeneratingActive = activeConvId !== null && imageGeneratingIds.has(activeConvId);
   const composerBusy = streamingActive || imageGeneratingActive;
 

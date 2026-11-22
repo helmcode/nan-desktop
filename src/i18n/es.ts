@@ -333,6 +333,9 @@ export const es: Strings = {
     downloadBlocked:
       "Se ha bloqueado una descarga: este navegador no descarga archivos. Si lo necesitas, descárgalo desde tu navegador habitual.",
     failed: "No se ha podido hacer. Vuelve a intentarlo.",
+    chromeRegion: "El asistente en tu Chrome",
+    chromeLabel: "Tu Chrome",
+    chromeActive: "El asistente está usando un grupo de pestañas de tu Chrome. Puedes mirarlo allí o pararlo aquí.",
   },
   settings: {
     surfaceCrashed: "Esta sección ha dejado de funcionar. Lo que tenías sigue guardado; vuelve a intentarlo.",

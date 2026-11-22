@@ -351,7 +351,15 @@ describe("composer queue while a reply runs", () => {
 
   it("the browser bar's Stop holds the queue too, even if the turn ends first", async () => {
     // The reply of conversation 8 is driving the assistant's browser.
-    browserView = { open: true, url: "https://example.com/", title: "E", loading: false, agent_conversation: 8 };
+    browserView = {
+      open: true,
+      url: "https://example.com/",
+      title: "E",
+      loading: false,
+      agent_conversation: 8,
+      in_chrome: false,
+      agent_host: null,
+    };
     await startStreaming();
     await type("segunda");
     await pressEnter();

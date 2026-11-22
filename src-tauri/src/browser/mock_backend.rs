@@ -1397,6 +1397,28 @@ mod core_gates {
     }
 
     #[test]
+    fn a_read_in_chrome_shows_its_host_on_the_bar_and_a_dropped_one_does_not() {
+        for via in BOTH {
+            let backend = MockBackend::new(SHOP);
+            let state = BrowserState::default();
+            state.set_agent(CONVERSATION, true);
+            once(via, &backend, &state, BrowserCall::Read);
+            assert_eq!(
+                state.view().agent_host.as_deref(),
+                Some("shop.example"),
+                "{via:?}"
+            );
+            // A page that moved while it was read never names its host.
+            let mut moving = MockBackend::new(SHOP);
+            moving.read_moves_to = Some("https://evil.example/".into());
+            let state = BrowserState::default();
+            state.set_agent(CONVERSATION, true);
+            once(via, &moving, &state, BrowserCall::Read);
+            assert_eq!(state.view().agent_host, None, "{via:?}");
+        }
+    }
+
+    #[test]
     fn a_dropped_read_remembers_no_labels() {
         for via in BOTH {
             let mut backend = MockBackend::new(SHOP);

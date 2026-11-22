@@ -12,6 +12,7 @@ import {
   BROWSER_STATE_EVENT,
   CLOSED_BROWSER,
   browserHost,
+  browsingHostOf,
   displayAddress,
   normalizeBrowserView,
   type BrowserView,
@@ -26,7 +27,12 @@ const open: BrowserView = {
   title: "Shoes",
   loading: false,
   agent_conversation: null,
+  in_chrome: false,
+  agent_host: null,
 };
+
+/// A reply driving the user's Chrome through the extension (no window).
+const chrome: BrowserView = { ...CLOSED_BROWSER, agent_conversation: 7, in_chrome: true, agent_host: "shop.example" };
 
 /// The bar wired exactly like App.tsx does it.
 function Harness({ onStop, active = 7 }: { onStop: (id: number) => void; active?: number | null }) {
@@ -64,6 +70,12 @@ describe("browserHost", () => {
     expect(browserHost("about:blank")).toBeNull();
     expect(browserHost(null)).toBeNull();
   });
+
+  it("falls back to the Chrome tab's host when there is no window", () => {
+    expect(browsingHostOf(open)).toBe("www.example.com");
+    expect(browsingHostOf(chrome)).toBe("shop.example");
+    expect(browsingHostOf(CLOSED_BROWSER)).toBeNull();
+  });
 });
 
 describe("displayAddress", () => {
@@ -85,6 +97,12 @@ describe("normalizeBrowserView", () => {
     expect(normalizeBrowserView("x")).toEqual(CLOSED_BROWSER);
     expect(normalizeBrowserView({ open: "yes", url: 3, agent_conversation: "7" })).toEqual(CLOSED_BROWSER);
     expect(normalizeBrowserView(open)).toEqual(open);
+    expect(normalizeBrowserView(chrome)).toEqual(chrome);
+    expect(normalizeBrowserView({ ...chrome, in_chrome: "yes", agent_host: 3 })).toEqual({
+      ...chrome,
+      in_chrome: false,
+      agent_host: null,
+    });
   });
 });
 
@@ -137,6 +155,34 @@ describe("BrowserBar", () => {
     expect(screen.getByRole("button", { name: /Parar al asistente \(otra conversación\)/ })).toBeTruthy();
     await act(async () => emit(BROWSER_STATE_EVENT, CLOSED_BROWSER));
     expect(screen.queryByRole("region", { name: "Navegador del asistente" })).toBeNull();
+  });
+
+  it("shows the Chrome tab the assistant uses, with Stop and nothing it cannot do", async () => {
+    const onStop = await mount(chrome);
+    const bar = screen.getByRole("region", { name: "Assistant in your Chrome" });
+    expect(bar.textContent).toContain("shop.example");
+    expect(screen.getByText("The assistant is using a tab group in your Chrome. You can watch it there or stop it here.")).toBeTruthy();
+    // No window to drive from here: no address field, navigation, show or close.
+    expect(screen.queryByLabelText("Page address")).toBeNull();
+    for (const name of ["Back", "Forward", "Reload", /Show window/, "Close browser"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Stop the assistant" }));
+    expect(onStop).toHaveBeenCalledWith(7);
+    expect(invokedWith("browser_control")).toEqual([]);
+  });
+
+  it("follows the Chrome reply in Spanish, before the first page and after it ends", async () => {
+    await mount(CLOSED_BROWSER, "es");
+    await act(async () => emit(BROWSER_STATE_EVENT, { ...chrome, agent_host: null }));
+    const bar = screen.getByRole("region", { name: "El asistente en tu Chrome" });
+    expect(bar.textContent).toContain("Tu Chrome");
+    expect(bar.querySelector(".browser-bar-host")).toBeNull();
+    await act(async () => emit(BROWSER_STATE_EVENT, { ...chrome, agent_conversation: 3 }));
+    expect(screen.getByRole("button", { name: "Parar al asistente (otra conversación)" })).toBeTruthy();
+    expect(screen.getByText("shop.example").getAttribute("title")).toBe("shop.example");
+    await act(async () => emit(BROWSER_STATE_EVENT, CLOSED_BROWSER));
+    expect(screen.queryByRole("region", { name: "El asistente en tu Chrome" })).toBeNull();
   });
 
   it("tells the user a download was blocked until dismissed", async () => {

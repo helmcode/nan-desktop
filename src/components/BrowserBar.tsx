@@ -4,6 +4,8 @@
 // window to the front, stops the assistant's reply and closes the browser
 // (closing also stops the reply driving it). The core owns the browser:
 // this component only renders its state and forwards the user's clicks.
+// With the extension (F5) the assistant works in a tab group of the user's
+// Chrome: the bar names that tab's site and offers Stop, nothing else.
 
 import { useEffect, useState } from "react";
 import {
@@ -77,6 +79,36 @@ export function BrowserBar({
   useEffect(() => {
     setFailed(false);
   }, [view]);
+  const agent = view.agent_conversation;
+  const stopLabel = agent !== null && agent !== activeConversationId ? t.browser.stopOther : t.browser.stop;
+  if (view.in_chrome && agent !== null) {
+    return (
+      <section className="browser-bar browser-bar-chrome" role="region" aria-label={t.browser.chromeRegion}>
+        <div className="browser-bar-row">
+          <span className="browser-bar-icon" aria-hidden="true">
+            <IconGlobe size={15} />
+          </span>
+          <span className="browser-bar-where">
+            {t.browser.chromeLabel}
+            {view.agent_host && (
+              <>
+                {" · "}
+                <code className="browser-bar-host" title={view.agent_host}>
+                  {view.agent_host}
+                </code>
+              </>
+            )}
+          </span>
+          <div className="browser-bar-actions">
+            <button type="button" className="btn btn-sm btn-warn-solid" onClick={() => onStopAssistant(agent)}>
+              <IconStop size={13} /> {stopLabel}
+            </button>
+          </div>
+        </div>
+        <p className="browser-bar-status">{t.browser.chromeActive}</p>
+      </section>
+    );
+  }
   if (!view.open) return null;
 
   const run = (action: BrowserControl) => {
@@ -84,8 +116,6 @@ export function BrowserBar({
     controlBrowser(action).catch(() => setFailed(true));
   };
   const address = displayAddress(view.url);
-  const agent = view.agent_conversation;
-  const stopLabel = agent !== null && agent !== activeConversationId ? t.browser.stopOther : t.browser.stop;
 
   return (
     <section className="browser-bar" role="region" aria-label={t.browser.region}>
