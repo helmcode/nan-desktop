@@ -848,6 +848,13 @@ fn longest_covering<'a>(grants: &[&'a Grant], canonical: &Path) -> Option<&'a Gr
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_backend_wire_name_is_the_one_serialize_writes() {
+        for kind in [BrowserBackendKind::InApp, BrowserBackendKind::Extension] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+        }
+    }
+
     // ---- privacy fix: per-user realms --------------------------------------
 
     fn grant(id: &str, profile: &str, path: &str) -> Grant {
