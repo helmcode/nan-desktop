@@ -14,9 +14,16 @@ pub const SCROLL: &str = "browser_scroll";
 pub const BACK: &str = "browser_back";
 pub const SCREENSHOT: &str = "browser_screenshot";
 pub const WAIT: &str = "browser_wait";
+pub const TABS: &str = "browser_tabs";
 
 /// Every browser tool name (also the telemetry allowlist entries).
-pub const TOOL_NAMES: &[&str] = &[OPEN, READ, CLICK, TYPE, SCROLL, BACK, SCREENSHOT, WAIT];
+pub const TOOL_NAMES: &[&str] = &[
+    OPEN, READ, CLICK, TYPE, SCROLL, BACK, SCREENSHOT, WAIT, TABS,
+];
+
+/// The tools offered only when the account drives the user's Chrome
+/// (pending decision 7): the in-app browser has one page and no tabs.
+pub const EXTENSION_ONLY: &[&str] = &[TABS];
 
 pub fn is_browser_tool(name: &str) -> bool {
     TOOL_NAMES.contains(&name)
@@ -143,6 +150,16 @@ pub fn tool_definitions(offer: Offer) -> Vec<Value> {
         ));
     }
     if offer.extension {
+        defs[0]["function"]["parameters"]["properties"]["new_tab"] = json!({
+            "type": "boolean",
+            "description": "Open the page in a new tab of this conversation's tab group and work there. Default false (the current tab)."
+        });
+        defs.push(def(
+            TABS,
+            "List the tabs of this conversation's tab group in the user's Chrome, or switch to one of them with switch_to (its id from the list). Switching returns that tab's page.",
+            json!({ "switch_to": { "type": "integer", "description": "The id of the tab to work in, from the list." } }),
+            &[],
+        ));
         for def in &mut defs {
             let function = &mut def["function"];
             if ACTING.iter().any(|name| function["name"] == *name) {
@@ -170,6 +187,8 @@ pub fn drop_screenshot_tool(defs: &mut Vec<Value>) {
 pub enum BrowserCall {
     Open {
         url: String,
+        /// A new tab of the conversation's group (extension only, D24).
+        new_tab: bool,
     },
     Read,
     Click {
@@ -190,6 +209,10 @@ pub enum BrowserCall {
     },
     WaitSelector {
         selector: String,
+    },
+    /// List the conversation's tabs, or work in one of them (D24).
+    Tabs {
+        switch_to: Option<u64>,
     },
 }
 
@@ -229,12 +252,20 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
     let args: serde_json::Map<String, Value> =
         serde_json::from_str(raw).map_err(|_| "arguments are not a JSON object".to_string())?;
     let string = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
+    if !offer.extension && EXTENSION_ONLY.contains(&name) {
+        return Err(format!("unknown browser tool {name}"));
+    }
     if offer.extension && ACTING.contains(&name) {
         check_summary(&args)?;
     }
     match name {
         OPEN => Ok(BrowserCall::Open {
             url: string("url").ok_or("url is required")?,
+            new_tab: offer.extension
+                && args
+                    .get("new_tab")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
         }),
         READ => Ok(BrowserCall::Read),
         CLICK => Ok(BrowserCall::Click {
@@ -274,6 +305,15 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
                 ms: ms.min(MAX_WAIT_MS),
             })
         }
+        TABS => match args.get("switch_to") {
+            None | Some(Value::Null) => Ok(BrowserCall::Tabs { switch_to: None }),
+            Some(id) => Ok(BrowserCall::Tabs {
+                switch_to: Some(
+                    id.as_u64()
+                        .ok_or("switch_to must be a tab id from browser_tabs")?,
+                ),
+            }),
+        },
         _ => Err(format!("unknown browser tool {name}")),
     }
 }
@@ -331,7 +371,7 @@ mod tests {
         let without = names(&tool_definitions(Offer::default()));
         assert!(with.contains(&SCREENSHOT.to_string()));
         assert!(!without.contains(&SCREENSHOT.to_string()));
-        assert_eq!(with.len(), TOOL_NAMES.len());
+        assert_eq!(with.len(), TOOL_NAMES.len() - EXTENSION_ONLY.len());
         for name in &with {
             assert!(is_browser_tool(name));
         }
@@ -349,7 +389,10 @@ mod tests {
     fn the_screenshot_tool_can_be_withdrawn_mid_reply() {
         let mut defs = tool_definitions(VISION);
         drop_screenshot_tool(&mut defs);
-        assert_eq!(names(&defs).len(), TOOL_NAMES.len() - 1);
+        assert_eq!(
+            names(&defs).len(),
+            TOOL_NAMES.len() - EXTENSION_ONLY.len() - 1
+        );
         assert!(!names(&defs).contains(&SCREENSHOT.to_string()));
         assert!(names(&defs).contains(&READ.to_string()));
     }
@@ -359,7 +402,8 @@ mod tests {
         assert_eq!(
             parse_call(OPEN, r#"{"url":"example.com"}"#, Offer::default()),
             Ok(BrowserCall::Open {
-                url: "example.com".into()
+                url: "example.com".into(),
+                new_tab: false
             })
         );
         assert_eq!(
@@ -462,6 +506,51 @@ mod tests {
             parse_call(READ, "", EXTENSION),
             Ok(BrowserCall::Read),
             "reading does not act"
+        );
+    }
+
+    #[test]
+    fn tabs_and_new_tab_come_only_with_the_extension() {
+        let ext = tool_definitions(EXTENSION);
+        assert_eq!(names(&ext).len(), TOOL_NAMES.len());
+        let open = |defs: &[Value]| {
+            defs.iter()
+                .find(|d| d["function"]["name"] == OPEN)
+                .unwrap()["function"]["parameters"]["properties"]
+                .clone()
+        };
+        assert!(open(&ext).get("new_tab").is_some());
+        assert!(open(&tool_definitions(VISION)).get("new_tab").is_none());
+        for name in EXTENSION_ONLY {
+            assert!(!names(&tool_definitions(VISION)).contains(&name.to_string()));
+            assert!(parse_call(name, "{}", VISION).is_err(), "{name}");
+        }
+        assert_eq!(
+            parse_call(TABS, "{}", EXTENSION),
+            Ok(BrowserCall::Tabs { switch_to: None })
+        );
+        assert_eq!(
+            parse_call(TABS, r#"{"switch_to":12}"#, EXTENSION),
+            Ok(BrowserCall::Tabs {
+                switch_to: Some(12)
+            })
+        );
+        assert!(parse_call(TABS, r#"{"switch_to":"x"}"#, EXTENSION).is_err());
+        let new_tab = r#"{"url":"https://a.example","new_tab":true,"action_summary":"Open A"}"#;
+        assert_eq!(
+            parse_call(OPEN, new_tab, EXTENSION),
+            Ok(BrowserCall::Open {
+                url: "https://a.example".into(),
+                new_tab: true
+            })
+        );
+        assert_eq!(
+            parse_call(OPEN, new_tab, VISION),
+            Ok(BrowserCall::Open {
+                url: "https://a.example".into(),
+                new_tab: false
+            }),
+            "the in-app browser has no tabs"
         );
     }
 

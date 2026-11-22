@@ -16,7 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::{Value, json};
 
-use super::backend::{BrowserBackend, Region, poll_until};
+use super::backend::{BrowserBackend, Region, TabInfo, poll_until};
 use super::page::{
     self, Description, MAX_ELEMENTS, MAX_TEXT_CHARS, ScriptError, ScrollDirection, Snapshot,
 };
@@ -42,6 +42,10 @@ pub(crate) struct ChromeExtension<'a> {
     /// The conversation's title; `open` sends it, shortened, to name the
     /// tab group (empty: the extension picks a name).
     pub title: String,
+    /// The tab of the group the agent works in (D24, `browser_tabs`);
+    /// `None`: the group's current tab. Sent as `tab` with every tool but
+    /// `open` and `tabs`.
+    pub tab: std::sync::Mutex<Option<u64>>,
 }
 
 /// The conversation title as a short tab-group name (pure).
@@ -59,7 +63,18 @@ pub fn short_title(title: &str) -> Option<String> {
 
 impl ChromeExtension<'_> {
     /// Ask the extension to run `tool` and decode the page's answer.
-    async fn call(&self, tool: &str, args: Value, within: Duration) -> Result<Value, BrowserError> {
+    async fn call(
+        &self,
+        tool: &str,
+        mut args: Value,
+        within: Duration,
+    ) -> Result<Value, BrowserError> {
+        let tab = *self.tab.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tab) = tab
+            && !matches!(tool, "open" | "tabs")
+        {
+            args["tab"] = tab.into();
+        }
         let data = self
             .hub
             .request(&self.conversation_id.to_string(), tool, args, within)
@@ -93,12 +108,22 @@ fn from_request(error: RequestError) -> BrowserError {
 }
 
 impl BrowserBackend for ChromeExtension<'_> {
-    async fn open(&self, url: &tauri::Url) -> Result<bool, BrowserError> {
+    async fn open(&self, url: &tauri::Url, new_tab: bool) -> Result<bool, BrowserError> {
         let mut args = json!({ "url": url.as_str() });
         if let Some(title) = short_title(&self.title) {
             args["title"] = title.into();
         }
+        if new_tab {
+            args["new_tab"] = true.into();
+        }
+        // `open` drives the group's current (or new) tab, which becomes
+        // the one the agent works in.
+        self.use_tab(None);
         self.navigate("open", args).await
+    }
+
+    fn use_tab(&self, tab: Option<u64>) {
+        *self.tab.lock().unwrap_or_else(|e| e.into_inner()) = tab;
     }
 
     async fn current_url(&self) -> Result<String, BrowserError> {
@@ -195,8 +220,10 @@ impl BrowserBackend for ChromeExtension<'_> {
         })
     }
 
-    async fn tabs(&self) -> Result<Value, BrowserError> {
-        self.call("tabs", json!({}), REQUEST_TIMEOUT).await
+    async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError> {
+        let answer = self.call("tabs", json!({}), REQUEST_TIMEOUT).await?;
+        serde_json::from_value(answer.get("tabs").cloned().unwrap_or_default())
+            .map_err(|_| BrowserError::Script(ScriptError::Malformed))
     }
 
     async fn console(&self) -> Result<Value, BrowserError> {
@@ -278,6 +305,7 @@ pub(super) mod peer {
                 hub: &hub,
                 conversation_id,
                 title: String::new(),
+                tab: Default::default(),
             };
             core(&backend).await
         };
@@ -344,7 +372,7 @@ mod tests {
             async |backend| {
                 let url = tauri::Url::parse("https://a.example/").unwrap();
                 (
-                    backend.open(&url).await,
+                    backend.open(&url, false).await,
                     backend.current_url().await,
                     backend.read().await.map(|s| s.text),
                     backend.describe(3).await.map(|d| d.field.label),
@@ -412,7 +440,7 @@ mod tests {
                     backend.describe(1).await.err(),
                     backend.read().await.err(),
                     backend.current_url().await.err(),
-                    backend.open(&url).await.err(),
+                    backend.open(&url, false).await.err(),
                     backend.back().await.err(),
                 )
             },
@@ -569,7 +597,14 @@ mod tests {
     fn tabs_console_and_network_pass_the_extension_answer_on() {
         let (out, received) = block_on(with_peer(
             1,
-            async |tool, _args| Ok(json!({"tool": tool})),
+            async |tool, _args| {
+                Ok(match tool {
+                    "tabs" => json!({"tabs": [
+                        {"id": 4, "title": "Shop", "host": "shop.example", "current": true}
+                    ]}),
+                    _ => json!({"tool": tool}),
+                })
+            },
             async |backend| {
                 (
                     backend.tabs().await,
@@ -578,10 +613,16 @@ mod tests {
                 )
             },
         ));
+        let shop = TabInfo {
+            id: 4,
+            title: "Shop".into(),
+            host: "shop.example".into(),
+            current: true,
+        };
         assert_eq!(
             out,
             (
-                Ok(json!({"tool": "tabs"})),
+                Ok(vec![shop]),
                 Ok(json!({"tool": "console"})),
                 Ok(json!({"tool": "network"})),
             )
@@ -591,12 +632,50 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_tab_goes_with_every_tool_but_open_and_tabs() {
+        let (_, received) = block_on(with_peer(
+            3,
+            async |tool, _args| {
+                Ok(match tool {
+                    "open" => json!({"loaded": true}),
+                    "tabs" => json!({"tabs": []}),
+                    _ => json!({"url": "https://a.example/"}),
+                })
+            },
+            async |backend| {
+                let url = tauri::Url::parse("https://a.example/").unwrap();
+                backend.use_tab(Some(8));
+                backend.current_url().await.unwrap();
+                backend.tabs().await.unwrap();
+                backend.open(&url, true).await.unwrap();
+                backend.current_url().await.unwrap();
+            },
+        ));
+        let sent: Vec<(&Value, &Value)> =
+            received.iter().map(|m| (&m["tool"], &m["args"])).collect();
+        assert_eq!(
+            sent,
+            [
+                (&json!("current_url"), &json!({"tab": 8})),
+                (&json!("tabs"), &json!({})),
+                (
+                    &json!("open"),
+                    &json!({"url": "https://a.example/", "new_tab": true})
+                ),
+                (&json!("current_url"), &json!({})),
+            ],
+            "open goes back to the group's current tab"
+        );
+    }
+
+    #[test]
     fn without_an_extension_the_browser_is_unavailable() {
         let hub = Hub::disabled("0.0.0-test".into());
         let backend = ChromeExtension {
             hub: &hub,
             conversation_id: 1,
             title: String::new(),
+            tab: Default::default(),
         };
         assert_eq!(block_on(backend.read()), Err(BrowserError::NotConnected));
     }
@@ -613,8 +692,9 @@ mod tests {
                     hub: backend.hub,
                     conversation_id: 9,
                     title: long.into(),
+                    tab: Default::default(),
                 };
-                titled.open(&url).await.unwrap();
+                titled.open(&url, false).await.unwrap();
             },
         ));
         let title = received[0]["args"]["title"].as_str().unwrap();

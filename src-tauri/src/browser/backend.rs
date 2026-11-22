@@ -51,12 +51,30 @@ pub struct Region {
     pub height: u32,
 }
 
+/// One tab of the conversation's tab group (D24), as the browser reports
+/// it. `title` is page content.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct TabInfo {
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub current: bool,
+}
+
 /// One browser the agent can drive. Every method is one primitive; none of
 /// them asks the user anything or applies a policy. Methods that may start
 /// a navigation answer whether the page finished loading in time.
 pub(crate) trait BrowserBackend {
-    /// Show `url` (opening the browser when needed) and wait for the load.
-    async fn open(&self, url: &tauri::Url) -> Result<bool, BrowserError>;
+    /// Show `url` (opening the browser when needed) and wait for the load;
+    /// `new_tab` opens it in a new tab (D24, only the extension offers it).
+    async fn open(&self, url: &tauri::Url, new_tab: bool) -> Result<bool, BrowserError>;
+    /// Act in tab `tab` of the conversation from now on (`None`: the
+    /// current tab). A browser with a single page has nothing to switch.
+    fn use_tab(&self, _tab: Option<u64>) {}
     /// The address the browser shows now, from the browser itself (never
     /// the page's own claim).
     async fn current_url(&self) -> Result<String, BrowserError>;
@@ -84,8 +102,7 @@ pub(crate) trait BrowserBackend {
     /// Capture the visible page, or only `region` of it.
     async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError>;
     /// The tabs the agent may use (D24).
-    #[cfg_attr(not(test), expect(dead_code, reason = "offered from F4 (D24)"))]
-    async fn tabs(&self) -> Result<Value, BrowserError>;
+    async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError>;
     /// Recent console messages of the page (D13).
     #[cfg_attr(not(test), expect(dead_code, reason = "offered from F4 (D13)"))]
     async fn console(&self) -> Result<Value, BrowserError>;
@@ -117,7 +134,7 @@ impl InAppWindow<'_> {
 }
 
 impl BrowserBackend for InAppWindow<'_> {
-    async fn open(&self, url: &tauri::Url) -> Result<bool, BrowserError> {
+    async fn open(&self, url: &tauri::Url, _new_tab: bool) -> Result<bool, BrowserError> {
         let seq = self.load_seq();
         super::ensure_window(self.app, url.clone())
             .await
@@ -193,7 +210,7 @@ impl BrowserBackend for InAppWindow<'_> {
             .map_err(BrowserError::Screenshot)
     }
 
-    async fn tabs(&self) -> Result<Value, BrowserError> {
+    async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError> {
         Err(BrowserError::Unsupported(
             "The in-app browser has a single page and no tabs.",
         ))
