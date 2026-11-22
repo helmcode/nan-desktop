@@ -406,4 +406,52 @@ describe("page scripts: pointing at a screenshot point (D21)", () => {
     expect(idOf(read(), "Pay")).toBe(hit.id);
     expect(run("point", { x: 1, y: 1 }).error).toBe("no_element");
   });
+  it("aims at the pointed spot of the element, without scrolling it to its centre", () => {
+    document.body.innerHTML = `<canvas aria-label="Map" role="img"></canvas><input aria-label="Note"><div id="banner">Cookies</div>`;
+    const canvas = document.querySelector("canvas")!;
+    const note = document.querySelector("input")!;
+    let hit: Element = canvas;
+    stub(document, "elementFromPoint", { value: () => hit });
+    const scrolls: unknown[] = [];
+    stub(Element.prototype, "scrollIntoView", {
+      value(options: unknown) {
+        scrolls.push(options);
+      },
+    });
+    const id = run("point", { x: 70, y: 15 }).id as number;
+    expect(run("aimClick", { id, label: "Map", at: { x: 70, y: 15 } })).toEqual({ ok: true, x: 70, y: 15 });
+    hit = note;
+    const noteId = run("point", { x: 300, y: 12 }).id as number;
+    expect(run("aimType", { id: noteId, label: "Note", text: "hi", at: { x: 300, y: 12 } }).ok).toBe(true);
+    expect(scrolls, "a point is never scrolled to the element's centre").toEqual([]);
+    hit = document.getElementById("banner")!;
+    expect(run("aimClick", { id, label: "Map", at: { x: 70, y: 15 } }).error).toBe("covered");
+    expect(run("aimType", { id: noteId, label: "Note", text: "hi", at: { x: 300, y: 12 } }).error).toBe("covered");
+    expect(run("aimClick", { id, label: "Map", at: { x: "a", y: 15 } }).error).toBe("bad_args");
+  });
+
+  it("scrolls only when the point left the viewport, then finds the same element there", () => {
+    document.body.innerHTML = `<button>Far</button><div id="other">Other</div>`;
+    const button = document.querySelector("button")!;
+    let scrollY = 0;
+    stub(window, "scrollY", { get: () => scrollY });
+    stub(window, "scrollX", { get: () => 0 });
+    stub(window, "innerWidth", { get: () => 800 });
+    stub(window, "innerHeight", { get: () => 600 });
+    stub(window, "scrollBy", {
+      value: (_x: number, y: number) => {
+        scrollY += y;
+      },
+    });
+    let other = false;
+    stub(document, "elementFromPoint", {
+      value: (x: number, y: number) =>
+        other ? document.getElementById("other") : x === 60 && (y === 900 || y === 300) ? button : null,
+    });
+    const id = run("point", { x: 60, y: 900 }).id as number;
+    expect(run("aimClick", { id, label: "Far", at: { x: 60, y: 900 } })).toEqual({ ok: true, x: 60, y: 300 });
+    expect(scrollY).toBe(600);
+    other = true;
+    expect(run("aimClick", { id, label: "Far", at: { x: 60, y: 900 } }).error).toBe("covered");
+  });
 });

@@ -16,7 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::{Value, json};
 
-use super::backend::{BrowserBackend, Region, TabInfo, poll_until};
+use super::backend::{BrowserBackend, Point, Region, TabInfo, poll_until};
 use super::page::{
     self, Description, MAX_ELEMENTS, MAX_TEXT_CHARS, ScriptError, ScrollDirection, Snapshot,
 };
@@ -217,7 +217,45 @@ impl BrowserBackend for ChromeExtension<'_> {
         Ok(Shot {
             mime: "image/jpeg",
             data,
+            scroll_y: answer.get("scroll_y").and_then(Value::as_i64),
         })
+    }
+
+    async fn click_at(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        x: u32,
+        y: u32,
+    ) -> Result<bool, BrowserError> {
+        let args = json!({ "id": element_id, "label": label, "at": { "x": x, "y": y } });
+        self.navigate("click", args).await
+    }
+
+    async fn type_at(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        text: &str,
+        submit: bool,
+        x: u32,
+        y: u32,
+    ) -> Result<bool, BrowserError> {
+        let args = json!({
+            "id": element_id,
+            "label": label,
+            "text": text,
+            "submit": submit,
+            "at": { "x": x, "y": y },
+        });
+        self.navigate("type", args).await
+    }
+
+    async fn point(&self, x: u32, y: u32) -> Result<Point, BrowserError> {
+        let value = self
+            .call("point", json!({ "x": x, "y": y }), REQUEST_TIMEOUT)
+            .await?;
+        Point::from_value(value).map_err(BrowserError::Script)
     }
 
     async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError> {
@@ -666,6 +704,69 @@ mod tests {
             ],
             "open goes back to the group's current tab"
         );
+    }
+
+    #[test]
+    fn a_point_click_and_typing_send_the_point_with_the_element() {
+        let (out, received) = block_on(with_peer(
+            5,
+            async |_, _| Ok(json!({"loaded": true})),
+            async |backend| {
+                (
+                    backend.click_at(4, Some("Map"), 130, 90).await,
+                    backend.type_at(3, None, "hi", false, 12, 34).await,
+                )
+            },
+        ));
+        assert_eq!(out, (Ok(true), Ok(true)));
+        assert_eq!(received[0]["tool"], "click");
+        assert_eq!(
+            received[0]["args"],
+            json!({"id": 4, "label": "Map", "at": {"x": 130, "y": 90}})
+        );
+        assert_eq!(received[1]["tool"], "type");
+        assert_eq!(
+            received[1]["args"],
+            json!({"id": 3, "label": null, "text": "hi", "submit": false, "at": {"x": 12, "y": 34}})
+        );
+    }
+
+    #[test]
+    fn a_point_asks_the_page_at_x_y_and_screenshots_report_the_scroll() {
+        let (result, received) = block_on(with_peer(
+            3,
+            async |tool, _args| {
+                Ok(match tool {
+                    "point" => json!({
+                        "field": {"tag": "button", "label": "Map"},
+                        "role": "button",
+                        "id": 12,
+                        "url": "https://a.example/map",
+                        "scroll_y": 40
+                    }),
+                    _ => json!({"mime": "image/jpeg", "data": "AQID", "scroll_y": 40}),
+                })
+            },
+            async |backend| {
+                let shot = backend.screenshot(None).await.unwrap();
+                let point = backend.point(30, 60).await.unwrap();
+                (shot.scroll_y, point)
+            },
+        ));
+        let (scroll_y, point) = result;
+        assert_eq!(scroll_y, Some(40));
+        assert_eq!(point.id, 12);
+        assert_eq!(point.url, "https://a.example/map");
+        assert_eq!(point.scroll_y, 40);
+        assert_eq!(point.description.field.label, "Map");
+        assert_eq!(received[1]["tool"], "point");
+        assert_eq!(received[1]["args"], json!({"x": 30, "y": 60}));
+        let (missing, _) = block_on(with_peer(
+            3,
+            async |_, _| Ok(json!({"field": {"label": "Map"}})),
+            async |backend| backend.point(1, 1).await.err(),
+        ));
+        assert_eq!(missing, Some(BrowserError::Script(ScriptError::Malformed)));
     }
 
     #[test]

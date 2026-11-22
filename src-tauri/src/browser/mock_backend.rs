@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::backend::{BrowserBackend, Region, TabInfo};
+use super::backend::{BrowserBackend, Point, Region, TabInfo};
 use super::page::{Description, ScrollDirection, Snapshot};
 use super::screenshot::Shot;
 use super::{Ask, BrowserError, Gates};
@@ -36,6 +36,13 @@ pub(super) struct MockBackend {
     /// What the console / network capture answers (D13).
     pub console: Value,
     pub network: Value,
+    /// Where the page is scrolled: `Some` makes screenshots succeed and
+    /// report it (D21); `None` makes them fail (the tab went away).
+    pub scroll_y: Option<i64>,
+    /// The element at any point (D21): its number and description are
+    /// `point_id` and `description`, at the address and `scroll_y` the
+    /// browser shows then.
+    pub point_id: u32,
     /// The tab the core picked (`None`: the current one).
     pub selected: RefCell<Option<u64>>,
     pub calls: RefCell<Vec<String>>,
@@ -57,6 +64,8 @@ impl MockBackend {
             tabs: Vec::new(),
             console: Value::Null,
             network: Value::Null,
+            scroll_y: None,
+            point_id: 0,
             selected: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
         }
@@ -137,7 +146,48 @@ impl BrowserBackend for MockBackend {
             Some(r) => format!("screenshot {},{} {}x{}", r.x, r.y, r.width, r.height),
             None => "screenshot".into(),
         });
-        Err(BrowserError::Closed)
+        let scroll_y = self.scroll_y.ok_or(BrowserError::Closed)?;
+        Ok(Shot {
+            mime: "image/jpeg",
+            data: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            scroll_y: Some(scroll_y),
+        })
+    }
+
+    async fn click_at(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        x: u32,
+        y: u32,
+    ) -> Result<bool, BrowserError> {
+        self.call(format!("click {element_id} {label:?} at {x},{y}"));
+        Ok(true)
+    }
+
+    async fn type_at(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        _text: &str,
+        submit: bool,
+        x: u32,
+        y: u32,
+    ) -> Result<bool, BrowserError> {
+        self.call(format!(
+            "type {element_id} {label:?} submit={submit} at {x},{y}"
+        ));
+        Ok(true)
+    }
+
+    async fn point(&self, x: u32, y: u32) -> Result<Point, BrowserError> {
+        self.call(format!("point {x},{y}"));
+        Ok(Point {
+            description: self.description.clone(),
+            id: self.point_id,
+            url: self.current_url().await?,
+            scroll_y: self.scroll_y.unwrap_or(0),
+        })
     }
 
     async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError> {
@@ -225,12 +275,28 @@ async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<V
             let id = args["id"].as_u64().ok_or_else(bad_args)?;
             let id = u32::try_from(id).map_err(|_| bad_args())?;
             let label = args["label"].as_str();
+            let at = match args.get("at") {
+                Some(at) => {
+                    let side = |k: &str| at[k].as_u64().and_then(|n| u32::try_from(n).ok());
+                    Some((
+                        side("x").ok_or_else(bad_args)?,
+                        side("y").ok_or_else(bad_args)?,
+                    ))
+                }
+                None => None,
+            };
             let loaded = if tool == "click" {
-                backend.click(id, label).await
+                match at {
+                    None => backend.click(id, label).await,
+                    Some((x, y)) => backend.click_at(id, label, x, y).await,
+                }
             } else {
                 let text = args["text"].as_str().ok_or_else(bad_args)?;
                 let submit = args["submit"].as_bool().ok_or_else(bad_args)?;
-                backend.type_text(id, label, text, submit).await
+                match at {
+                    None => backend.type_text(id, label, text, submit).await,
+                    Some((x, y)) => backend.type_at(id, label, text, submit, x, y).await,
+                }
             };
             serde_json::json!({ "loaded": loaded.map_err(failed)? })
         }
@@ -248,12 +314,29 @@ async fn answer_from(backend: &MockBackend, tool: &str, args: Value) -> Result<V
                 }
                 None => None,
             };
-            // The mock never captures: the tab went away.
-            backend
+            let shot = backend
                 .screenshot(region)
                 .await
                 .map_err(|_| "tab_closed".to_string())?;
-            serde_json::json!({})
+            use base64::Engine as _;
+            serde_json::json!({
+                "mime": shot.mime,
+                "data": base64::engine::general_purpose::STANDARD.encode(&shot.data),
+                "scroll_y": shot.scroll_y,
+            })
+        }
+        "point" => {
+            let side = |k: &str| args[k].as_u64().and_then(|n| u32::try_from(n).ok());
+            let (x, y) = (
+                side("x").ok_or_else(bad_args)?,
+                side("y").ok_or_else(bad_args)?,
+            );
+            let point = backend.point(x, y).await.map_err(failed)?;
+            let mut value = serde_json::to_value(&point.description).unwrap();
+            value["id"] = point.id.into();
+            value["url"] = point.url.into();
+            value["scroll_y"] = point.scroll_y.into();
+            value
         }
         "wait_selector" => {
             let selector = args["selector"].as_str().ok_or_else(bad_args)?;
@@ -268,7 +351,7 @@ mod core_gates {
     use super::super::page::{Element, FieldFacts};
     use super::super::policy::Sensitive;
     use super::super::tools::BrowserCall;
-    use super::super::{BrowserState, Caller, run_call};
+    use super::super::{BrowserState, Caller, ShotPlace, run_call};
     use super::*;
 
     const CONVERSATION: i64 = 7;
@@ -411,6 +494,237 @@ mod core_gates {
             autocomplete: autocomplete.into(),
             label: label.into(),
             ..FieldFacts::default()
+        }
+    }
+
+    /// The site is approved and the model saw a screenshot of `SHOP` at
+    /// scroll 0 whose top-left was viewport point `origin` (D21).
+    fn shot_of_shop(state: &BrowserState, origin: (u32, u32)) {
+        state.approve_site(CONVERSATION, "shop.example");
+        let place = ShotPlace {
+            url: tauri::Url::parse(SHOP).unwrap(),
+            scroll_y: 0,
+            origin,
+            tab: None,
+        };
+        state.remember_shot(CONVERSATION, Some(place));
+    }
+
+    #[test]
+    fn pointing_needs_a_screenshot_and_passes_the_same_gates_as_a_number() {
+        let at = BrowserCall::ClickAt { x: 10, y: 20 };
+        let no_shot = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            b.scroll_y = Some(0);
+        };
+        let outcome = run(SHOP, &no_shot, at.clone());
+        assert_eq!(error_of(&outcome), "no_screenshot");
+        assert!(outcome.calls.is_empty(), "{:?}", outcome.calls);
+        for (answer, calls) in [
+            (false, vec!["point 110,70"]),
+            (
+                true,
+                vec!["point 110,70", "click 9 Some(\"Delete\") at 110,70", "read"],
+            ),
+        ] {
+            let prepare = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+                shot_of_shop(s, (100, 50));
+                *g = MockGates::answering(&[answer]);
+                b.scroll_y = Some(0);
+                b.point_id = 9;
+                b.description.field = field("button", "button", "", "Delete");
+            };
+            let outcome = run(SHOP, &prepare, at.clone());
+            assert_eq!(
+                outcome.asks,
+                [(
+                    Ask::Sensitive(Sensitive::Irreversible),
+                    "shop.example".to_string()
+                )]
+            );
+            assert_eq!(outcome.calls, calls);
+        }
+        let password = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            shot_of_shop(s, (0, 0));
+            b.scroll_y = Some(0);
+            b.description.field = field("input", "password", "", "Password");
+        };
+        let typing = BrowserCall::TypeAt {
+            x: 5,
+            y: 5,
+            text: "hunter2".into(),
+            submit: false,
+        };
+        let outcome = run(SHOP, &password, typing);
+        assert_eq!(error_of(&outcome), "sensitive_field");
+        assert_eq!(outcome.calls, ["point 5,5"], "nothing typed");
+    }
+
+    #[test]
+    fn a_point_acts_at_the_point_not_at_the_elements_centre() {
+        // A canvas or a map is one element: the page gets the pointed CSS
+        // pixel, and refuses (`covered`) if another element is there now.
+        let canvas = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            shot_of_shop(s, (100, 50));
+            b.scroll_y = Some(0);
+            b.point_id = 4;
+            b.description.field = field("canvas", "", "", "Map");
+        };
+        let outcome = run(SHOP, &canvas, BrowserCall::ClickAt { x: 30, y: 40 });
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(
+            outcome.calls,
+            ["point 130,90", "click 4 Some(\"Map\") at 130,90", "read"]
+        );
+        let editor = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            shot_of_shop(s, (0, 0));
+            b.scroll_y = Some(0);
+            b.point_id = 3;
+            b.description.field = field("div", "", "", "Notes");
+            b.description.editable = true;
+        };
+        let typing = BrowserCall::TypeAt {
+            x: 12,
+            y: 34,
+            text: "hello".into(),
+            submit: false,
+        };
+        let outcome = run(SHOP, &editor, typing);
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(
+            outcome.calls,
+            [
+                "point 12,34",
+                "type 3 Some(\"Notes\") submit=false at 12,34"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_point_after_the_page_scrolled_or_changed_does_nothing() {
+        let scrolled = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            shot_of_shop(s, (0, 0));
+            b.scroll_y = Some(300);
+        };
+        let at = BrowserCall::ClickAt { x: 10, y: 20 };
+        let outcome = run(SHOP, &scrolled, at.clone());
+        assert_eq!(error_of(&outcome), "moved_since_screenshot");
+        assert_eq!(outcome.calls, ["point 10,20"], "no click");
+        let elsewhere = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            shot_of_shop(s, (0, 0));
+            b.scroll_y = Some(0);
+            *b.url.borrow_mut() = "https://shop.example/cart".into();
+        };
+        let outcome = run(SHOP, &elsewhere, at);
+        assert_eq!(error_of(&outcome), "moved_since_screenshot");
+    }
+
+    #[test]
+    fn a_screenshot_remembers_where_it_was_taken() {
+        for via in [Via::Mock, Via::Extension] {
+            let mut backend = MockBackend::new(SHOP);
+            backend.scroll_y = Some(120);
+            let gates = MockGates::default();
+            let state = BrowserState::default();
+            state.approve_site(CONVERSATION, "shop.example");
+            let region = Region {
+                x: 40,
+                y: 30,
+                width: 200,
+                height: 100,
+            };
+            let call = BrowserCall::Screenshot {
+                region: Some(region),
+            };
+            let raw = call_core(via, &backend, &gates, &state, call);
+            assert!(raw.contains("\"ok\":true"), "{raw}");
+            assert_eq!(
+                state.shot_place(CONVERSATION),
+                Some(ShotPlace {
+                    url: tauri::Url::parse(SHOP).unwrap(),
+                    scroll_y: 120,
+                    origin: (40, 30),
+                    tab: None,
+                })
+            );
+            state.reset();
+            assert_eq!(state.shot_place(CONVERSATION), None);
+        }
+    }
+
+    #[test]
+    fn a_screenshot_of_one_tab_never_aims_a_point_in_another() {
+        // Two tabs of the group show the same address at the same scroll:
+        // only a screenshot of the tab the agent now uses can be pointed at.
+        let at = BrowserCall::ClickAt { x: 30, y: 40 };
+        let shot = BrowserCall::Screenshot { region: None };
+        for via in BOTH {
+            let mut backend = MockBackend::new(SHOP);
+            backend.scroll_y = Some(0);
+            backend.point_id = 4;
+            backend.description.field = field("canvas", "", "", "Map");
+            backend.tabs = vec![
+                tab(1, "Shop", "shop.example", true),
+                tab(2, "Shop", "shop.example", false),
+            ];
+            let gates = MockGates::default();
+            let state = BrowserState::default();
+            state.approve_site(CONVERSATION, "shop.example");
+            let core = |call: BrowserCall| -> Value {
+                serde_json::from_str(&call_core(via, &backend, &gates, &state, call)).unwrap()
+            };
+            let clicks = || {
+                backend
+                    .calls
+                    .borrow()
+                    .iter()
+                    .filter(|c| c.starts_with("click"))
+                    .count()
+            };
+
+            assert_eq!(core(shot.clone())["ok"], true);
+            let switch = core(BrowserCall::Tabs { switch_to: Some(2) });
+            assert_eq!(switch["ok"], true, "{switch}");
+            assert_eq!(core(at.clone())["error"], "no_screenshot", "{via:?}");
+            assert_eq!(clicks(), 0, "nothing clicked in tab 2");
+            assert_eq!(core(shot.clone())["ok"], true);
+            assert_eq!(core(at.clone())["ok"], true);
+            assert_eq!(clicks(), 1, "a fresh screenshot of tab 2 can be used");
+
+            for (call, why) in [
+                (
+                    BrowserCall::Open {
+                        url: SHOP.into(),
+                        new_tab: true,
+                    },
+                    "a new tab",
+                ),
+                (
+                    BrowserCall::Open {
+                        url: SHOP.into(),
+                        new_tab: false,
+                    },
+                    "open",
+                ),
+                (BrowserCall::Tabs { switch_to: Some(1) }, "a switch back"),
+            ] {
+                assert_eq!(core(shot.clone())["ok"], true);
+                assert_eq!(core(call)["ok"], true, "{why}");
+                assert_eq!(core(at.clone())["error"], "no_screenshot", "{why}");
+            }
+            assert_eq!(clicks(), 1);
+
+            // A place is bound to the tab it was taken in.
+            state.select_tab(CONVERSATION, Some(2));
+            let place = ShotPlace {
+                url: tauri::Url::parse(SHOP).unwrap(),
+                scroll_y: 0,
+                origin: (0, 0),
+                tab: Some(1),
+            };
+            state.remember_shot(CONVERSATION, Some(place));
+            assert_eq!(core(at.clone())["error"], "no_screenshot");
+            assert_eq!(clicks(), 1);
         }
     }
 

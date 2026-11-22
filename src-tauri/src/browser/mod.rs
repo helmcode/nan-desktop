@@ -123,8 +123,22 @@ struct Inner {
     /// Per conversation, the tab of its group the agent works in after a
     /// `browser_tabs` switch (D24); none: the group's current tab.
     tabs: HashMap<i64, u64>,
+    /// Per conversation, where its last screenshot was taken, when the
+    /// browser said (D21): x/y of a click or typing refer to it.
+    shots: HashMap<i64, ShotPlace>,
     /// UI language for the window title (`es` / `en`).
     lang: Lang,
+}
+
+/// Where a screenshot was taken (D21): the page address, its scroll, the
+/// top-left corner of the captured region in the viewport, and the tab
+/// the conversation had selected (none: the group's current tab).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShotPlace {
+    url: tauri::Url,
+    scroll_y: i64,
+    origin: (u32, u32),
+    tab: Option<u64>,
 }
 
 /// The window-title language, set by the chat window.
@@ -225,10 +239,27 @@ impl BrowserState {
         self.with(|inner| inner.tabs.get(&conversation_id).copied())
     }
 
+    /// Any change of the tab the agent uses (a switch, `open`, a new tab)
+    /// also drops the conversation's screenshot: its points were in
+    /// another tab (D21).
     fn select_tab(&self, conversation_id: i64, tab: Option<u64>) {
-        self.with(|inner| match tab {
-            Some(tab) => inner.tabs.insert(conversation_id, tab),
-            None => inner.tabs.remove(&conversation_id),
+        self.with(|inner| {
+            inner.shots.remove(&conversation_id);
+            match tab {
+                Some(tab) => inner.tabs.insert(conversation_id, tab),
+                None => inner.tabs.remove(&conversation_id),
+            }
+        });
+    }
+
+    fn shot_place(&self, conversation_id: i64) -> Option<ShotPlace> {
+        self.with(|inner| inner.shots.get(&conversation_id).cloned())
+    }
+
+    fn remember_shot(&self, conversation_id: i64, place: Option<ShotPlace>) {
+        self.with(|inner| match place {
+            Some(place) => inner.shots.insert(conversation_id, place),
+            None => inner.shots.remove(&conversation_id),
         });
     }
 
@@ -394,6 +425,7 @@ impl BrowserState {
             inner.download_blocked = false;
             inner.tabs.clear();
             inner.captures.clear();
+            inner.shots.clear();
         });
     }
 }
@@ -1352,29 +1384,16 @@ async fn run_call<B: BrowserBackend, G: Gates>(
     if !gate_site(caller, &parsed).await {
         return Err(tools::declined());
     }
-    let ask = |kind| {
-        caller
-            .gates
-            .ask(caller.conversation_id, Ask::Sensitive(kind), &parsed.host)
-    };
     let content = match call {
         BrowserCall::Open { .. } | BrowserCall::Tabs { .. } => unreachable!("handled above"),
         BrowserCall::Read => read_checked(caller, "Page read.").await,
         BrowserCall::Click { element_id } => {
             let description = describe(caller, element_id).await?;
-            if let Gate::AskSensitive(kind) = policy::submit_gate(
-                &description,
-                description.is_submit,
-                caller.gates.allows_without_asking(),
-            ) && !ask(kind).await
-            {
-                return Err(tools::declined());
-            }
-            let loaded = backend
-                .click(element_id, Some(&description.field.label))
-                .await
-                .map_err(fail)?;
-            page_after(caller, loaded, "Clicked.").await
+            click(caller, &parsed.host, element_id, description, None).await?
+        }
+        BrowserCall::ClickAt { x, y } => {
+            let (element_id, description, at) = at_point(caller, x, y).await?;
+            click(caller, &parsed.host, element_id, description, Some(at)).await?
         }
         BrowserCall::Type {
             element_id,
@@ -1382,25 +1401,27 @@ async fn run_call<B: BrowserBackend, G: Gates>(
             submit,
         } => {
             let description = describe(caller, element_id).await?;
-            if let Gate::Block(class) = policy::typing_gate(&description.field) {
-                return Err(sensitive_field_error(class));
-            }
-            if submit
-                && let Gate::AskSensitive(kind) =
-                    policy::submit_gate(&description, true, caller.gates.allows_without_asking())
-                && !ask(kind).await
-            {
-                return Err(tools::declined());
-            }
-            let loaded = backend
-                .type_text(element_id, Some(&description.field.label), &text, submit)
-                .await
-                .map_err(fail)?;
-            if submit {
-                page_after(caller, loaded, "Typed and submitted.").await
-            } else {
-                tools::ok_page("Typed.", None)
-            }
+            let typing = Typing {
+                text: &text,
+                submit,
+            };
+            type_text(caller, &parsed.host, element_id, description, typing, None).await?
+        }
+        BrowserCall::TypeAt { x, y, text, submit } => {
+            let (element_id, description, at) = at_point(caller, x, y).await?;
+            let typing = Typing {
+                text: &text,
+                submit,
+            };
+            type_text(
+                caller,
+                &parsed.host,
+                element_id,
+                description,
+                typing,
+                Some(at),
+            )
+            .await?
         }
         BrowserCall::Scroll { direction } => {
             backend.scroll(direction).await.map_err(fail)?;
@@ -1463,6 +1484,13 @@ async fn run_call<B: BrowserBackend, G: Gates>(
         BrowserCall::Screenshot { region } => {
             let shot = backend.screenshot(region).await.map_err(fail)?;
             still_on(backend, &parsed).await?;
+            let place = shot.scroll_y.map(|scroll_y| ShotPlace {
+                url: parsed.url.clone(),
+                scroll_y,
+                origin: region.map_or((0, 0), |r| (r.x, r.y)),
+                tab: caller.state.selected_tab(caller.conversation_id),
+            });
+            caller.state.remember_shot(caller.conversation_id, place);
             let url = screenshot::to_data_url(&shot).map_err(|kind| {
                 tools::error(
                     kind,
@@ -1476,6 +1504,131 @@ async fn run_call<B: BrowserBackend, G: Gates>(
         }
     };
     Ok(ToolRun::text(content))
+}
+
+/// Click element `element_id` (described just now), after the submit gate;
+/// `at` (D21): at that viewport point of it, not at its centre.
+async fn click<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    host: &str,
+    element_id: u32,
+    description: page::Description,
+    at: Option<(u32, u32)>,
+) -> Result<String, String> {
+    if let Gate::AskSensitive(kind) = policy::submit_gate(
+        &description,
+        description.is_submit,
+        caller.gates.allows_without_asking(),
+    ) && !caller
+        .gates
+        .ask(caller.conversation_id, Ask::Sensitive(kind), host)
+        .await
+    {
+        return Err(tools::declined());
+    }
+    let label = Some(description.field.label.as_str());
+    let loaded = match at {
+        None => caller.backend.click(element_id, label).await,
+        Some((x, y)) => caller.backend.click_at(element_id, label, x, y).await,
+    }
+    .map_err(|err| err.for_model())?;
+    Ok(page_after(caller, loaded, "Clicked.").await)
+}
+
+/// What `browser_type` types, and whether it submits the form.
+struct Typing<'a> {
+    text: &'a str,
+    submit: bool,
+}
+
+/// Type into element `element_id` (described just now), after the
+/// secret-field and submit gates; `at` (D21): the element at that
+/// viewport point, which must still be there.
+async fn type_text<B: BrowserBackend, G: Gates>(
+    caller: &Caller<'_, B, G>,
+    host: &str,
+    element_id: u32,
+    description: page::Description,
+    typing: Typing<'_>,
+    at: Option<(u32, u32)>,
+) -> Result<String, String> {
+    let Typing { text, submit } = typing;
+    if let Gate::Block(class) = policy::typing_gate(&description.field) {
+        return Err(sensitive_field_error(class));
+    }
+    if submit
+        && let Gate::AskSensitive(kind) =
+            policy::submit_gate(&description, true, caller.gates.allows_without_asking())
+        && !caller
+            .gates
+            .ask(caller.conversation_id, Ask::Sensitive(kind), host)
+            .await
+    {
+        return Err(tools::declined());
+    }
+    let label = Some(description.field.label.as_str());
+    let loaded = match at {
+        None => {
+            caller
+                .backend
+                .type_text(element_id, label, text, submit)
+                .await
+        }
+        Some((x, y)) => {
+            caller
+                .backend
+                .type_at(element_id, label, text, submit, x, y)
+                .await
+        }
+    }
+    .map_err(|err| err.for_model())?;
+    Ok(if submit {
+        page_after(caller, loaded, "Typed and submitted.").await
+    } else {
+        tools::ok_page("Typed.", None)
+    })
+}
+
+/// The element at x/y of this conversation's last screenshot (D21), with
+/// its element number and the viewport point the action goes to. Refused when there is no screenshot to point at,
+/// or when the page changed or scrolled since it was taken: the point
+/// would hit something the model did not see.
+async fn at_point<B: BrowserBackend, G>(
+    caller: &Caller<'_, B, G>,
+    x: u32,
+    y: u32,
+) -> Result<(u32, page::Description, (u32, u32)), String> {
+    let selected = caller.state.selected_tab(caller.conversation_id);
+    let place = caller
+        .state
+        .shot_place(caller.conversation_id)
+        // A screenshot of another tab says nothing about this one.
+        .filter(|place| place.tab == selected)
+        .ok_or_else(|| {
+            tools::error(
+                "no_screenshot",
+                "x and y point at your last browser_screenshot of this page in this tab; take one first.",
+            )
+        })?;
+    let at = (
+        place.origin.0.saturating_add(x),
+        place.origin.1.saturating_add(y),
+    );
+    let point = caller
+        .backend
+        .point(at.0, at.1)
+        .await
+        .map_err(|err| err.for_model())?;
+    let same_page = tauri::Url::parse(&point.url).is_ok_and(|url| url == place.url);
+    if !same_page || point.scroll_y != place.scroll_y {
+        caller.state.remember_shot(caller.conversation_id, None);
+        return Err(tools::error(
+            "moved_since_screenshot",
+            "The page changed or scrolled since your last screenshot, so nothing was done. \
+             Take a new browser_screenshot and point again.",
+        ));
+    }
+    Ok((point.id, point.description, at))
 }
 
 /// `browser_tabs` (D24): list the conversation's tabs, or switch to one.
@@ -1521,8 +1674,10 @@ async fn run_tabs<B: BrowserBackend, G: Gates>(
         ));
     }
     caller.backend.use_tab(Some(id));
-    // Element numbers of the previous tab mean nothing here.
+    // Element numbers and screenshot points of the previous tab mean
+    // nothing here.
     state.set_snap(None);
+    state.remember_shot(conversation_id, None);
     let parsed = match current_page(caller.backend).await {
         Ok(parsed) => parsed,
         Err(error) => {

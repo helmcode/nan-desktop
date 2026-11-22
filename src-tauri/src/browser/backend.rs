@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-use super::page::{self, Description, ScrollDirection, Snapshot};
+use super::page::{self, Description, ScriptError, ScrollDirection, Snapshot};
 use super::screenshot::{self, Shot};
 use super::{BrowserError, BrowserState, LABEL, SCREENSHOT_TIMEOUT, SETTLE};
 
@@ -65,6 +65,37 @@ pub struct TabInfo {
     pub current: bool,
 }
 
+/// The element at a point of the page (D21): what the page says it is,
+/// the element number it was given, and where the page was then, to
+/// compare with the screenshot the point was read from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Point {
+    pub description: Description,
+    pub id: u32,
+    pub url: String,
+    pub scroll_y: i64,
+}
+
+impl Point {
+    pub fn from_value(value: Value) -> Result<Self, ScriptError> {
+        let id = value
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| u32::try_from(id).ok());
+        let url = value.get("url").and_then(Value::as_str).map(str::to_string);
+        let scroll_y = value.get("scroll_y").and_then(Value::as_i64);
+        let (Some(id), Some(url), Some(scroll_y)) = (id, url, scroll_y) else {
+            return Err(ScriptError::Malformed);
+        };
+        Ok(Self {
+            description: Description::from_value(value)?,
+            id,
+            url,
+            scroll_y,
+        })
+    }
+}
+
 /// One browser the agent can drive. Every method is one primitive; none of
 /// them asks the user anything or applies a policy. Methods that may start
 /// a navigation answer whether the page finished loading in time.
@@ -93,6 +124,27 @@ pub(crate) trait BrowserBackend {
         text: &str,
         submit: bool,
     ) -> Result<bool, BrowserError>;
+    /// `click`, at viewport point (`x`, `y`) of the element instead of its
+    /// centre; refused when the element is no longer there (D21;
+    /// extension only).
+    async fn click_at(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        x: u32,
+        y: u32,
+    ) -> Result<bool, BrowserError>;
+    /// `type_text` into the element at viewport point (`x`, `y`), refused
+    /// when it is no longer there (D21; extension only).
+    async fn type_at(
+        &self,
+        element_id: u32,
+        label: Option<&str>,
+        text: &str,
+        submit: bool,
+        x: u32,
+        y: u32,
+    ) -> Result<bool, BrowserError>;
     /// Scroll and let the page render the new view.
     async fn scroll(&self, direction: ScrollDirection) -> Result<(), BrowserError>;
     /// Go back one page.
@@ -101,6 +153,9 @@ pub(crate) trait BrowserBackend {
     async fn wait(&self, selector: &str, within: Duration) -> Result<bool, BrowserError>;
     /// Capture the visible page, or only `region` of it.
     async fn screenshot(&self, region: Option<Region>) -> Result<Shot, BrowserError>;
+    /// The element at viewport point (`x`, `y`), registered under an
+    /// element number (D21; extension only).
+    async fn point(&self, x: u32, y: u32) -> Result<Point, BrowserError>;
     /// The tabs the agent may use (D24).
     async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError>;
     /// Recent console messages of the page (D13).
@@ -206,6 +261,38 @@ impl BrowserBackend for InAppWindow<'_> {
             .await
             .map_err(|_| BrowserError::Timeout)?
             .map_err(BrowserError::Screenshot)
+    }
+
+    async fn click_at(
+        &self,
+        _element_id: u32,
+        _label: Option<&str>,
+        _x: u32,
+        _y: u32,
+    ) -> Result<bool, BrowserError> {
+        Err(BrowserError::Unsupported(
+            "The in-app browser acts on element numbers only.",
+        ))
+    }
+
+    async fn type_at(
+        &self,
+        _element_id: u32,
+        _label: Option<&str>,
+        _text: &str,
+        _submit: bool,
+        _x: u32,
+        _y: u32,
+    ) -> Result<bool, BrowserError> {
+        Err(BrowserError::Unsupported(
+            "The in-app browser acts on element numbers only.",
+        ))
+    }
+
+    async fn point(&self, _x: u32, _y: u32) -> Result<Point, BrowserError> {
+        Err(BrowserError::Unsupported(
+            "The in-app browser acts on element numbers only.",
+        ))
     }
 
     async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError> {

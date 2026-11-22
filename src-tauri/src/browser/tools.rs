@@ -194,6 +194,27 @@ pub fn tool_definitions(offer: Offer) -> Vec<Value> {
             json!({}),
             &[],
         ));
+        if offer.vision {
+            // D21: point at the last screenshot instead of an element number.
+            for def in &mut defs {
+                let function = &mut def["function"];
+                if function["name"] != CLICK && function["name"] != TYPE {
+                    continue;
+                }
+                let parameters = &mut function["parameters"];
+                parameters["properties"]["x"] = json!({
+                    "type": "integer",
+                    "description": "Instead of element_id: CSS pixels from the left of your last browser_screenshot (pass y too). Only when the element has no number in browser_read."
+                });
+                parameters["properties"]["y"] = json!({
+                    "type": "integer",
+                    "description": "Instead of element_id: CSS pixels from the top of your last browser_screenshot."
+                });
+                if let Some(required) = parameters["required"].as_array_mut() {
+                    required.retain(|name| name != "element_id");
+                }
+            }
+        }
         for def in &mut defs {
             let function = &mut def["function"];
             if ACTING.iter().any(|name| function["name"] == *name) {
@@ -233,6 +254,18 @@ pub enum BrowserCall {
         text: String,
         submit: bool,
     },
+    /// Click / type at a point of the last screenshot instead of an
+    /// element number (extension with vision only, D21).
+    ClickAt {
+        x: u32,
+        y: u32,
+    },
+    TypeAt {
+        x: u32,
+        y: u32,
+        text: String,
+        submit: bool,
+    },
     Scroll {
         direction: ScrollDirection,
     },
@@ -263,6 +296,38 @@ fn element_id(args: &serde_json::Map<String, Value>) -> Result<u32, String> {
         .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
         .ok_or("element_id must be a number from browser_read")?;
     u32::try_from(id).map_err(|_| "element_id is out of range".to_string())
+}
+
+/// The point of a click or typing at x/y of the last screenshot (D21):
+/// only offered with the extension and vision, both coordinates and no
+/// element_id. `None`: the call names an element number.
+fn point(
+    args: &serde_json::Map<String, Value>,
+    offer: Offer,
+) -> Result<Option<(u32, u32)>, String> {
+    if !(offer.extension && offer.vision) {
+        return Ok(None);
+    }
+    let coordinate = |key: &str| -> Option<Result<u32, String>> {
+        let value = args.get(key).filter(|v| !v.is_null())?;
+        Some(
+            value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n <= MAX_REGION_SIDE)
+                .ok_or_else(|| format!("{key} must be a whole number of CSS pixels")),
+        )
+    };
+    match (coordinate("x"), coordinate("y")) {
+        (None, None) => Ok(None),
+        (Some(x), Some(y)) => {
+            if args.get("element_id").is_some_and(|v| !v.is_null()) {
+                return Err("pass element_id, or x and y, not both".into());
+            }
+            Ok(Some((x?, y?)))
+        }
+        _ => Err("pass both x and y".into()),
+    }
 }
 
 /// A screenshot `region`: whole CSS pixels, a non-empty size. Whether it
@@ -331,19 +396,26 @@ pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCa
                     .unwrap_or(false),
         }),
         READ => Ok(BrowserCall::Read),
-        CLICK => Ok(BrowserCall::Click {
-            element_id: element_id(&args)?,
-        }),
+        CLICK => match point(&args, offer)? {
+            Some((x, y)) => Ok(BrowserCall::ClickAt { x, y }),
+            None => Ok(BrowserCall::Click {
+                element_id: element_id(&args)?,
+            }),
+        },
         TYPE => {
             let text = string("text").ok_or("text is required")?;
             if text.chars().count() > MAX_TYPE_CHARS {
                 return Err(format!("text is longer than {MAX_TYPE_CHARS} characters"));
             }
-            Ok(BrowserCall::Type {
-                element_id: element_id(&args)?,
-                text,
-                submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
-            })
+            let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+            match point(&args, offer)? {
+                Some((x, y)) => Ok(BrowserCall::TypeAt { x, y, text, submit }),
+                None => Ok(BrowserCall::Type {
+                    element_id: element_id(&args)?,
+                    text,
+                    submit,
+                }),
+            }
         }
         SCROLL => {
             let raw = string("direction").ok_or("direction is required")?;
@@ -542,6 +614,58 @@ mod tests {
             .iter()
             .map(|v| v.as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn pointing_at_the_screenshot_comes_only_with_the_extension_and_vision() {
+        let points = |defs: &[Value], name: &str| {
+            let def = defs.iter().find(|d| d["function"]["name"] == name).unwrap();
+            def["function"]["parameters"]["properties"]
+                .get("x")
+                .is_some()
+        };
+        let no_vision = Offer {
+            vision: false,
+            extension: true,
+        };
+        for name in [CLICK, TYPE] {
+            assert!(points(&tool_definitions(EXTENSION), name), "{name}");
+            assert!(!required(&tool_definitions(EXTENSION), name).contains(&"element_id".into()));
+            assert!(!points(&tool_definitions(VISION), name), "{name}");
+            assert!(!points(&tool_definitions(no_vision), name), "{name}");
+            assert!(required(&tool_definitions(no_vision), name).contains(&"element_id".into()));
+        }
+        let s = r#""action_summary":"Pulsar el mapa""#;
+        assert_eq!(
+            parse_call(CLICK, &format!(r#"{{"x":10,"y":20,{s}}}"#), EXTENSION),
+            Ok(BrowserCall::ClickAt { x: 10, y: 20 })
+        );
+        assert_eq!(
+            parse_call(
+                TYPE,
+                &format!(r#"{{"x":1,"y":2,"text":"hi","submit":true,{s}}}"#),
+                EXTENSION
+            ),
+            Ok(BrowserCall::TypeAt {
+                x: 1,
+                y: 2,
+                text: "hi".into(),
+                submit: true
+            })
+        );
+        for bad in [
+            format!(r#"{{"x":10,{s}}}"#),
+            format!(r#"{{"x":10,"y":-1,{s}}}"#),
+            format!(r#"{{"x":10,"y":20,"element_id":3,{s}}}"#),
+            format!(r#"{{"x":10,"y":{},{s}}}"#, MAX_REGION_SIDE + 1),
+        ] {
+            assert!(parse_call(CLICK, &bad, EXTENSION).is_err(), "{bad}");
+        }
+        // Without the extension or vision, x/y mean nothing: element_id is
+        // still required.
+        assert!(parse_call(CLICK, r#"{"x":10,"y":20}"#, VISION).is_err());
+        let no_vision_call = format!(r#"{{"x":10,"y":20,{s}}}"#);
+        assert!(parse_call(CLICK, &no_vision_call, no_vision).is_err());
     }
 
     #[test]

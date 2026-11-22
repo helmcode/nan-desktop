@@ -165,13 +165,35 @@ function nanPageScripts(d, w) {
     return clip(form.getAttribute('name') || form.getAttribute('id') || path, LABEL_MAX);
   }
 
+  // P.at (D21): the viewport CSS point of the last screenshot the model
+  // pointed at, on element `el`. The page scrolls only if that point is
+  // outside the viewport now (by the difference, at once), and the
+  // element must still be the one there: never act somewhere else.
+  function onPoint(el, at) {
+    var x = at && at.x, y = at && at.y;
+    if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) return { error: 'bad_args' };
+    var vw = w.innerWidth || 0, vh = w.innerHeight || 0;
+    var outside = function () { return x < 0 || y < 0 || x >= vw || y >= vh; };
+    if (outside()) {
+      var bx = w.scrollX || 0, by = w.scrollY || 0;
+      w.scrollBy(x < 0 || x >= vw ? x - vw / 2 : 0, y < 0 || y >= vh ? y - vh / 2 : 0);
+      x -= (w.scrollX || 0) - bx; y -= (w.scrollY || 0) - by;
+      if (outside()) return { error: 'covered' };
+    }
+    var hit = d.elementFromPoint(x, y);
+    if (!hit || (hit !== el && !el.contains(hit))) return { error: 'covered' };
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
   // Element P.id if it may be clicked: still there, still labelled as the
   // core approved (P.label, null: no check), enabled; scrolled into view
   // at once, never smoothly, so a point measured now is where it stays.
+  // With P.at, that point of it instead (onPoint).
   function clickable(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
     if (relabeled(el, P)) return { error: 'stale' };
     if (el.disabled) return { error: 'disabled' };
+    if (P.at) { var at = onPoint(el, P.at); return at.error ? at : { el: el, at: at }; }
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     return { el: el };
   }
@@ -181,17 +203,19 @@ function nanPageScripts(d, w) {
     var c = clickable(P); if (c.error) return c;
     var el = c.el;
     if (el.focus) el.focus({ preventScroll: true });
-    var r = el.getBoundingClientRect(), o = { bubbles: true, cancelable: true, view: w, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    var r = el.getBoundingClientRect(), o = { bubbles: true, cancelable: true, view: w, clientX: c.at ? c.at.x : r.left + r.width / 2, clientY: c.at ? c.at.y : r.top + r.height / 2 };
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function (k) { try { el.dispatchEvent(k.indexOf('pointer') === 0 ? new PointerEvent(k, o) : new MouseEvent(k, o)); } catch (x) { } });
     el.click();
     return { ok: true };
   }
 
   // Where a trusted click on element P.id lands (D20): the same checks as
-  // click, then the centre of its box in viewport CSS pixels. Refused when
-  // another element (a banner, a dialog) would get the click there.
+  // click, then the centre of its box in viewport CSS pixels (with P.at,
+  // that point). Refused when another element (a banner, a dialog) would
+  // get the click there.
   function aimClick(P) {
     var c = clickable(P); if (c.error) return c;
+    if (c.at) return { ok: true, x: c.at.x, y: c.at.y };
     var r = c.el.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
     var hit = d.elementFromPoint(x, y);
     if (!hit || (hit !== c.el && !c.el.contains(hit))) return { error: 'covered' };
@@ -199,7 +223,8 @@ function nanPageScripts(d, w) {
   }
 
   // Element P.id if text may be typed into it (the checks of click, plus
-  // read-only, secret and non-text fields); scrolled into view, focused.
+  // read-only, secret and non-text fields); scrolled into view (with P.at:
+  // still at that point, onPoint), focused.
   function typable(P) {
     var el = pick(P); if (!el) return { error: 'stale' };
     if (relabeled(el, P)) return { error: 'stale' };
@@ -208,7 +233,8 @@ function nanPageScripts(d, w) {
     if (secret(el, f)) return { error: 'sensitive' };
     if (f.type === 'checkbox' || f.type === 'radio' || f.type === 'file' || f.type === 'submit' || f.type === 'button') return { error: 'not_text' };
     if (f.tag !== 'select' && f.tag !== 'input' && f.tag !== 'textarea' && !el.isContentEditable) return { error: 'not_text' };
-    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    if (P.at) { var at = onPoint(el, P.at); if (at.error) return at; }
+    else el.scrollIntoView({ block: 'center', behavior: 'instant' });
     if (el.focus) el.focus({ preventScroll: true });
     return { el: el, f: f };
   }
