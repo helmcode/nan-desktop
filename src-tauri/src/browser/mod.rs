@@ -1688,24 +1688,26 @@ async fn run_one<B: BrowserBackend, G: Gates>(
             submit,
         } => {
             let description = describe(caller, element_id).await?;
-            let typing = Typing {
-                text: &text,
-                submit,
-            };
-            type_text(caller, &parsed.host, element_id, description, typing, None).await?
-        }
-        BrowserCall::TypeAt { x, y, text, submit } => {
-            let (element_id, description, at) = at_point(caller, x, y).await?;
-            let typing = Typing {
-                text: &text,
-                submit,
-            };
             type_text(
                 caller,
                 &parsed.host,
                 element_id,
                 description,
-                typing,
+                &text,
+                submit,
+                None,
+            )
+            .await?
+        }
+        BrowserCall::TypeAt { x, y, text, submit } => {
+            let (element_id, description, at) = at_point(caller, x, y).await?;
+            type_text(
+                caller,
+                &parsed.host,
+                element_id,
+                description,
+                &text,
+                submit,
                 Some(at),
             )
             .await?
@@ -1833,12 +1835,6 @@ async fn click<B: BrowserBackend, G: Gates>(
     Ok(page_after(caller, loaded, "Clicked.").await)
 }
 
-/// What `browser_type` types, and whether it submits the form.
-struct Typing<'a> {
-    text: &'a str,
-    submit: bool,
-}
-
 /// Type into element `element_id` (described just now), after the
 /// secret-field and submit gates; `at` (D21): the element at that
 /// viewport point, which must still be there.
@@ -1847,10 +1843,10 @@ async fn type_text<B: BrowserBackend, G: Gates>(
     host: &str,
     element_id: u32,
     description: page::Description,
-    typing: Typing<'_>,
+    text: &str,
+    submit: bool,
     at: Option<(u32, u32)>,
 ) -> Result<String, String> {
-    let Typing { text, submit } = typing;
     if let Gate::Block(class) = policy::typing_gate(&description.field) {
         return Err(sensitive_field_error(class));
     }
