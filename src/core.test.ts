@@ -10,6 +10,8 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 
 import {
   addGrant,
+  browsingHostOf,
+  CLOSED_BROWSER,
   fetchWebPreview,
   getExtensionStatus,
   getGrantMode,
@@ -202,5 +204,18 @@ describe("workspace modes", () => {
       { profileId: "nan", mode: "allow" },
       { profileId: "nan", mode: "ask" },
     ]);
+  });
+});
+
+describe("browsingHostOf", () => {
+  it("names the in-app page when the reply does not drive Chrome", () => {
+    const view = { ...CLOSED_BROWSER, open: true, url: "https://old.example/a", agent_host: "ignored.example" };
+    expect(browsingHostOf(view)).toBe("old.example");
+  });
+
+  it("ignores a stale in-app window while the reply drives Chrome", () => {
+    const stale = { ...CLOSED_BROWSER, open: true, url: "https://old.example/a", in_chrome: true };
+    expect(browsingHostOf({ ...stale, agent_host: "shop.example" })).toBe("shop.example");
+    expect(browsingHostOf({ ...stale, agent_host: null })).toBeNull();
   });
 });

@@ -596,10 +596,11 @@ export function browserHost(url: string | null): string | null {
   }
 }
 
-/// The host for "Using the browser on <host>…": the in-app window's page,
-/// else the Chrome tab the assistant last read, or null.
+/// The host for "Using the browser on <host>…". A Chrome reply names the
+/// tab the assistant last read, or null; an in-app window left open from
+/// before the switch must not be named. Otherwise the in-app window's page.
 export function browsingHostOf(view: BrowserView): string | null {
-  return browserHost(view.url) ?? view.agent_host;
+  return view.in_chrome ? view.agent_host : browserHost(view.url);
 }
 
 export function onBrowserDownloadBlocked(handler: () => void): Promise<UnlistenFn> {
