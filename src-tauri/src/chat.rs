@@ -514,6 +514,23 @@ pub fn with_share_guidance(
     messages
 }
 
+/// Append the Chrome-extension browser rules to the system message when
+/// the extension is this reply's browser (nothing for the in-app one).
+pub fn with_browser_guidance(
+    mut messages: Vec<serde_json::Value>,
+    browser: BrowserBackendKind,
+) -> Vec<serde_json::Value> {
+    if browser == BrowserBackendKind::Extension
+        && let Some(first) = messages.first_mut()
+        && first["role"] == "system"
+        && let Some(text) = first["content"].as_str()
+    {
+        let extra = crate::browser::tools::EXTENSION_GUIDANCE;
+        first["content"] = format!("{text}\n\n{extra}").into();
+    }
+    messages
+}
+
 /// System message describing the workspace (only sent when one exists).
 pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
     let folders = workspace
@@ -1476,20 +1493,23 @@ async fn run_chat_stream(
     // platform cannot serve it). File tools only exist when the user picked
     // a workspace; the system message tells the model where it may work.
     let workspace = tools::workspace_for(&app, &profile_id, conversation_id);
+    // Read once per reply: the offered tools and the browser guidance
+    // follow the backend chosen when the reply started.
+    let browser_backend = crate::tools::browser_backend(&app);
     // Every rebuild of the request prefix goes through here, so the share
-    // guidance rides along whenever `share_artifact` is offered.
+    // and browser guidance ride along with their tools.
     let compose = |history: Vec<serde_json::Value>| {
-        with_share_guidance(
-            compose_messages(workspace.as_ref(), skill.as_ref(), history),
-            share_offer,
+        with_browser_guidance(
+            with_share_guidance(
+                compose_messages(workspace.as_ref(), skill.as_ref(), history),
+                share_offer,
+            ),
+            browser_backend,
         )
     };
     let mut messages = compose(traced_history);
     // Where the history ends and this reply's own tool rounds begin.
     let mut prefix_len = messages.len();
-    // Read once per reply: the offered tools and the browser guidance
-    // follow the backend chosen when the reply started.
-    let browser_backend = crate::tools::browser_backend(&app);
     let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model, browser_backend);
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
@@ -3695,6 +3715,25 @@ mod tests {
     }
 
     // ---- Round 3: act-don't-narrate, produced files, images ----------------
+
+    #[test]
+    fn the_extension_guidance_rides_only_with_the_extension_browser() {
+        let base = compose_messages(None, None, vec![]);
+        let in_app = with_browser_guidance(base.clone(), BrowserBackendKind::InApp);
+        assert_eq!(in_app, base);
+        let extension = with_browser_guidance(base, BrowserBackendKind::Extension);
+        let text = extension[0]["content"].as_str().unwrap_or_default();
+        assert!(
+            text.starts_with(ASSISTANT_RULES),
+            "appended, nothing replaced"
+        );
+        assert!(text.ends_with(crate::browser::tools::EXTENSION_GUIDANCE));
+        let user_only = vec![serde_json::json!({ "role": "user", "content": "hola" })];
+        assert_eq!(
+            with_browser_guidance(user_only.clone(), BrowserBackendKind::Extension),
+            user_only
+        );
+    }
 
     #[test]
     fn the_share_guidance_rides_only_with_the_share_tool() {
