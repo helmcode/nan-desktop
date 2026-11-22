@@ -81,6 +81,11 @@ export function BrowserBar({
   }, [view]);
   const agent = view.agent_conversation;
   const stopLabel = agent !== null && agent !== activeConversationId ? t.browser.stopOther : t.browser.stop;
+  const stopButton = agent !== null && (
+    <button type="button" className="btn btn-sm btn-warn-solid" onClick={() => onStopAssistant(agent)}>
+      <IconStop size={13} /> {stopLabel}
+    </button>
+  );
   if (view.in_chrome && agent !== null) {
     return (
       <section className="browser-bar browser-bar-chrome" role="region" aria-label={t.browser.chromeRegion}>
@@ -100,9 +105,7 @@ export function BrowserBar({
             )}
           </span>
           <div className="browser-bar-actions">
-            <button type="button" className="btn btn-sm btn-warn-solid" onClick={() => onStopAssistant(agent)}>
-              <IconStop size={13} /> {stopLabel}
-            </button>
+            {stopButton}
           </div>
         </div>
         <p className="browser-bar-status">{t.browser.chromeActive}</p>
@@ -153,11 +156,7 @@ export function BrowserBar({
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => run("show")} aria-label={t.browser.show} title={t.browser.show}>
             <IconExternal size={13} /> <span className="browser-bar-label">{t.browser.show}</span>
           </button>
-          {agent !== null && (
-            <button type="button" className="btn btn-sm btn-warn-solid" onClick={() => onStopAssistant(agent)}>
-              <IconStop size={13} /> {stopLabel}
-            </button>
-          )}
+          {stopButton}
           <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => run("close")} aria-label={t.browser.close} title={t.browser.close}>
             <IconX size={14} />
           </button>
