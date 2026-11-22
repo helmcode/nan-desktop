@@ -23,6 +23,7 @@ const WAIT_POLL: Duration = Duration::from_millis(250);
 
 /// What the in-app browser answers to a point-based action.
 const POINTS_UNSUPPORTED: &str = "The in-app browser acts on element numbers only.";
+
 /// Run `check` until it answers `true` or `within` has passed: `Ok(true)`
 /// as soon as it is found, `Ok(false)` once the deadline is reached, and
 /// the first error as is. Shared by every backend's `wait`.

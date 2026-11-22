@@ -37,7 +37,7 @@ pub mod tools;
 pub mod url_policy;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -45,6 +45,7 @@ use serde_json::Value;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::native_host::ipc::Hub;
 use crate::tools::grants::BrowserBackendKind;
 use backend::{BrowserBackend, InAppWindow};
 use extension_backend::ChromeExtension;
@@ -576,7 +577,7 @@ fn emit_state(app: &AppHandle) {
 /// every login / sign-out, with the other realm-switch resets).
 pub fn reset_for_realm_switch(app: &AppHandle) {
     // The extension stops every conversation and ungroups their tabs.
-    if let Some(hub) = app.try_state::<std::sync::Arc<crate::native_host::ipc::Hub>>() {
+    if let Some(hub) = app.try_state::<Arc<Hub>>() {
         hub.cancel_all();
     }
     if let Some(window) = app.get_webview_window(LABEL) {
@@ -986,9 +987,7 @@ impl Drop for ReplyGuard {
             .state::<BrowserState>()
             .take_used(self.conversation_id);
         if reply_end_cancels(used, crate::tools::browser_backend(&self.app))
-            && let Some(hub) = self
-                .app
-                .try_state::<std::sync::Arc<crate::native_host::ipc::Hub>>()
+            && let Some(hub) = self.app.try_state::<Arc<Hub>>()
         {
             hub.cancel_conversation(&self.conversation_id.to_string());
         }
@@ -1364,14 +1363,12 @@ pub(crate) async fn run_model_tool(
             run_in(app, &InAppWindow { app }, &gates, conversation_id, call).await
         }
         BrowserBackendKind::Extension => {
-            let hub = app.state::<std::sync::Arc<crate::native_host::ipc::Hub>>();
+            let hub = app.state::<Arc<Hub>>();
             let extension = ChromeExtension {
                 hub: &hub,
                 conversation_id,
                 title: title.to_string(),
-                tab: std::sync::Mutex::new(
-                    app.state::<BrowserState>().selected_tab(conversation_id),
-                ),
+                tab: Mutex::new(app.state::<BrowserState>().selected_tab(conversation_id)),
             };
             run_in(app, &extension, &gates, conversation_id, call).await
         }
