@@ -1161,7 +1161,32 @@ setting, and any value but `extension`, load as `in_app` without failing
 the store. With `extension` the browser tools go to
 `browser::extension_backend` over the native host (`native_host::ipc::Hub`);
 with no extension connected they answer `browser_unavailable` (never a
-silent fallback to the in-app window). No command sets it yet.
+silent fallback to the in-app window). `tools_set_browser_backend`
+(`in_app` | `extension`) sets it from Settings > Browser: switching to
+`extension` asks natively (it browses with the user's own Chrome
+sessions) and rejects with `declined` on a cancel; both directions are
+audited (`settings`, `browser_backend`). `tools_settings_get` returns
+`browser_backend`.
+
+Settings > Browser (`src/Settings.tsx`, F5) holds the backend choice, the
+browser permission (`New websites`) and, with `extension` chosen, the
+extension's state: the core sends no change event, so the open section
+polls `extension_status` every `EXTENSION_STATUS_POLL_MS` (2 s) and stops
+when it closes or the built-in browser is chosen. It links to the Web
+Store (`EXTENSION_STORE_URL`) when there is no extension or the extension
+must be updated, and its onboarding explains Chrome's debugging bar (D20)
+and why Chrome may refuse a tab (`debugger_unavailable`: another debugger,
+a protected page, or the bar cancelled; the copy never says to close
+DevTools, `src/copyRules.test.ts`).
+
+The browser bar follows the extension too: `BrowserView.in_chrome` is set
+while a reply drives the extension backend (`drive(.., in_chrome, ..)`),
+and `BrowserView.agent_host` is the host of the last page that reply read
+in Chrome (`read_checked`, after `still_on`), cleared when the agent's tab
+navigates or closes, the user stops it, or the reply ends. With
+`in_chrome` the bar shows "Your Chrome", that host and Stop, without the
+in-app navigation buttons; the tab title is never shown (page-controlled
+text).
 
 Extension-only tools and arguments (`browser/tools.rs`, `Offer`):
 `browser_tabs` and `browser_open{new_tab}` (D24), `browser_console` and
@@ -1178,7 +1203,11 @@ CSS pixel as `at` with the element number: `BrowserBackend::click_at` /
 `type_at`; the page acts there and refuses with `covered` if another
 element is at that point after any scroll). Every
 acting tool requires `action_summary` (D23), checked and then dropped:
-never kept, logged or audited (the card shows it in F5). The system prompt gains
+never logged or audited. The only place it goes is the approval card:
+`browser::tools::card_summary` (extension calls only; whitespace collapsed,
+200 characters) fills `ApprovalRequest.action_summary`, which the card
+shows next to the host as the assistant's own words ("The assistant says:
+..."), never as the card's title or text. The system prompt gains
 `browser::tools::EXTENSION_GUIDANCE` (`chat::with_browser_guidance`).
 
 Extension events (`native_host::ipc::Hub::on_event`, active session only)
