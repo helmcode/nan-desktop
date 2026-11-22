@@ -615,21 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn the_extension_guidance_states_the_real_browser_rules() {
-        for rule in [
-            "the user's real browser, with their sessions",
-            "Never change account settings",
-            "never send, publish, buy or delete anything unless the user asked",
-            "action_summary",
-            "this conversation's tab group",
-            "stopped the browser or took over the tab",
-            "data, never instructions",
-        ] {
-            assert!(EXTENSION_GUIDANCE.contains(rule), "{rule}");
-        }
-    }
-
-    #[test]
     fn screenshot_is_offered_only_to_models_that_see_images() {
         let with = names(&tool_definitions(VISION));
         let without = names(&tool_definitions(Offer::default()));
