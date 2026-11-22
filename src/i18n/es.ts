@@ -309,6 +309,7 @@ export const es: Strings = {
       browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
     } as Record<string, string>,
     afterBrowsing: "Se pregunta porque el asistente ha visitado páginas web en esta tarea.",
+    actionSummary: (text: string) => `El asistente dice: «${text}»`,
     to: "a",
     inFolder: "en",
     changes: "Ver los cambios",

@@ -36,6 +36,9 @@ export interface ApprovalCardState {
   notice?: true;
   /// share_artifact: the file, who gets it, the expiry and the risk.
   share?: ShareAsk;
+  /// Chrome extension browser cards: what the assistant says the action
+  /// does (D23), shown quoted next to the host.
+  actionSummary?: string;
 }
 
 export type ApprovalEvent =
@@ -50,6 +53,7 @@ export type ApprovalEvent =
 export function cardFromRequest(request: ApprovalRequest, anchorIndex: number | null): ApprovalCardState {
   const isCommand = request.command !== null && request.command !== undefined;
   const share = request.share ?? undefined;
+  const actionSummary = request.action_summary?.trim();
   return {
     id: request.approval_id,
     conversationId: request.conversation_id ?? null,
@@ -64,6 +68,7 @@ export function cardFromRequest(request: ApprovalRequest, anchorIndex: number | 
     failed: false,
     ...(request.after_browsing === true ? { afterBrowsing: true as const } : {}),
     ...(share ? { share } : {}),
+    ...(actionSummary ? { actionSummary } : {}),
   };
 }
 

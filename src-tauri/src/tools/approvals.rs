@@ -54,6 +54,11 @@ pub struct ApprovalRequest {
     /// Absent on every other action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share: Option<ShareAsk>,
+    /// Browser cards with the extension: the assistant's one-sentence
+    /// `action_summary` of the call (D23), shown as its claim next to the
+    /// host. Model text: never audited, never part of `title`/`text`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_summary: Option<String>,
 }
 
 /// The share an inline `share_artifact` card asks about, built by the core

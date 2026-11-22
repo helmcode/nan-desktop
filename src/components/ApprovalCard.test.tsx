@@ -159,6 +159,33 @@ describe("ApprovalCard (S14)", () => {
     expect(document.querySelector(".approval-detail")).toBeNull();
   });
 
+  it("shows the assistant's own words next to the host, as its claim (D23)", () => {
+    renderCard({ action: "browser_payment", target: "shop.example", actionSummary: "Pay for the order" });
+    const group = screen.getByRole("group", { name: "Permission request" });
+    // The core's localized action and the host stay first; the sentence is
+    // quoted and attributed to the assistant, never presented as fact.
+    expect(group.textContent).toMatch(/Pay or buy on this website.*shop\.example.*The assistant says: “Pay for the order”/);
+    expect(screen.getByText("The assistant says: “Pay for the order”").className).toContain("approval-action-summary");
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard
+          card={{ ...base, action: "browser_site", target: "example.com", actionSummary: "Abrir la web" }}
+          onRespond={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("El asistente dice: «Abrir la web»")).toBeTruthy();
+    cleanup();
+    // Page or model text is never markup.
+    renderCard({ action: "browser_site", target: "a.example", actionSummary: "<b>Abrir</b>" });
+    expect(document.querySelector(".approval-card b")).toBeNull();
+    cleanup();
+    // Resolved: the one-line outcome stays as it was.
+    renderCard({ action: "browser_site", target: "a.example", actionSummary: "Abrir", status: "granted" });
+    expect(screen.queryByText(/The assistant says/)).toBeNull();
+  });
+
   it("renders an allow-mode notice as a plain line with no buttons", () => {
     renderCard({ action: "browser_site_used", target: "example.com", status: "granted", notice: true });
     expect(screen.getByRole("status").textContent).toBe("Usingexample.com");

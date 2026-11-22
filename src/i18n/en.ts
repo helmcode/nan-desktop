@@ -307,6 +307,8 @@ export const en = {
       browser_devtools: "Messages and addresses only, with tokens hidden; never form data.",
     } as Record<string, string>,
     afterBrowsing: "Asked because the assistant visited web pages in this task.",
+    // D23: the assistant's own sentence, quoted (model text, not a fact).
+    actionSummary: (text: string) => `The assistant says: “${text}”`,
     to: "to",
     inFolder: "in",
     changes: "See the changes",

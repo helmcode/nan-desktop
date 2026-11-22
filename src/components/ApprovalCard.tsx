@@ -162,6 +162,9 @@ export function ApprovalCard({
             {t.approval.inFolder} <code title={card.cwd}>{card.cwd}</code>
           </span>
         )}
+        {card.actionSummary && (
+          <span className="approval-detail approval-action-summary">{t.approval.actionSummary(card.actionSummary)}</span>
+        )}
         {detail && <span className="approval-detail">{detail}</span>}
         {card.share && <ShareDetails share={card.share} />}
         {card.afterBrowsing && <span className="approval-detail">{t.approval.afterBrowsing}</span>}

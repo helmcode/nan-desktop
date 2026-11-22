@@ -3229,6 +3229,7 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
         expires_in_secs: PROPOSAL_TTL.as_secs(),
         after_browsing: false,
         share: None,
+        action_summary: None,
     }
 }
 

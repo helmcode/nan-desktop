@@ -474,6 +474,20 @@ fn check_summary(args: &serde_json::Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// The call's `action_summary` for its approval card (D23): only with the
+/// extension (the in-app browser never asks for one), on one line, bounded
+/// like [`check_summary`]. `None` when absent or blank. Pure.
+pub fn card_summary(arguments: &str, offer: Offer) -> Option<String> {
+    if !offer.extension {
+        return None;
+    }
+    let args: serde_json::Map<String, Value> = serde_json::from_str(arguments).ok()?;
+    let raw = args.get("action_summary")?.as_str()?;
+    let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = line.chars().take(MAX_SUMMARY_CHARS).collect();
+    (!line.is_empty()).then_some(line)
+}
+
 /// Parse a model call. Errors are fed back to the model.
 pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCall, String> {
     let raw = if arguments.trim().is_empty() {
@@ -848,6 +862,38 @@ mod tests {
         assert!(parse_call(CLICK, r#"{"x":10,"y":20}"#, VISION).is_err());
         let no_vision_call = format!(r#"{{"x":10,"y":20,{s}}}"#);
         assert!(parse_call(CLICK, &no_vision_call, no_vision).is_err());
+    }
+
+    #[test]
+    fn the_cards_action_summary_comes_only_from_an_extension_call() {
+        let ext = Offer {
+            vision: false,
+            extension: true,
+        };
+        let args = r#"{"element_id": 3, "action_summary": "  Pulsar\n  Comprar\t ahora "}"#;
+        assert_eq!(
+            card_summary(args, ext).as_deref(),
+            Some("Pulsar Comprar ahora"),
+            "one line, spaces collapsed"
+        );
+        // The in-app browser never asks for one: nothing reaches the card.
+        assert_eq!(card_summary(args, Offer::default()), None);
+        for args in [
+            "",
+            "not json",
+            "[]",
+            r#"{"element_id": 3}"#,
+            r#"{"action_summary": "   "}"#,
+            r#"{"action_summary": 7}"#,
+        ] {
+            assert_eq!(card_summary(args, ext), None, "{args}");
+        }
+        // Bounded like the check (a longer one never parses anyway).
+        let long = format!(r#"{{"action_summary": "{}"}}"#, "a".repeat(500));
+        assert_eq!(
+            card_summary(&long, ext).map(|s| s.chars().count()),
+            Some(MAX_SUMMARY_CHARS)
+        );
     }
 
     #[test]

@@ -62,6 +62,9 @@ export interface ApprovalRequest {
   expires_in_secs: number;
   /// `share_artifact` only: what the share does (built by the core).
   share?: ShareAsk;
+  /// Browser cards with the Chrome extension: the assistant's one-sentence
+  /// description of the action (D23). Model text, shown as its claim.
+  action_summary?: string;
 }
 
 /// The share a `share_artifact` card asks about (`ShareAsk` in the core).

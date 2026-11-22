@@ -1048,6 +1048,8 @@ trait Gates {
 struct AppGates<'a> {
     app: &'a AppHandle,
     profile_id: &'a str,
+    /// The call's `action_summary` (extension only), for its cards.
+    action_summary: Option<String>,
 }
 
 /// What an approval card asks.
@@ -1095,26 +1097,11 @@ impl Gates for AppGates<'_> {
         crate::tools::browser_allows_without_asking(self.app)
     }
 
-    /// Audited (host only).
+    /// Audited (host only; never the action summary).
     async fn ask(&self, conversation_id: i64, ask: Ask, host: &str) -> bool {
         use crate::tools::Approver;
-        let summary = ask.summary(host);
-        let request = crate::tools::ApprovalRequest {
-            approval_id: String::new(),
-            conversation_id: Some(conversation_id),
-            action: ask.action().to_string(),
-            title: summary.clone(),
-            text: summary.clone(),
-            summary,
-            path: Some(host.to_string()),
-            dest_path: None,
-            command: None,
-            diff_preview: None,
-            permanent: false,
-            expires_in_secs: crate::tools::PROPOSAL_TTL.as_secs(),
-            after_browsing: false,
-            share: None,
-        };
+        let request =
+            browser_approval_request(conversation_id, ask, host, self.action_summary.as_deref());
         let approver = crate::tools::AppApprover {
             app: self.app.clone(),
         };
@@ -1138,6 +1125,34 @@ impl Gates for AppGates<'_> {
                 host: host.to_string(),
             },
         );
+    }
+}
+
+/// The approval card for `ask` on `host`. The core's own copy names the
+/// action and the host; the model's `action_summary` travels apart. Pure.
+fn browser_approval_request(
+    conversation_id: i64,
+    ask: Ask,
+    host: &str,
+    action_summary: Option<&str>,
+) -> crate::tools::ApprovalRequest {
+    let summary = ask.summary(host);
+    crate::tools::ApprovalRequest {
+        approval_id: String::new(),
+        conversation_id: Some(conversation_id),
+        action: ask.action().to_string(),
+        title: summary.clone(),
+        text: summary.clone(),
+        summary,
+        path: Some(host.to_string()),
+        dest_path: None,
+        command: None,
+        diff_preview: None,
+        permanent: false,
+        expires_in_secs: crate::tools::PROPOSAL_TTL.as_secs(),
+        after_browsing: false,
+        share: None,
+        action_summary: action_summary.map(str::to_string),
     }
 }
 
@@ -1357,7 +1372,11 @@ pub(crate) async fn run_model_tool(
     // The permission mode is NOT read here: each site gate reads it live
     // on purpose, so a change made while the call waits for the lock
     // still applies.
-    let gates = AppGates { app, profile_id };
+    let gates = AppGates {
+        app,
+        profile_id,
+        action_summary: tools::card_summary(arguments, offer),
+    };
     match backend_kind {
         BrowserBackendKind::InApp => {
             run_in(app, &InAppWindow { app }, &gates, conversation_id, call).await
@@ -2667,6 +2686,26 @@ mod tests {
             assert!(ask.summary("example.com").contains("example.com"));
             assert!(ask.action().starts_with("browser_"));
         }
+    }
+
+    #[test]
+    fn a_browser_card_carries_the_action_summary_apart_from_its_own_copy() {
+        let ask = Ask::Sensitive(Sensitive::Payment);
+        let request = browser_approval_request(4, ask, "shop.example", Some("Pagar el pedido"));
+        assert_eq!(request.conversation_id, Some(4));
+        assert_eq!(request.action, "browser_payment");
+        assert_eq!(request.path.as_deref(), Some("shop.example"));
+        assert_eq!(request.action_summary.as_deref(), Some("Pagar el pedido"));
+        // The model's sentence never becomes the core's own wording.
+        for copy in [&request.title, &request.text, &request.summary] {
+            assert!(!copy.contains("Pagar el pedido"), "{copy}");
+        }
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["action_summary"], "Pagar el pedido");
+        // Without one (the in-app browser) the field is absent.
+        let plain = browser_approval_request(4, Ask::Site { private: false }, "a.example", None);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("action_summary").is_none());
     }
 
     #[test]
