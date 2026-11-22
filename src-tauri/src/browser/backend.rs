@@ -21,6 +21,8 @@ use super::{BrowserError, BrowserState, LABEL, SCREENSHOT_TIMEOUT, SETTLE};
 /// Pause between two `wait_selector` checks.
 const WAIT_POLL: Duration = Duration::from_millis(250);
 
+/// What the in-app browser answers to a point-based action.
+const POINTS_UNSUPPORTED: &str = "The in-app browser acts on element numbers only.";
 /// Run `check` until it answers `true` or `within` has passed: `Ok(true)`
 /// as soon as it is found, `Ok(false)` once the deadline is reached, and
 /// the first error as is. Shared by every backend's `wait`.
@@ -270,9 +272,7 @@ impl BrowserBackend for InAppWindow<'_> {
         _x: u32,
         _y: u32,
     ) -> Result<bool, BrowserError> {
-        Err(BrowserError::Unsupported(
-            "The in-app browser acts on element numbers only.",
-        ))
+        Err(BrowserError::Unsupported(POINTS_UNSUPPORTED))
     }
 
     async fn type_at(
@@ -284,15 +284,11 @@ impl BrowserBackend for InAppWindow<'_> {
         _x: u32,
         _y: u32,
     ) -> Result<bool, BrowserError> {
-        Err(BrowserError::Unsupported(
-            "The in-app browser acts on element numbers only.",
-        ))
+        Err(BrowserError::Unsupported(POINTS_UNSUPPORTED))
     }
 
     async fn point(&self, _x: u32, _y: u32) -> Result<Point, BrowserError> {
-        Err(BrowserError::Unsupported(
-            "The in-app browser acts on element numbers only.",
-        ))
+        Err(BrowserError::Unsupported(POINTS_UNSUPPORTED))
     }
 
     async fn tabs(&self) -> Result<Vec<TabInfo>, BrowserError> {
