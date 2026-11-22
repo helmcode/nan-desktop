@@ -257,6 +257,10 @@ pub struct Description {
     pub disabled: bool,
     /// The page shows a password field somewhere (sign-in pages).
     pub page_has_password: bool,
+    /// What the control a submit of the element's form presses says
+    /// (D11): its default submit button's label, else the form's name or
+    /// address path; empty without a form.
+    pub submit_label: String,
 }
 
 impl Description {

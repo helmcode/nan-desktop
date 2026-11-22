@@ -146,8 +146,23 @@ function nanPageScripts(d, w) {
     return {
       ok: true, field: f, role: String(el.getAttribute('role') || '').toLowerCase(), in_form: !!form,
       is_submit: submit, form_fields: fields, editable: !!el.isContentEditable, disabled: !!el.disabled,
-      page_has_password: !!d.querySelector('input[type=password]')
+      page_has_password: !!d.querySelector('input[type=password]'), submit_label: submitLabel(form)
     };
+  }
+  // What a submit of `form` presses (D11): its default (first) submit
+  // control's label, else the form's name, id or address path. Attributes,
+  // not form properties, which a field named "action" or "id" overrides.
+  function submitLabel(form) {
+    if (!form) return '';
+    var controls = form.querySelectorAll('button,input[type=submit],input[type=image]');
+    for (var i = 0; i < controls.length && i < 200; i++) {
+      var c = controls[i], t = String(c.getAttribute('type') || '').toLowerCase();
+      if (c.tagName.toLowerCase() === 'input' || t === '' || t === 'submit') return fieldInfo(c).label;
+    }
+    var path = '';
+    try { path = new URL(form.getAttribute('action') || '', w.location.href).pathname; } catch (x) { }
+    if (!form.getAttribute('action')) path = '';
+    return clip(form.getAttribute('name') || form.getAttribute('id') || path, LABEL_MAX);
   }
 
   // Element P.id if it may be clicked: still there, still labelled as the

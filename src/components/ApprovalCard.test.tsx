@@ -133,6 +133,11 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
     expect(screen.getByRole("group").className).toContain("danger");
     cleanup();
+    renderCard({ action: "browser_irreversible", target: "mail.example" });
+    expect(screen.getByText("Send, publish or delete on this website")).toBeTruthy();
+    expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
+    expect(screen.getByRole("group").className).toContain("danger");
+    cleanup();
     renderCard({ action: "browser_login", target: "mail.example" });
     expect(screen.getByText("Sign in to your account")).toBeTruthy();
     expect(screen.getByRole("group").className).not.toContain("danger");

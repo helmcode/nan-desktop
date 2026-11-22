@@ -172,6 +172,24 @@ describe("page scripts: act", () => {
   });
 });
 
+describe("page scripts: the control a form submits with (D11)", () => {
+  it("names the form's default submit button, else the form's name or address path", () => {
+    document.body.innerHTML = `
+      <form name="compose"><textarea aria-label="Message"></textarea><button type="button">Attach</button><button>Send</button></form>
+      <form><input aria-label="Query"><input type="submit" value="Search"><button>Delete all</button></form>
+      <form name="publish_form"><input aria-label="Title"></form>
+      <form action="/comments/delete?id=4"><input aria-label="Reason"></form>
+      <input aria-label="Loose">`;
+    const page = read();
+    const submitLabel = (label: string) => run("describe", { id: idOf(page, label) }).submit_label;
+    expect(submitLabel("Message")).toBe("Send");
+    expect(submitLabel("Query"), "the first submit control is the default").toBe("Search");
+    expect(submitLabel("Title")).toBe("publish_form");
+    expect(submitLabel("Reason")).toBe("/comments/delete");
+    expect(submitLabel("Loose")).toBe("");
+  });
+});
+
 describe("page scripts: aiming trusted input (D20)", () => {
   it("aims a click at the element's centre after the same checks as a click", () => {
     document.body.innerHTML = `<button>Archive</button><button disabled>Locked</button>`;

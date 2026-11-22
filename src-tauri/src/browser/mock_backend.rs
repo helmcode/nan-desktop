@@ -433,6 +433,71 @@ mod core_gates {
     }
 
     #[test]
+    fn a_delete_button_asks_in_ask_mode_and_runs_in_allow_mode() {
+        let ask_mode = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 6, "Delete");
+            b.description.field = field("button", "button", "", "Delete");
+        };
+        let outcome = run(SHOP, &ask_mode, BrowserCall::Click { element_id: 6 });
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(
+            outcome.asks,
+            [(
+                Ask::Sensitive(Sensitive::Irreversible),
+                "shop.example".to_string()
+            )]
+        );
+        assert_eq!(outcome.calls, ["describe 6"], "no click call");
+        let allow_mode = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            ask_mode(b, g, s);
+            g.allow_mode = true;
+        };
+        let outcome = run(SHOP, &allow_mode, BrowserCall::Click { element_id: 6 });
+        assert_eq!(outcome.answer["ok"], true);
+        assert!(outcome.asks.is_empty());
+        assert_eq!(
+            outcome.calls,
+            ["describe 6", "click 6 Some(\"Delete\")", "read"]
+        );
+    }
+
+    #[test]
+    fn typing_and_submitting_into_a_send_form_asks_in_ask_mode_only() {
+        let ask_mode = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 3, "Message");
+            b.description.field = field("textarea", "textarea", "", "Message");
+            b.description.in_form = true;
+            b.description.submit_label = "Send".into();
+        };
+        let typing = || BrowserCall::Type {
+            element_id: 3,
+            text: "See you at 5".into(),
+            submit: true,
+        };
+        let outcome = run(SHOP, &ask_mode, typing());
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(
+            outcome.asks,
+            [(
+                Ask::Sensitive(Sensitive::Irreversible),
+                "shop.example".to_string()
+            )]
+        );
+        assert_eq!(outcome.calls, ["describe 3"], "nothing typed");
+        let allow_mode = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            ask_mode(b, g, s);
+            g.allow_mode = true;
+        };
+        let outcome = run(SHOP, &allow_mode, typing());
+        assert_eq!(outcome.answer["ok"], true);
+        assert!(outcome.asks.is_empty());
+        assert_eq!(
+            outcome.calls,
+            ["describe 3", "type 3 Some(\"Message\") submit=true", "read"]
+        );
+    }
+
+    #[test]
     fn a_typed_search_submits_on_both_backends() {
         let prepare = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
             on_shop(s, 2, "Search");

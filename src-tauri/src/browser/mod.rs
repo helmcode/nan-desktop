@@ -807,6 +807,7 @@ impl Ask {
             Self::Site { private: true } => "browser_local_site",
             Self::Sensitive(Sensitive::Login) => "browser_login",
             Self::Sensitive(Sensitive::Payment) => "browser_payment",
+            Self::Sensitive(Sensitive::Irreversible) => "browser_irreversible",
         }
     }
 
@@ -819,6 +820,9 @@ impl Ask {
             Self::Site { private: true } => format!("Open {host} (local network) in the browser"),
             Self::Sensitive(Sensitive::Login) => format!("Sign in on {host}"),
             Self::Sensitive(Sensitive::Payment) => format!("Pay or buy on {host}"),
+            Self::Sensitive(Sensitive::Irreversible) => {
+                format!("Send, publish or delete on {host}")
+            }
         }
     }
 }
@@ -1259,9 +1263,11 @@ async fn run_call<B: BrowserBackend, G: Gates>(
         BrowserCall::Read => read_checked(caller, "Page read.").await,
         BrowserCall::Click { element_id } => {
             let description = describe(caller, element_id).await?;
-            if let Gate::AskSensitive(kind) =
-                policy::submit_gate(&description, description.is_submit)
-                && !ask(kind).await
+            if let Gate::AskSensitive(kind) = policy::submit_gate(
+                &description,
+                description.is_submit,
+                caller.gates.allows_without_asking(),
+            ) && !ask(kind).await
             {
                 return Err(tools::declined());
             }
@@ -1281,7 +1287,8 @@ async fn run_call<B: BrowserBackend, G: Gates>(
                 return Err(sensitive_field_error(class));
             }
             if submit
-                && let Gate::AskSensitive(kind) = policy::submit_gate(&description, true)
+                && let Gate::AskSensitive(kind) =
+                    policy::submit_gate(&description, true, caller.gates.allows_without_asking())
                 && !ask(kind).await
             {
                 return Err(tools::declined());
@@ -1810,6 +1817,7 @@ mod tests {
             Ask::Site { private: true },
             Ask::Sensitive(Sensitive::Login),
             Ask::Sensitive(Sensitive::Payment),
+            Ask::Sensitive(Sensitive::Irreversible),
         ] {
             assert!(ask.summary("example.com").contains("example.com"));
             assert!(ask.action().starts_with("browser_"));
