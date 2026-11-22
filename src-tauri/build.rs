@@ -80,6 +80,7 @@ const APP_COMMANDS: &[&str] = &[
     "browser_control",
     "browser_set_language",
     "extension_status",
+    "tools_set_browser_backend",
 ];
 
 fn main() {
