@@ -490,14 +490,14 @@ fn summary_of(args: &serde_json::Map<String, Value>) -> Option<String> {
     Some(line.chars().take(MAX_SUMMARY_CHARS).collect())
 }
 
-/// Parse a model call, without its card summary (tests).
+/// [`parse_with_summary`] without the summary (tests).
 #[cfg(test)]
 pub fn parse_call(name: &str, arguments: &str, offer: Offer) -> Result<BrowserCall, String> {
     parse_with_summary(name, arguments, offer).map(|(call, _)| call)
 }
 
-/// [`parse_call`] plus the call's card summary: only with the extension
-/// (the in-app browser never asks for one). Parsed once, with the call.
+/// Parse a model call and its card summary (extension only; the in-app
+/// browser never asks for one). Errors are fed back to the model.
 pub fn parse_with_summary(
     name: &str,
     arguments: &str,
