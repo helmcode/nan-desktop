@@ -1337,16 +1337,16 @@ pub(crate) async fn run_model_tool(
     app: &AppHandle,
     profile_id: &str,
     conversation_id: i64,
-    model: &str,
+    offer: tools::Offer,
     title: &str,
     name: &str,
     arguments: &str,
 ) -> ToolRun {
-    // Read once per call, before the driver lock.
-    let backend_kind = crate::tools::browser_backend(app);
-    let offer = tools::Offer {
-        vision: tools::model_sees_images(model),
-        extension: backend_kind == BrowserBackendKind::Extension,
+    // The reply's own offer, so the tools that run are the tools offered.
+    let backend_kind = if offer.extension {
+        BrowserBackendKind::Extension
+    } else {
+        BrowserBackendKind::InApp
     };
     let call = match tools::parse_call(name, arguments, offer) {
         Ok(call) => call,

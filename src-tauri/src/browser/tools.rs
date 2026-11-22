@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::backend::Region;
 use super::page::{MAX_TYPE_CHARS, ScrollDirection};
+use crate::tools::grants::BrowserBackendKind;
 
 pub const OPEN: &str = "browser_open";
 pub const READ: &str = "browser_read";
@@ -53,6 +54,17 @@ pub const MAX_SUMMARY_CHARS: usize = 200;
 pub struct Offer {
     pub vision: bool,
     pub extension: bool,
+}
+
+impl Offer {
+    /// What one reply offers: vision follows the model, the extension-only
+    /// tools follow the browser the reply uses.
+    pub fn new(model: &str, browser: BrowserBackendKind) -> Self {
+        Self {
+            vision: model_sees_images(model),
+            extension: browser == BrowserBackendKind::Extension,
+        }
+    }
 }
 
 /// The tools that act on a page (they carry an `action_summary` with the

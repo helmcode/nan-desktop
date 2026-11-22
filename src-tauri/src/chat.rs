@@ -436,10 +436,7 @@ pub fn offered_tool_definitions(
 ) -> Vec<serde_json::Value> {
     let mut defs = tool_definitions(workspace);
     defs.extend(crate::browser::tools::tool_definitions(
-        crate::browser::tools::Offer {
-            vision: crate::browser::tools::model_sees_images(model),
-            extension: browser == BrowserBackendKind::Extension,
-        },
+        crate::browser::tools::Offer::new(model, browser),
     ));
     defs
 }
@@ -1727,7 +1724,7 @@ async fn run_chat_stream(
                         &app,
                         &profile_id,
                         conversation_id,
-                        &model,
+                        crate::browser::tools::Offer::new(&model, browser_backend),
                         &browser_title,
                         &call.name,
                         &call.arguments,
