@@ -2666,6 +2666,10 @@ pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
         .unwrap_or_default()
 }
 
+/// The warning both browser dialogs open with.
+const BROWSER_RISK_TEXT: &str =
+    "Las páginas web pueden contener texto pensado para engañar al asistente.";
+
 /// The native confirmation for letting the browser work without asking
 /// (`session`: only until the app quits). Spanish like every core dialog.
 fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
@@ -2683,9 +2687,8 @@ fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
         format!(
             "El asistente usará páginas web sin pedirte permiso para cada sitio y, después de \
              navegar, hará órdenes y cambios sin preguntar en las carpetas con \"Permitir sin \
-             preguntar\"{until}.\n\nLas páginas web pueden contener texto pensado para engañar \
-             al asistente. Entrar en cuentas, pagar y abrir direcciones de tu red local seguirán \
-             preguntando."
+             preguntar\"{until}.\n\n{BROWSER_RISK_TEXT} Entrar en cuentas, pagar y abrir \
+             direcciones de tu red local seguirán preguntando."
         ),
         if session {
             "Permitir en esta sesión"
@@ -2695,14 +2698,20 @@ fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
     )
 }
 
-async fn confirm_browser_allow(app: &AppHandle, session: bool) -> bool {
+/// Show a native (title, text, accept) confirmation off the main thread;
+/// anything but a yes is a no.
+async fn confirm_dialog(app: &AppHandle, dialog: (&'static str, String, &'static str)) -> bool {
     let dialog_app = app.clone();
     off_main_thread(move || {
-        let (title, text, accept) = browser_allow_dialog(session);
+        let (title, text, accept) = dialog;
         native_confirm(&dialog_app, title, text, accept, "Cancelar")
     })
     .await
     .unwrap_or(false)
+}
+
+async fn confirm_browser_allow(app: &AppHandle, session: bool) -> bool {
+    confirm_dialog(app, browser_allow_dialog(session)).await
 }
 
 /// Store the browser permission mode and audit it. Choosing `ask` also
@@ -2752,26 +2761,22 @@ pub(crate) fn parse_browser_backend(raw: &str) -> Result<grants::BrowserBackendK
 
 /// The native confirmation for letting the assistant drive the user's own
 /// Chrome (with their open sessions). Spanish like every core dialog.
-fn browser_backend_dialog() -> (&'static str, &'static str, &'static str) {
+fn browser_backend_dialog() -> (&'static str, String, &'static str) {
     (
         "Usar tu Chrome",
-        "El asistente navegará en tu Chrome, con las sesiones que tengas abiertas, \
-         en un grupo de pestañas propio que puedes parar en cualquier momento.\n\n\
-         Las páginas web pueden contener texto pensado para engañar al asistente. \
-         Si eliges \"Preguntar siempre\", te preguntará antes de usar cada web nueva; \
-         entrar en cuentas, pagar y abrir direcciones de tu red local preguntan siempre.",
+        format!(
+            "El asistente navegará en tu Chrome, con las sesiones que tengas abiertas, \
+             en un grupo de pestañas propio que puedes parar en cualquier momento.\n\n\
+             {BROWSER_RISK_TEXT} Si eliges \"Preguntar siempre\", te preguntará antes de \
+             usar cada web nueva; entrar en cuentas, pagar y abrir direcciones de tu red \
+             local preguntan siempre."
+        ),
         "Usar mi Chrome",
     )
 }
 
 async fn confirm_browser_backend(app: &AppHandle) -> bool {
-    let dialog_app = app.clone();
-    off_main_thread(move || {
-        let (title, text, accept) = browser_backend_dialog();
-        native_confirm(&dialog_app, title, text.to_string(), accept, "Cancelar")
-    })
-    .await
-    .unwrap_or(false)
+    confirm_dialog(app, browser_backend_dialog()).await
 }
 
 /// Store which browser the assistant drives and audit it. The
