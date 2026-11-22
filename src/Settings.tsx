@@ -3,10 +3,10 @@
 // language, voice (hidden this round) and about/sign-out.
 // Plain language only; the target user is not technical.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BrandMark } from "./brand";
-import type { SettingsSection } from "./components/UserMenu";
+import type { SettingsPane, SettingsSection } from "./components/UserMenu";
 import { UpdateAction } from "./components/UpdateAction";
 import { VOICES, folderName, grantErrorLabel, profileTitle } from "./copy";
 import {
@@ -113,8 +113,13 @@ export function Settings({
 
   // Entry from the user menu: bring the requested section into view.
   useEffect(() => {
-    const refs = { folders: foldersRef, browser: browserRef, memory: memoryRef, language: languageRef } as const;
-    const target = focusSection && focusSection in refs ? refs[focusSection as keyof typeof refs].current : null;
+    const refs: Partial<Record<SettingsPane, RefObject<HTMLElement | null>>> = {
+      folders: foldersRef,
+      browser: browserRef,
+      memory: memoryRef,
+      language: languageRef,
+    };
+    const target = focusSection ? (refs[focusSection]?.current ?? null) : null;
     target?.scrollIntoView?.({ block: "start" });
   }, [focusSection]);
 
