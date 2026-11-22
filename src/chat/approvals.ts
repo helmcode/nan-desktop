@@ -53,6 +53,7 @@ export type ApprovalEvent =
 export function cardFromRequest(request: ApprovalRequest, anchorIndex: number | null): ApprovalCardState {
   const isCommand = request.command !== null && request.command !== undefined;
   const share = request.share ?? undefined;
+  // The core already normalizes it; a blank one is dropped as a cheap guard.
   const actionSummary = request.action_summary?.trim();
   return {
     id: request.approval_id,
