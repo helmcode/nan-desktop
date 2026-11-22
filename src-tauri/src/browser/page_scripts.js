@@ -160,9 +160,16 @@ function nanPageScripts(d, w) {
       if (c.tagName.toLowerCase() === 'input' || t === '' || t === 'submit') return fieldInfo(c).label;
     }
     var path = '';
-    try { path = new URL(form.getAttribute('action') || '', w.location.href).pathname; } catch (x) { }
-    if (!form.getAttribute('action')) path = '';
+    var action = form.getAttribute('action');
+    if (action) try { path = new URL(action, w.location.href).pathname; } catch (x) { }
     return clip(form.getAttribute('name') || form.getAttribute('id') || path, LABEL_MAX);
+  }
+
+  // Whether `el` (or something inside it) is what the page shows at the
+  // viewport point x, y.
+  function under(el, x, y) {
+    var hit = d.elementFromPoint(x, y);
+    return !!hit && (hit === el || el.contains(hit));
   }
 
   // P.at (D21): the viewport CSS point of the last screenshot the model
@@ -180,8 +187,7 @@ function nanPageScripts(d, w) {
       x -= (w.scrollX || 0) - bx; y -= (w.scrollY || 0) - by;
       if (outside()) return { error: 'covered' };
     }
-    var hit = d.elementFromPoint(x, y);
-    if (!hit || (hit !== el && !el.contains(hit))) return { error: 'covered' };
+    if (!under(el, x, y)) return { error: 'covered' };
     return { x: Math.round(x), y: Math.round(y) };
   }
 
@@ -217,8 +223,7 @@ function nanPageScripts(d, w) {
     var c = clickable(P); if (c.error) return c;
     if (c.at) return { ok: true, x: c.at.x, y: c.at.y };
     var r = c.el.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
-    var hit = d.elementFromPoint(x, y);
-    if (!hit || (hit !== c.el && !c.el.contains(hit))) return { error: 'covered' };
+    if (!under(c.el, x, y)) return { error: 'covered' };
     return { ok: true, x: x, y: y };
   }
 
