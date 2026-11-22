@@ -1153,10 +1153,7 @@ async fn gate_site<B: BrowserBackend, G: Gates>(
     // mode (stored or for this session) allows; folder modes play no part.
     // A local-network address and the always-ask list (D09) always ask,
     // once per conversation.
-    let allow_mode = policy::runs_without_site_card(
-        parsed.private || parsed.always_ask,
-        caller.gates.allows_without_asking(),
-    );
+    let allow_mode = site_runs_free(parsed, caller.gates.allows_without_asking());
     match policy::site_gate(approved, allow_mode, parsed.private) {
         Gate::Run => {
             // Allow mode is NOT remembered: it is re-evaluated on every
@@ -1986,9 +1983,13 @@ fn title_shown(state: &BrowserState, conversation_id: i64, host: &str, allows: b
     let Ok(parsed) = url_policy::parse_agent_url(&format!("https://{host}/")) else {
         return false;
     };
-    !host.is_empty()
-        && (state.site_approved(conversation_id, &parsed.site)
-            || policy::runs_without_site_card(parsed.private || parsed.always_ask, allows))
+    state.site_approved(conversation_id, &parsed.site) || site_runs_free(&parsed, allows)
+}
+
+/// Whether the browser permission mode lets this site run without its
+/// card: never for a local-network address or the always-ask list.
+fn site_runs_free(parsed: &url_policy::ParsedUrl, allows: bool) -> bool {
+    policy::runs_without_site_card(parsed.private || parsed.always_ask, allows)
 }
 
 /// The page after an action that may have navigated.
