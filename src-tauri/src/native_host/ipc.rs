@@ -74,12 +74,25 @@ pub struct Account {
 
 pub type AccountFn = Arc<dyn Fn() -> Account + Send + Sync>;
 
+/// Something the extension reported about a conversation (an `event`
+/// message of the extension's docs/PROTOCOL.md). `data` is untrusted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtensionEvent {
+    pub conversation_id: String,
+    pub event: String,
+    pub data: Value,
+}
+
+/// Where the active session's events go (the browser core, F4).
+pub type EventSink = Arc<dyn Fn(ExtensionEvent) + Send + Sync>;
+
 /// State shared by the IPC server and the `extension_status` command.
 pub struct Hub {
     token: String,
     app_version: String,
     seen_marker: Option<PathBuf>,
     account: AccountFn,
+    events: Mutex<Option<EventSink>>,
     inner: Mutex<HubInner>,
 }
 
@@ -147,6 +160,7 @@ impl Hub {
             app_version,
             seen_marker,
             account,
+            events: Mutex::new(None),
             inner: Mutex::new(HubInner {
                 seen,
                 ..HubInner::default()
@@ -253,6 +267,53 @@ impl Hub {
             Ok(Ok(reply)) => reply,
             Ok(Err(_)) => Err(RequestError::Disconnected),
             Err(_) => Err(RequestError::Timeout),
+        }
+    }
+
+    /// Send the active session's events to `sink` from now on.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the browser core subscribes in the next step")
+    )]
+    pub fn on_event(&self, sink: EventSink) {
+        *self.events.lock().unwrap_or_else(|p| p.into_inner()) = Some(sink);
+    }
+
+    /// Session `conn` reported `event`: handed to the sink only while that
+    /// session is the active one (a superseded session is not heard).
+    fn deliver(&self, conn: u64, event: ExtensionEvent) {
+        if self.lock().active.as_ref().is_none_or(|a| a.conn != conn) {
+            return;
+        }
+        let sink = self
+            .events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(sink) = sink {
+            sink(event);
+        }
+    }
+
+    /// Tell the active extension that `conversation_id`'s answer is over
+    /// (`cancel` without an `id`): its requests stop, a pause after
+    /// `user_stopped` / `user_took_over` ends, its tabs are let go.
+    pub fn cancel_conversation(&self, conversation_id: &str) {
+        self.send_to_active(Body::Cancel {
+            conversation_id: conversation_id.to_string(),
+            id: None,
+        });
+    }
+
+    /// Stop everything in every conversation (`cancel_all`: a realm
+    /// switch; the extension ungroups its tabs).
+    pub fn cancel_all(&self) {
+        self.send_to_active(Body::CancelAll {});
+    }
+
+    fn send_to_active(&self, body: Body) {
+        if let Some(active) = self.lock().active.as_ref() {
+            let _ = active.outbox.send(Message::new(body));
         }
     }
 
@@ -420,7 +481,7 @@ pub fn check_hello(expected_token: &str, payload: &[u8]) -> HelloCheck {
 }
 
 /// Handle one session message from the extension on session `conn`: the
-/// direct answer, if any. `event` has no consumer until F4.
+/// direct answer, if any. Events go to the hub's sink.
 fn respond(hub: &Hub, conn: u64, body: Body) -> Option<Message> {
     match body {
         Body::Ping { id } => Some(Message::new(Body::Pong { id })),
@@ -439,6 +500,21 @@ fn respond(hub: &Hub, conn: u64, body: Body) -> Option<Message> {
                 ))
             };
             hub.resolve(conn, &id, reply);
+            None
+        }
+        Body::Event {
+            event,
+            conversation_id,
+            data,
+        } => {
+            hub.deliver(
+                conn,
+                ExtensionEvent {
+                    conversation_id,
+                    event,
+                    data,
+                },
+            );
             None
         }
         _ => None,
@@ -1156,6 +1232,65 @@ mod tests {
             .await;
         });
         assert!(hub.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn events_of_the_active_session_reach_the_sink() {
+        let hub = hub(None);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        hub.on_event(Arc::new(move |event| sink.lock().unwrap().push(event)));
+        block_on(async {
+            let mut client = session(&hub).await;
+            reply(
+                &mut client,
+                json!({"v": 1, "type": "event", "event": "user_took_over",
+                "conversation_id": "7", "data": {"tab": 3}}),
+            )
+            .await;
+            // A ping after it: once answered, the event was handled.
+            reply(&mut client, json!({"v": 1, "type": "ping", "id": "p1"})).await;
+            assert_eq!(recv(&mut client).await.unwrap()["type"], "pong");
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [ExtensionEvent {
+                conversation_id: "7".into(),
+                event: "user_took_over".into(),
+                data: json!({"tab": 3}),
+            }]
+        );
+        // Not the active session: not heard.
+        hub.deliver(
+            999,
+            ExtensionEvent {
+                conversation_id: "7".into(),
+                event: "user_stopped".into(),
+                data: Value::Null,
+            },
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_app_ends_a_conversation_or_everything_on_the_active_session() {
+        let hub = hub(None);
+        // Nobody connected: nothing to tell, nothing breaks.
+        hub.cancel_conversation("7");
+        hub.cancel_all();
+        block_on(async {
+            let mut client = session(&hub).await;
+            hub.cancel_conversation("7");
+            hub.cancel_all();
+            assert_eq!(
+                recv(&mut client).await,
+                Some(json!({"v": 1, "type": "cancel", "conversation_id": "7"}))
+            );
+            assert_eq!(
+                recv(&mut client).await,
+                Some(json!({"v": 1, "type": "cancel_all"}))
+            );
+        });
     }
 
     #[test]

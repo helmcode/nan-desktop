@@ -126,6 +126,9 @@ struct Inner {
     /// Per conversation, where its last screenshot was taken, when the
     /// browser said (D21): x/y of a click or typing refer to it.
     shots: HashMap<i64, ShotPlace>,
+    /// Conversations whose running reply drove the browser: only their
+    /// reply end tells the extension (D26).
+    used: HashSet<i64>,
     /// UI language for the window title (`es` / `en`).
     lang: Lang,
 }
@@ -342,6 +345,12 @@ impl BrowserState {
         })
     }
 
+    /// Whether the reply of `conversation_id` drove the browser, forgotten
+    /// as it is asked (when that reply ends).
+    fn take_used(&self, conversation_id: i64) -> bool {
+        self.with(|inner| inner.used.remove(&conversation_id))
+    }
+
     /// The reply of `conversation_id` ended: it no longer drives the
     /// browser. Returns whether anything changed.
     fn clear_agent(&self, conversation_id: i64) -> bool {
@@ -426,6 +435,7 @@ impl BrowserState {
             inner.tabs.clear();
             inner.captures.clear();
             inner.shots.clear();
+            inner.used.clear();
         });
     }
 }
@@ -438,6 +448,10 @@ fn emit_state(app: &AppHandle) {
 /// Close the browser and forget the previous user's approvals (called on
 /// every login / sign-out, with the other realm-switch resets).
 pub fn reset_for_realm_switch(app: &AppHandle) {
+    // The extension stops every conversation and ungroups their tabs.
+    if let Some(hub) = app.try_state::<std::sync::Arc<crate::native_host::ipc::Hub>>() {
+        hub.cancel_all();
+    }
     if let Some(window) = app.get_webview_window(LABEL) {
         app.state::<BrowserState>().with(|inner| {
             inner.closing_by_app = true;
@@ -836,6 +850,21 @@ impl ReplyGuard {
 
 impl Drop for ReplyGuard {
     fn drop(&mut self) {
+        // The answer is over, however it ended: if it drove the user's
+        // Chrome, the extension ends its requests and any pause, and lets
+        // its tabs go (`cancel` without an id; nothing is sent without a
+        // connected extension).
+        let used = self
+            .app
+            .state::<BrowserState>()
+            .take_used(self.conversation_id);
+        if reply_end_cancels(used, crate::tools::browser_backend(&self.app))
+            && let Some(hub) = self
+                .app
+                .try_state::<std::sync::Arc<crate::native_host::ipc::Hub>>()
+        {
+            hub.cancel_conversation(&self.conversation_id.to_string());
+        }
         if self
             .app
             .state::<BrowserState>()
@@ -844,6 +873,12 @@ impl Drop for ReplyGuard {
             emit_state(&self.app);
         }
     }
+}
+
+/// A reply's end tells the extension only when that reply drove the
+/// browser with the extension backend (D26). Pure.
+fn reply_end_cancels(used: bool, backend: BrowserBackendKind) -> bool {
+    used && backend == BrowserBackendKind::Extension
 }
 
 /// The user sent a new message: a browser they closed may be used again.
@@ -1280,6 +1315,7 @@ async fn drive(
     if state.set_agent(conversation_id) {
         on_driving();
     }
+    state.with(|inner| inner.used.insert(conversation_id));
     // From here on page content may reach the model: commands and file
     // changes of this conversation ask until the user's next message.
     tools_state.mark_browsed(conversation_id);
@@ -2076,6 +2112,28 @@ mod tests {
             }));
         assert!(refused.content.contains("user_closed_browser"));
         assert!(!tools_state.browsed(Some(8)));
+    }
+
+    #[test]
+    fn a_reply_ends_the_extensions_work_only_if_it_drove_the_browser() {
+        let state = BrowserState::default();
+        let tools_state = crate::tools::ToolsState::default();
+        assert!(!state.take_used(7), "a reply that never used the browser");
+        tauri::async_runtime::block_on(drive(&state, &tools_state, 7, || {}, async {
+            ToolRun::text(tools::ok_page("ok", None))
+        }));
+        assert!(!state.take_used(8), "per conversation");
+        assert!(state.take_used(7));
+        assert!(!state.take_used(7), "taken once, at the end of that reply");
+        tauri::async_runtime::block_on(drive(&state, &tools_state, 7, || {}, async {
+            ToolRun::text(tools::ok_page("ok", None))
+        }));
+        state.reset();
+        assert!(!state.take_used(7), "a realm switch forgets it");
+        // Only the extension hears it (the in-app browser has no peer).
+        assert!(reply_end_cancels(true, BrowserBackendKind::Extension));
+        assert!(!reply_end_cancels(true, BrowserBackendKind::InApp));
+        assert!(!reply_end_cancels(false, BrowserBackendKind::Extension));
     }
 
     #[test]
