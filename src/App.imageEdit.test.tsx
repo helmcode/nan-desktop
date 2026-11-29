@@ -4,8 +4,8 @@
 //   "Edit image" button in the preview pane (app images and editable user
 //   files), and the sidebar "Image Studio" entry (start from a picked file);
 // - the Studio opens pre-loaded (canvas, locked base, history), focuses the
-//   instruction, caps the references per edit model (2 extra on qwen, none
-//   on FLUX, on both profiles), keeps Apply disabled while
+//   instruction, caps the references per edit model (2 extra on the desktop
+//   image model, on both profiles), keeps Apply disabled while
 //   empty or running, records the lineage and lets a node become the base;
 // - Esc returns to the previous view; the brush and rectangle mark a region
 //   on an overlay (one tool at a time, cleared on a new base) and a marked
@@ -299,22 +299,79 @@ describe("the reference tray", () => {
     expect(addReferenceButton()).toBeTruthy();
   });
 
-  it("on the enterprise profile (FLUX) the base is the only image and the edit sends it alone", async () => {
+  it("on the enterprise profile the base takes 2 references too and the edit sends all three", async () => {
     resetTauri(handlers({}, "helmcode"));
     renderApp();
     await openStudioFromChat();
-    // The base is pre-loaded, locked; no reference slot, no counter.
     expect(screen.getByRole("img", { name: "Base image (locked): a red fox" })).toBeTruthy();
+    expect(screen.queryByText("This editor works on the base image only.")).toBeNull();
+    expect(screen.getByText("0 of 2 references")).toBeTruthy();
+    await addReference(1);
+    await addReference(2);
+    expect(screen.getByText("2 of 2 references")).toBeTruthy();
     expect(addReferenceButton()).toBeNull();
-    expect(screen.queryByText(/references$/)).toBeNull();
-    expect(screen.getByText("This editor works on the base image only.")).toBeTruthy();
+    expect(invokedWith("image_edit_pick")).toEqual([{ profileId: "helmcode" }, { profileId: "helmcode" }]);
     fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
     await apply();
     await waitFor(() =>
       expect(invokedWith("edit_images")).toEqual([
-        { conversationId: 7, parentMessageId: 2, instruction: "make it snowy", sourcePaths: ["/data/images/r.png"] },
+        {
+          conversationId: 7,
+          parentMessageId: 2,
+          instruction: "make it snowy",
+          sourcePaths: ["/data/images/r.png", "/data/images/staged/p1.jpg", "/data/images/staged/p2.jpg"],
+        },
       ]),
     );
+  });
+
+  it("a pick over Helmcode's 10 MB cap names that limit and leaves the tray as it was", async () => {
+    resetTauri(
+      handlers(
+        {
+          image_edit_pick: () => {
+            throw "image_too_large";
+          },
+        },
+        "helmcode",
+      ),
+    );
+    renderApp();
+    await openStudioFromChat();
+    await act(async () => {
+      fireEvent.click(addReferenceButton() as HTMLButtonElement);
+    });
+    expect(
+      await screen.findByText(
+        "That image is larger than 10 MB, the most the editor takes. Use a smaller or more compressed image.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("0 of 2 references")).toBeTruthy();
+  });
+
+  it("says the 10 MB cap in Spanish on Helmcode", async () => {
+    resetTauri(
+      handlers(
+        {
+          image_edit_pick: () => {
+            throw "image_too_large";
+          },
+        },
+        "helmcode",
+      ),
+    );
+    renderApp("es");
+    await screen.findByText("a red fox");
+    fireEvent.click(screen.getByRole("button", { name: "Editar imagen" }));
+    await screen.findByRole("region", { name: "Estudio de imagen" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Añadir referencia" }));
+    });
+    expect(
+      await screen.findByText(
+        "La imagen pesa más de 10 MB, el máximo para editar. Usa una imagen más pequeña o más comprimida.",
+      ),
+    ).toBeTruthy();
   });
 
   it("a refused pick shows the grant message and leaves the tray as it was", async () => {
@@ -492,7 +549,12 @@ describe("submitting an edit", () => {
     await addReference(1);
     fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
     await apply();
-    expect(await screen.findByText("That image is larger than 20 MB.")).toBeTruthy();
+    // The community's cap is 20 MB.
+    expect(
+      await screen.findByText(
+        "That image is larger than 20 MB, the most the editor takes. Use a smaller or more compressed image.",
+      ),
+    ).toBeTruthy();
     expect(instructionBox().value).toBe("make it snowy");
     expect(screen.getByRole("img", { name: "photo-1.jpg" })).toBeTruthy();
     expect(applyButton().disabled).toBe(false);
@@ -878,15 +940,60 @@ describe("region tools", () => {
     expect(brushTool().getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("on a one-image model (FLUX) the region tools are shown but unavailable", async () => {
+  it("on the enterprise profile the region tools work and a marked edit sends the marked copy", async () => {
     resetTauri(handlers({}, "helmcode"));
     renderApp();
     await openStudioFromChat();
-    for (const name of ["Brush", "Rectangle"]) {
-      const tool = within(toolbar()).getByRole("button", { name: `${name}: not available with this image model` });
-      expect((tool as HTMLButtonElement).disabled).toBe(true);
-      expect(tool.getAttribute("aria-pressed")).toBeNull();
+    expect(within(toolbar()).queryByRole("button", { name: /not available with this image model/ })).toBeNull();
+    for (const tool of [brushTool(), rectTool()]) {
+      expect((tool as HTMLButtonElement).disabled).toBe(false);
+      expect(tool.getAttribute("aria-pressed")).toBe("false");
     }
+    await addReference(1);
+    const overlay = await loadImage();
+    fireEvent.click(rectTool());
+    expect(rectTool().getAttribute("aria-pressed")).toBe("true");
+    drag(overlay, [10, 10], [50, 40]);
+    fireEvent.change(instructionBox(), { target: { value: "make the door red" } });
+    await apply();
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("image_edit_stage_annotation")).toEqual([{ profileId: "helmcode", pngBase64: "UE5HbWFya2Vk" }]);
+    expect(invokedWith("edit_images")).toEqual([
+      {
+        conversationId: 7,
+        parentMessageId: 2,
+        instruction: `make the door red\n\n${REGION_SUFFIX_EN}`,
+        sourcePaths: ["/data/images/r.png", "/data/images/staged/p1.jpg"],
+        annotationPath: "/data/images/annotations/m1.png",
+      },
+    ]);
+  });
+
+  it("a marked copy over Helmcode's 10 MB cap names that limit and keeps the marks", async () => {
+    resetTauri(
+      handlers(
+        {
+          image_edit_stage_annotation: () => {
+            throw "image_too_large";
+          },
+        },
+        "helmcode",
+      ),
+    );
+    renderApp();
+    await openStudioFromChat();
+    const overlay = await loadImage();
+    fireEvent.click(brushTool());
+    drag(overlay, [10, 10], [20, 20]);
+    fireEvent.change(instructionBox(), { target: { value: "make it red" } });
+    await apply();
+    expect(
+      await screen.findByText(
+        "That image is larger than 10 MB, the most the editor takes. Use a smaller or more compressed image.",
+      ),
+    ).toBeTruthy();
+    expect(invokedWith("edit_images")).toHaveLength(0);
+    expect(clearButton()).toBeTruthy();
   });
 });
 

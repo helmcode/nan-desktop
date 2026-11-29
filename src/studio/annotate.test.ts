@@ -18,7 +18,7 @@ import {
   type ToolAction,
   type ToolState,
 } from "./annotate";
-import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, sendableReferences, FLUX_MODEL, QWEN_EDIT_MODEL } from "./studio";
+import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, sendableReferences, editModelFor } from "./studio";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 
@@ -286,8 +286,12 @@ describe("the region copy in both languages", () => {
 
 describe("what a marked edit can send", () => {
   it("needs a model that takes two images", () => {
-    expect(regionToolsAvailable(QWEN_EDIT_MODEL)).toBe(true);
-    expect(regionToolsAvailable(FLUX_MODEL)).toBe(false);
+    // Both tenants run the desktop image model (3 images): tools on.
+    expect(regionToolsAvailable(editModelFor("nan"))).toBe(true);
+    expect(regionToolsAvailable(editModelFor("helmcode"))).toBe(true);
+    // A one-image model cannot carry the marked copy.
+    expect(regionToolsAvailable("flux-3-image-klein")).toBe(false);
+    expect(regionToolsAvailable(editModelFor("unknown"))).toBe(false);
   });
 
   it("the marked copy takes one reference slot", () => {

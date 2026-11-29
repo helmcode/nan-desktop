@@ -2740,7 +2740,7 @@ function ChatShell({
     if (code === "send") return t.chat.sendFailed;
     if (code === "skill") return t.skills.errors.send;
     if (code.startsWith("image:")) return imageErrorLabel(t, code.slice("image:".length));
-    if (code.startsWith("edit:")) return editErrorLabel(t, code.slice("edit:".length));
+    if (code.startsWith("edit:")) return editErrorLabel(t, code.slice("edit:".length), activeProfile?.id ?? "");
     if (code.startsWith("cmd:")) return commandErrorLabel(t, code.slice("cmd:".length));
     if (code.startsWith("chat:")) return chatErrorLabel(t, code.slice("chat:".length));
     return chatErrorLabel(t, code);

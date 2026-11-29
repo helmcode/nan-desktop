@@ -644,16 +644,24 @@ header (default `1024x1024`), and sending runs `image_generate` in the
 active conversation. The generated image renders INLINE in the transcript
 under the assistant bubble, with the prompt as its caption.
 
-> **Current state (T10c, FLUX).** Generation runs `flux-3-image-klein`
-> through the DESKTOP-ONLY route `POST {platform_base}/v1/desktop/images/generations`
-> on BOTH tenants: the desktop session JWT as bearer (not the inference key),
-> multipart `prompt`, `size`, `n=1` (never `model`; the server forces it).
-> Editing (the Image Studio) is offered on both profiles too, on a
-> per-profile route: community `/v1/images/edits` (qwen-image-3.0-pro, base
-> plus up to 2 references), enterprise `/v1/desktop/images/edits` (FLUX,
-> the base only; the Studio tray offers no reference slot and the core
-> refuses extra images before the server would 400). FLUX answers JPEG:
-> images are saved as `<uuid>.jpg` or `<uuid>.png` by their magic bytes.
+> **Current state.** Generation runs `gemini-nano-banana-2.1` (both
+> platforms' `DesktopImageModelName`; the id is only stored on the result
+> row, `profile::DESKTOP_IMAGE_MODEL`) through the DESKTOP-ONLY route
+> `POST {platform_base}/v1/desktop/images/generations` on BOTH tenants: the
+> desktop session JWT as bearer (not the inference key), multipart
+> `prompt`, `size`, `n=1` (never `model`; the server forces it). Editing
+> (the Image Studio) is offered on both profiles too, with the same model,
+> on a per-profile route: community `/v1/images/edits`, enterprise
+> `/v1/desktop/images/edits`. Both take the base plus up to 2 references
+> (3 images; the region tools' marked copy takes one of those slots), so
+> the brush and rectangle work on both. The per-image size cap is per
+> tenant (`profile::image_edit_max_bytes`): 20 MiB on the community (its
+> server takes 25 MB), 10 MiB on the enterprise (`MaxEditImageBytes`,
+> decoded). The core refuses a larger image, the marked copy included,
+> when it is picked or staged and again at edit time (`image_too_large`;
+> the UI names that tenant's limit) instead of letting the server answer a
+> generic 400. The model may answer JPEG or PNG: images are saved as
+> `<uuid>.jpg` or `<uuid>.png` by their magic bytes.
 > Error kinds follow the platform contract on both routes: 400
 > `invalid_request`, 401 `unauthorized`, 403 `tier_restricted`, 404
 > `not_available`, 429 `rate_limited`. Debug builds point both routes at

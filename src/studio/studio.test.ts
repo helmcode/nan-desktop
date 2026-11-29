@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  FLUX_MODEL,
+  DESKTOP_IMAGE_MODEL,
   MAX_EDIT_IMAGES,
   MAX_EDIT_INSTRUCTION,
-  QWEN_EDIT_MODEL,
   addReference,
   afterEdit,
   canSubmit,
@@ -13,6 +12,8 @@ import {
   editSources,
   instructionLength,
   isEditableImagePath,
+  maxEditImageBytes,
+  maxEditImageMb,
   maxEditImages,
   maxReferences,
   removeReference,
@@ -20,7 +21,8 @@ import {
   type StudioImage,
 } from "./studio";
 
-const QWEN_REFS = maxReferences(QWEN_EDIT_MODEL);
+const REFS = maxReferences(DESKTOP_IMAGE_MODEL);
+const ONE_IMAGE_MODEL = "something-new";
 
 const chat = (name: string, messageId: number): StudioImage => ({
   path: `/data/images/${name}.png`,
@@ -36,43 +38,55 @@ const staged = (name: string): StudioImage => ({
 });
 
 describe("the edit model and its cap", () => {
-  it("follows the tenant: qwen on the community, FLUX on the enterprise", () => {
-    expect(editModelFor("nan")).toBe("qwen-image-3.0-pro");
-    expect(editModelFor("helmcode")).toBe("flux-3-image-klein");
-    expect(FLUX_MODEL).toBe("flux-3-image-klein");
+  it("is the desktop image model on both tenants", () => {
+    expect(DESKTOP_IMAGE_MODEL).toBe("gemini-nano-banana-2.1");
+    expect(editModelFor("nan")).toBe(DESKTOP_IMAGE_MODEL);
+    expect(editModelFor("helmcode")).toBe(DESKTOP_IMAGE_MODEL);
+    expect(editModelFor("unknown")).toBe("");
   });
 
-  it("qwen takes three images (base + 2), FLUX only the base, unknown models the strictest", () => {
+  it("takes three images (base + 2) on both tenants, unknown models the strictest", () => {
     expect(MAX_EDIT_IMAGES).toBe(3);
-    expect(maxEditImages(QWEN_EDIT_MODEL)).toBe(3);
-    expect(maxReferences(QWEN_EDIT_MODEL)).toBe(2);
-    expect(maxEditImages(FLUX_MODEL)).toBe(1);
-    expect(maxReferences(FLUX_MODEL)).toBe(0);
-    expect(maxEditImages("something-new")).toBe(1);
+    for (const profile of ["nan", "helmcode"]) {
+      expect(maxEditImages(editModelFor(profile))).toBe(3);
+      expect(maxReferences(editModelFor(profile))).toBe(2);
+    }
+    expect(maxEditImages("flux-3-image-klein")).toBe(1);
+    expect(maxEditImages(ONE_IMAGE_MODEL)).toBe(1);
+    expect(maxReferences(ONE_IMAGE_MODEL)).toBe(0);
     expect(maxReferences(editModelFor("unknown"))).toBe(0);
+  });
+
+  it("caps each image at 20 MB on the community and 10 MB on Helmcode", () => {
+    expect(maxEditImageBytes("nan")).toBe(20 * 1024 * 1024);
+    expect(maxEditImageBytes("helmcode")).toBe(10 * 1024 * 1024);
+    // An unknown profile gets the strictest cap.
+    expect(maxEditImageBytes("unknown")).toBe(10 * 1024 * 1024);
+    expect(maxEditImageMb("nan")).toBe(20);
+    expect(maxEditImageMb("helmcode")).toBe(10);
   });
 });
 
 describe("the reference tray", () => {
-  it("holds the base plus at most two references on qwen (three images per edit)", () => {
-    expect(QWEN_REFS).toBe(2);
+  it("holds the base plus at most two references (three images per edit)", () => {
+    expect(REFS).toBe(2);
     const base = chat("fox", 2);
-    let refs = addReference([], base, staged("a"), QWEN_REFS);
-    refs = addReference(refs, base, staged("b"), QWEN_REFS);
+    let refs = addReference([], base, staged("a"), REFS);
+    refs = addReference(refs, base, staged("b"), REFS);
     expect(refs.map((r) => r.label)).toEqual(["a.jpg", "b.jpg"]);
-    expect(addReference(refs, base, staged("c"), QWEN_REFS)).toEqual(refs);
+    expect(addReference(refs, base, staged("c"), REFS)).toEqual(refs);
   });
 
-  it("takes no reference at all on FLUX", () => {
+  it("takes no reference at all on a one-image model", () => {
     const base = chat("fox", 2);
-    expect(addReference([], base, staged("a"), maxReferences(FLUX_MODEL))).toEqual([]);
+    expect(addReference([], base, staged("a"), maxReferences(ONE_IMAGE_MODEL))).toEqual([]);
   });
 
   it("ignores duplicates and the base itself", () => {
     const base = chat("fox", 2);
-    const refs = addReference([], base, staged("a"), QWEN_REFS);
-    expect(addReference(refs, base, staged("a"), QWEN_REFS)).toHaveLength(1);
-    expect(addReference(refs, base, base, QWEN_REFS)).toHaveLength(1);
+    const refs = addReference([], base, staged("a"), REFS);
+    expect(addReference(refs, base, staged("a"), REFS)).toHaveLength(1);
+    expect(addReference(refs, base, base, REFS)).toHaveLength(1);
   });
 
   it("removes by path and never mutates its input", () => {
@@ -100,17 +114,17 @@ describe("submitting", () => {
   });
 
   it("sends the base first, then the references", () => {
-    expect(editSources(chat("fox", 2), [staged("a")], QWEN_REFS)).toEqual([
+    expect(editSources(chat("fox", 2), [staged("a")], REFS)).toEqual([
       "/data/images/fox.png",
       "/data/images/staged/a.jpg",
     ]);
   });
 
-  it("a FLUX edit sends the base alone, whatever the tray held", () => {
+  it("a one-image model sends the base alone, whatever the tray held", () => {
     const refs = [staged("a"), staged("b")];
-    expect(editSources(chat("fox", 2), refs, maxReferences(FLUX_MODEL))).toEqual(["/data/images/fox.png"]);
-    // Never more than the cap on qwen either.
-    expect(editSources(chat("fox", 2), [...refs, staged("c")], QWEN_REFS)).toHaveLength(3);
+    expect(editSources(chat("fox", 2), refs, maxReferences(ONE_IMAGE_MODEL))).toEqual(["/data/images/fox.png"]);
+    // Never more than the cap on the desktop image model either.
+    expect(editSources(chat("fox", 2), [...refs, staged("c")], REFS)).toHaveLength(3);
   });
 });
 
@@ -127,7 +141,7 @@ describe("after an edit", () => {
     expect(next.history).toEqual([{ image: original }, { image: result }]);
     expect(next.refs).toEqual(refs);
     // The previous base can be picked again and sent as a source.
-    expect(editSources(next.history[0].image, next.refs, QWEN_REFS)).toEqual([
+    expect(editSources(next.history[0].image, next.refs, REFS)).toEqual([
       original.path,
       refs[0].path,
       refs[1].path,

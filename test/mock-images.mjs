@@ -41,9 +41,9 @@
 //                                 tier_restricted, "trigger-404" → 404,
 //                                 "trigger-502" → 502.
 //   POST /v1/desktop/images/edits → the enterprise desktop twin of the
-//                                 edit route: same contract, but ONE image
-//                                 (FLUX edits the base only; 2+ → 400).
-//   POST /v1/desktop/images/generations → the desktop-only FLUX generate
+//                                 edit route: same contract (1..3 images),
+//                                 but each image at most 10 MiB (more → 400).
+//   POST /v1/desktop/images/generations → the desktop-only generate
 //                                 route the app calls on BOTH tenants:
 //                                 session bearer `fake-jwt`, multipart
 //                                 `prompt`, `size`, `n=1` (model forced
@@ -93,6 +93,9 @@ const MOCK_SESSION = "fake-jwt";
 
 // Edit contract caps (keep in sync with src-tauri/src/image_edit.rs).
 const MAX_EDIT_IMAGES = 3;
+// Per-image caps: the community keeps 20 MiB, the enterprise twin 10 MiB.
+const MAX_EDIT_IMAGE_BYTES = 20 << 20;
+const MAX_ENTERPRISE_EDIT_IMAGE_BYTES = 10 << 20;
 const MAX_INSTRUCTION_CHARS = 2000;
 
 // The last recorded request (metadata only — never the key).
@@ -197,9 +200,9 @@ function isImage(data) {
   return png || jpeg || webp;
 }
 
-// `maxImages`: 3 on the community route (qwen), 1 on the enterprise
-// desktop twin (FLUX edits the base only; more is a 400).
-function handleEdits(req, res, body, maxImages = MAX_EDIT_IMAGES) {
+// `maxImageBytes`: 20 MiB on the community route, 10 MiB on the enterprise
+// desktop twin (a larger image is a generic 400, like the platform).
+function handleEdits(req, res, body, maxImageBytes = MAX_EDIT_IMAGE_BYTES) {
   if ((req.headers.authorization ?? "") !== `Bearer ${MOCK_SESSION}`) {
     return sendJson(res, 401, { error: "unauthorized" });
   }
@@ -216,7 +219,8 @@ function handleEdits(req, res, body, maxImages = MAX_EDIT_IMAGES) {
     chars === 0 ||
     chars > MAX_INSTRUCTION_CHARS ||
     images.length === 0 ||
-    images.length > maxImages ||
+    images.length > MAX_EDIT_IMAGES ||
+    images.some((img) => img.data.length > maxImageBytes) ||
     n !== "1" ||
     !images.every((img) => isImage(img.data))
   ) {
@@ -231,11 +235,11 @@ function handleEdits(req, res, body, maxImages = MAX_EDIT_IMAGES) {
   sendJson(res, 200, { created: 1730000000, data: [{ b64_json: TINY_PNG_B64 }] });
 }
 
-// A tiny JPEG header: what FLUX answers (`media_type: image/jpeg`); the app
+// A tiny JPEG header: a `media_type: image/jpeg` reply; the app
 // names it `.jpg` by its magic bytes.
 const TINY_JPEG_B64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]).toString("base64");
 
-// POST /v1/desktop/images/generations: the desktop-only FLUX route (both
+// POST /v1/desktop/images/generations: the desktop-only route (both
 // tenants). Session bearer, multipart `prompt`, `size`, `n=1`; the model is
 // forced server-side (a `model` field is ignored, like the platform).
 function handleDesktopGenerations(req, res, body) {
@@ -254,7 +258,7 @@ function handleDesktopGenerations(req, res, body) {
   if (prompt.trim().length === 0 || n !== "1" || !validSize(size)) {
     return sendJson(res, 400, { error: "invalid request" });
   }
-  recorded.generation = { model: "flux-3-image-klein", prompt_chars: [...prompt].length, size, shape: "b64" };
+  recorded.generation = { model: "gemini-nano-banana-2.1", prompt_chars: [...prompt].length, size, shape: "b64" };
   sendJson(res, 200, { created: 1730000000, data: [{ b64_json: TINY_JPEG_B64, media_type: "image/jpeg" }] });
 }
 
@@ -290,7 +294,7 @@ const server = createServer((req, res) => {
     return void readBody(req).then((body) => handleDesktopGenerations(req, res, body));
   }
   if (req.method === "POST" && url.pathname === "/v1/desktop/images/edits") {
-    return void readBody(req).then((body) => handleEdits(req, res, body, 1));
+    return void readBody(req).then((body) => handleEdits(req, res, body, MAX_ENTERPRISE_EDIT_IMAGE_BYTES));
   }
   sendJson(res, 404, { error: "not found" });
 });
