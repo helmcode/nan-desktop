@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.23 - 2026-11-29 - Editar imagenes en Helmcode y fotos del movil
 
 ### Fixed
 - Editar imagenes en Helmcode: el pincel, la seleccion de zona y hasta tres imagenes ya funcionan igual que en NaN. La app creia que Helmcode editaba con un modelo que solo admite una imagen.
