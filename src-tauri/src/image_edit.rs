@@ -37,10 +37,20 @@
 //!   against the model's cap and is deleted when its edit ends.
 //!
 //! Every source is re-verified at edit time: regular file (never a
-//! symlink), inside those two folders, at most [`MAX_EDIT_IMAGE_BYTES`],
-//! PNG/JPEG/WebP by magic bytes, 1..=[`max_edit_images_for`] sources for
-//! the profile's edit model (FLUX takes ONE image; sending more is a 400,
-//! so it is refused locally first).
+//! symlink), inside those two folders, at most [`MAX_EDIT_IMAGE_BYTES`]
+//! (one cap for both tenants, also enforced when a file is picked or
+//! staged), PNG/JPEG/WebP by magic bytes, 1..=[`max_edit_images_for`]
+//! sources for the profile's edit model (refused locally first, before the
+//! server would 400).
+//!
+//! Shrinking. Both platforms forward the images to the image bridge
+//! (`platform/devops` `cloudflare/nan-images-bridge/src/index.js`), whose
+//! limits are the real ones: `MAX_EDIT_IMAGE_BYTES = 4 MiB` decoded per
+//! image and `MAX_EDIT_BODY_BYTES = 18 MiB` for the whole JSON body. A
+//! normal phone photo is above the first, so right before the upload the
+//! in-memory copy of a source that does not fit is downscaled and
+//! re-encoded ([`crate::image_edit_fit`]); the file on disk is never
+//! touched and an image that already fits is sent byte for byte.
 //!
 //! Lifecycle and persistence reuse the generation surface: the same
 //! per-conversation registry (`image_cancel` stops an edit too) and the
@@ -72,20 +82,24 @@ pub fn edit_model_for(profile_id: &str) -> Option<&'static str> {
     crate::profile::image_edit_model(profile_id)
 }
 
-/// Most source images per edit for any model (qwen; platform contract).
+/// Most source images per edit for any model (bridge `MAX_EDIT_IMAGES`).
 pub const MAX_EDIT_IMAGES: usize = 3;
 
-/// Most source images an edit on `model` accepts (the bridge's model
-/// registry): `flux-3-image-klein` takes exactly ONE (the base);
-/// `qwen-image-3.0-pro` 1..=3. Unknown models get the strictest cap.
+/// Most source images an edit on `model` accepts (the bridge's contract):
+/// the desktop image model both tenants run
+/// ([`crate::profile::DESKTOP_IMAGE_MODEL`]) takes 1..=3. Unknown models get
+/// the strictest cap (the base alone).
 pub fn max_edit_images_for(model: &str) -> usize {
     match model {
-        "qwen-image-3.0-pro" => MAX_EDIT_IMAGES,
+        crate::profile::DESKTOP_IMAGE_MODEL => MAX_EDIT_IMAGES,
         _ => 1,
     }
 }
 
-/// Largest source image accepted (20 MiB).
+/// Largest source file accepted (20 MiB, both tenants). Larger than what
+/// the bridge takes per image on purpose: a source over the bridge's limit
+/// is shrunk before the upload ([`crate::image_edit_fit`]), so this only
+/// bounds what the core reads and decodes.
 pub const MAX_EDIT_IMAGE_BYTES: u64 = 20 << 20;
 
 /// Longest instruction accepted, in characters (platform contract).
@@ -121,6 +135,9 @@ pub enum EditErrorKind {
     TooManyImages,
     /// A source is larger than [`MAX_EDIT_IMAGE_BYTES`].
     ImageTooLarge,
+    /// A source has more pixels than the core decodes to shrink it
+    /// (50 MP, [`crate::attachments::MAX_DECODED_PIXELS`]).
+    ImageTooManyPixels,
     /// A source is not PNG, JPEG or WebP (magic bytes).
     UnsupportedImage,
     /// A source is not one of this app's images, or a pick sits outside
@@ -159,6 +176,7 @@ impl EditErrorKind {
             Self::NoImages => "no_images",
             Self::TooManyImages => "too_many_images",
             Self::ImageTooLarge => "image_too_large",
+            Self::ImageTooManyPixels => "image_too_many_pixels",
             Self::UnsupportedImage => "unsupported_image",
             Self::SourceNotAllowed => "source_not_allowed",
             Self::InvalidParent => "invalid_parent",
@@ -325,9 +343,16 @@ pub struct EditSource {
     pub format: ImageFormat,
 }
 
-/// Read and check a source's bytes (size again, then magic bytes).
+/// Read and check a source's bytes (size again, then magic bytes). Reads at
+/// most one byte past the cap, so a file that grew after the metadata check
+/// is refused without being read whole.
 fn read_image_file(path: &Path) -> Result<EditSource, EditErrorKind> {
-    let bytes = std::fs::read(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_EDIT_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| EditErrorKind::SourceNotAllowed)?;
     if bytes.len() as u64 > MAX_EDIT_IMAGE_BYTES {
         return Err(EditErrorKind::ImageTooLarge);
     }
@@ -498,7 +523,8 @@ pub struct StagedSource {
 /// it must resolve under one of `profile_id`'s grants, must not be inside
 /// the app data folder nor on the sensitive deny-list (ALWAYS enforced,
 /// whatever the grant), must be a regular file of at most
-/// [`MAX_EDIT_IMAGE_BYTES`] and PNG/JPEG/WebP by magic bytes.
+/// [`MAX_EDIT_IMAGE_BYTES`], PNG/JPEG/WebP by magic bytes and at most
+/// 50 MP by its header (what the pre-upload shrink decodes).
 pub fn stage_picked_source(
     app_data: &Path,
     store: &grants::GrantsStore,
@@ -522,6 +548,7 @@ pub fn stage_picked_source(
         return Err(EditErrorKind::ImageTooLarge);
     }
     let source = read_image_file(&canonical)?;
+    crate::image_edit_fit::check_dimensions(&source.bytes, source.format)?;
     let dir = staged_dir(app_data);
     std::fs::create_dir_all(&dir).map_err(|_| EditErrorKind::Protocol)?;
     let staged = dir.join(format!(
@@ -792,8 +819,8 @@ pub fn edit_images(
     let conversation = chat_store::conversation_get(&conn, conversation_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("unknown conversation id: {conversation_id}"))?;
-    // The cap follows the model the conversation's tenant edits with (FLUX
-    // takes one image): refused here, before the server would 400.
+    // The cap follows the model the conversation's tenant edits with:
+    // refused here, before the server would 400.
     let model = edit_model_for(&conversation.profile_id)
         .ok_or_else(|| EditErrorKind::Protocol.as_str().to_string())?;
     let (instruction, sources, annotation) = validate_annotated_request(
@@ -886,6 +913,22 @@ async fn run_image_edit(app: AppHandle, window: Window, job: EditJob) {
             Err(kind) => return emit_error(kind),
         }
     }
+    // Shrink, in memory, whatever the bridge would refuse (per-image and
+    // whole-body limits); the files on disk stay as they are.
+    let marked_index = job
+        .annotation
+        .as_ref()
+        .and_then(|marked| job.sources.iter().position(|path| path == marked));
+    // Decoding and re-encoding is CPU work: off the async runtime.
+    let fitted = tauri::async_runtime::spawn_blocking(move || {
+        crate::image_edit_fit::fit_for_bridge(sources, marked_index)
+    })
+    .await;
+    let sources = match fitted {
+        Ok(Ok(sources)) => sources,
+        Ok(Err(kind)) => return emit_error(kind),
+        Err(_) => return emit_error(EditErrorKind::Protocol),
+    };
     let Some(token) = chat::read_session_token(&job.profile_id) else {
         return emit_error(EditErrorKind::MissingKey);
     };
@@ -1045,8 +1088,21 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    /// The community's edit model (3 images).
-    const QWEN: &str = "qwen-image-3.0-pro";
+    /// The edit model both tenants run (3 images).
+    const MODEL: &str = crate::profile::DESKTOP_IMAGE_MODEL;
+
+    /// The community's cap (3 images).
+    fn nan() -> usize {
+        max_edit_images_for(edit_model_for("nan").expect("nan model"))
+    }
+    /// The enterprise's cap (3 images, the same model).
+    fn helmcode() -> usize {
+        max_edit_images_for(edit_model_for("helmcode").expect("helmcode model"))
+    }
+    /// A one-image model (an unknown one gets the strictest cap).
+    fn one_image() -> usize {
+        max_edit_images_for("something-new")
+    }
 
     /// A tiny valid 1x1 PNG (same fixture as images.rs and the mock).
     const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -1073,13 +1129,13 @@ mod tests {
         (dir, app)
     }
 
-    /// [`validate_edit_request`] with the qwen cap (3 images, community).
-    fn validate_qwen_request(
+    /// [`validate_edit_request`] with the community's limits.
+    fn validate_nan_request(
         app: &Path,
         instruction: &str,
         paths: &[String],
     ) -> Result<(String, Vec<PathBuf>), EditErrorKind> {
-        validate_edit_request(app, instruction, paths, MAX_EDIT_IMAGES)
+        validate_edit_request(app, instruction, paths, nan())
     }
 
     /// A chat image `<app>/images/<uuid>.<png|jpg>` with `bytes`.
@@ -1153,29 +1209,48 @@ mod tests {
     }
 
     #[test]
-    fn the_edit_cap_follows_the_tenants_edit_model() {
-        assert_eq!(edit_model_for("nan"), Some("qwen-image-3.0-pro"));
-        assert_eq!(edit_model_for("helmcode"), Some("flux-3-image-klein"));
+    fn both_tenants_edit_with_the_desktop_image_model() {
+        // enterprise-api + cloud-api: `EditModelName = DesktopImageModelName`.
+        assert_eq!(edit_model_for("nan"), Some("gemini-nano-banana-2.1"));
+        assert_eq!(edit_model_for("helmcode"), Some("gemini-nano-banana-2.1"));
         assert_eq!(edit_model_for("unknown"), None);
-        assert_eq!(max_edit_images_for("qwen-image-3.0-pro"), 3);
-        // FLUX edits the base only: any reference is a 400 server-side.
+        // The bridge takes 1..=3 images for it (`MaxEditImages = 3`).
+        assert_eq!(max_edit_images_for("gemini-nano-banana-2.1"), 3);
+        // Retired models and unknown ones get the strictest cap.
         assert_eq!(max_edit_images_for("flux-3-image-klein"), 1);
-        // An unknown model gets the strictest cap.
         assert_eq!(max_edit_images_for("something-new"), 1);
     }
 
     #[test]
-    fn a_flux_edit_with_a_reference_is_refused_before_any_network() {
+    fn a_helmcode_edit_takes_up_to_three_images() {
         let (_tmp, app) = app_data();
         let a = chat_image(&app, &png());
-        let flux = max_edit_images_for("flux-3-image-klein");
-        assert!(validate_edit_request(&app, "snow", std::slice::from_ref(&a), flux).is_ok());
+        assert!(validate_edit_request(&app, "snow", std::slice::from_ref(&a), helmcode()).is_ok());
+        let three = [a.clone(), a.clone(), a.clone()];
         assert_eq!(
-            validate_edit_request(&app, "snow", &[a.clone(), a.clone()], flux),
+            validate_edit_request(&app, "snow", &three, helmcode()).map(|ok| ok.1.len()),
+            Ok(3)
+        );
+        assert_eq!(
+            validate_edit_request(
+                &app,
+                "snow",
+                &[a.clone(), a.clone(), a.clone(), a],
+                helmcode()
+            ),
             Err(EditErrorKind::TooManyImages)
         );
-        let qwen = max_edit_images_for("qwen-image-3.0-pro");
-        assert!(validate_edit_request(&app, "snow", &[a.clone(), a.clone(), a], qwen).is_ok());
+    }
+
+    #[test]
+    fn a_one_image_model_with_a_reference_is_refused_before_any_network() {
+        let (_tmp, app) = app_data();
+        let a = chat_image(&app, &png());
+        assert!(validate_edit_request(&app, "snow", std::slice::from_ref(&a), one_image()).is_ok());
+        assert_eq!(
+            validate_edit_request(&app, "snow", &[a.clone(), a], one_image()),
+            Err(EditErrorKind::TooManyImages)
+        );
     }
 
     #[test]
@@ -1253,6 +1328,7 @@ mod tests {
             EditErrorKind::NoImages,
             EditErrorKind::TooManyImages,
             EditErrorKind::ImageTooLarge,
+            EditErrorKind::ImageTooManyPixels,
             EditErrorKind::UnsupportedImage,
             EditErrorKind::SourceNotAllowed,
             EditErrorKind::InvalidParent,
@@ -1342,7 +1418,7 @@ mod tests {
             validate_source_count(4, 3),
             Err(EditErrorKind::TooManyImages)
         );
-        // FLUX: the base only.
+        // A one-image model: the base only.
         assert_eq!(validate_source_count(1, 1), Ok(()));
         assert_eq!(
             validate_source_count(2, 1),
@@ -1366,21 +1442,21 @@ mod tests {
     fn validate_edit_request_enforces_every_cap() {
         let (_tmp, app) = app_data();
         let a = chat_image(&app, &png());
-        let ok = validate_qwen_request(&app, "  snow ", std::slice::from_ref(&a)).expect("valid");
+        let ok = validate_nan_request(&app, "  snow ", std::slice::from_ref(&a)).expect("valid");
         assert_eq!(ok.0, "snow");
         assert_eq!(ok.1.len(), 1);
 
         let four = vec![a.clone(), a.clone(), a.clone(), a.clone()];
         assert_eq!(
-            validate_qwen_request(&app, "snow", &four),
+            validate_nan_request(&app, "snow", &four),
             Err(EditErrorKind::TooManyImages)
         );
         assert_eq!(
-            validate_qwen_request(&app, &"x".repeat(2001), std::slice::from_ref(&a)),
+            validate_nan_request(&app, &"x".repeat(2001), std::slice::from_ref(&a)),
             Err(EditErrorKind::InvalidInstruction)
         );
         assert_eq!(
-            validate_qwen_request(&app, "snow", &[]),
+            validate_nan_request(&app, "snow", &[]),
             Err(EditErrorKind::NoImages)
         );
     }
@@ -1391,7 +1467,7 @@ mod tests {
         // Magic bytes win over the .png name.
         let fake = chat_image(&app, b"%PDF-1.7 not an image");
         assert_eq!(
-            validate_qwen_request(&app, "x", &[fake]),
+            validate_nan_request(&app, "x", &[fake]),
             Err(EditErrorKind::UnsupportedImage)
         );
         // One byte over 20 MiB (sparse file: no real disk use).
@@ -1399,7 +1475,7 @@ mod tests {
         let file = std::fs::File::create(&big).expect("create");
         file.set_len(MAX_EDIT_IMAGE_BYTES + 1).expect("set_len");
         assert_eq!(
-            validate_qwen_request(&app, "x", &[big.display().to_string()]),
+            validate_nan_request(&app, "x", &[big.display().to_string()]),
             Err(EditErrorKind::ImageTooLarge)
         );
     }
@@ -1475,7 +1551,7 @@ mod tests {
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some("jpg"));
         assert_eq!(std::fs::read(&path).expect("read"), jpeg());
         // And the staged copy is a valid edit source.
-        assert!(validate_qwen_request(&app, "x", &[staged.path]).is_ok());
+        assert!(validate_nan_request(&app, "x", &[staged.path]).is_ok());
     }
 
     #[test]
@@ -1573,7 +1649,7 @@ mod tests {
             stage_requested_source(&app, &store, "nan", None, &shown_path).expect("staged");
         assert_eq!(staged.name, "dog.png");
         assert!(PathBuf::from(&staged.path).starts_with(staged_dir(&app)));
-        assert!(validate_qwen_request(&app, "x", &[staged.path]).is_ok());
+        assert!(validate_nan_request(&app, "x", &[staged.path]).is_ok());
 
         for raw in ["", "   ", "dog.png", "Photos/dog.png"] {
             assert_eq!(
@@ -1645,14 +1721,14 @@ mod tests {
 
         // First edit succeeds and is persisted…
         assert!(
-            validate_qwen_request(&app, "add a hat", std::slice::from_ref(&staged.path)).is_ok()
+            validate_nan_request(&app, "add a hat", std::slice::from_ref(&staged.path)).is_ok()
         );
-        persist_edit_result(&app, conv, None, "add a hat", QWEN, &png()).expect("persisted");
+        persist_edit_result(&app, conv, None, "add a hat", MODEL, &png()).expect("persisted");
         // …and the staged copy is still there for the next one (Studio
         // session); only the 24 h startup sweep removes it.
         assert!(PathBuf::from(&staged.path).exists(), "staged copy kept");
         assert!(
-            validate_qwen_request(&app, "add a scarf", std::slice::from_ref(&staged.path)).is_ok()
+            validate_nan_request(&app, "add a scarf", std::slice::from_ref(&staged.path)).is_ok()
         );
         let now = std::time::SystemTime::now();
         let day = std::time::Duration::from_secs(24 * 60 * 60);
@@ -1673,7 +1749,7 @@ mod tests {
             chat_store::insert_image_message(&conn, conv, "a fox", "qwen-image-2.1", &parent_path)
                 .expect("parent");
 
-        let saved = persist_edit_result(&app, conv, Some(parent), "make it snowy", QWEN, &png())
+        let saved = persist_edit_result(&app, conv, Some(parent), "make it snowy", MODEL, &png())
             .expect("persisted");
         assert!(saved.starts_with(images::images_dir(&app)));
         assert_eq!(std::fs::read(&saved).expect("read"), png());
@@ -1683,24 +1759,25 @@ mod tests {
         let child = rows.last().expect("child row");
         assert_eq!(child.parent_message_id, Some(parent));
         assert_eq!(child.content, "make it snowy");
-        assert_eq!(child.model.as_deref(), Some(QWEN));
+        assert_eq!(child.model.as_deref(), Some(MODEL));
         let saved_text = saved.to_string_lossy().to_string();
         assert_eq!(child.media_path.as_deref(), Some(saved_text.as_str()));
         // The result is itself a valid source for the next edit.
-        assert!(validate_qwen_request(&app, "more", &[saved.display().to_string()]).is_ok());
+        assert!(validate_nan_request(&app, "more", &[saved.display().to_string()]).is_ok());
     }
 
     #[test]
-    fn a_flux_jpeg_result_is_saved_as_jpg_and_stays_editable() {
+    fn a_helmcode_jpeg_result_is_saved_as_jpg_and_stays_editable() {
         let (_tmp, app) = app_data();
         let conn = chat_store::open_db(&app).expect("db");
         let conv = chat_store::insert_conversation(&conn, "helmcode", "t").expect("conv");
-        let flux = edit_model_for("helmcode").expect("model");
-        let saved = persist_edit_result(&app, conv, None, "snow", flux, &jpeg()).expect("saved");
+        // The desktop image model may answer JPEG or PNG: the bytes decide.
+        let model = edit_model_for("helmcode").expect("model");
+        let saved = persist_edit_result(&app, conv, None, "snow", model, &jpeg()).expect("saved");
         assert_eq!(saved.extension().and_then(|e| e.to_str()), Some("jpg"));
         assert_eq!(std::fs::read(&saved).expect("read"), jpeg());
         let rows = chat_store::list_messages(&conn, conv).expect("list");
-        assert_eq!(rows.last().and_then(|r| r.model.as_deref()), Some(flux));
+        assert_eq!(rows.last().and_then(|r| r.model.as_deref()), Some(model));
         // A `.jpg` chat image is a valid source (the next Studio edit).
         let source = load_source(&app, &saved.display().to_string()).expect("source");
         assert_eq!(source.format, ImageFormat::Jpeg);
@@ -1715,7 +1792,7 @@ mod tests {
             .expect("dir")
             .count();
         assert_eq!(
-            persist_edit_result(&app, conv, Some(424242), "x", QWEN, &png()),
+            persist_edit_result(&app, conv, Some(424242), "x", MODEL, &png()),
             Err(EditErrorKind::Protocol)
         );
         let after = std::fs::read_dir(images::images_dir(&app))
@@ -1949,7 +2026,7 @@ mod tests {
         // And a marked copy is never accepted as a plain source.
         let marked = stage_annotation(&app, &png()).expect("staged");
         assert_eq!(
-            validate_qwen_request(&app, "x", &[marked.path]),
+            validate_nan_request(&app, "x", &[marked.path]),
             Err(EditErrorKind::SourceNotAllowed)
         );
     }
@@ -1965,7 +2042,7 @@ mod tests {
             " snow ",
             std::slice::from_ref(&base),
             Some(&marked.path),
-            MAX_EDIT_IMAGES,
+            nan(),
         )
         .expect("valid");
         assert_eq!(instruction, "snow");
@@ -1978,13 +2055,13 @@ mod tests {
             PathBuf::from(&base).canonicalize().expect("canon")
         );
 
-        // Base + marked copy + one reference fills qwen's three slots...
+        // Base + marked copy + one reference fills the model's three slots...
         let three = validate_annotated_request(
             &app,
             "x",
             &[base.clone(), reference.clone()],
             Some(&marked.path),
-            MAX_EDIT_IMAGES,
+            nan(),
         )
         .expect("valid");
         assert_eq!(three.1.len(), 3);
@@ -1997,27 +2074,26 @@ mod tests {
                 "x",
                 &[base.clone(), reference, extra],
                 Some(&marked.path),
-                MAX_EDIT_IMAGES,
+                nan(),
             )
             .map(|_| ()),
             Err(EditErrorKind::TooManyImages)
         );
-        // A one-image model (FLUX) never takes a marked copy.
+        // A one-image model never takes a marked copy.
         assert_eq!(
             validate_annotated_request(
                 &app,
                 "x",
                 std::slice::from_ref(&base),
                 Some(&marked.path),
-                max_edit_images_for("flux-3-image-klein"),
+                one_image(),
             )
             .map(|_| ()),
             Err(EditErrorKind::TooManyImages)
         );
         // A marked copy alone (no base) is refused.
         assert_eq!(
-            validate_annotated_request(&app, "x", &[], Some(&marked.path), MAX_EDIT_IMAGES)
-                .map(|_| ()),
+            validate_annotated_request(&app, "x", &[], Some(&marked.path), nan()).map(|_| ()),
             Err(EditErrorKind::NoImages)
         );
     }
@@ -2026,11 +2102,151 @@ mod tests {
     fn without_a_marked_copy_the_request_is_unchanged() {
         let (_tmp, app) = app_data();
         let base = chat_image(&app, &png());
-        let plain = validate_qwen_request(&app, "x", std::slice::from_ref(&base)).expect("ok");
+        let plain = validate_nan_request(&app, "x", std::slice::from_ref(&base)).expect("ok");
         let (instruction, paths, annotation) =
-            validate_annotated_request(&app, "x", &[base], None, MAX_EDIT_IMAGES).expect("ok");
+            validate_annotated_request(&app, "x", &[base], None, nan()).expect("ok");
         assert_eq!((instruction, paths), plain);
         assert_eq!(annotation, None);
+    }
+
+    #[test]
+    fn a_helmcode_annotated_edit_carries_the_marked_copy_within_three_images() {
+        let (_tmp, app) = app_data();
+        let base = chat_image(&app, &png());
+        let reference = chat_image(&app, &png());
+        let extra = chat_image(&app, &png());
+        let marked = stage_annotation(&app, &png()).expect("staged");
+        let marked_canonical = PathBuf::from(&marked.path).canonicalize().expect("canon");
+        // Base + marked copy.
+        let two = validate_annotated_request(
+            &app,
+            "x",
+            std::slice::from_ref(&base),
+            Some(&marked.path),
+            helmcode(),
+        )
+        .expect("valid");
+        assert_eq!(two.1.len(), 2);
+        assert_eq!(two.1[1], marked_canonical, "the marked copy goes second");
+        // Base + marked copy + one reference: the three images Helmcode takes.
+        let three = validate_annotated_request(
+            &app,
+            "x",
+            &[base.clone(), reference.clone()],
+            Some(&marked.path),
+            helmcode(),
+        )
+        .expect("valid");
+        assert_eq!(three.1.len(), 3);
+        assert_eq!(three.1[1], marked_canonical);
+        assert_eq!(three.2, Some(marked_canonical));
+        // A second reference next to the marked copy is a fourth image.
+        assert_eq!(
+            validate_annotated_request(
+                &app,
+                "x",
+                &[base.clone(), reference.clone(), extra.clone()],
+                Some(&marked.path),
+                helmcode(),
+            )
+            .map(|_| ()),
+            Err(EditErrorKind::TooManyImages)
+        );
+        // Without marks the same three sources are fine.
+        assert!(
+            validate_annotated_request(&app, "x", &[base, reference, extra], None, helmcode())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_2048_px_marked_copy_of_a_24_mp_photo_is_staged_and_fits_the_bridge() {
+        // The Studio rasterises the marked copy at a long side of 2048 px
+        // (annotate.ts `annotationCanvasSize`): a 5712x4284 base becomes a
+        // 2048x1536 PNG. Photo-like content with magenta marks on top.
+        let (_tmp, app) = app_data();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let marked = image::RgbaImage::from_fn(2048, 1536, |x, y| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if (600..900).contains(&x) && (400..700).contains(&y) {
+                image::Rgba([255, 0, 255, 255])
+            } else {
+                let jitter = (seed >> 56) as u8 % 24;
+                image::Rgba([
+                    ((x / 8) as u8).wrapping_add(jitter),
+                    ((y / 6) as u8).wrapping_add(jitter),
+                    (((x + y) / 16) as u8).wrapping_add(jitter),
+                    255,
+                ])
+            }
+        });
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(marked)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        assert!(
+            png_bytes.len() as u64 <= MAX_EDIT_IMAGE_BYTES,
+            "under the core's cap"
+        );
+        let staged = stage_annotation(&app, &png_bytes).expect("staged");
+        let base = chat_image(&app, &png());
+        let (_, paths, annotation) = validate_annotated_request(
+            &app,
+            "x",
+            std::slice::from_ref(&base),
+            Some(&staged.path),
+            helmcode(),
+        )
+        .expect("valid");
+        assert_eq!(paths.len(), 2);
+        // What the upload task does next: read each source, then fit.
+        let sources: Vec<EditSource> = paths
+            .iter()
+            .map(|path| {
+                if Some(path) == annotation.as_ref() {
+                    resolve_annotation(&app, &path.to_string_lossy())
+                        .and_then(|path| read_image_file(&path))
+                } else {
+                    load_source(&app, &path.to_string_lossy())
+                }
+                .expect("read")
+            })
+            .collect();
+        let fitted = crate::image_edit_fit::fit_for_bridge(sources, Some(1)).expect("fits");
+        for source in &fitted {
+            assert!(source.bytes.len() as u64 <= crate::image_edit_fit::IMAGE_BUDGET_BYTES);
+        }
+        let marked_out = image::load_from_memory(&fitted[1].bytes).expect("decodes");
+        assert_eq!(
+            (marked_out.width(), marked_out.height()),
+            (2048, 1536),
+            "not shrunk further"
+        );
+    }
+
+    #[test]
+    fn a_pick_over_50_megapixels_is_refused_by_its_header() {
+        let (tmp, app) = app_data();
+        let granted = tmp.path().join("Photos");
+        std::fs::create_dir_all(&granted).expect("dir");
+        let store = store_with_grant("nan", &granted);
+        let huge = granted.join("panorama.png");
+        std::fs::write(&huge, crate::image_edit_fit::tests::png_header(8000, 7000)).expect("write");
+        assert_eq!(
+            stage_picked_source(&app, &store, "nan", None, &huge),
+            Err(EditErrorKind::ImageTooManyPixels)
+        );
+        assert!(!staged_dir(&app).exists(), "nothing staged");
+        // A 24 MP header is fine.
+        let phone = granted.join("phone.png");
+        std::fs::write(&phone, crate::image_edit_fit::tests::png_header(5712, 4284))
+            .expect("write");
+        assert!(stage_picked_source(&app, &store, "nan", None, &phone).is_ok());
     }
 
     #[test]

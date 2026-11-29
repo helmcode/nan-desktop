@@ -80,6 +80,20 @@ opt-level = 3
 panic = "abort"
 strip = true
 
+# Image codecs are compiled optimized in debug builds too: the Image Studio
+# shrinks phone photos before an edit (`image_edit_fit`), and unoptimized
+# JPEG/PNG coding of a 12 MP photo takes seconds (dev app and tests).
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+
 # T8 run_command (S7): SIGKILL the child's whole process GROUP on timeout so
 # forked grandchildren cannot keep the pipes open past the kill. Already in
 # the dependency tree transitively (tokio/mio); unix-only.

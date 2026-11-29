@@ -644,16 +644,34 @@ header (default `1024x1024`), and sending runs `image_generate` in the
 active conversation. The generated image renders INLINE in the transcript
 under the assistant bubble, with the prompt as its caption.
 
-> **Current state (T10c, FLUX).** Generation runs `flux-3-image-klein`
-> through the DESKTOP-ONLY route `POST {platform_base}/v1/desktop/images/generations`
-> on BOTH tenants: the desktop session JWT as bearer (not the inference key),
-> multipart `prompt`, `size`, `n=1` (never `model`; the server forces it).
-> Editing (the Image Studio) is offered on both profiles too, on a
-> per-profile route: community `/v1/images/edits` (qwen-image-3.0-pro, base
-> plus up to 2 references), enterprise `/v1/desktop/images/edits` (FLUX,
-> the base only; the Studio tray offers no reference slot and the core
-> refuses extra images before the server would 400). FLUX answers JPEG:
-> images are saved as `<uuid>.jpg` or `<uuid>.png` by their magic bytes.
+> **Current state.** Generation runs `gemini-nano-banana-2.1` (both
+> platforms' `DesktopImageModelName`; the id is only stored on the result
+> row, `profile::DESKTOP_IMAGE_MODEL`) through the DESKTOP-ONLY route
+> `POST {platform_base}/v1/desktop/images/generations` on BOTH tenants: the
+> desktop session JWT as bearer (not the inference key), multipart
+> `prompt`, `size`, `n=1` (never `model`; the server forces it). Editing
+> (the Image Studio) is offered on both profiles too, with the same model,
+> on a per-profile route: community `/v1/images/edits`, enterprise
+> `/v1/desktop/images/edits`. Both take the base plus up to 2 references
+> (3 images; the region tools' marked copy takes one of those slots), so
+> the brush and rectangle work on both. Size: the core accepts sources up
+> to 20 MiB (both tenants; refused when picked, staged and again at edit
+> time with `image_too_large`; over 50 MP, the shrink's decode cap, is
+> `image_too_many_pixels`, checked by header at pick). The Studio renders
+> the marked copy at a long side of at most 2048 px (`annotationCanvasSize`)
+> so a 24 MP photo's copy stays a few MB. The binding limits are the image bridge's
+> (`platform/devops` `cloudflare/nan-images-bridge/src/index.js`:
+> `MAX_EDIT_IMAGE_BYTES` = 4 MiB decoded per image, `MAX_EDIT_BODY_BYTES` =
+> 18 MiB JSON body), which both platforms forward to. So right before the
+> upload `image_edit_fit` shrinks, in memory, any source over 3.5 MiB:
+> EXIF orientation applied, long side 2048 px (then 1536, 1024), JPEG q88
+> for photos, the marked copy PNG when it fits else JPEG q92, never
+> upscaled, and the largest goes down a step while the sources' base64
+> exceeds 15 MiB. An image that already fits is sent byte for byte; the
+> files on disk are never changed. A phone photo therefore just works
+> instead of getting the bridge's
+> generic 400. The model may answer JPEG or PNG: images are saved as
+> `<uuid>.jpg` or `<uuid>.png` by their magic bytes.
 > Error kinds follow the platform contract on both routes: 400
 > `invalid_request`, 401 `unauthorized`, 403 `tier_restricted`, 404
 > `not_available`, 429 `rate_limited`. Debug builds point both routes at

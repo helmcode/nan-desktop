@@ -1082,7 +1082,7 @@ fn validate_write_website(
 
 /// `save_image`: `path` is an image file or an existing folder (the image
 /// keeps its generated file name). The destination always carries the
-/// generated image's OWN format (`.jpg` for a JPEG from FLUX, `.png`
+/// generated image's OWN format (`.jpg` for a JPEG reply, `.png`
 /// otherwise; the bytes are copied as they are): an extension-less name gets
 /// it, and an image extension of the other format (`.png` asked for a JPEG,
 /// or `.jpg`/`.jpeg` for a PNG) is switched to it. Any other extension is
@@ -6027,7 +6027,7 @@ mod tests {
 
     #[test]
     fn save_image_keeps_the_generated_images_own_format() {
-        // FLUX answers JPEG: the image is saved as `<uuid>.jpg`, and the
+        // A JPEG reply: the image is saved as `<uuid>.jpg`, and the
         // copy (bytes as they are) must never be named `.png`.
         const FAKE_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0round6";
         let (folder, _guard) = tempdir();

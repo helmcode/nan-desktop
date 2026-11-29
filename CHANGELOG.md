@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Editar imagenes en Helmcode: el pincel, la seleccion de zona y hasta tres imagenes ya funcionan igual que en NaN. La app creia que Helmcode editaba con un modelo que solo admite una imagen.
+- Editar una foto normal del movil ya funciona: si pesa mas de lo que admite el servicio de imagenes, la app la reduce antes de enviarla (sin tocar el original). Solo se rechazan imagenes de mas de 20 MB, con un mensaje que lo dice.
+
 ## 0.2.22 - 2026-11-26 - Videos sin tirones y formatos que se corrigen al exportar
 
 ### Changed

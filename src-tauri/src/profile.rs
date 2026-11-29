@@ -133,13 +133,18 @@ pub fn image_edits_path(id: &str) -> Option<&'static str> {
     }
 }
 
+/// The bridge model both tenants' DESKTOP image routes run, generation and
+/// edits alike (cloud-api and enterprise-api `DesktopImageModelName`). The
+/// server forces it; the app never sends `model` and only stores this id on
+/// the result rows.
+pub const DESKTOP_IMAGE_MODEL: &str = "gemini-nano-banana-2.1";
+
 /// The model each tenant's edit route runs (the server picks it; the app
 /// never sends `model`). Mirrored by `editModelFor` in `src/studio/studio.ts`
 /// so the Studio tray offers exactly as many images as the model accepts.
 pub fn image_edit_model(id: &str) -> Option<&'static str> {
     match id {
-        NAN_ID => Some("qwen-image-3.0-pro"),
-        HELMCODE_ID => Some("flux-3-image-klein"),
+        NAN_ID | HELMCODE_ID => Some(DESKTOP_IMAGE_MODEL),
         _ => None,
     }
 }
@@ -467,8 +472,11 @@ mod tests {
             Some("/v1/desktop/images/edits")
         );
         assert_eq!(image_edits_path("anything-else"), None);
-        assert_eq!(image_edit_model("nan"), Some("qwen-image-3.0-pro"));
-        assert_eq!(image_edit_model("helmcode"), Some("flux-3-image-klein"));
+        // Both platforms force the same bridge model on their desktop image
+        // routes (cloud-api / enterprise-api `DesktopImageModelName`).
+        assert_eq!(DESKTOP_IMAGE_MODEL, "gemini-nano-banana-2.1");
+        assert_eq!(image_edit_model("nan"), Some("gemini-nano-banana-2.1"));
+        assert_eq!(image_edit_model("helmcode"), Some("gemini-nano-banana-2.1"));
         assert_eq!(image_edit_model("anything-else"), None);
     }
 

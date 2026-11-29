@@ -189,8 +189,8 @@ export function ImageStudio({
   const jobRef = useRef<Job | null>(null);
   const running = stage !== null;
   const { base, refs, history } = session;
-  // The tray offers exactly what the tenant's edit model accepts: qwen
-  // takes the base plus 2 references, FLUX the base alone.
+  // The tray offers exactly what the tenant's edit model accepts: the
+  // desktop image model takes the base plus 2 references on both tenants.
   const model = editModelFor(profileId);
   const maxRefs = maxReferences(model);
   // Region tools: one active tool, the marks, the image's place on screen.

@@ -93,9 +93,13 @@ chat never blocks and you are never signed out because of it.
 
 ## Image edits (lineage)
 
-Editing an image (NaN community, desktop sessions only) sends the 1 to 3
-selected images and your instruction to `POST /v1/images/edits` on the
-platform API, authenticated with your desktop login session (never the
+Editing an image (both profiles, desktop sessions only) sends the 1 to 3
+selected images and your instruction to the profile's platform API
+(`POST /v1/images/edits` on NaN, `POST /v1/desktop/images/edits` on
+Helmcode; each image at most 20 MB, checked when a file is picked and again
+before sending; a copy larger than the image service takes, 3.5 MB, is
+scaled down and re-encoded in memory just for the upload, the original
+file is never changed), authenticated with your desktop login session (never the
 inference key). The Rust core reads the image bytes from disk itself; only
 this app's own images are accepted: chat images under `<app data>/images`
 and files you pick with the native dialog (or open from the preview pane
@@ -112,7 +116,8 @@ disk or in `chat.db`, and the next edit starts a new conversation. Likewise
 "Remove from preview" only makes the preview pane forget the image; the
 file and its chat row are untouched. Region marks (brush strokes, the rectangle) stay
 on an overlay in memory and are never drawn into your image. An edit with
-marks paints them onto a copy of the base (PNG, written by the core to
+marks paints them onto a copy of the base (PNG at most 2048 px on its
+long side, written by the core to
 `<app data>/images/annotations`), sends that copy as the second image right
 after the untouched base, and adds a fixed sentence to the instruction
 ("only change the area marked in magenta in the second image"); the stored
@@ -120,8 +125,8 @@ chat row carries that full instruction. The marked copy is deleted as soon
 as its edit ends (done, error or cancel), is never a history image, and a
 copy left by a crash is removed by the same 24 h startup sweep as the
 staged files. The region tools need an edit model that takes at least two
-images (the community's qwen); on a one-image model they are shown as
-unavailable. The result comes back
+images (both profiles' `gemini-nano-banana-2.1` takes three); on a
+one-image model they are shown as unavailable. The result comes back
 inline (`b64_json`), is saved locally like a generated image and stored in
 `chat.db` as a new assistant row whose `parent_message_id` points at the
 message the source image came from; the chat shows it with an "Edited"
