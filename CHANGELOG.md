@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Editar imagenes en Helmcode: el pincel, la seleccion de zona y hasta tres imagenes ya funcionan igual que en NaN. La app creia que Helmcode editaba con un modelo que solo admite una imagen.
+- Si eliges una imagen demasiado grande para editar, la app te lo dice antes de enviarla y te indica el maximo (10 MB en Helmcode, 20 MB en NaN), en vez de un error generico.
+
 ## 0.2.22 - 2026-11-26 - Videos sin tirones y formatos que se corrigen al exportar
 
 ### Changed
