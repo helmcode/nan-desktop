@@ -41,8 +41,10 @@
 //                                 tier_restricted, "trigger-404" → 404,
 //                                 "trigger-502" → 502.
 //   POST /v1/desktop/images/edits → the enterprise desktop twin of the
-//                                 edit route: same contract (1..3 images),
-//                                 but each image at most 10 MiB (more → 400).
+//                                 edit route: same contract (1..3 images).
+//                                 Both edit routes refuse an image over the
+//                                 image bridge's 4 MiB (generic 400), like
+//                                 production; the app shrinks before.
 //   POST /v1/desktop/images/generations → the desktop-only generate
 //                                 route the app calls on BOTH tenants:
 //                                 session bearer `fake-jwt`, multipart
@@ -93,9 +95,10 @@ const MOCK_SESSION = "fake-jwt";
 
 // Edit contract caps (keep in sync with src-tauri/src/image_edit.rs).
 const MAX_EDIT_IMAGES = 3;
-// Per-image caps: the community keeps 20 MiB, the enterprise twin 10 MiB.
-const MAX_EDIT_IMAGE_BYTES = 20 << 20;
-const MAX_ENTERPRISE_EDIT_IMAGE_BYTES = 10 << 20;
+// Per-image cap of the image bridge both platforms forward to
+// (platform/devops cloudflare/nan-images-bridge/src/index.js
+// MAX_EDIT_IMAGE_BYTES).
+const BRIDGE_MAX_EDIT_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_INSTRUCTION_CHARS = 2000;
 
 // The last recorded request (metadata only — never the key).
@@ -200,9 +203,8 @@ function isImage(data) {
   return png || jpeg || webp;
 }
 
-// `maxImageBytes`: 20 MiB on the community route, 10 MiB on the enterprise
-// desktop twin (a larger image is a generic 400, like the platform).
-function handleEdits(req, res, body, maxImageBytes = MAX_EDIT_IMAGE_BYTES) {
+// Both routes: a larger image than the bridge takes is a generic 400.
+function handleEdits(req, res, body) {
   if ((req.headers.authorization ?? "") !== `Bearer ${MOCK_SESSION}`) {
     return sendJson(res, 401, { error: "unauthorized" });
   }
@@ -220,7 +222,7 @@ function handleEdits(req, res, body, maxImageBytes = MAX_EDIT_IMAGE_BYTES) {
     chars > MAX_INSTRUCTION_CHARS ||
     images.length === 0 ||
     images.length > MAX_EDIT_IMAGES ||
-    images.some((img) => img.data.length > maxImageBytes) ||
+    images.some((img) => img.data.length > BRIDGE_MAX_EDIT_IMAGE_BYTES) ||
     n !== "1" ||
     !images.every((img) => isImage(img.data))
   ) {
@@ -294,7 +296,7 @@ const server = createServer((req, res) => {
     return void readBody(req).then((body) => handleDesktopGenerations(req, res, body));
   }
   if (req.method === "POST" && url.pathname === "/v1/desktop/images/edits") {
-    return void readBody(req).then((body) => handleEdits(req, res, body, MAX_ENTERPRISE_EDIT_IMAGE_BYTES));
+    return void readBody(req).then((body) => handleEdits(req, res, body));
   }
   sendJson(res, 404, { error: "not found" });
 });

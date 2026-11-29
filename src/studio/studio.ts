@@ -37,22 +37,6 @@ export function maxEditImages(model: string): number {
   return model === DESKTOP_IMAGE_MODEL ? MAX_EDIT_IMAGES : 1;
 }
 
-const MIB = 1024 * 1024;
-
-/// Largest image one edit on `profileId`'s platform accepts, per image (the
-/// marked copy included): 20 MiB on the community, 10 MiB on the enterprise
-/// (and on an unknown profile, the strictest). Mirrors
-/// `profile::image_edit_max_bytes` in the core, which enforces it when a
-/// file is picked, staged and edited; this only words the error.
-export function maxEditImageBytes(profileId: string): number {
-  return profileId === "nan" ? 20 * MIB : 10 * MIB;
-}
-
-/// [`maxEditImageBytes`] in whole megabytes, for the error copy.
-export function maxEditImageMb(profileId: string): number {
-  return Math.floor(maxEditImageBytes(profileId) / MIB);
-}
-
 /// Extra references next to the base: 2 on the desktop image model, 0 on a
 /// one-image model.
 export function maxReferences(model: string): number {

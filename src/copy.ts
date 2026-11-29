@@ -3,7 +3,6 @@
 
 import type { Strings } from "./i18n/en";
 import type { GrantView } from "./types";
-import { maxEditImageMb } from "./studio/studio";
 
 export function profileTitle(t: Strings, id: string, fallback: string): string {
   const entry = (t.profiles as Record<string, { title: string } | undefined>)[id];
@@ -30,11 +29,8 @@ export function imageErrorLabel(t: Strings, kind: string): string {
 }
 
 /// Image EDIT errors (local validation + the platform's edit statuses);
-/// anything else falls back to the image/chat copy. A too-large image names
-/// the per-image cap of `profileId`'s platform (10 MB on Helmcode, 20 MB on
-/// NaN), since the core enforces each tenant's own limit.
-export function editErrorLabel(t: Strings, kind: string, profileId: string): string {
-  if (kind === "image_too_large") return t.editImageTooLarge(maxEditImageMb(profileId));
+/// anything else falls back to the image/chat copy.
+export function editErrorLabel(t: Strings, kind: string): string {
   return t.editErrors[kind] ?? imageErrorLabel(t, kind);
 }
 

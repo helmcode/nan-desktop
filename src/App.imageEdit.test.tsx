@@ -325,7 +325,7 @@ describe("the reference tray", () => {
     );
   });
 
-  it("a pick over Helmcode's 10 MB cap names that limit and leaves the tray as it was", async () => {
+  it("a pick over the 20 MB input cap says so on Helmcode too and leaves the tray as it was", async () => {
     resetTauri(
       handlers(
         {
@@ -343,13 +343,13 @@ describe("the reference tray", () => {
     });
     expect(
       await screen.findByText(
-        "That image is larger than 10 MB, the most the editor takes. Use a smaller or more compressed image.",
+        "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("0 of 2 references")).toBeTruthy();
   });
 
-  it("says the 10 MB cap in Spanish on Helmcode", async () => {
+  it("says the 20 MB cap in Spanish", async () => {
     resetTauri(
       handlers(
         {
@@ -369,7 +369,7 @@ describe("the reference tray", () => {
     });
     expect(
       await screen.findByText(
-        "La imagen pesa más de 10 MB, el máximo para editar. Usa una imagen más pequeña o más comprimida.",
+        "La imagen pesa más de 20 MB, el máximo para editar. Usa una imagen más pequeña.",
       ),
     ).toBeTruthy();
   });
@@ -549,10 +549,9 @@ describe("submitting an edit", () => {
     await addReference(1);
     fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
     await apply();
-    // The community's cap is 20 MB.
     expect(
       await screen.findByText(
-        "That image is larger than 20 MB, the most the editor takes. Use a smaller or more compressed image.",
+        "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
       ),
     ).toBeTruthy();
     expect(instructionBox().value).toBe("make it snowy");
@@ -969,7 +968,7 @@ describe("region tools", () => {
     ]);
   });
 
-  it("a marked copy over Helmcode's 10 MB cap names that limit and keeps the marks", async () => {
+  it("a refused marked copy on Helmcode names the limit and keeps the marks", async () => {
     resetTauri(
       handlers(
         {
@@ -989,7 +988,7 @@ describe("region tools", () => {
     await apply();
     expect(
       await screen.findByText(
-        "That image is larger than 10 MB, the most the editor takes. Use a smaller or more compressed image.",
+        "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
       ),
     ).toBeTruthy();
     expect(invokedWith("edit_images")).toHaveLength(0);

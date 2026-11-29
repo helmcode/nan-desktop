@@ -149,19 +149,6 @@ pub fn image_edit_model(id: &str) -> Option<&'static str> {
     }
 }
 
-/// Largest source image (bytes on disk, i.e. decoded) each tenant's edit
-/// route accepts: the community keeps the desktop's 20 MiB (its server takes
-/// up to 25 MB per part), the enterprise platform refuses anything over
-/// 10 MiB (`MaxEditImageBytes`). Mirrored by `maxEditImageBytes` in
-/// `src/studio/studio.ts` for the error copy.
-pub fn image_edit_max_bytes(id: &str) -> Option<u64> {
-    match id {
-        NAN_ID => Some(20 << 20),
-        HELMCODE_ID => Some(10 << 20),
-        _ => None,
-    }
-}
-
 /// Whether `id` is one of the two locked profile ids.
 pub fn is_known_profile_id(id: &str) -> bool {
     id == NAN_ID || id == HELMCODE_ID
@@ -491,15 +478,6 @@ mod tests {
         assert_eq!(image_edit_model("nan"), Some("gemini-nano-banana-2.1"));
         assert_eq!(image_edit_model("helmcode"), Some("gemini-nano-banana-2.1"));
         assert_eq!(image_edit_model("anything-else"), None);
-    }
-
-    #[test]
-    fn edit_image_size_caps_follow_each_platform() {
-        // cloud-api: 25 MB per part (the desktop keeps its own 20 MiB);
-        // enterprise-api: `MaxEditImageBytes = 10 << 20` decoded.
-        assert_eq!(image_edit_max_bytes("nan"), Some(20 << 20));
-        assert_eq!(image_edit_max_bytes("helmcode"), Some(10 << 20));
-        assert_eq!(image_edit_max_bytes("anything-else"), None);
     }
 
     #[test]

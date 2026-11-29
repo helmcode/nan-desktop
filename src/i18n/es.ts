@@ -83,6 +83,7 @@ export const es: Strings = {
     invalid_instruction: "Escribe qué quieres cambiar, hasta 2000 caracteres.",
     no_images: "Añade al menos una imagen para editar.",
     too_many_images: "Demasiadas imágenes para este editor. Quita una referencia y vuelve a intentarlo.",
+    image_too_large: "La imagen pesa más de 20 MB, el máximo para editar. Usa una imagen más pequeña.",
     unsupported_image: "Usa una imagen PNG, JPEG o WebP.",
     source_not_allowed: "Solo puedes usar imágenes de tus carpetas de trabajo. Añade la carpeta en Ajustes primero.",
     invalid_parent: "Esa imagen ya no está en esta conversación.",
@@ -91,8 +92,6 @@ export const es: Strings = {
     invalid_request: "No se ha podido editar la imagen. Prueba con otra instrucción u otra imagen.",
     server: "El editor de imágenes ha tenido un problema. Vuelve a intentarlo.",
   },
-  editImageTooLarge: (mb: number) =>
-    `La imagen pesa más de ${mb} MB, el máximo para editar. Usa una imagen más pequeña o más comprimida.`,
   grantErrors: {
     scope: "Esa carpeta no se puede usar: es demasiado amplia o contiene datos de la aplicación. Elige una más concreta, por ejemplo dentro de Documentos.",
     generic: "No se ha podido completar. Vuelve a intentarlo.",

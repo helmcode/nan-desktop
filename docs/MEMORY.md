@@ -96,8 +96,10 @@ chat never blocks and you are never signed out because of it.
 Editing an image (both profiles, desktop sessions only) sends the 1 to 3
 selected images and your instruction to the profile's platform API
 (`POST /v1/images/edits` on NaN, `POST /v1/desktop/images/edits` on
-Helmcode; each image at most 20 MB on NaN and 10 MB on Helmcode, the marked
-copy included, checked when a file is picked and again before sending), authenticated with your desktop login session (never the
+Helmcode; each image at most 20 MB, checked when a file is picked and again
+before sending; a copy larger than the image service takes, 3.5 MB, is
+scaled down and re-encoded in memory just for the upload, the original
+file is never changed), authenticated with your desktop login session (never the
 inference key). The Rust core reads the image bytes from disk itself; only
 this app's own images are accepted: chat images under `<app data>/images`
 and files you pick with the native dialog (or open from the preview pane

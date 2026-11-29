@@ -12,8 +12,6 @@ import {
   editSources,
   instructionLength,
   isEditableImagePath,
-  maxEditImageBytes,
-  maxEditImageMb,
   maxEditImages,
   maxReferences,
   removeReference,
@@ -55,15 +53,6 @@ describe("the edit model and its cap", () => {
     expect(maxEditImages(ONE_IMAGE_MODEL)).toBe(1);
     expect(maxReferences(ONE_IMAGE_MODEL)).toBe(0);
     expect(maxReferences(editModelFor("unknown"))).toBe(0);
-  });
-
-  it("caps each image at 20 MB on the community and 10 MB on Helmcode", () => {
-    expect(maxEditImageBytes("nan")).toBe(20 * 1024 * 1024);
-    expect(maxEditImageBytes("helmcode")).toBe(10 * 1024 * 1024);
-    // An unknown profile gets the strictest cap.
-    expect(maxEditImageBytes("unknown")).toBe(10 * 1024 * 1024);
-    expect(maxEditImageMb("nan")).toBe(20);
-    expect(maxEditImageMb("helmcode")).toBe(10);
   });
 });
 

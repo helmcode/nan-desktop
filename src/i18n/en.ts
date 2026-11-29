@@ -80,6 +80,7 @@ export const en = {
     invalid_instruction: "Write what to change, up to 2000 characters.",
     no_images: "Add at least one image to edit.",
     too_many_images: "Too many images for this editor. Remove a reference and try again.",
+    image_too_large: "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
     unsupported_image: "Use a PNG, JPEG or WebP image.",
     source_not_allowed: "Only images inside your working folders can be used. Add the folder in Settings first.",
     invalid_parent: "That image is no longer in this chat.",
@@ -88,9 +89,6 @@ export const en = {
     invalid_request: "The image could not be edited. Try another instruction or image.",
     server: "The image editor had a problem. Try again.",
   } as Record<string, string>,
-  /** A source (or the marked copy) over the platform's per-image cap. */
-  editImageTooLarge: (mb: number) =>
-    `That image is larger than ${mb} MB, the most the editor takes. Use a smaller or more compressed image.`,
   grantErrors: {
     scope: "That folder cannot be used: it is too broad or holds app data. Pick a more specific folder, like one inside Documents.",
     generic: "Could not complete that. Try again.",

@@ -29,6 +29,7 @@ mod credentials;
 mod device_flow;
 // Image editing (`/v1/images/edits`, desktop sessions only).
 mod image_edit;
+mod image_edit_fit;
 mod images;
 // Safe URL handling: open_external validation + main-window navigation
 // guard (external review B3).

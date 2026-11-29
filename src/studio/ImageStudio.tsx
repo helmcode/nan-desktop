@@ -494,7 +494,7 @@ export function ImageStudio({
     ? ""
     : error === "unauthorized"
       ? t.chat.sessionExpired
-      : editErrorLabel(t, error, profileId);
+      : editErrorLabel(t, error);
   const stageText =
     stage === "uploading" ? t.studio.stageUploading : stage === "saving" ? t.studio.stageSaving : t.studio.running;
 
