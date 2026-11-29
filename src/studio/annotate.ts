@@ -221,8 +221,33 @@ export function reservedForSuffix(suffix: string): number {
   return [...suffix].length + 2;
 }
 
+/// Longest side of the rendered marked copy, in pixels. The image bridge
+/// takes at most 4 MiB per image (`nan-images-bridge` MAX_EDIT_IMAGE_BYTES)
+/// and the core shrinks anything larger to a 2048 px long side anyway, so
+/// the copy is drawn at that size: a 24 MP phone photo would otherwise make
+/// a 30-50 MB PNG (refused by the core's 20 MB cap, and slow over IPC).
+export const MAX_ANNOTATION_SIDE = 2048;
+
+/// The canvas size of the marked copy of an image of `size`: its long side
+/// at most `maxSide`, aspect kept, never upscaled. `scale` maps image
+/// pixels (where the marks live) to canvas pixels.
+export function annotationCanvasSize(
+  size: { width: number; height: number },
+  maxSide = MAX_ANNOTATION_SIDE,
+): { width: number; height: number; scale: number } {
+  const long = Math.max(size.width, size.height);
+  const scale = long > maxSide ? maxSide / long : 1;
+  return {
+    width: Math.max(1, Math.round(size.width * scale)),
+    height: Math.max(1, Math.round(size.height * scale)),
+    scale,
+  };
+}
+
 /// Render the annotated copy of `src` (asset URL of the base) as PNG and
-/// return its base64 (no data: prefix). The image is loaded with CORS so the
+/// return its base64 (no data: prefix), at most [`MAX_ANNOTATION_SIDE`] on
+/// its long side (`size` is the base's natural size; the marks are in its
+/// pixels and are scaled with it). The image is loaded with CORS so the
 /// canvas stays readable (the asset protocol answers with the window origin).
 export async function renderAnnotatedPng(
   src: string,
@@ -233,11 +258,13 @@ export async function renderAnnotatedPng(
   image.crossOrigin = "anonymous";
   image.src = src;
   await image.decode();
+  const target = annotationCanvasSize(size);
   const canvas = document.createElement("canvas");
-  canvas.width = size.width;
-  canvas.height = size.height;
+  canvas.width = target.width;
+  canvas.height = target.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("protocol");
+  ctx.scale(target.scale, target.scale);
   composeAnnotated(ctx, image, size, marks);
   const url = canvas.toDataURL("image/png");
   const comma = url.indexOf(",");

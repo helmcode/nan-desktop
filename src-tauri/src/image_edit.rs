@@ -135,6 +135,9 @@ pub enum EditErrorKind {
     TooManyImages,
     /// A source is larger than [`MAX_EDIT_IMAGE_BYTES`].
     ImageTooLarge,
+    /// A source has more pixels than the core decodes to shrink it
+    /// (50 MP, [`crate::attachments::MAX_DECODED_PIXELS`]).
+    ImageTooManyPixels,
     /// A source is not PNG, JPEG or WebP (magic bytes).
     UnsupportedImage,
     /// A source is not one of this app's images, or a pick sits outside
@@ -173,6 +176,7 @@ impl EditErrorKind {
             Self::NoImages => "no_images",
             Self::TooManyImages => "too_many_images",
             Self::ImageTooLarge => "image_too_large",
+            Self::ImageTooManyPixels => "image_too_many_pixels",
             Self::UnsupportedImage => "unsupported_image",
             Self::SourceNotAllowed => "source_not_allowed",
             Self::InvalidParent => "invalid_parent",
@@ -519,7 +523,8 @@ pub struct StagedSource {
 /// it must resolve under one of `profile_id`'s grants, must not be inside
 /// the app data folder nor on the sensitive deny-list (ALWAYS enforced,
 /// whatever the grant), must be a regular file of at most
-/// [`MAX_EDIT_IMAGE_BYTES`] and PNG/JPEG/WebP by magic bytes.
+/// [`MAX_EDIT_IMAGE_BYTES`], PNG/JPEG/WebP by magic bytes and at most
+/// 50 MP by its header (what the pre-upload shrink decodes).
 pub fn stage_picked_source(
     app_data: &Path,
     store: &grants::GrantsStore,
@@ -543,6 +548,7 @@ pub fn stage_picked_source(
         return Err(EditErrorKind::ImageTooLarge);
     }
     let source = read_image_file(&canonical)?;
+    crate::image_edit_fit::check_dimensions(&source.bytes, source.format)?;
     let dir = staged_dir(app_data);
     std::fs::create_dir_all(&dir).map_err(|_| EditErrorKind::Protocol)?;
     let staged = dir.join(format!(
@@ -1322,6 +1328,7 @@ mod tests {
             EditErrorKind::NoImages,
             EditErrorKind::TooManyImages,
             EditErrorKind::ImageTooLarge,
+            EditErrorKind::ImageTooManyPixels,
             EditErrorKind::UnsupportedImage,
             EditErrorKind::SourceNotAllowed,
             EditErrorKind::InvalidParent,
@@ -2150,6 +2157,96 @@ mod tests {
             validate_annotated_request(&app, "x", &[base, reference, extra], None, helmcode())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_2048_px_marked_copy_of_a_24_mp_photo_is_staged_and_fits_the_bridge() {
+        // The Studio rasterises the marked copy at a long side of 2048 px
+        // (annotate.ts `annotationCanvasSize`): a 5712x4284 base becomes a
+        // 2048x1536 PNG. Photo-like content with magenta marks on top.
+        let (_tmp, app) = app_data();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let marked = image::RgbaImage::from_fn(2048, 1536, |x, y| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if (600..900).contains(&x) && (400..700).contains(&y) {
+                image::Rgba([255, 0, 255, 255])
+            } else {
+                let jitter = (seed >> 56) as u8 % 24;
+                image::Rgba([
+                    ((x / 8) as u8).wrapping_add(jitter),
+                    ((y / 6) as u8).wrapping_add(jitter),
+                    (((x + y) / 16) as u8).wrapping_add(jitter),
+                    255,
+                ])
+            }
+        });
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(marked)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        assert!(
+            png_bytes.len() as u64 <= MAX_EDIT_IMAGE_BYTES,
+            "under the core's cap"
+        );
+        let staged = stage_annotation(&app, &png_bytes).expect("staged");
+        let base = chat_image(&app, &png());
+        let (_, paths, annotation) = validate_annotated_request(
+            &app,
+            "x",
+            std::slice::from_ref(&base),
+            Some(&staged.path),
+            helmcode(),
+        )
+        .expect("valid");
+        assert_eq!(paths.len(), 2);
+        // What the upload task does next: read each source, then fit.
+        let sources: Vec<EditSource> = paths
+            .iter()
+            .map(|path| {
+                if Some(path) == annotation.as_ref() {
+                    resolve_annotation(&app, &path.to_string_lossy())
+                        .and_then(|path| read_image_file(&path))
+                } else {
+                    load_source(&app, &path.to_string_lossy())
+                }
+                .expect("read")
+            })
+            .collect();
+        let fitted = crate::image_edit_fit::fit_for_bridge(sources, Some(1)).expect("fits");
+        for source in &fitted {
+            assert!(source.bytes.len() as u64 <= crate::image_edit_fit::IMAGE_BUDGET_BYTES);
+        }
+        let marked_out = image::load_from_memory(&fitted[1].bytes).expect("decodes");
+        assert_eq!(
+            (marked_out.width(), marked_out.height()),
+            (2048, 1536),
+            "not shrunk further"
+        );
+    }
+
+    #[test]
+    fn a_pick_over_50_megapixels_is_refused_by_its_header() {
+        let (tmp, app) = app_data();
+        let granted = tmp.path().join("Photos");
+        std::fs::create_dir_all(&granted).expect("dir");
+        let store = store_with_grant("nan", &granted);
+        let huge = granted.join("panorama.png");
+        std::fs::write(&huge, crate::image_edit_fit::tests::png_header(8000, 7000)).expect("write");
+        assert_eq!(
+            stage_picked_source(&app, &store, "nan", None, &huge),
+            Err(EditErrorKind::ImageTooManyPixels)
+        );
+        assert!(!staged_dir(&app).exists(), "nothing staged");
+        // A 24 MP header is fine.
+        let phone = granted.join("phone.png");
+        std::fs::write(&phone, crate::image_edit_fit::tests::png_header(5712, 4284))
+            .expect("write");
+        assert!(stage_picked_source(&app, &store, "nan", None, &phone).is_ok());
     }
 
     #[test]

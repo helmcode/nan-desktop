@@ -116,7 +116,8 @@ disk or in `chat.db`, and the next edit starts a new conversation. Likewise
 "Remove from preview" only makes the preview pane forget the image; the
 file and its chat row are untouched. Region marks (brush strokes, the rectangle) stay
 on an overlay in memory and are never drawn into your image. An edit with
-marks paints them onto a copy of the base (PNG, written by the core to
+marks paints them onto a copy of the base (PNG at most 2048 px on its
+long side, written by the core to
 `<app data>/images/annotations`), sends that copy as the second image right
 after the untouched base, and adds a fixed sentence to the instruction
 ("only change the area marked in magenta in the second image"); the stored

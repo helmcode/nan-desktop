@@ -349,6 +349,23 @@ describe("the reference tray", () => {
     expect(screen.getByText("0 of 2 references")).toBeTruthy();
   });
 
+  it("a pick over 50 megapixels gets its own message", async () => {
+    resetTauri(
+      handlers({
+        image_edit_pick: () => {
+          throw "image_too_many_pixels";
+        },
+      }),
+    );
+    renderApp();
+    await openStudioFromChat();
+    await act(async () => {
+      fireEvent.click(addReferenceButton() as HTMLButtonElement);
+    });
+    expect(await screen.findByText("That image is too large to edit (over 20 MB or 50 megapixels).")).toBeTruthy();
+    expect(screen.getByText("0 of 2 references")).toBeTruthy();
+  });
+
   it("says the 20 MB cap in Spanish", async () => {
     resetTauri(
       handlers(

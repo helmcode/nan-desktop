@@ -84,6 +84,7 @@ export const es: Strings = {
     no_images: "Añade al menos una imagen para editar.",
     too_many_images: "Demasiadas imágenes para este editor. Quita una referencia y vuelve a intentarlo.",
     image_too_large: "La imagen pesa más de 20 MB, el máximo para editar. Usa una imagen más pequeña.",
+    image_too_many_pixels: "La imagen es demasiado grande para editar (más de 20 MB o de 50 megapíxeles).",
     unsupported_image: "Usa una imagen PNG, JPEG o WebP.",
     source_not_allowed: "Solo puedes usar imágenes de tus carpetas de trabajo. Añade la carpeta en Ajustes primero.",
     invalid_parent: "Esa imagen ya no está en esta conversación.",

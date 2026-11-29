@@ -146,9 +146,9 @@ fn shrink(
     // Shares the attachments' decode semaphore (memory: at most two
     // full-size images decoded at once, app-wide).
     let _permit = crate::attachments::DecodePermit::acquire();
-    let image = decode(source)?;
+    let (image, orientation) = decode(source)?;
     for (step, &long_side) in LONG_SIDES.iter().enumerate().skip(from) {
-        let encoded = encode_at(&image, long_side, marked, limit)?;
+        let encoded = encode_at(&image, orientation, long_side, marked, limit)?;
         if encoded.bytes.len() as u64 <= limit {
             return Ok((step, encoded));
         }
@@ -156,17 +156,44 @@ fn shrink(
     Err(EditErrorKind::ImageTooLarge)
 }
 
-/// Decode with the attachments' pixel cap (a decompression bomb is refused
-/// before it is expanded) and apply the EXIF orientation, so the shrunk
-/// copy (which carries no EXIF) looks the way the photo is shown.
-fn decode(source: &EditSource) -> Result<DynamicImage, EditErrorKind> {
-    let format = match source.format {
+fn codec_format(format: ImageFormat) -> image::ImageFormat {
+    match format {
         ImageFormat::Png => image::ImageFormat::Png,
         ImageFormat::Jpeg => image::ImageFormat::Jpeg,
         ImageFormat::Webp => image::ImageFormat::WebP,
+    }
+}
+
+/// Header-only check that an image can be decoded for the shrink: at most
+/// the attachments' pixel cap ([`crate::attachments::MAX_DECODED_PIXELS`],
+/// 50 MP), else `image_too_many_pixels`. Run when a file is picked or
+/// staged, so the user learns it before writing an instruction. A header
+/// the decoder cannot read is let through here (the magic bytes already
+/// matched): a small one is sent as is, and one that must be shrunk is
+/// `unsupported_image` at upload.
+pub fn check_dimensions(bytes: &[u8], format: ImageFormat) -> Result<(), EditErrorKind> {
+    let Ok((width, height)) =
+        image::ImageReader::with_format(Cursor::new(bytes), codec_format(format)).into_dimensions()
+    else {
+        return Ok(());
     };
+    if u64::from(width) * u64::from(height) > crate::attachments::MAX_DECODED_PIXELS {
+        return Err(EditErrorKind::ImageTooManyPixels);
+    }
+    Ok(())
+}
+
+/// Decode with the attachments' pixel cap (a decompression bomb is refused
+/// before it is expanded) and read the EXIF orientation. The orientation is
+/// applied AFTER scaling ([`encode_at`]), so no second full-size copy is
+/// made; the shrunk copy (which carries no EXIF) looks the way the photo is
+/// shown.
+fn decode(
+    source: &EditSource,
+) -> Result<(DynamicImage, image::metadata::Orientation), EditErrorKind> {
     let max_pixels = crate::attachments::MAX_DECODED_PIXELS;
-    let mut reader = image::ImageReader::with_format(Cursor::new(&source.bytes), format);
+    let mut reader =
+        image::ImageReader::with_format(Cursor::new(&source.bytes), codec_format(source.format));
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(max_pixels * 4);
     reader.limits(limits);
@@ -175,33 +202,34 @@ fn decode(source: &EditSource) -> Result<DynamicImage, EditErrorKind> {
         .map_err(|_| EditErrorKind::UnsupportedImage)?;
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) > max_pixels {
-        return Err(EditErrorKind::ImageTooLarge);
+        return Err(EditErrorKind::ImageTooManyPixels);
     }
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut image =
-        DynamicImage::from_decoder(decoder).map_err(|_| EditErrorKind::UnsupportedImage)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+    let image = DynamicImage::from_decoder(decoder).map_err(|_| EditErrorKind::UnsupportedImage)?;
+    Ok((image, orientation))
 }
 
-/// Scale `image` so its long side is at most `long_side` (never up) and
-/// encode it: a marked copy as PNG when that is within `limit`, otherwise
-/// (and always for a photo) as JPEG.
+/// Scale `image` so its long side is at most `long_side` (never up), then
+/// apply `orientation` to that small copy (a rotation keeps the long side),
+/// and encode it: a marked copy as PNG when that is within `limit`,
+/// otherwise (and always for a photo) as JPEG.
 fn encode_at(
     image: &DynamicImage,
+    orientation: image::metadata::Orientation,
     long_side: u32,
     marked: bool,
     limit: u64,
 ) -> Result<EditSource, EditErrorKind> {
-    let scaled;
-    let image = if image.width().max(image.height()) > long_side {
-        scaled = image.resize(long_side, long_side, image::imageops::FilterType::Lanczos3);
-        &scaled
+    let mut oriented = if image.width().max(image.height()) > long_side {
+        image.resize(long_side, long_side, image::imageops::FilterType::Lanczos3)
     } else {
-        image
+        // Already at most `long_side` px: this copy is small.
+        image.clone()
     };
+    oriented.apply_orientation(orientation);
+    let image = &oriented;
     if marked {
         let rgba = image.to_rgba8();
         let mut png = Vec::new();
@@ -252,7 +280,7 @@ fn flatten_on_white(image: &DynamicImage) -> image::RgbImage {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const MIB: u64 = 1024 * 1024;
@@ -475,6 +503,57 @@ mod tests {
         let (width, height) = dims(&fitted[0]);
         assert!(height > width, "{width}x{height}");
         assert_eq!(height, 2048);
+    }
+
+    /// A PNG whose header claims `width` x `height` (no pixel data): enough
+    /// for a header-only dimension check.
+    pub(crate) fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(&ihdr);
+        bytes.extend_from_slice(&crc32fast::hash(&ihdr).to_be_bytes());
+        // An empty IDAT: the decoder reads the header up to the first one.
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(b"IDAT");
+        bytes.extend_from_slice(&crc32fast::hash(b"IDAT").to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn more_than_50_megapixels_is_its_own_refusal() {
+        // 8000 x 7000 = 56 MP: over the decode cap, refused by the header.
+        let huge = png_header(8000, 7000);
+        assert_eq!(
+            check_dimensions(&huge, ImageFormat::Png),
+            Err(EditErrorKind::ImageTooManyPixels)
+        );
+        // At the cap (50 MP exactly) and below: fine.
+        assert_eq!(
+            check_dimensions(&png_header(10_000, 5_000), ImageFormat::Png),
+            Ok(())
+        );
+        assert_eq!(
+            check_dimensions(&png_header(5712, 4284), ImageFormat::Png),
+            Ok(())
+        );
+        // A header the decoder cannot read is left to the upload.
+        assert_eq!(
+            check_dimensions(b"\xFF\xD8\xFF\xE0", ImageFormat::Jpeg),
+            Ok(())
+        );
+        // And the shrink itself says the same, never "larger than 20 MB".
+        let source = EditSource {
+            bytes: huge,
+            format: ImageFormat::Png,
+        };
+        assert_eq!(
+            fit_sources(vec![source], None, 16, u64::MAX).map(|_| ()),
+            Err(EditErrorKind::ImageTooManyPixels)
+        );
     }
 
     #[test]

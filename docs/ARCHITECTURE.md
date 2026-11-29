@@ -656,7 +656,10 @@ under the assistant bubble, with the prompt as its caption.
 > (3 images; the region tools' marked copy takes one of those slots), so
 > the brush and rectangle work on both. Size: the core accepts sources up
 > to 20 MiB (both tenants; refused when picked, staged and again at edit
-> time with `image_too_large`). The binding limits are the image bridge's
+> time with `image_too_large`; over 50 MP, the shrink's decode cap, is
+> `image_too_many_pixels`, checked by header at pick). The Studio renders
+> the marked copy at a long side of at most 2048 px (`annotationCanvasSize`)
+> so a 24 MP photo's copy stays a few MB. The binding limits are the image bridge's
 > (`platform/devops` `cloudflare/nan-images-bridge/src/index.js`:
 > `MAX_EDIT_IMAGE_BYTES` = 4 MiB decoded per image, `MAX_EDIT_BODY_BYTES` =
 > 18 MiB JSON body), which both platforms forward to. So right before the
