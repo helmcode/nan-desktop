@@ -150,6 +150,14 @@ const PAY_LABELS: &[&str] = &[
     "complete order",
     "confirm order",
     "order now",
+    "place your order",
+    "submit your order",
+    "complete your order",
+    "confirm your order",
+    "submit payment",
+    "complete payment",
+    "confirm payment",
+    "make payment",
     "purchase",
     "subscribe",
     "donate",
@@ -165,6 +173,9 @@ const PAY_LABELS: &[&str] = &[
     "enviar pedido",
     "completar pedido",
     "completar compra",
+    "finalizar pedido",
+    "pedir ahora",
+    "realizar pago",
     "suscribir",
     "suscribirse",
     "suscríbete",
@@ -606,11 +617,17 @@ mod tests {
             "Complete order",
             "Confirm order",
             "Order now",
-            "Complete purchase",
+            "Place your order",
+            "Submit your order",
+            "Submit payment",
+            "Confirm payment",
             "Hacer pedido",
             "Enviar pedido",
             "Completar compra",
             "Completar pedido",
+            "Finalizar pedido",
+            "Pedir ahora",
+            "Realizar pago",
         ] {
             let button = description(label, false, vec![]);
             assert_eq!(
@@ -625,7 +642,15 @@ mod tests {
             );
         }
         // Sorting and listing orders is not ordering.
-        for label in ["Order by", "Sort order", "My orders", "Pedidos"] {
+        for label in [
+            "Order by",
+            "Sort order",
+            "My orders",
+            "Pedidos",
+            "Ver pedido",
+            "Historial de pedidos",
+            "Payment methods",
+        ] {
             assert_eq!(
                 submit_gate(&description(label, false, vec![]), false, false),
                 Gate::Run,
@@ -655,6 +680,16 @@ mod tests {
         assert_eq!(
             submit_gate(&message, true, false),
             Gate::AskSensitive(Sensitive::Irreversible)
+        );
+        assert_eq!(submit_gate(&message, true, true), Gate::Run);
+        // ...but a control that submits an order is a payment in every mode.
+        let order = Description {
+            submit_label: "Submit order".into(),
+            ..message
+        };
+        assert_eq!(
+            submit_gate(&order, true, true),
+            Gate::AskSensitive(Sensitive::Payment)
         );
         // Whole words only.
         for label in ["Submitted items", "Submission guidelines"] {
