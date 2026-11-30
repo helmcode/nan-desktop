@@ -397,11 +397,13 @@ pub const MAX_CONCURRENT_DECODES: usize = 2;
 
 static DECODES: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
 
-/// A slot of the decode semaphore, released on drop.
-struct DecodePermit;
+/// A slot of the decode semaphore, released on drop. Shared with the Image
+/// Studio's pre-upload shrink (`image_edit_fit`), so the two never decode
+/// more than [`MAX_CONCURRENT_DECODES`] images at once between them.
+pub(crate) struct DecodePermit;
 
 impl DecodePermit {
-    fn acquire() -> Self {
+    pub(crate) fn acquire() -> Self {
         let (lock, freed) = &DECODES;
         let mut running = lock.lock().unwrap_or_else(|e| e.into_inner());
         while *running >= MAX_CONCURRENT_DECODES {

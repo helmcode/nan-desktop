@@ -29,6 +29,7 @@ mod credentials;
 mod device_flow;
 // Image editing (`/v1/images/edits`, desktop sessions only).
 mod image_edit;
+mod image_edit_fit;
 mod images;
 // Safe URL handling: open_external validation + main-window navigation
 // guard (external review B3).
@@ -39,6 +40,8 @@ mod memory;
 mod notifications;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
+// Issue #57: shared artifact links shown with their content in the pane.
+mod artifact_link;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;
@@ -66,6 +69,9 @@ mod tools;
 mod tts;
 // Turn continuity: end reasons, step budget, tool-trace replay, summary.
 mod turn;
+// R-V1: videos (HyperFrames projects): library, model tools, sandboxed
+// preview, server-side MP4 export.
+mod video;
 // Auto-update (round 7): silent check, install only on the user's click.
 mod updater;
 // Built-in web search the model can call (proxied by the platform API).
@@ -249,6 +255,7 @@ pub fn run() {
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
         .manage(browser::BrowserState::default())
+        .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
         // preview_read_file already gated and registered (never the disk),
         // under the site CSP header (no network) + a sandbox directive.
@@ -287,12 +294,18 @@ pub fn run() {
                 // Telemetry: install id, queue (+ last launch's crash),
                 // panic hook, `app_start`; then the background flusher.
                 telemetry::init(&dir, &app.package_info().version.to_string());
+                // How the last update ended (`update_applied` /
+                // `update_not_applied`), from the marker written before it.
+                updater::report_pending_update(&dir, &app.package_info().version.to_string());
                 telemetry::spawn_flusher();
                 // Round 6: best-effort cleanup of generated images no
                 // conversation references any more (background, never fails
                 // startup).
                 images::sweep_orphans_in_background(dir);
             }
+            // The in-app browser's own WebView2 folder (Windows): start
+            // every session from an empty one.
+            browser::clear_profile_dir(app.handle());
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")
@@ -382,6 +395,26 @@ pub fn run() {
             preview::preview_release_site,
             preview::preview_reveal_location,
             preview::web_preview_fetch,
+            artifact_link::artifact_link_preview,
+            video::video_list,
+            video::video_preview,
+            video::video_layout_probe,
+            video::video_templates,
+            video::video_template_preview,
+            video::video_create_from_template,
+            video::video_get,
+            video::video_update,
+            video::video_pick_asset,
+            video::video_delete,
+            video::video_export_start,
+            video::video_export_abort,
+            video::video_export_status,
+            video::video_export_cancel,
+            video::video_export_quota,
+            video::video_export_download,
+            video::video_export_open,
+            video::video_export_reveal,
+            video::video_export_save_as,
             links::open_external,
             telemetry::telemetry_renderer_crash,
             updater::update_check,

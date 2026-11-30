@@ -11,7 +11,9 @@
 > Newer subsystems are documented next to their code and in companion docs:
 > per-user data realms and credential storage in [SECURITY.md](../SECURITY.md),
 > conversation memory, skills and image edits in [MEMORY.md](MEMORY.md), the
-> release/signing pipeline in [SIGNING.md](../SIGNING.md), and artifacts
+> release/signing pipeline in [SIGNING.md](../SIGNING.md), videos
+> (HyperFrames authoring, sandboxed preview, editor, templates, server MP4
+> export) in [VIDEO.md](VIDEO.md), and artifacts
 > sharing (`src-tauri/src/artifacts.rs`), the sandboxed website preview
 > (`src-tauri/src/site_preview.rs`) and the update schedule
 > (`src/updateSchedule.ts`) in their module headers.
@@ -218,7 +220,7 @@ contract (events, fields, what is never sent, delivery rules) lives in
 implementation map (`src-tauri/src/telemetry.rs`):
 
 - **Builders** (`app_start`, `turn_end`, `tool_call`, `error_shown`,
-  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`) are the only way to make an event. Props
+  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`) are the only way to make an event. Props
   come from enums (`TurnEndReason`, `ToolOutcome`, `Surface`, the
   `ErrorKind` enums via their serde spelling), counters, durations and two
   fixed lists (`TOOL_NAMES`, the `chat-models.json` allowlist). A test
@@ -642,16 +644,34 @@ header (default `1024x1024`), and sending runs `image_generate` in the
 active conversation. The generated image renders INLINE in the transcript
 under the assistant bubble, with the prompt as its caption.
 
-> **Current state (T10c, FLUX).** Generation runs `flux-3-image-klein`
-> through the DESKTOP-ONLY route `POST {platform_base}/v1/desktop/images/generations`
-> on BOTH tenants: the desktop session JWT as bearer (not the inference key),
-> multipart `prompt`, `size`, `n=1` (never `model`; the server forces it).
-> Editing (the Image Studio) is offered on both profiles too, on a
-> per-profile route: community `/v1/images/edits` (qwen-image-3.0-pro, base
-> plus up to 2 references), enterprise `/v1/desktop/images/edits` (FLUX,
-> the base only; the Studio tray offers no reference slot and the core
-> refuses extra images before the server would 400). FLUX answers JPEG:
-> images are saved as `<uuid>.jpg` or `<uuid>.png` by their magic bytes.
+> **Current state.** Generation runs `gemini-nano-banana-2.1` (both
+> platforms' `DesktopImageModelName`; the id is only stored on the result
+> row, `profile::DESKTOP_IMAGE_MODEL`) through the DESKTOP-ONLY route
+> `POST {platform_base}/v1/desktop/images/generations` on BOTH tenants: the
+> desktop session JWT as bearer (not the inference key), multipart
+> `prompt`, `size`, `n=1` (never `model`; the server forces it). Editing
+> (the Image Studio) is offered on both profiles too, with the same model,
+> on a per-profile route: community `/v1/images/edits`, enterprise
+> `/v1/desktop/images/edits`. Both take the base plus up to 2 references
+> (3 images; the region tools' marked copy takes one of those slots), so
+> the brush and rectangle work on both. Size: the core accepts sources up
+> to 20 MiB (both tenants; refused when picked, staged and again at edit
+> time with `image_too_large`; over 50 MP, the shrink's decode cap, is
+> `image_too_many_pixels`, checked by header at pick). The Studio renders
+> the marked copy at a long side of at most 2048 px (`annotationCanvasSize`)
+> so a 24 MP photo's copy stays a few MB. The binding limits are the image bridge's
+> (`platform/devops` `cloudflare/nan-images-bridge/src/index.js`:
+> `MAX_EDIT_IMAGE_BYTES` = 4 MiB decoded per image, `MAX_EDIT_BODY_BYTES` =
+> 18 MiB JSON body), which both platforms forward to. So right before the
+> upload `image_edit_fit` shrinks, in memory, any source over 3.5 MiB:
+> EXIF orientation applied, long side 2048 px (then 1536, 1024), JPEG q88
+> for photos, the marked copy PNG when it fits else JPEG q92, never
+> upscaled, and the largest goes down a step while the sources' base64
+> exceeds 15 MiB. An image that already fits is sent byte for byte; the
+> files on disk are never changed. A phone photo therefore just works
+> instead of getting the bridge's
+> generic 400. The model may answer JPEG or PNG: images are saved as
+> `<uuid>.jpg` or `<uuid>.png` by their magic bytes.
 > Error kinds follow the platform contract on both routes: 400
 > `invalid_request`, 401 `unauthorized`, 403 `tier_restricted`, 404
 > `not_available`, 429 `rate_limited`. Debug builds point both routes at
@@ -1056,7 +1076,15 @@ UI language for the window title. The browser window opens beside the chat
 pending browser card brings the chat window forward. Closing the window
 (bar or window button) stops the reply driving it and the tools refuse
 (`user_closed_browser`) until the user's next message; a blocked download
-is attached to the next tool result (`download_blocked`).
+is attached to the next tool result (`download_blocked`). The bar's close
+is an async command and the window's `Destroyed` handler aborts the
+driving reply's stream at once (in memory) and hands the rest of the stop
+(database, process tree) to a blocking worker, so nothing slow runs on
+the event-loop thread that keeps the chat window responsive. On Windows the
+browser has its own WebView2 user data folder (`browser-webview2`, emptied
+at startup) and therefore its own browser process: up to 0.2.16 it shared
+the chat window's, and closing it could leave the chat window white and
+dead.
 
 ### Modules (`src-tauri/src/browser/`)
 

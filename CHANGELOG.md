@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.2.23 - 2026-11-29 - Editar imagenes en Helmcode y fotos del movil
+
+### Fixed
+- Editar imagenes en Helmcode: el pincel, la seleccion de zona y hasta tres imagenes ya funcionan igual que en NaN. La app creia que Helmcode editaba con un modelo que solo admite una imagen.
+- Editar una foto normal del movil ya funciona: si pesa mas de lo que admite el servicio de imagenes, la app la reduce antes de enviarla (sin tocar el original). Solo se rechazan imagenes de mas de 20 MB, con un mensaje que lo dice.
+
+## 0.2.22 - 2026-11-26 - Videos sin tirones y formatos que se corrigen al exportar
+
+### Changed
+- Formatos al exportar: el asistente prepara el video solo en el formato que pediste y ya no lo revisa en los tres formatos despues de cada respuesta. Al exportar, ese formato empieza a descargarse en seguida. Si eliges otro formato y algo saldria cortado, la app te avisa, el asistente lo corrige por su cuenta y ese formato se descarga solo cuando esta listo (como mucho dos intentos; si no lo consigue, puedes exportarlo igualmente o arreglarlo en el chat).
+
+### Fixed
+- Videos con tirones: los textos que aparecian uno a uno hacian saltar el resto de la escena en cada entrada. El asistente ahora monta cada escena sobre un escenario fijo y anima solo posicion y transparencia, y la app le avisa si un video tiene movimientos que darian saltos o se cortarian antes de terminar.
+
+## 0.2.21 - 2026-11-26 - Videos que se ven bien en todos los formatos
+
+### Changed
+- La carpeta temporal del chat ya no pide permiso para guardar o cambiar archivos: es un espacio de la propia app. Si el asistente ejecuta ordenes ahi, te sigue pidiendo permiso segun como tengas configuradas tus carpetas.
+
+### Fixed
+- Videos en varios formatos: exportar en horizontal, vertical o cuadrado un video pensado para otro formato ya no da un MP4 con partes cortadas sin avisar. Antes de generar cada formato se comprueba que todo cabe; si alguno saldria cortado, la app te dice cual y te ofrece "Arreglar con el asistente" o "Exportar igualmente". La comprobacion tarda como mucho 20 segundos, muestra que formato esta revisando y se puede cancelar. Los formatos que estan bien se exportan normalmente.
+- El asistente disena los videos para que se vean bien en los tres formatos y, al terminar de crear o cambiar uno, la app lo comprueba en los tres. Si algo se corta, le pide que lo arregle automaticamente (como mucho dos veces seguidas).
+
+## 0.2.20 - 2026-11-24 - Actualizar sin cuelgues y mejoras de videos
+
+### Fixed
+- Actualizar ya no deja la app colgada: la instalacion y el reinicio se hacen de forma mas directa y, si la app no se ha cerrado a los 20 segundos, se cierra sola y abre la version nueva.
+- Videos en vertical y cuadrado: la vista previa ya no corta la parte de abajo del video (pasaba en macOS en todas las plantillas). Tres plantillas se ven mejor en cuadrado.
+- "Permitir sin preguntar" tambien vale para la carpeta temporal del chat cuando todas las carpetas seleccionadas estan en ese modo, y el selector de carpetas no se puede cambiar mientras el asistente responde (el cambio vale desde el siguiente mensaje).
+
+### New
+- Exportar varios formatos a la vez (horizontal, vertical y cuadrado): se generan uno detras de otro, con el tiempo total que van a usar antes de empezar, y cada uno se puede cancelar.
+- Vista previa del video: boton para exportar y boton de pantalla completa. Se actualiza sola cuando el asistente cambia el video.
+- Colores en hexadecimal (#0a0a0a, #FFF) junto al selector de color.
+- "Pedir al asistente que lo arregle" envia la peticion directamente.
+
+## 0.2.19 - 2026-11-24 - Videos
+
+### New
+- Videos: pidele al asistente un video ("hazme un video de 15 segundos presentando mi panaderia") y lo crea con escenas animadas, textos, colores, imagenes generadas y, si quieres, voz en off. Se abre en la vista previa lateral con su reproductor.
+- Nueva seccion Videos en la barra lateral: tus videos, una galeria de 12 plantillas (promo de producto, anuncio vertical para redes, datos explicados, intro de logo, testimonio, cuenta atras, evento, tutorial por pasos, antes y despues, resumen del ano, arbol de decision y grafico editorial) en horizontal, vertical o cuadrado, y un editor sencillo: cambia textos, colores, logo e imagenes, ordena y ajusta las escenas, pon musica o voz con su volumen, cambia el formato y usa "Pedir un cambio en esta escena" para que el asistente haga el resto.
+- Exportar MP4: el video se genera en nuestros servidores, con el progreso a la vista, la opcion de cancelar y el tiempo de exportacion que te queda este mes. Al terminar se guarda en tu equipo con "Abrir", "Mostrar en carpeta" y "Guardar una copia".
+- Los videos se revisan antes de exportar; si hay algun problema, un boton se lo pide al asistente para que lo arregle. La vista previa no se conecta a internet y no puede acceder a la app.
+
+## 0.2.18 - 2026-11-23 - Dependencias al dia
+
+### Changed
+- Dependencias actualizadas: cifrado del almacen de claves (aes-gcm 0.11, sha2 0.11, getrandom 0.4), base de datos local (rusqlite 0.43), tauri-plugin-opener 2.7.3, y las herramientas de desarrollo (TypeScript 7, Vite 8.3.8, Vitest 5, jsdom 31). No cambia nada visible; las claves guardadas y los chats se siguen abriendo igual.
+
+## 0.2.17 - 2026-11-23 - Artifacts en el panel y navegador estable en Windows
+
+### Fixed
+- Los enlaces de archivos compartidos (artifacts.nan.builders y artifacts.helmcode.com) muestran el archivo en la vista previa lateral, no solo sus datos: las webs se abren aisladas y sin red, y los PDF, imagenes, textos, hojas y documentos con su visor. Si el enlace es privado o no se puede mostrar, ofrece abrirlo en el navegador.
+- Windows: cerrar el navegador desde la barra del chat ya no deja la ventana de la app en blanco. El navegador usa ahora un motor separado del de la app, asi que cerrarlo no afecta al chat.
+
+## 0.2.16 - 2026-11-19 - Permitir sin preguntar por defecto
+
+### Changed
+- "Permitir sin preguntar" pasa a ser el modo por defecto, a peticion de los primeros testers: preguntar en cada accion resultaba pesado y prefieren activar ellos que les pregunte.
+- Carpetas: en Ajustes el selector "Carpetas nuevas" empieza en "Permitir sin preguntar", y una carpeta anadida desde el chat se anade en ese modo. Despues de elegir la carpeta, el sistema pide una confirmacion. Si la cancelas, la carpeta queda en "Preguntar siempre". Volver a elegir una carpeta que ya tenias no cambia su modo. Las carpetas que ya tenias conservan su modo, y "Todo el equipo" sigue empezando en "Preguntar siempre".
+- Navegador: el selector "Navegador" pasa a "Permitir sin preguntar" en las instalaciones nuevas y, una sola vez, en las que ya existian. Si lo vuelves a poner en "Preguntar siempre", se respeta.
+- En cualquier modo siguen preguntando las direcciones de tu red local, los inicios de sesion, los pagos y compartir enlaces, y el asistente nunca escribe contrasenas, codigos ni datos de tarjeta.
+
 ## 0.2.15 - 2026-11-18 - Comparte hablando y navega sin tantas preguntas
 
 ### New

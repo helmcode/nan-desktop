@@ -1,15 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BRUSH_ALPHA,
   BRUSH_SCREEN_PX,
   INITIAL_TOOL_STATE,
   MARK_COLOR,
+  MAX_ANNOTATION_SIDE,
   RECT_SCREEN_PX,
   annotatedInstruction,
+  annotationCanvasSize,
   composeAnnotated,
   hasMarks,
   paintMarks,
   rectFrom,
+  renderAnnotatedPng,
   reservedForSuffix,
   toImagePoint,
   toolReducer,
@@ -18,7 +21,7 @@ import {
   type ToolAction,
   type ToolState,
 } from "./annotate";
-import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, sendableReferences, FLUX_MODEL, QWEN_EDIT_MODEL } from "./studio";
+import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, sendableReferences, editModelFor } from "./studio";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 
@@ -239,6 +242,60 @@ describe("painting the marks", () => {
   });
 });
 
+describe("the marked copy's size", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("caps the long side at 2048 px with the aspect kept, never upscaling", () => {
+    expect(MAX_ANNOTATION_SIDE).toBe(2048);
+    // A 24 MP iPhone photo.
+    const phone = annotationCanvasSize({ width: 5712, height: 4284 });
+    expect(phone).toMatchObject({ width: 2048, height: 1536 });
+    expect(phone.scale).toBeCloseTo(2048 / 5712, 10);
+    // Portrait.
+    expect(annotationCanvasSize({ width: 3000, height: 4000 })).toMatchObject({ width: 1536, height: 2048 });
+    // Already small: as is.
+    expect(annotationCanvasSize({ width: 1000, height: 500 })).toEqual({ width: 1000, height: 500, scale: 1 });
+    expect(annotationCanvasSize({ width: 2048, height: 10 })).toEqual({ width: 2048, height: 10, scale: 1 });
+  });
+
+  it("renders a 24 MP base at 2048 px, the marks scaled with it", async () => {
+    const calls: string[] = [];
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        ...recorder().ctx,
+        scale: (x: number, y: number) => calls.push(`scale ${x} ${y}`),
+        drawImage: (_i: unknown, ...args: number[]) => calls.push(`drawImage ${args.join(" ")}`),
+        strokeRect: (...args: number[]) => calls.push(`strokeRect ${args.join(" ")}`),
+      }),
+      toDataURL: () => "data:image/png;base64,UE5H",
+    };
+    vi.stubGlobal("document", { createElement: (tag: string) => (tag === "canvas" ? canvas : null) });
+    vi.stubGlobal(
+      "Image",
+      class {
+        crossOrigin = "";
+        src = "";
+        decode = () => Promise.resolve();
+      },
+    );
+    const png = await renderAnnotatedPng("asset://base.jpg", { width: 5712, height: 4284 }, {
+      strokes: [],
+      rect: { x: 100, y: 200, w: 300, h: 400, width: 15 },
+    });
+    expect(png).toBe("UE5H");
+    expect([canvas.width, canvas.height]).toEqual([2048, 1536]);
+    const scale = 2048 / 5712;
+    // The context is scaled once, then the base and marks are drawn in image pixels.
+    expect(calls[0]).toBe(`scale ${scale} ${scale}`);
+    expect(calls).toContain("drawImage 0 0 5712 4284");
+    expect(calls).toContain("strokeRect 100 200 300 400");
+  });
+});
+
 describe("the annotated instruction", () => {
   const suffix = "Apply the change ONLY inside the area marked in magenta in the second image; do not modify anything outside it.";
 
@@ -286,8 +343,12 @@ describe("the region copy in both languages", () => {
 
 describe("what a marked edit can send", () => {
   it("needs a model that takes two images", () => {
-    expect(regionToolsAvailable(QWEN_EDIT_MODEL)).toBe(true);
-    expect(regionToolsAvailable(FLUX_MODEL)).toBe(false);
+    // Both tenants run the desktop image model (3 images): tools on.
+    expect(regionToolsAvailable(editModelFor("nan"))).toBe(true);
+    expect(regionToolsAvailable(editModelFor("helmcode"))).toBe(true);
+    // A one-image model cannot carry the marked copy.
+    expect(regionToolsAvailable("flux-3-image-klein")).toBe(false);
+    expect(regionToolsAvailable(editModelFor("unknown"))).toBe(false);
   });
 
   it("the marked copy takes one reference slot", () => {

@@ -3,13 +3,15 @@
 // (inside active grants only); web pages go through the platform fetch
 // wrapper, with a branded open-in-browser card as the fallback.
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  fetchArtifactLinkPreview,
   fetchWebPreview,
   readFileWithSiteForPreview,
   rejectionKind,
   releaseSitePreview,
+  type ArtifactLinkPreview,
   type FileForPreview,
   type WebPreview,
 } from "../core";
@@ -17,14 +19,19 @@ import { SitePreview } from "./sitePreview";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { folderName, hostOf } from "../copy";
 import { useT } from "../i18n";
-import { IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
+import { IconDownload, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
 import { BrandMark } from "../brand";
 import { Markdown, openExternal } from "../Markdown";
 import { isEditableImagePath } from "../studio/studio";
 import { isTopLayer, useEscapeLayer } from "../escapeLayers";
-import { previewKind, targetKey, type PreviewTarget } from "./kind";
+import { isArtifactShareUrl, previewKind, targetKey, type PreviewTarget } from "./kind";
 import { revealInFolder } from "./reveal";
 import { shareSourceFor, type ShareSource } from "../artifacts/artifacts";
+import { videoPreview, type VideoAskContext, type VideoPreviewInfo } from "../video/api";
+import { useVideoRevision } from "../video/useVideoRevision";
+
+const VideoPlayer = lazy(() => import("../video/VideoPlayer").then((m) => ({ default: m.VideoPlayer })));
+const PreviewExport = lazy(() => import("../video/PreviewExport"));
 
 const Renderers = {
   image: lazy(() => import("./renderers").then((m) => ({ default: m.ImagePreview }))),
@@ -96,6 +103,157 @@ function WebBody({ profileId, url, onOpenLink }: { profileId: string; url: strin
   );
 }
 
+/// Issue #57: an HTML artifact's sandboxed token goes back to the core when
+/// its preview is gone (same ephemeral document class as a user's HTML).
+function releaseArtifact(artifact: ArtifactLinkPreview): void {
+  if (artifact.siteUrl !== null) releaseSitePreview(artifact.siteUrl);
+}
+
+/// Issue #57: a shared artifact link shows the artifact itself. The core
+/// fetches the share page and the bytes (no credentials); HTML runs in the
+/// sandboxed frame, every other type in the existing renderers. A link the
+/// core cannot show here (restricted, expired, an unknown type) falls back
+/// to the open-in-browser card.
+function ArtifactBody({ url, onOpenLink }: { url: string; onOpenLink: (url: string) => void }) {
+  const t = useT();
+  const state = useLoad<ArtifactLinkPreview>(`artifact:${url}`, () => fetchArtifactLinkPreview(url), releaseArtifact);
+  if (state.status === "loading") return <p className="preview-note">{t.preview.loading}</p>;
+  if (state.status === "error") {
+    if (state.kind === "too_large") return <LinkOutCard url={url} message={t.preview.tooLarge} />;
+    const message = state.kind === "not_found" ? t.preview.artifactGone : t.preview.artifactUnavailable;
+    return <LinkOutCard url={url} message={message} />;
+  }
+  const artifact = state.value;
+  const name = artifact.title ?? artifact.filename ?? hostOf(url);
+  const path = artifact.filename ?? "artifact.txt";
+  if (artifact.kind === "html") {
+    // A direct child of .preview-body, like a local HTML file, so the frame
+    // fills the pane (App.css `.preview-body:has(> .preview-site)`).
+    return artifact.siteUrl !== null ? (
+      <SitePreview url={artifact.siteUrl} name={name} />
+    ) : (
+      <LinkOutCard url={url} message={t.preview.artifactUnavailable} />
+    );
+  }
+  let body;
+  switch (artifact.kind) {
+    case "image":
+      body = <Renderers.image bytes={artifact.bytes} alt={name} />;
+      break;
+    case "pdf":
+      body = <Renderers.pdf bytes={artifact.bytes} />;
+      break;
+    case "markdown":
+      body = <Renderers.text bytes={artifact.bytes} path={path} markdown />;
+      break;
+    case "text":
+      body = <Renderers.text bytes={artifact.bytes} path={path} markdown={false} />;
+      break;
+    case "sheet":
+      body = <Renderers.sheet bytes={artifact.bytes} />;
+      break;
+    case "docx":
+      body = <Renderers.docx bytes={artifact.bytes} onOpenLink={onOpenLink} />;
+      break;
+    default:
+      body = null;
+  }
+  if (body === null) return <LinkOutCard url={url} message={t.preview.artifactUnavailable} />;
+  return (
+    <article className="preview-artifact">
+      {artifact.title && <h2 className="preview-web-title">{artifact.title}</h2>}
+      {body}
+    </article>
+  );
+}
+
+/// R-V1: a video preview's token goes back to the core when its player is
+/// gone (the target changed or the pane closed).
+function releaseVideo(info: VideoPreviewInfo): void {
+  releaseSitePreview(info.url);
+}
+
+/// R-V1: a project of the user's video library in the sandboxed player.
+///
+/// Round 24: it follows the assistant. Every `create_video`/`edit_video`
+/// write of this project (debounced, see useVideoRevision) loads a fresh
+/// preview; the current one stays on screen until the new one is ready
+/// (no blank flash, no loop), the new player resumes at the same playhead,
+/// and the old preview token goes back to the core. A reload that fails
+/// keeps the last good preview.
+function VideoBody({
+  profileId,
+  projectId,
+  exporting,
+  onSignIn,
+  onFixLayout,
+}: {
+  profileId: string;
+  projectId: string;
+  exporting: boolean;
+  onSignIn?: () => void;
+  onFixLayout?: (text: string, context: VideoAskContext) => void;
+}) {
+  const t = useT();
+  const changes = useVideoRevision(projectId);
+  const [state, setState] = useState<LoadState<VideoPreviewInfo>>({ status: "loading" });
+  const [startAt, setStartAt] = useState(0);
+  // Full screen survives the reload of the player after an assistant edit.
+  const [fullscreen, setFullscreen] = useState(false);
+  const shown = useRef<VideoPreviewInfo | null>(null);
+  const time = useRef(0);
+  useEffect(() => {
+    let cancelled = false;
+    videoPreview(profileId, projectId)
+      .then((info) => {
+        if (cancelled) return releaseVideo(info);
+        const previous = shown.current;
+        shown.current = info;
+        setStartAt(previous ? Math.min(time.current, Math.max(0, info.duration - 0.05)) : 0);
+        setState({ status: "ready", value: info });
+        if (previous) releaseVideo(previous);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled && !shown.current) setState({ status: "error", kind: rejectionKind(err) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profileId, projectId, changes]);
+  // The last preview's token goes back when the panel closes.
+  useEffect(
+    () => () => {
+      if (shown.current) releaseVideo(shown.current);
+      shown.current = null;
+    },
+    [],
+  );
+  if (state.status === "loading") return <p className="preview-note">{t.video.loading}</p>;
+  if (state.status === "error") {
+    const message =
+      state.kind === "not_found" ? t.video.gone : state.kind === "too_large" ? t.video.tooLarge : t.video.previewFailed;
+    return <p className="preview-note">{message}</p>;
+  }
+  return (
+    <article className="preview-video">
+      <h2 className="preview-web-title">{state.value.title}</h2>
+      <VideoPlayer
+        key={state.value.url}
+        info={state.value}
+        startAt={startAt}
+        fullscreen={fullscreen}
+        onFullscreenChange={setFullscreen}
+        onTime={(seconds) => {
+          time.current = seconds;
+        }}
+      />
+      {exporting && (
+        <PreviewExport profileId={profileId} projectId={projectId} revision={changes} onSignIn={onSignIn} onFixLayout={onFixLayout} />
+      )}
+    </article>
+  );
+}
+
 /// R22: a user HTML document's ephemeral token goes back to the core when
 /// its preview is gone (a tool website's token is never released).
 function releaseFile(file: FileForPreview): void {
@@ -161,6 +319,9 @@ export default function PreviewPane({
   onEditImage,
   onRemove,
   onShare,
+  onOpenVideo,
+  onSignIn,
+  onFixLayout,
 }: {
   target: PreviewTarget;
   profileId: string;
@@ -176,14 +337,23 @@ export default function PreviewPane({
   /// When set (shared artifacts available), a shareable file or generated
   /// image shows a "Share" button that opens the share-as-link dialog.
   onShare?: (source: ShareSource) => void;
+  /// R-V1: when set, a video shows "Edit video", which opens the Videos
+  /// editor on it.
+  onOpenVideo?: (projectId: string) => void;
+  /// R-V1: the session expired during a video export: sign in again.
+  onSignIn?: () => void;
+  /// Round 25: send the assistant the request to fix video formats that
+  /// come out cut off (once the export's automatic fix gave up).
+  onFixLayout?: (text: string, context: VideoAskContext) => void;
 }) {
   const t = useT();
   const isWeb = target.kind === "web";
+  const isVideo = target.kind === "video";
   const isImage = target.kind === "media" || (target.kind === "file" && previewKind(target) === "image");
   const editable =
     onEditImage !== undefined &&
     (target.kind === "media" || (target.kind === "file" && previewKind(target) === "image" && isEditableImagePath(target.ref)));
-  const title = isWeb ? hostOf(target.ref) : folderName(target.ref);
+  const title = isWeb ? hostOf(target.ref) : isVideo ? t.video.previewTitle : folderName(target.ref);
   const key = targetKey(target);
   // Only local files the user granted live in a folder of theirs; web pages
   // and generated images (app data) have nothing to show in a folder.
@@ -194,6 +364,9 @@ export default function PreviewPane({
     revealInFolder(profileId, target.ref).catch(() => setRevealFailedFor(key));
   };
   const shareSource = onShare ? shareSourceFor(target) : null;
+  // R-V1: the video's export section, opened from the header.
+  const [exportingFor, setExportingFor] = useState<string | null>(null);
+  const exporting = isVideo && exportingFor === key;
 
   // Round 17 review (U1): the pane is an escape layer like every other inner
   // surface. A surface opened after it (a row menu, a dialog) sits above it
@@ -228,6 +401,24 @@ export default function PreviewPane({
             onClick={() => openExternal(target.ref)}
           >
             <IconExternal size={16} />
+          </button>
+        )}
+        {isVideo && previewKind(target) === "video" && (
+          <button
+            type="button"
+            className={`btn btn-sm preview-export ${exporting ? "btn-primary" : "btn-secondary"}`}
+            aria-expanded={exporting}
+            aria-controls="preview-video-export"
+            onClick={() => setExportingFor(exporting ? null : key)}
+          >
+            <IconDownload size={14} />
+            {t.video.previewExport}
+          </button>
+        )}
+        {isVideo && onOpenVideo && (
+          <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onOpenVideo(target.ref)}>
+            <IconPencil size={14} />
+            {t.video.edit}
           </button>
         )}
         {editable && (
@@ -291,11 +482,19 @@ export default function PreviewPane({
               </div>
             ) : target.kind === "media" ? (
               <img className="preview-image" src={convertFileSrc(target.ref)} alt={title} />
-            ) : isWeb ? (
-              previewKind(target) === "web" ? (
-                <WebBody profileId={profileId} url={target.ref} onOpenLink={onOpenLink} />
+            ) : isVideo ? (
+              previewKind(target) === "video" ? (
+                <VideoBody profileId={profileId} projectId={target.ref} exporting={exporting} onSignIn={onSignIn} onFixLayout={onFixLayout} />
               ) : (
                 <p className="preview-note">{t.preview.unsupported}</p>
+              )
+            ) : isWeb ? (
+              previewKind(target) !== "web" ? (
+                <p className="preview-note">{t.preview.unsupported}</p>
+              ) : isArtifactShareUrl(target.ref) ? (
+                <ArtifactBody url={target.ref} onOpenLink={onOpenLink} />
+              ) : (
+                <WebBody profileId={profileId} url={target.ref} onOpenLink={onOpenLink} />
               )
             ) : (
               <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} />
