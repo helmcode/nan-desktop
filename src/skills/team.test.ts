@@ -880,7 +880,7 @@ describe("review fixes", () => {
     const people = publishedRow(parsed, { id: "sk" }, undefined, {
       audience: "people",
       recipients: ["U1"],
-      names: { u1: "ana@example.com" },
+      names: { U1: "ana@example.com" },
     });
     expect(people).toMatchObject({ mine: true, audience: "people", recipients: [{ user_id: "u1", name: "ana@example.com" }] });
     const previous = meta("sk", { audience: "people", recipients: [{ user_id: "u9", name: "Old" }] });

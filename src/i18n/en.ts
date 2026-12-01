@@ -846,7 +846,7 @@ export const en = {
       peopleChosen: "Chosen people",
       peopleSearch: "Search people…",
       peopleLoading: "Loading people…",
-      peopleUnavailable: "Could not load your team. Try again later, or share with the whole team.",
+      peopleUnavailable: "Could not load your team. Try again, or share with the whole team.",
       peopleOnlyYou: "There is nobody else in your organization yet.",
       peopleNone: "Nobody matches.",
       peopleSelected: (n: number) =>

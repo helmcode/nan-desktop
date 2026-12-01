@@ -841,7 +841,7 @@ export const es: Strings = {
       peopleChosen: "Personas elegidas",
       peopleSearch: "Buscar personas…",
       peopleLoading: "Cargando personas…",
-      peopleUnavailable: "No se ha podido cargar tu equipo. Vuelve a intentarlo más tarde o compártela con todo el equipo.",
+      peopleUnavailable: "No se ha podido cargar tu equipo. Vuelve a intentarlo o compártela con todo el equipo.",
       peopleOnlyYou: "Aún no hay nadie más en tu organización.",
       peopleNone: "Nadie coincide.",
       peopleSelected: (n: number) =>

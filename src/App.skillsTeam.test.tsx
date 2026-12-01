@@ -1536,7 +1536,7 @@ describe("Share dialog: review fixes", () => {
     await waitFor(() => expect(people.disabled).toBe(false));
     fireEvent.click(people);
     expect(within(dialog).getByRole("alert").textContent).toContain(
-      "Could not load your team. Try again later, or share with the whole team.",
+      "Could not load your team. Try again, or share with the whole team.",
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(await within(dialog).findByRole("checkbox", { name: new RegExp(LUIS_EMAIL) })).toBeTruthy();
@@ -1562,6 +1562,13 @@ describe("Share dialog: review fixes", () => {
       expect(
         (within(dialog).getByRole("radio", { name: "Whole team (needs admin approval)" }) as HTMLInputElement).checked,
       ).toBe(true);
+      // A quick Share before the list answers sends no audience (safe on an older server).
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
+      });
+      await waitFor(() => expect(invokedWith("skills_team_request").some((a) => a?.method === "POST")).toBe(true));
+      const post = invokedWith("skills_team_request").find((a) => a?.method === "POST");
+      expect("audience" in (post?.body as Record<string, unknown>)).toBe(false);
     } finally {
       invoke.mockImplementation(real);
     }
@@ -1734,5 +1741,22 @@ describe("Team tab: review fixes", () => {
     expect(await screen.findAllByText("Wait a moment and try again.")).not.toHaveLength(0);
     expect(created()).toBe(0);
     expect(screen.queryByRole("heading", { name: "Edit skill", level: 1 })).toBeNull();
+  });
+});
+
+describe("Share dialog layout (UX round 2)", () => {
+  // jsdom has no layout: pin the CSS contract instead. The dialog scrolls
+  // inside the window and no child (the preview above all) shrinks to fit.
+  it("scrolls within the viewport and never collapses the preview", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync("src/App.css", "utf8");
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\>]/g, "\\$&");
+      return new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    };
+    expect(rule(".share-dialog")).toMatch(/max-height:\s*calc\(100vh - 3rem\)/);
+    expect(rule(".share-dialog")).toMatch(/overflow-y:\s*auto/);
+    expect(rule(".share-dialog > *")).toMatch(/flex-shrink:\s*0/);
+    expect(rule(".share-dialog .artifact-chips")).toMatch(/overflow-y:\s*auto/);
   });
 });

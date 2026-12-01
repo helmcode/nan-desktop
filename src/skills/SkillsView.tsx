@@ -706,7 +706,9 @@ function ShareDialog({
   const choosing = source.kind !== "unsupported" || alreadyPeople;
   const peopleLoading = source.kind === "loading" && !alreadyPeople;
   const toPeople = choosing && audience === "people";
-  const target: ShareTarget | null = !choosing
+  // While the members load the server's support is unknown: an org share
+  // sends no audience (what an older server always understood).
+  const target: ShareTarget | null = !choosing || (peopleLoading && audience === "org")
     ? null
     : toPeople
       ? { audience: "people", recipients: picked, names: Object.fromEntries(picked.map((id) => [id, pickedLabel(id)])) }
@@ -746,7 +748,10 @@ function ShareDialog({
     }, 0);
   };
   // People the server said are no longer in the org (400 recipient_not_member).
-  const gone = new Set(failure?.problem === "recipient_not_member" ? (failure.recipients ?? []) : []);
+  const goneIds = new Set(
+    (failure?.problem === "recipient_not_member" ? (failure.recipients ?? []) : []).map((id) => id.toLowerCase()),
+  );
+  const gone = new Set(picked.filter((id) => goneIds.has(id.toLowerCase())));
 
   const people = source.kind === "ready" ? source.people : [];
   // Who is picked, by name: the member list first, the row's own names for

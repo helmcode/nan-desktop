@@ -3702,6 +3702,12 @@ button:disabled {
 }
 
 /* Up to 50 chosen people: the chips scroll instead of growing the dialog. */
+/* .modal is a flex column: without this the preview collapses to a sliver
+   when the people picker is open; the dialog scrolls instead. */
+.share-dialog > * {
+  flex-shrink: 0;
+}
+
 .share-dialog .artifact-chips {
   max-height: 6.5rem;
   overflow-y: auto;

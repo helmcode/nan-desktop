@@ -749,6 +749,11 @@ export function shareTargetFields(
   return { audience: "people", recipients: [...new Set(target.recipients.map((id) => id.toLowerCase()))] };
 }
 
+/** Display names keyed by lowercased id (the body sends lowercased ids). */
+function namesByLowerId(names: Record<string, string> | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(names ?? {}).map(([id, name]) => [id.toLowerCase(), name]));
+}
+
 /**
  * The row a publish reply describes. The publisher is the author, so it is
  * `mine`; when the reply leaves out `audience` or `recipients`, what was
@@ -767,7 +772,7 @@ export function publishedRow(
     if (target?.audience === "people") {
       row.recipients = shareTargetFields(target).recipients?.map((id) => ({
         user_id: id,
-        name: target.names?.[id] ?? previous?.recipients?.find((r) => r.user_id === id)?.name ?? "",
+        name: namesByLowerId(target.names)[id] ?? previous?.recipients?.find((r) => r.user_id === id)?.name ?? "",
       }));
     } else if (!target) {
       row.recipients = previous?.recipients ?? [];
