@@ -49,6 +49,7 @@
     "allow-image-edit-pick",
     "allow-image-edit-stage",
     "allow-image-edit-stage-annotation",
+    "allow-image-edit-drop-target",
     "allow-tools-grant-add",
     "allow-tools-grant-computer-wide",
     "allow-tools-grant-list",

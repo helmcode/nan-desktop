@@ -75,8 +75,6 @@ export type SkillsViewProps = {
   onDeleted: (id: string) => void;
   onUse: (skill: Skill) => void;
   onBack: () => void;
-  /** Where Back returns to (round 14/C1: the same label Settings uses). */
-  backLabel?: string;
   /** S4: the team library and sharing. `null` (NaN) hides both. */
   team?: TeamProps | null;
 };
@@ -127,7 +125,6 @@ export function SkillsView({
   onDeleted,
   onUse,
   onBack,
-  backLabel,
   team = null,
 }: SkillsViewProps) {
   const t = useT();
@@ -180,7 +177,7 @@ export function SkillsView({
       <header className="settings-header">
         <button type="button" className="btn btn-ghost btn-sm" onClick={form ? () => onFormChange(null) : onBack}>
           <IconArrowLeft size={16} />
-          {form ? s.title : (backLabel ?? s.back)}
+          {form ? s.title : s.back}
         </button>
         <h1 id="skills-title">{form ? (form.id ? s.formEditTitle : s.formNewTitle) : s.title}</h1>
         {!form && <p className="section-lede">{activeTab === "team" ? s.team.intro : s.intro}</p>}

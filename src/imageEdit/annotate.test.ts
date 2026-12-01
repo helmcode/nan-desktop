@@ -9,7 +9,9 @@ import {
   annotatedInstruction,
   annotationCanvasSize,
   composeAnnotated,
+  canUndo,
   hasMarks,
+  isUndoKey,
   paintMarks,
   rectFrom,
   renderAnnotatedPng,
@@ -21,7 +23,7 @@ import {
   type ToolAction,
   type ToolState,
 } from "./annotate";
-import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, sendableReferences, editModelFor } from "./studio";
+import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, editModelFor, maxRequestImages, maxEditImages } from "./imageEdit";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 
@@ -56,7 +58,9 @@ describe("the tool state machine", () => {
       // Moves after the release draw nothing.
       { type: "move", point: p(99, 99) },
     ]);
-    expect(state.marks.strokes).toEqual([{ points: [p(10, 10), p(20, 10), p(30, 15)], width: BRUSH_SCREEN_PX * 2 }]);
+    expect(state.marks).toEqual([
+      { kind: "stroke", points: [p(10, 10), p(20, 10), p(30, 15)], width: BRUSH_SCREEN_PX * 2 },
+    ]);
     expect(state.drag).toBeNull();
     expect(hasMarks(state.marks)).toBe(true);
   });
@@ -70,25 +74,29 @@ describe("the tool state machine", () => {
       { type: "move", point: p(6, 6) },
       { type: "up" },
     ]);
-    expect(state.marks.strokes.map((s) => s.points.length)).toEqual([1, 2]);
+    expect(state.marks.map((m) => (m.kind === "stroke" ? m.points.length : -1))).toEqual([1, 2]);
   });
 
-  it("a rectangle drag replaces the previous rectangle, in any direction", () => {
+  it("each rectangle drag adds one mark, resized while dragging, in any direction", () => {
     const first = run([
       { type: "select", tool: "rect" },
       { type: "down", point: p(10, 10), scale: 1 },
+      { type: "move", point: p(30, 30) },
       { type: "move", point: p(50, 40) },
       { type: "up" },
     ]);
-    expect(first.marks.rect).toEqual({ x: 10, y: 10, w: 40, h: 30, width: RECT_SCREEN_PX });
+    expect(first.marks).toEqual([{ kind: "rect", x: 10, y: 10, w: 40, h: 30, width: RECT_SCREEN_PX }]);
     const second = run(
       [{ type: "down", point: p(80, 90), scale: 2 }, { type: "move", point: p(60, 70) }, { type: "up" }],
       first,
     );
-    expect(second.marks.rect).toEqual({ x: 60, y: 70, w: 20, h: 20, width: RECT_SCREEN_PX * 2 });
+    expect(second.marks).toEqual([
+      first.marks[0],
+      { kind: "rect", x: 60, y: 70, w: 20, h: 20, width: RECT_SCREEN_PX * 2 },
+    ]);
   });
 
-  it("a click with the rectangle keeps the current one", () => {
+  it("a click with the rectangle adds no mark", () => {
     const drawn = run([
       { type: "select", tool: "rect" },
       { type: "down", point: p(0, 0), scale: 1 },
@@ -96,7 +104,7 @@ describe("the tool state machine", () => {
       { type: "up" },
     ]);
     const clicked = run([{ type: "down", point: p(50, 50), scale: 1 }, { type: "move", point: p(51, 50) }, { type: "up" }], drawn);
-    expect(clicked.marks.rect).toEqual(drawn.marks.rect);
+    expect(clicked.marks).toEqual(drawn.marks);
   });
 
   it("brush and rectangle marks live together", () => {
@@ -109,8 +117,71 @@ describe("the tool state machine", () => {
       { type: "move", point: p(10, 10) },
       { type: "up" },
     ]);
-    expect(state.marks.strokes).toHaveLength(1);
-    expect(state.marks.rect).not.toBeNull();
+    expect(state.marks.map((m) => m.kind)).toEqual(["stroke", "rect"]);
+  });
+
+  it("undo removes ONLY the last mark, one per undo, whatever its kind", () => {
+    const drawn = run([
+      { type: "select", tool: "brush" },
+      { type: "down", point: p(1, 1), scale: 1 },
+      { type: "up" },
+      { type: "down", point: p(5, 5), scale: 1 },
+      { type: "move", point: p(6, 6) },
+      { type: "up" },
+      { type: "select", tool: "rect" },
+      { type: "down", point: p(0, 0), scale: 1 },
+      { type: "move", point: p(10, 10) },
+      { type: "up" },
+    ]);
+    expect(drawn.marks.map((m) => m.kind)).toEqual(["stroke", "stroke", "rect"]);
+    const once = toolReducer(drawn, { type: "undo" });
+    expect(once.marks).toEqual(drawn.marks.slice(0, 2));
+    expect(once.tool).toBe("rect");
+    const twice = toolReducer(once, { type: "undo" });
+    expect(twice.marks).toEqual(drawn.marks.slice(0, 1));
+    const empty = toolReducer(toolReducer(twice, { type: "undo" }), { type: "undo" });
+    expect(empty.marks).toEqual([]);
+    // Undo with nothing marked changes nothing.
+    expect(toolReducer(empty, { type: "undo" })).toBe(empty);
+  });
+
+  it("one undo right after a clear brings every cleared mark back", () => {
+    const drawn = run([
+      { type: "select", tool: "brush" },
+      { type: "down", point: p(1, 1), scale: 1 },
+      { type: "up" },
+      { type: "down", point: p(5, 5), scale: 1 },
+      { type: "up" },
+    ]);
+    const cleared = toolReducer(drawn, { type: "clear" });
+    expect(cleared.marks).toEqual([]);
+    expect(canUndo(cleared)).toBe(true);
+    const back = toolReducer(cleared, { type: "undo" });
+    expect(back.marks).toEqual(drawn.marks);
+    expect(back.cleared).toBeNull();
+    // Then undo goes one mark at a time again.
+    expect(toolReducer(back, { type: "undo" }).marks).toEqual(drawn.marks.slice(0, 1));
+    // A new mark after a clear forgets the cleared ones.
+    const redrawn = run([{ type: "down", point: p(9, 9), scale: 1 }, { type: "up" }], cleared);
+    expect(redrawn.cleared).toBeNull();
+    expect(toolReducer(toolReducer(redrawn, { type: "undo" }), { type: "undo" }).marks).toEqual([]);
+    // Clearing nothing keeps the stash empty; reset forgets everything.
+    expect(toolReducer(INITIAL_TOOL_STATE, { type: "clear" })).toBe(INITIAL_TOOL_STATE);
+    expect(canUndo(INITIAL_TOOL_STATE)).toBe(false);
+    expect(toolReducer(cleared, { type: "reset" })).toEqual(INITIAL_TOOL_STATE);
+  });
+
+  it("undo during a rectangle drag drops that rectangle and ends the drag", () => {
+    const dragging = run([
+      { type: "select", tool: "rect" },
+      { type: "down", point: p(0, 0), scale: 1 },
+      { type: "move", point: p(10, 10) },
+    ]);
+    const undone = toolReducer(dragging, { type: "undo" });
+    expect(undone.marks).toEqual([]);
+    expect(undone.drag).toBeNull();
+    // The next move draws nothing.
+    expect(toolReducer(undone, { type: "move", point: p(20, 20) }).marks).toEqual([]);
   });
 
   it("clear removes the marks and keeps the tool; reset removes everything", () => {
@@ -131,7 +202,25 @@ describe("the tool state machine", () => {
   });
 
   it("rectFrom normalizes the corners", () => {
-    expect(rectFrom(p(5, 9), p(1, 2), 3)).toEqual({ x: 1, y: 2, w: 4, h: 7, width: 3 });
+    expect(rectFrom(p(5, 9), p(1, 2), 3)).toEqual({ kind: "rect", x: 1, y: 2, w: 4, h: 7, width: 3 });
+  });
+
+  it("Cmd+Z and Ctrl+Z are undo; Shift (redo), Alt or a plain Z are not", () => {
+    const key = (extra: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }>) => ({
+      key: "z",
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      ...extra,
+    });
+    expect(isUndoKey(key({ metaKey: true }))).toBe(true);
+    expect(isUndoKey(key({ ctrlKey: true }))).toBe(true);
+    expect(isUndoKey(key({ ctrlKey: true, key: "Z" }))).toBe(true);
+    expect(isUndoKey(key({}))).toBe(false);
+    expect(isUndoKey(key({ metaKey: true, shiftKey: true }))).toBe(false);
+    expect(isUndoKey(key({ ctrlKey: true, altKey: true }))).toBe(false);
+    expect(isUndoKey(key({ metaKey: true, key: "y" }))).toBe(false);
   });
 });
 
@@ -191,31 +280,30 @@ function recorder() {
 }
 
 describe("painting the marks", () => {
-  const marks: Marks = {
-    strokes: [
-      { points: [p(1, 1), p(5, 5)], width: 24 },
-      { points: [p(9, 9)], width: 24 },
-      { points: [p(2, 2), p(3, 3)], width: 48 },
-    ],
-    rect: { x: 10, y: 20, w: 30, h: 40, width: 3 },
-  };
+  const strokes: Marks = [
+    { kind: "stroke", points: [p(1, 1), p(5, 5)], width: 24 },
+    { kind: "stroke", points: [p(9, 9)], width: 24 },
+    { kind: "stroke", points: [p(2, 2), p(3, 3)], width: 48 },
+  ];
+  const rect: Marks = [{ kind: "rect", x: 10, y: 20, w: 30, h: 40, width: 3 }];
+  const marks: Marks = [...strokes.slice(0, 1), ...rect, ...strokes.slice(1)];
 
   it("paints nothing for no marks", () => {
     const { ctx, calls } = recorder();
-    paintMarks(ctx, { strokes: [], rect: null });
+    paintMarks(ctx, []);
     expect(calls).toEqual([]);
   });
 
   it("brush strokes: one semi-transparent magenta path per width, so overlaps tint once", () => {
     const { ctx, calls } = recorder();
-    paintMarks(ctx, { ...marks, rect: null });
-    const strokes = calls.filter((c) => c.op === "stroke");
-    expect(strokes).toHaveLength(2);
-    for (const s of strokes) {
+    paintMarks(ctx, strokes);
+    const painted = calls.filter((c) => c.op === "stroke");
+    expect(painted).toHaveLength(2);
+    for (const s of painted) {
       expect(s.alpha).toBe(BRUSH_ALPHA);
       expect(s.style).toBe(MARK_COLOR);
     }
-    expect(strokes.map((s) => s.width)).toEqual([24, 48]);
+    expect(painted.map((s) => s.width)).toEqual([24, 48]);
     expect(BRUSH_ALPHA).toBe(0.4);
     // The first path carries both 24 px strokes, the click as a dot.
     const firstPath = calls.slice(0, calls.findIndex((c) => c.op === "stroke"));
@@ -227,8 +315,17 @@ describe("painting the marks", () => {
 
   it("the rectangle: a 3 px magenta outline at full strength", () => {
     const { ctx, calls } = recorder();
-    paintMarks(ctx, { strokes: [], rect: marks.rect });
+    paintMarks(ctx, rect);
     expect(calls).toEqual([{ op: "strokeRect", args: [10, 20, 30, 40], alpha: 1, style: MARK_COLOR, width: 3 }]);
+  });
+
+  it("every rectangle is outlined", () => {
+    const { ctx, calls } = recorder();
+    paintMarks(ctx, [...rect, { kind: "rect", x: 1, y: 2, w: 3, h: 4, width: 6 }]);
+    expect(calls.filter((c) => c.op === "strokeRect").map((c) => c.args)).toEqual([
+      [10, 20, 30, 40],
+      [1, 2, 3, 4],
+    ]);
   });
 
   it("the annotated copy is the base at its own size with the marks on top", () => {
@@ -282,10 +379,9 @@ describe("the marked copy's size", () => {
         decode = () => Promise.resolve();
       },
     );
-    const png = await renderAnnotatedPng("asset://base.jpg", { width: 5712, height: 4284 }, {
-      strokes: [],
-      rect: { x: 100, y: 200, w: 300, h: 400, width: 15 },
-    });
+    const png = await renderAnnotatedPng("asset://base.jpg", { width: 5712, height: 4284 }, [
+      { kind: "rect", x: 100, y: 200, w: 300, h: 400, width: 15 },
+    ]);
     expect(png).toBe("UE5H");
     expect([canvas.width, canvas.height]).toEqual([2048, 1536]);
     const scale = 2048 / 5712;
@@ -306,33 +402,33 @@ describe("the annotated instruction", () => {
   it("reserves the suffix in the instruction cap", () => {
     const reserved = reservedForSuffix(suffix);
     const room = MAX_EDIT_INSTRUCTION - reserved;
-    const base = { path: "/data/images/a.png", label: "a", messageId: 1, staged: false };
-    expect(canSubmit(base, "x".repeat(room), false, reserved)).toBe(true);
-    expect(canSubmit(base, "x".repeat(room + 1), false, reserved)).toBe(false);
+    const images = [{ path: "/data/images/a.png", label: "a", messageId: 1 }];
+    expect(canSubmit(images, "x".repeat(room), false, reserved)).toBe(true);
+    expect(canSubmit(images, "x".repeat(room + 1), false, reserved)).toBe(false);
     expect([...annotatedInstruction("x".repeat(room), suffix)].length).toBe(MAX_EDIT_INSTRUCTION);
   });
 });
 
 describe("the region copy in both languages", () => {
   it("carries the fixed suffix, no em dash", () => {
-    expect(es.studio.annotationSuffix).toBe(
+    expect(es.imageEdit.annotationSuffix).toBe(
       "Aplica el cambio SOLO dentro de la zona marcada en magenta de la segunda imagen; no modifiques nada fuera de ella.",
     );
-    expect(en.studio.annotationSuffix).toBe(
+    expect(en.imageEdit.annotationSuffix).toBe(
       "Apply the change ONLY inside the area marked in magenta in the second image; do not modify anything outside it.",
     );
     for (const strings of [en, es]) {
-      const s = strings.studio;
+      const s = strings.imageEdit;
       for (const text of [
         s.toolBrush,
         s.toolRegion,
         s.toolBrushHint,
         s.toolRegionHint,
+        s.undoLabel,
         s.clearMarks,
         s.marksActive,
         s.annotationSuffix,
         s.toolUnavailable("x"),
-        s.referenceNotSent("x"),
       ]) {
         expect(text.length).toBeGreaterThan(0);
         expect(text).not.toContain(String.fromCharCode(0x2014));
@@ -342,8 +438,8 @@ describe("the region copy in both languages", () => {
 });
 
 describe("what a marked edit can send", () => {
-  it("needs a model that takes two images", () => {
-    // Both tenants run the desktop image model (3 images): tools on.
+  it("needs a model that takes two images per request", () => {
+    // Both tenants run the desktop image model (6 per request): tools on.
     expect(regionToolsAvailable(editModelFor("nan"))).toBe(true);
     expect(regionToolsAvailable(editModelFor("helmcode"))).toBe(true);
     // A one-image model cannot carry the marked copy.
@@ -351,9 +447,8 @@ describe("what a marked edit can send", () => {
     expect(regionToolsAvailable(editModelFor("unknown"))).toBe(false);
   });
 
-  it("the marked copy takes one reference slot", () => {
-    expect(sendableReferences(2, false)).toBe(2);
-    expect(sendableReferences(2, true)).toBe(1);
-    expect(sendableReferences(0, true)).toBe(0);
+  it("the marked copy rides in the extra wire slot: it never costs a reference", () => {
+    const model = editModelFor("nan");
+    expect(maxRequestImages(model)).toBe(maxEditImages(model) + 1);
   });
 });

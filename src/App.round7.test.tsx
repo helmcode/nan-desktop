@@ -130,7 +130,7 @@ describe("composer image mode clarity (round 7)", () => {
   });
 });
 
-describe("chat images get the hover download icon (round 7)", () => {
+describe("chat images offer Save from their menu (round 7, now the image menu)", () => {
   it("an image-mode result and a tool image both carry it, wired to Save-as", async () => {
     rows = [
       row(1, "user", "hola"),
@@ -140,11 +140,12 @@ describe("chat images get the hover download icon (round 7)", () => {
     resetTauri(handlers({ image_save_as: () => null }));
     renderApp();
     await screen.findByText("Here it is.");
-    const icons = screen.getAllByRole("button", { name: "Download image" });
-    expect(icons).toHaveLength(2);
-    // The existing "Save as…" buttons stay.
-    expect(screen.getAllByRole("button", { name: "Save as…" })).toHaveLength(2);
-    fireEvent.click(icons[1]);
+    const images = screen.getAllByRole("button", { name: /^Image options: / });
+    expect(images).toHaveLength(2);
+    // No second "Save as…" under the images: the menu has Save.
+    expect(screen.queryByRole("button", { name: "Save as…" })).toBeNull();
+    fireEvent.click(images[1]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save" }));
     await waitFor(() => expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/t.png" }]));
   });
 });

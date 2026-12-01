@@ -119,7 +119,7 @@ an account (see `test/mock-*.mjs` and [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 | Path | What lives there |
 |------|------------------|
-| `src/` | React UI (chat, settings, previews, artifacts, skills, image studio, i18n) and its Vitest tests (`*.test.ts[x]`) |
+| `src/` | React UI (chat, settings, previews, artifacts, skills, image editing, i18n) and its Vitest tests (`*.test.ts[x]`) |
 | `src-tauri/src/` | Rust core: auth (device flow), encrypted credential vault, chat streaming, tools and approvals, realms, memory sync, artifacts, site preview, updater |
 | `test/` | Dependency-free Node mocks of the platforms and acceptance checks (`t*-check.mjs`) |
 | `scripts/` | Release signing, icon and updater-manifest helpers |

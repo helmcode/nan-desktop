@@ -13,12 +13,12 @@ export function GrantErrorCard({ message, onOpenSettings }: { message: string; o
       <button
         type="button"
         className="btn btn-secondary btn-sm"
-        aria-label={t.studio.openSettingsLabel}
-        title={t.studio.openSettingsLabel}
+        aria-label={t.imageEdit.openSettingsLabel}
+        title={t.imageEdit.openSettingsLabel}
         onClick={onOpenSettings}
       >
         <IconFolder size={14} />
-        {t.studio.openSettings}
+        {t.imageEdit.openSettings}
       </button>
     </div>
   );
