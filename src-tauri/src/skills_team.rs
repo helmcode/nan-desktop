@@ -8,10 +8,13 @@
 //!   library API. The session JWT never leaves the core, so the renderer
 //!   asks for a route and the core adds the Bearer. The route allowlist is
 //!   closed: `GET /api/auth/me`, `GET|POST /api/skills`, `GET|PUT|DELETE
-//!   /api/skills/{id}`; a POST/PUT body must be exactly `{name, title,
-//!   files:[{path, content}]}` (enterprise-api's publish contract: it
-//!   refuses a body without the slug and the title) and the files must pass
-//!   the SAME bundle validator as a local save. The
+//!   /api/skills/{id}` and `GET /api/skills/people` (the members a skill
+//!   can be shared with); a POST/PUT body must be exactly `{name, title,
+//!   files:[{path, content}]}` plus, optionally, `audience` ("org" or
+//!   "people") and, for "people", `recipients` (1..=50 member UUIDs)
+//!   (enterprise-api's publish contract: it refuses a body without the slug
+//!   and the title) and the files must pass the SAME bundle validator as a
+//!   local save. The
 //!   reply is handed back as `{status, etag, body}`; the renderer owns the
 //!   sync decisions (ETag, 304, purge), which keeps them unit-testable.
 //! - The offline cache: `app_data/skills-cache/<profile>/index.json` (the
@@ -39,8 +42,12 @@ use crate::skills::{self, ActiveSkill, SkillError, WireFile};
 pub const CACHE_DIR: &str = "skills-cache";
 /// The per-profile cache index.
 pub const INDEX_FILE: &str = "index.json";
-/// Index schema version; anything else is reset (a cache, never data).
-pub const INDEX_VERSION: u32 = 1;
+/// Index schema version; anything else is reset (a cache, never data),
+/// except the previous version, which is migrated (see [`migrate_index`]).
+pub const INDEX_VERSION: u32 = 2;
+/// The index before the rows carried `mine` / `audience` /
+/// `shared_with_me` / `recipients`: migrated by dropping only its ETag.
+const INDEX_VERSION_V1: u32 = 1;
 /// The org library resource.
 pub const API_SKILLS: &str = "/api/skills";
 /// The account endpoint carrying the `skills_sharing` flag.
@@ -55,6 +62,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The status a library row has once an admin approved it.
 pub const APPROVED: &str = "approved";
+/// The status of a row an admin hid: never served.
+pub const HIDDEN: &str = "hidden";
+/// The members a skill can be shared with (everyone in the org but the caller).
+pub const API_PEOPLE: &str = "/api/skills/people";
+/// Most people one skill can be shared with (enterprise-api's cap).
+pub const MAX_RECIPIENTS: usize = 50;
 /// Longest title the library accepts (enterprise-api `maxSkillTitleRunes`).
 /// Local titles may be longer (`skills::MAX_TITLE_CHARS`), so sharing one
 /// is refused here with `title_too_long` instead of a server 400.
@@ -122,9 +135,18 @@ impl Serialize for TeamError {
     }
 }
 
+/// One person a row is shared with, as its author sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Recipient {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// One row of `GET /api/skills`. Unknown fields are ignored; missing
 /// optional ones default.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TeamMeta {
     pub id: String,
     #[serde(default)]
@@ -139,6 +161,10 @@ pub struct TeamMeta {
     pub featured: bool,
     #[serde(default)]
     pub author_name: String,
+    /// Who shared it, as enterprise-api sends it (users have no display
+    /// name): the fallback when `author_name` is empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_email: String,
     /// Opaque (an RFC 3339 string today): compared, never parsed here.
     #[serde(default)]
     pub updated_at: serde_json::Value,
@@ -146,6 +172,53 @@ pub struct TeamMeta {
     pub bundle_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_reason: Option<String>,
+    /// The caller authored the row (the author may edit and reshare it).
+    #[serde(default)]
+    pub mine: bool,
+    /// "org" or "people"; empty on a server without audiences (= org).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audience: String,
+    /// The audience a pending submission asks for when it differs from
+    /// `audience` (author only): "org" while a people share awaits review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_audience: Option<String>,
+    /// Hash of the approved bundle; set while an approved version is served,
+    /// even when a newer submission is pending again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_sha256: Option<String>,
+    /// Someone shared the row with the caller personally.
+    #[serde(default)]
+    pub shared_with_me: bool,
+    /// Who the row is shared with; only the author receives it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<Recipient>,
+}
+
+impl TeamMeta {
+    /// Whether the row has a version the caller may use, enterprise-api's
+    /// `skillServable`: approved, or an approved version still served while
+    /// a newer submission is pending again (an edit, a people share asking
+    /// for the whole org). Hidden is never served; a row without an approved
+    /// version (a first submission, a rejected one) is not either.
+    pub fn is_served(&self) -> bool {
+        if self.status == APPROVED {
+            return true;
+        }
+        self.status != HIDDEN
+            && self
+                .approved_sha256
+                .as_deref()
+                .is_some_and(|sha| !sha.is_empty())
+    }
+
+    /// Who shared it, for display and the chat provenance.
+    pub fn author(&self) -> &str {
+        if self.author_name.trim().is_empty() {
+            &self.author_email
+        } else {
+            &self.author_name
+        }
+    }
 }
 
 /// A cached bundle: which content and for which `updated_at`.
@@ -199,7 +272,7 @@ impl Index {
     fn approved(&self, id: &str) -> Option<&TeamMeta> {
         self.skills
             .iter()
-            .find(|meta| meta.id == id && meta.status == APPROVED)
+            .find(|meta| meta.id == id && meta.is_served())
     }
 }
 
@@ -264,15 +337,96 @@ pub fn is_valid_remote_id(id: &str) -> bool {
 /// so the sync always asks for `approved` explicitly.
 pub const VERSION_QUERIES: [&str; 2] = ["version=approved", "version=pending"];
 
-/// The closed route allowlist of [`skills_team_request`].
+/// Longest `q` the people search accepts, in characters once decoded (an
+/// email is at most 320; enterprise-api refuses longer).
+pub const MAX_PEOPLE_QUERY_CHARS: usize = 320;
+/// Largest `limit` of a people page (enterprise-api's max).
+pub const MAX_PEOPLE_LIMIT: u32 = 200;
+/// Largest `offset` the people search may ask for.
+pub const MAX_PEOPLE_OFFSET: u32 = 10_000;
+
+/// Decode a percent-encoded query value; `None` for a malformed escape or
+/// bytes that are not UTF-8.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// A plain decimal (digits only, at most 6) in `min..=max`.
+fn number_in(value: &str, min: u32, max: u32) -> bool {
+    !value.is_empty()
+        && value.len() <= 6
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<u32>().is_ok_and(|n| (min..=max).contains(&n))
+}
+
+/// The query `GET /api/skills/people` may carry: each of `q`, `limit` and
+/// `offset` at most once, nothing else. `limit` is 1..=200, `offset`
+/// 0..=10000; `q` is percent-encoded (the `encodeURIComponent` alphabet, so
+/// it can never smuggle another key, a fragment or a path) and decodes to
+/// UTF-8 of at most 320 characters, trimmed, without control characters.
+pub fn people_query_allowed(query: &str) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        if seen.contains(&key) {
+            return false;
+        }
+        seen.push(key);
+        let ok = match key {
+            "limit" => number_in(value, 1, MAX_PEOPLE_LIMIT),
+            "offset" => number_in(value, 0, MAX_PEOPLE_OFFSET),
+            "q" => {
+                value.len() <= 3 * 4 * MAX_PEOPLE_QUERY_CHARS
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
+                    && percent_decode(value).is_some_and(|text| {
+                        text.chars().count() <= MAX_PEOPLE_QUERY_CHARS
+                            && text.trim() == text
+                            && !text.chars().any(char::is_control)
+                    })
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// The closed route allowlist of [`skills_team_request`]. `people` is a
+/// route of its own (GET only, with at most `q`/`limit`/`offset`), never a
+/// skill id.
 pub fn route_allowed(method: &str, path: &str) -> bool {
     let item = |path: &str| {
         path.strip_prefix(API_SKILLS)
             .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(is_valid_remote_id)
+            // Case-sensitive on purpose: enterprise-api (chi) routes are
+            // case-sensitive, so `People` is just an ordinary (unknown) id.
+            .is_some_and(|id| is_valid_remote_id(id) && id != "people")
     };
     match (method, path) {
         ("GET", API_ME) => true,
+        ("GET", API_PEOPLE) => true,
+        ("GET", _) if path.starts_with(&format!("{API_PEOPLE}?")) => path
+            .split_once('?')
+            .is_some_and(|(_, query)| people_query_allowed(query)),
         ("GET" | "POST", API_SKILLS) => true,
         ("GET", _) if path.contains('?') => path
             .split_once('?')
@@ -297,6 +451,10 @@ pub fn checked_body(
         name: String,
         title: String,
         files: Vec<WireFile>,
+        #[serde(default)]
+        audience: Option<String>,
+        #[serde(default)]
+        recipients: Option<Vec<String>>,
     }
     match method {
         "POST" | "PUT" => {
@@ -314,15 +472,56 @@ pub fn checked_body(
             if title.chars().count() > MAX_SHARED_TITLE_CHARS {
                 return Err(bundle_error(SkillError::TitleTooLong));
             }
+            let target = checked_target(upload.audience, upload.recipients)?;
             let mut files = upload.files;
             skills::validate_bundle(&skills::wire_to_bundle(&files)).map_err(bundle_error)?;
             skills::canonical_order(&mut files);
-            Ok(Some(
-                serde_json::json!({ "name": upload.name, "title": title, "files": files }),
-            ))
+            let mut out =
+                serde_json::json!({ "name": upload.name, "title": title, "files": files });
+            if let Some((audience, recipients)) = target {
+                out["audience"] = serde_json::json!(audience);
+                if let Some(recipients) = recipients {
+                    out["recipients"] = serde_json::json!(recipients);
+                }
+            }
+            Ok(Some(out))
         }
         _ if body.is_some() => Err(TeamError::RequestInvalid),
         _ => Ok(None),
+    }
+}
+
+/// A share target: no audience (the row keeps its own; a new row is shared
+/// with the org), `org` with no recipients, or `people` with 1..=50
+/// distinct member UUIDs in their canonical hyphenated form. Recipients
+/// without an audience, or any other shape, are refused.
+#[allow(clippy::type_complexity)]
+fn checked_target(
+    audience: Option<String>,
+    recipients: Option<Vec<String>>,
+) -> Result<Option<(String, Option<Vec<String>>)>, TeamError> {
+    match (audience.as_deref(), recipients) {
+        (None, None) => Ok(None),
+        (Some("org"), None) => Ok(Some(("org".into(), None))),
+        (Some("people"), Some(list)) => {
+            if list.is_empty() || list.len() > MAX_RECIPIENTS {
+                return Err(TeamError::RequestInvalid);
+            }
+            let mut seen: Vec<String> = Vec::with_capacity(list.len());
+            for id in list {
+                let canonical = uuid::Uuid::parse_str(&id)
+                    .ok()
+                    .map(|parsed| parsed.hyphenated().to_string())
+                    .filter(|canonical| *canonical == id.to_ascii_lowercase())
+                    .ok_or(TeamError::RequestInvalid)?;
+                if seen.contains(&canonical) {
+                    return Err(TeamError::RequestInvalid);
+                }
+                seen.push(canonical);
+            }
+            Ok(Some(("people".into(), Some(seen))))
+        }
+        _ => Err(TeamError::RequestInvalid),
     }
 }
 
@@ -402,8 +601,25 @@ fn load_index(dir: &Path) -> Index {
     std::fs::read_to_string(dir.join(INDEX_FILE))
         .ok()
         .and_then(|raw| serde_json::from_str::<Index>(&raw).ok())
-        .filter(|index| index.version == INDEX_VERSION)
+        .and_then(migrate_index)
         .unwrap_or_else(Index::fresh)
+}
+
+/// Bring a stored index to [`INDEX_VERSION`]. A v1 index keeps its links
+/// (the local -> shared map is user data), its cached bundles and its rows,
+/// but loses its ETag: its rows lack the fields this version reads, and a
+/// 304 would keep serving them, so the first sync after the upgrade must be
+/// a full 200. Any other version is dropped (the caller starts fresh).
+fn migrate_index(mut index: Index) -> Option<Index> {
+    match index.version {
+        INDEX_VERSION => Some(index),
+        INDEX_VERSION_V1 => {
+            index.version = INDEX_VERSION;
+            index.etag = None;
+            Some(index)
+        }
+        _ => None,
+    }
 }
 
 fn save_index(dir: &Path, index: &Index) -> Result<(), TeamError> {
@@ -508,7 +724,7 @@ fn team_skill(skill: &skills::Skill, meta: &TeamMeta) -> TeamSkill {
         id: meta.id.clone(),
         title: skill.title.clone(),
         description: skill.description.clone(),
-        author_name: meta.author_name.clone(),
+        author_name: meta.author().to_string(),
         instructions: skill.instructions.clone(),
         references: skill.references.clone(),
     }
@@ -542,12 +758,19 @@ pub fn get(dir: &Path, id: &str) -> Result<TeamSkill, TeamError> {
 /// with its author as provenance.
 pub fn active(dir: &Path, id: &str) -> Result<ActiveSkill, TeamError> {
     let (skill, meta) = load(dir, id)?;
-    let author = if meta.author_name.trim().is_empty() {
+    let author = if meta.author().trim().is_empty() {
         "a teammate".to_string()
     } else {
-        meta.author_name
+        meta.author().to_string()
     };
-    Ok(ActiveSkill::team(skill, author))
+    let scope = if meta.audience != "people" {
+        skills::TeamScope::Org
+    } else if meta.mine {
+        skills::TeamScope::OwnPeople
+    } else {
+        skills::TeamScope::SharedWithMe
+    };
+    Ok(ActiveSkill::team_scoped(skill, author, scope))
 }
 
 /// Drop the whole cache of a profile (the org turned sharing off).
@@ -713,6 +936,7 @@ mod tests {
             updated_at: serde_json::json!(updated_at),
             bundle_bytes: 10,
             reject_reason: None,
+            ..Default::default()
         }
     }
 
@@ -791,6 +1015,174 @@ mod tests {
         ] {
             assert!(!route_allowed(method, path), "{method} {path}");
         }
+    }
+
+    /// Share with people: exactly `GET /api/skills/people` joins the
+    /// allowlist; `people` is never a skill id (no PUT/DELETE/query on it,
+    /// no sub-route, no other method).
+    #[test]
+    fn the_people_route_is_get_only_and_nothing_broader() {
+        for path in [
+            "/api/skills/people",
+            "/api/skills/people?limit=200",
+            "/api/skills/people?q=ana%40example.com&limit=200",
+            "/api/skills/people?limit=200&offset=200&q=p%C3%A9rez",
+            "/api/skills/people?q=",
+            "/api/skills/people?limit=1&offset=0",
+            "/api/skills/people?limit=200&offset=10000",
+            "/api/skills/people?q=a%26admin%3D1",
+        ] {
+            assert!(route_allowed("GET", path), "{path}");
+        }
+        for (method, path) in [
+            ("POST", "/api/skills/people"),
+            ("PUT", "/api/skills/people"),
+            ("DELETE", "/api/skills/people"),
+            ("PATCH", "/api/skills/people"),
+            ("GET", "/api/skills/people?version=approved"),
+            ("GET", "/api/skills/people?q=ana&q=luis"),
+            ("GET", "/api/skills/people?limit=200&x=1"),
+            ("GET", "/api/skills/people?limit=-1"),
+            ("GET", "/api/skills/people?limit=1e3"),
+            ("GET", "/api/skills/people?limit=9999999"),
+            ("GET", "/api/skills/people?offset="),
+            ("GET", "/api/skills/people?q=a&b"),
+            ("GET", "/api/skills/people?q=a/../../admin"),
+            ("GET", "/api/skills/people?q=a#frag"),
+            ("GET", "/api/skills/people?q=a b"),
+            ("GET", "/api/skills/people?"),
+            (
+                "GET",
+                &format!(
+                    "/api/skills/people?q={}",
+                    "a".repeat(MAX_PEOPLE_QUERY_CHARS + 1)
+                ),
+            ),
+            ("GET", "/api/skills/people?limit=0"),
+            ("GET", "/api/skills/people?limit=201"),
+            ("GET", "/api/skills/people?offset=10001"),
+            ("GET", "/api/skills/people?offset=-1"),
+            ("GET", "/api/skills/people?q=%20ana"),
+            ("GET", "/api/skills/people?q=ana%0A"),
+            ("GET", "/api/skills/people?q=%ZZ"),
+            ("GET", "/api/skills/people?q=%"),
+            ("GET", "/api/skills/people?q=%FF%FE"),
+            ("GET", "/api/skills/people?q=a%26admin%3D1&q=b"),
+            ("GET", "/api/skills/people/"),
+            ("GET", "/api/skills/people/123"),
+            ("GET", "/api/people"),
+        ] {
+            assert!(!route_allowed(method, path), "{method} {path}");
+        }
+    }
+
+    const ANA: &str = "6f1c2b9e-5d3a-4c1e-9b8f-0a1b2c3d4e5f";
+    const LUIS: &str = "0b7e1d2c-3f4a-4b5c-8d6e-7f8091a2b3c4";
+
+    fn with_target(extra: serde_json::Value) -> serde_json::Value {
+        let mut body = upload("Body.");
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    }
+
+    #[test]
+    fn uploads_may_name_an_audience_and_its_recipients() {
+        // No audience: unchanged body (a PUT keeps the row's own audience).
+        let plain = checked_body("POST", Some(upload("Body.")))
+            .unwrap()
+            .unwrap();
+        assert!(plain.get("audience").is_none());
+        assert!(plain.get("recipients").is_none());
+
+        let org = checked_body(
+            "PUT",
+            Some(with_target(serde_json::json!({ "audience": "org" }))),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(org["audience"], "org");
+        assert!(org.get("recipients").is_none());
+
+        let people = checked_body(
+            "POST",
+            Some(with_target(
+                serde_json::json!({ "audience": "people", "recipients": [ANA, LUIS.to_uppercase()] }),
+            )),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(people["audience"], "people");
+        // Canonical lowercase hyphenated ids go upstream.
+        assert_eq!(people["recipients"], serde_json::json!([ANA, LUIS]));
+        assert_eq!(people["name"], "weekly-report");
+        assert!(people["files"].is_array());
+    }
+
+    #[test]
+    fn uploads_refuse_a_malformed_audience_or_recipient_list() {
+        let fifty_one: Vec<String> = (0..51)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012}"))
+            .collect();
+        let fifty: Vec<String> = fifty_one[..50].to_vec();
+        assert!(
+            checked_body(
+                "POST",
+                Some(with_target(
+                    serde_json::json!({ "audience": "people", "recipients": fifty })
+                ))
+            )
+            .is_ok()
+        );
+        for extra in [
+            serde_json::json!({ "audience": "everyone" }),
+            serde_json::json!({ "audience": "people" }),
+            serde_json::json!({ "audience": "people", "recipients": [] }),
+            serde_json::json!({ "audience": "people", "recipients": fifty_one }),
+            serde_json::json!({ "audience": "people", "recipients": [ANA, ANA] }),
+            serde_json::json!({ "audience": "people", "recipients": ["not-a-uuid"] }),
+            serde_json::json!({ "audience": "people", "recipients": ["6f1c2b9e5d3a4c1e9b8f0a1b2c3d4e5f"] }),
+            serde_json::json!({ "audience": "people", "recipients": ["../../api/admin"] }),
+            serde_json::json!({ "audience": "people", "recipients": [42] }),
+            serde_json::json!({ "audience": "org", "recipients": [ANA] }),
+            serde_json::json!({ "recipients": [ANA] }),
+            serde_json::json!({ "audience": "people", "recipients": [ANA], "notify": true }),
+        ] {
+            assert_eq!(
+                checked_body("POST", Some(with_target(extra.clone()))),
+                Err(TeamError::RequestInvalid),
+                "{extra}"
+            );
+        }
+    }
+
+    /// The new row fields survive the cache (the renderer reads them back
+    /// from the stored list on the next 304), and an old server's row
+    /// without them still loads.
+    #[test]
+    fn the_cached_list_keeps_mine_audience_and_recipients() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let row: TeamMeta = serde_json::from_value(serde_json::json!({
+            "id": REMOTE, "name": "brand-kit", "status": "approved", "updated_at": "t1",
+            "mine": true, "audience": "people", "shared_with_me": false,
+            "recipients": [{ "user_id": ANA, "name": "Ana" }],
+        }))
+        .unwrap();
+        assert!(row.is_served());
+        let old: TeamMeta =
+            serde_json::from_value(serde_json::json!({ "id": "sk_old", "status": "approved" }))
+                .unwrap();
+        assert!(!old.mine && old.audience.is_empty() && old.recipients.is_empty());
+        store_list(dir, Some("\"v1\"".into()), vec![row.clone(), old]).unwrap();
+        let cached = view(dir);
+        assert_eq!(cached.skills[0], row);
+        let json = serde_json::to_value(&cached).unwrap();
+        assert_eq!(json["skills"][0]["mine"], true);
+        assert_eq!(json["skills"][0]["audience"], "people");
+        assert_eq!(json["skills"][0]["recipients"][0]["name"], "Ana");
+        assert_eq!(cached.etag.as_deref(), Some("\"v1\""));
     }
 
     fn upload(instructions: &str) -> serde_json::Value {
@@ -1100,6 +1492,117 @@ mod tests {
         assert!(content.contains("Shared by Ana (team)."));
         assert!(content.contains("Use bullets."));
         assert!(content.ends_with("</skill>"));
+    }
+
+    /// QA1: an index written by the previous release (v1: rows without
+    /// mine/audience/recipients) must not be revalidated by a 304: it loses
+    /// its ETag on load but keeps the links (user data) and cached bundles.
+    #[test]
+    fn a_v1_index_loses_its_etag_and_keeps_links_and_bundles() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(
+            dir,
+            Some("\"v1\"".into()),
+            vec![meta(REMOTE, APPROVED, "t1")],
+        )
+        .unwrap();
+        put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let local = "0123456789abcdef0123456789abcdef";
+        set_link(
+            dir,
+            local,
+            Some(ShareLink {
+                remote_id: REMOTE.into(),
+                remote_name: Some("weekly-report".into()),
+                sha: "s".into(),
+                local_updated_at: 5,
+            }),
+        )
+        .unwrap();
+        // Rewrite it exactly as 0.2.23 left it: version 1, old row shape.
+        let raw = std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        json["version"] = serde_json::json!(1);
+        for row in json["skills"].as_array_mut().unwrap() {
+            let row = row.as_object_mut().unwrap();
+            for key in ["mine", "audience", "shared_with_me", "recipients"] {
+                row.remove(key);
+            }
+        }
+        std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let migrated = view(dir);
+        assert_eq!(migrated.etag, None);
+        assert_eq!(
+            migrated.links.get(local).map(|l| l.remote_id.as_str()),
+            Some(REMOTE)
+        );
+        assert_eq!(migrated.skills.len(), 1);
+        assert!(migrated.cached.contains_key(REMOTE));
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
+        // An unknown version still resets.
+        json["version"] = serde_json::json!(99);
+        std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(view(dir).links.len(), 0);
+    }
+
+    /// A people share in the chat: the recipient reads "Shared with you by
+    /// <author>" (the server's author_email when there is no name), never
+    /// "(team)".
+    #[test]
+    fn a_people_share_is_provenanced_as_shared_with_you() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let row = TeamMeta {
+            author_name: String::new(),
+            author_email: "luis@example.com".into(),
+            audience: "people".into(),
+            shared_with_me: true,
+            ..meta(REMOTE, APPROVED, "t1")
+        };
+        store_list(dir, None, vec![row]).unwrap();
+        let cached = put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        assert_eq!(cached.author_name, "luis@example.com");
+        let active = active(dir, REMOTE).unwrap();
+        let content = active.context_message()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(content.contains("Shared with you by luis@example.com.\n"));
+        assert!(!content.contains("(team)"));
+    }
+
+    /// enterprise-api's `skillServable`: an approved version stays served
+    /// while a newer submission is pending again (a people share sent to
+    /// the whole org keeps reaching its recipients), so the cache must not
+    /// purge it. Hidden, or pending without an approved version, is not.
+    #[test]
+    fn a_pending_row_with_an_approved_version_stays_served_and_cached() {
+        let served = |status: &str, sha: Option<&str>| TeamMeta {
+            approved_sha256: sha.map(str::to_string),
+            ..meta(REMOTE, status, "t1")
+        };
+        assert!(served(APPROVED, None).is_served());
+        assert!(served("pending", Some("abc")).is_served());
+        assert!(served("rejected", Some("abc")).is_served());
+        assert!(!served("pending", None).is_served());
+        assert!(!served("pending", Some("")).is_served());
+        assert!(!served(HIDDEN, Some("abc")).is_served());
+
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![served(APPROVED, Some("abc"))]).unwrap();
+        put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let pending = TeamMeta {
+            pending_audience: Some("org".into()),
+            audience: "people".into(),
+            ..served("pending", Some("abc"))
+        };
+        store_list(dir, None, vec![pending]).unwrap();
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
+        store_list(dir, None, vec![served(HIDDEN, Some("abc"))]).unwrap();
+        assert_eq!(get(dir, REMOTE), Err(TeamError::NotFound));
     }
 
     /// Round 15 (F1): what the renderer sends to `skills_team_cache_put` is

@@ -3597,6 +3597,7 @@ mod tests {
             updated_at: serde_json::json!("2026-11-09T00:00:00Z"),
             bundle_bytes: 1,
             reject_reason: None,
+            ..Default::default()
         };
         skills_team::store_list(&cache, None, vec![meta.clone()]).unwrap();
         skills_team::put(
