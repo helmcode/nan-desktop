@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Las imagenes se editan en el propio chat: el Estudio de imagen desaparece. Pulsa cualquier imagen del chat (creada, editada o adjuntada) y elige Editar, Ampliar o Guardar. Al editar aparecen encima del cuadro de texto la imagen, el pincel y el rectangulo; escribe el cambio en el chat y pulsa Intro. El resultado sale en la misma conversacion y queda como base para seguir cambiandolo. Esc o la X de "Editando..." salen del modo edicion.
+- Hasta 5 imagenes por edicion: una base (la que cambia) y hasta 4 de referencia. Pulsa cualquiera para hacerla la base antes de enviar.
+
+### New
+- Ampliar una imagen: se ve en grande, ajustada a la ventana o con zoom (del 50 % al 400 %).
+- Anade imagenes de cualquier carpeta de tu ordenador con el boton de imagen del cuadro de texto (puedes elegir varias a la vez) o arrastrandolas al chat mientras editas. La app solo copia las que eliges y no da acceso a esas carpetas al asistente.
+- Deshacer en el pincel y el rectangulo: el boton Deshacer o Cmd+Z (Ctrl+Z en Windows y Linux) quita solo la ultima marca. "Borrar marcas" sigue quitandolas todas.
+- Guardar tambien funciona con las imagenes que adjuntas a un mensaje.
+
 ## 0.2.23 - 2026-11-29 - Editar imagenes en Helmcode y fotos del movil
 
 ### Fixed

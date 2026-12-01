@@ -650,14 +650,24 @@ under the assistant bubble, with the prompt as its caption.
 > `POST {platform_base}/v1/desktop/images/generations` on BOTH tenants: the
 > desktop session JWT as bearer (not the inference key), multipart
 > `prompt`, `size`, `n=1` (never `model`; the server forces it). Editing
-> (the Image Studio) is offered on both profiles too, with the same model,
-> on a per-profile route: community `/v1/images/edits`, enterprise
-> `/v1/desktop/images/edits`. Both take the base plus up to 2 references
-> (3 images; the region tools' marked copy takes one of those slots), so
-> the brush and rectangle work on both. Size: the core accepts sources up
+> happens in the chat (no separate view: a chat image's menu offers Edit,
+> Expand and Save; the composer offers "Edit images") and is offered on both
+> profiles too, with the same model, on a per-profile route: community
+> `/v1/images/edits`, enterprise `/v1/desktop/images/edits`. The user picks
+> the base plus up to 4 references (5 images,
+> `image_edit::MAX_USER_EDIT_IMAGES`); the region tools' marked copy rides
+> in one extra wire slot, so a request carries at most 6 images
+> (`MAX_EDIT_REQUEST_IMAGES`, the bridge's `MAX_EDIT_IMAGES`), and the
+> brush and rectangle work on both. Images come from the chat (generated,
+> edited, attached), from the core's native multi-select dialog or from a
+> drop on the chat window while editing: any folder, because the path comes
+> from the OS, never from the web view; the core stages only those files
+> (deny-list, app data folder, size, magic bytes and 50 MP still enforced)
+> and never widens a folder grant. A user file the web view NAMES (shown in
+> the chat or the preview pane) still needs its folder grant. Size: the core accepts sources up
 > to 20 MiB (both tenants; refused when picked, staged and again at edit
 > time with `image_too_large`; over 50 MP, the shrink's decode cap, is
-> `image_too_many_pixels`, checked by header at pick). The Studio renders
+> `image_too_many_pixels`, checked by header at pick). The renderer draws
 > the marked copy at a long side of at most 2048 px (`annotationCanvasSize`)
 > so a 24 MP photo's copy stays a few MB. The binding limits are the image bridge's
 > (`platform/devops` `cloudflare/nan-images-bridge/src/index.js`:
@@ -667,7 +677,7 @@ under the assistant bubble, with the prompt as its caption.
 > EXIF orientation applied, long side 2048 px (then 1536, 1024), JPEG q88
 > for photos, the marked copy PNG when it fits else JPEG q92, never
 > upscaled, and the largest goes down a step while the sources' base64
-> exceeds 15 MiB. An image that already fits is sent byte for byte; the
+> exceeds 15 MiB (six phone photos still fit, tested). An image that already fits is sent byte for byte; the
 > files on disk are never changed. A phone photo therefore just works
 > instead of getting the bridge's
 > generic 400. The model may answer JPEG or PNG: images are saved as
@@ -680,7 +690,7 @@ under the assistant bubble, with the prompt as its caption.
 > they differ, this note wins.
 
 **v1 scope (L13 product review): generation ONLY** (superseded: image
-editing now ships in the Image Studio, see the note above).
+editing now ships in the chat, see the note above).
 
 ### Architecture: bytes stay in the Rust core (S4)
 
