@@ -138,6 +138,8 @@ export interface ImageEdit {
   /// An `images://error` for `conversationId`: true when it was this edit
   /// mode's own job and the panel shows it (the chat then does not).
   takeError: (conversationId: number, kind: string) => boolean;
+  /// The edit mode is open on this conversation.
+  isOpenOn: (conversationId: number) => boolean;
 }
 
 export function useImageEdit({
@@ -184,7 +186,8 @@ export function useImageEdit({
     onReleaseRef.current = onRelease;
     onDropRef.current = onDrop;
   });
-  // An edit ran since the edit mode opened (its images belong to it now).
+  // An edit FINISHED since the edit mode opened (its images belong to it
+  // now; a failed or stopped edit does not count).
   const usedRef = useRef(false);
   /// Close the session, handing its images back to whoever lent them.
   const closeSession = useCallback((): void => {
@@ -299,6 +302,8 @@ export function useImageEdit({
         const job = mine(conversationId);
         if (!job) return;
         endJob();
+        // Only a finished edit uses its images (a failed one does not).
+        usedRef.current = true;
         onDoneRef.current(job.instruction);
         // The core persisted the row before `done`: link the next edit to it.
         void invoke<ChatMessageRow[]>("messages_list", { conversationId })
@@ -307,7 +312,9 @@ export function useImageEdit({
           .then((messageId) => {
             const result: EditImage = { path: mediaPath, label: job.instruction, messageId };
             setSession((prev) =>
-              prev && prev.conversationId === conversationId ? { ...prev, images: afterEdit(prev.images, result) } : prev,
+              prev && prev.conversationId === conversationId
+                ? { ...prev, images: afterEdit(prev.images, result) }
+                : prev,
             );
           });
       }),
@@ -340,9 +347,7 @@ export function useImageEdit({
         const ready = await invoke<StagedEditSource>("image_edit_stage", { profileId, path });
         if (genRef.current !== gen) return;
         const chosen: EditImage = { path: ready.path, label: ready.path === path ? label : ready.name, messageId };
-        setSession((cur) =>
-          cur ? { ...cur, images: addToImages([chosen], cur.images, max).images } : cur,
-        );
+        setSession((cur) => (cur ? { ...cur, images: addToImages([chosen], cur.images, max).images } : cur));
       } catch (err) {
         if (genRef.current === gen) setProblem({ kind: "error", code: String(err) });
       } finally {
@@ -438,7 +443,6 @@ export function useImageEdit({
         jobRef.current = { conversationId, instruction: text, sent: sources.length + (annotationPath ? 1 : 0) };
         onJob(conversationId, true, text);
         started = true;
-        usedRef.current = true;
         await invoke("edit_images", {
           conversationId,
           parentMessageId: parent,
@@ -487,6 +491,11 @@ export function useImageEdit({
   // the instruction for a retry; any other image job's error (an edit left
   // running before the user came back, an image being created) stays the
   // chat's.
+  const isOpenOn = useCallback(
+    (conversationId: number): boolean => sessionRef.current?.conversationId === conversationId,
+    [],
+  );
+
   const takeError = useCallback(
     (conversationId: number, kind: string): boolean => {
       const job = jobRef.current?.conversationId === conversationId ? jobRef.current : null;
@@ -528,5 +537,6 @@ export function useImageEdit({
     canSubmit: (instruction: string) => canSubmit(images, instruction, running || preparing || picking, reserved),
     submit,
     takeError,
+    isOpenOn,
   };
 }

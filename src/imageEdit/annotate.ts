@@ -97,12 +97,25 @@ export function hasMarks(marks: Marks): boolean {
 
 /// The rectangle spanned by two corners, in any drag direction.
 export function rectFrom(a: Point, b: Point, width: number): Rect {
-  return { kind: "rect", x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y), width };
+  return {
+    kind: "rect",
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    w: Math.abs(a.x - b.x),
+    h: Math.abs(a.y - b.y),
+    width,
+  };
 }
 
 /// Whether a key event is the platform's undo shortcut (Cmd+Z on macOS,
 /// Ctrl+Z elsewhere; either is accepted, never with Shift: that is redo).
-export function isUndoKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }): boolean {
+export function isUndoKey(e: {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}): boolean {
   return e.key.toLowerCase() === "z" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
 }
 
@@ -112,7 +125,9 @@ export function toolReducer(state: ToolState, action: ToolAction): ToolState {
       return { ...state, tool: state.tool === action.tool ? null : action.tool, drag: null };
     case "undo":
       if (state.marks.length === 0) {
-        return state.cleared && state.cleared.length > 0 ? { ...state, marks: state.cleared, cleared: null, drag: null } : state;
+        return state.cleared && state.cleared.length > 0
+          ? { ...state, marks: state.cleared, cleared: null, drag: null }
+          : state;
       }
       return { ...state, marks: state.marks.slice(0, -1), drag: null };
     case "clear":
@@ -129,7 +144,10 @@ export function toolReducer(state: ToolState, action: ToolAction): ToolState {
       }
       if (state.tool === "rect") {
         // The rectangle becomes a mark once the drag has a real size.
-        return { ...state, drag: { kind: "rect", origin: action.point, width: RECT_SCREEN_PX * action.scale, added: false } };
+        return {
+          ...state,
+          drag: { kind: "rect", origin: action.point, width: RECT_SCREEN_PX * action.scale, added: false },
+        };
       }
       return state;
     }

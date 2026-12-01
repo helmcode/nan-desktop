@@ -331,10 +331,17 @@ export function useComposerAttachments({
   const takeImages = useCallback((max: number): PendingAttachment[] => {
     if (max <= 0) return [];
     const tray = current();
-    const taken = tray.filter((item) => item.kind === "image" && item.status === "ready" && item.previewPath).slice(0, max);
+    const taken = tray
+      .filter((item) => item.kind === "image" && item.status === "ready" && item.previewPath)
+      .slice(0, max);
     if (taken.length === 0) return [];
     const ids = new Set(taken.map((item) => item.id));
-    commit(withTray(keyRef.current, tray.filter((item) => !ids.has(item.id))));
+    commit(
+      withTray(
+        keyRef.current,
+        tray.filter((item) => !ids.has(item.id)),
+      ),
+    );
     return taken;
   }, []);
 

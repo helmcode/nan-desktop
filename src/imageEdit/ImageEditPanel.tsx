@@ -155,11 +155,10 @@ export function ImageEditPanel({
 
   const pointAt = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!layout) return null;
-    return toImagePoint(
-      { x: e.clientX, y: e.clientY },
-      e.currentTarget.getBoundingClientRect(),
-      { width: layout.naturalWidth, height: layout.naturalHeight },
-    );
+    return toImagePoint({ x: e.clientX, y: e.clientY }, e.currentTarget.getBoundingClientRect(), {
+      width: layout.naturalWidth,
+      height: layout.naturalHeight,
+    });
   };
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
     if (!tools.tool || running || e.button !== 0) return;
@@ -195,8 +194,7 @@ export function ImageEditPanel({
           ? s.tooManyForServer
           : editErrorLabel(t, problem.code)
       : "";
-  const stageText =
-    edit.stage === "uploading" ? s.stageUploading : edit.stage === "saving" ? s.stageSaving : s.running;
+  const stageText = edit.stage === "uploading" ? s.stageUploading : edit.stage === "saving" ? s.stageSaving : s.running;
   const busy = running || edit.preparing || edit.picking;
 
   return (
@@ -209,35 +207,35 @@ export function ImageEditPanel({
       {/* Messages first, and sticky: visible even when the panel scrolls. */}
       {(escArmed || problem) && (
         <div className="edit-messages">
-        {escArmed && (
-          <p className="edit-note" role="status">
-            {s.escAgain}
-          </p>
-        )}
-        {problem?.kind === "error" &&
-          (needsFolderGrant(problem.code) ? (
-            <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />
-          ) : (
-            <p className="inline-error" role="alert">
-              {errorText}
+          {escArmed && (
+            <p className="edit-note" role="status">
+              {s.escAgain}
             </p>
-          ))}
-        {problem?.kind === "rejected" && (
-          <div className="inline-error" role="alert">
-            {problem.files.map((file) => (
-              <p key={file.name}>
-                {s.rejected(
-                  file.name,
-                  file.kind === "source_not_allowed" ? s.protectedFile : editErrorLabel(t, file.kind),
-                )}
+          )}
+          {problem?.kind === "error" &&
+            (needsFolderGrant(problem.code) ? (
+              <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />
+            ) : (
+              <p className="inline-error" role="alert">
+                {errorText}
               </p>
             ))}
-            {problem.overflow > 0 && <p>{s.leftOut(edit.max)}</p>}
-            <button type="button" className="btn btn-ghost btn-sm" onClick={edit.dismissProblem}>
-              {s.dismiss}
-            </button>
-          </div>
-        )}
+          {problem?.kind === "rejected" && (
+            <div className="inline-error" role="alert">
+              {problem.files.map((file) => (
+                <p key={file.name}>
+                  {s.rejected(
+                    file.name,
+                    file.kind === "source_not_allowed" ? s.protectedFile : editErrorLabel(t, file.kind),
+                  )}
+                </p>
+              ))}
+              {problem.overflow > 0 && <p>{s.leftOut(edit.max)}</p>}
+              <button type="button" className="btn btn-ghost btn-sm" onClick={edit.dismissProblem}>
+                {s.dismiss}
+              </button>
+            </div>
+          )}
         </div>
       )}
       <div className="edit-toolbar" role="toolbar" aria-label={s.toolsLabel}>
@@ -391,7 +389,6 @@ export function ImageEditPanel({
           </li>
         )}
       </ul>
-
     </section>
   );
 }

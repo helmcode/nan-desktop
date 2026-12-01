@@ -23,11 +23,19 @@ import {
   type ToolAction,
   type ToolState,
 } from "./annotate";
-import { MAX_EDIT_INSTRUCTION, canSubmit, regionToolsAvailable, editModelFor, maxRequestImages, maxEditImages } from "./imageEdit";
+import {
+  MAX_EDIT_INSTRUCTION,
+  canSubmit,
+  regionToolsAvailable,
+  editModelFor,
+  maxRequestImages,
+  maxEditImages,
+} from "./imageEdit";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 
-const run = (actions: ToolAction[], from: ToolState = INITIAL_TOOL_STATE): ToolState => actions.reduce(toolReducer, from);
+const run = (actions: ToolAction[], from: ToolState = INITIAL_TOOL_STATE): ToolState =>
+  actions.reduce(toolReducer, from);
 const p = (x: number, y: number) => ({ x, y });
 
 describe("the tool state machine", () => {
@@ -38,8 +46,18 @@ describe("the tool state machine", () => {
 
   it("keeps one tool active at a time; picking it again turns it off", () => {
     expect(run([{ type: "select", tool: "brush" }]).tool).toBe("brush");
-    expect(run([{ type: "select", tool: "brush" }, { type: "select", tool: "rect" }]).tool).toBe("rect");
-    expect(run([{ type: "select", tool: "rect" }, { type: "select", tool: "rect" }]).tool).toBeNull();
+    expect(
+      run([
+        { type: "select", tool: "brush" },
+        { type: "select", tool: "rect" },
+      ]).tool,
+    ).toBe("rect");
+    expect(
+      run([
+        { type: "select", tool: "rect" },
+        { type: "select", tool: "rect" },
+      ]).tool,
+    ).toBeNull();
   });
 
   it("does not draw without a tool", () => {
@@ -103,7 +121,10 @@ describe("the tool state machine", () => {
       { type: "move", point: p(10, 10) },
       { type: "up" },
     ]);
-    const clicked = run([{ type: "down", point: p(50, 50), scale: 1 }, { type: "move", point: p(51, 50) }, { type: "up" }], drawn);
+    const clicked = run(
+      [{ type: "down", point: p(50, 50), scale: 1 }, { type: "move", point: p(51, 50) }, { type: "up" }],
+      drawn,
+    );
     expect(clicked.marks).toEqual(drawn.marks);
   });
 
@@ -185,7 +206,10 @@ describe("the tool state machine", () => {
   });
 
   it("clear removes the marks and keeps the tool; reset removes everything", () => {
-    const drawn = run([{ type: "select", tool: "brush" }, { type: "down", point: p(1, 1), scale: 1 }]);
+    const drawn = run([
+      { type: "select", tool: "brush" },
+      { type: "down", point: p(1, 1), scale: 1 },
+    ]);
     const cleared = toolReducer(drawn, { type: "clear" });
     expect(cleared.tool).toBe("brush");
     expect(hasMarks(cleared.marks)).toBe(false);
@@ -194,7 +218,10 @@ describe("the tool state machine", () => {
   });
 
   it("never mutates its input", () => {
-    const drawn = run([{ type: "select", tool: "brush" }, { type: "down", point: p(1, 1), scale: 1 }]);
+    const drawn = run([
+      { type: "select", tool: "brush" },
+      { type: "down", point: p(1, 1), scale: 1 },
+    ]);
     const snapshot = JSON.stringify(drawn);
     toolReducer(drawn, { type: "move", point: p(2, 2) });
     toolReducer(drawn, { type: "clear" });
@@ -206,7 +233,9 @@ describe("the tool state machine", () => {
   });
 
   it("Cmd+Z and Ctrl+Z are undo; Shift (redo), Alt or a plain Z are not", () => {
-    const key = (extra: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }>) => ({
+    const key = (
+      extra: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }>,
+    ) => ({
       key: "z",
       metaKey: false,
       ctrlKey: false,
@@ -306,8 +335,14 @@ describe("painting the marks", () => {
     expect(painted.map((s) => s.width)).toEqual([24, 48]);
     expect(BRUSH_ALPHA).toBe(0.4);
     // The first path carries both 24 px strokes, the click as a dot.
-    const firstPath = calls.slice(0, calls.findIndex((c) => c.op === "stroke"));
-    expect(firstPath.filter((c) => c.op === "moveTo").map((c) => c.args)).toEqual([[1, 1], [9, 9]]);
+    const firstPath = calls.slice(
+      0,
+      calls.findIndex((c) => c.op === "stroke"),
+    );
+    expect(firstPath.filter((c) => c.op === "moveTo").map((c) => c.args)).toEqual([
+      [1, 1],
+      [9, 9],
+    ]);
     expect(firstPath.filter((c) => c.op === "lineTo")).toHaveLength(2);
     // State restored for whatever paints next.
     expect(ctx.globalAlpha).toBe(1);
@@ -393,7 +428,8 @@ describe("the marked copy's size", () => {
 });
 
 describe("the annotated instruction", () => {
-  const suffix = "Apply the change ONLY inside the area marked in magenta in the second image; do not modify anything outside it.";
+  const suffix =
+    "Apply the change ONLY inside the area marked in magenta in the second image; do not modify anything outside it.";
 
   it("puts the user's words first, then the fixed suffix", () => {
     expect(annotatedInstruction("  make it red ", suffix)).toBe(`make it red\n\n${suffix}`);
