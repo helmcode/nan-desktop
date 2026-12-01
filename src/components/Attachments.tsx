@@ -12,7 +12,7 @@ import { IconFile, IconImage, IconTable, IconX } from "../icons";
 import type { AttachmentKind, MessageAttachment } from "../types";
 import { formatSize, type PendingAttachment } from "../chat/attachments";
 import { ChatImage } from "./ChatImage";
-import type { SaveImageResult } from "./SaveImageButton";
+import type { SaveImageResult } from "./useSaveImage";
 
 function KindIcon({ kind }: { kind: AttachmentKind }) {
   if (kind === "image") return <IconImage size={15} />;

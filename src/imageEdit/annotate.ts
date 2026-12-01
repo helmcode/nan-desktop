@@ -62,6 +62,9 @@ export interface ToolState {
   tool: Tool | null;
   marks: Marks;
   drag: Drag | null;
+  /// The marks "Clear marks" (or Esc) removed, so one Undo brings them all
+  /// back; forgotten as soon as a new mark is drawn.
+  cleared: Marks | null;
 }
 
 export type ToolAction =
@@ -72,15 +75,21 @@ export type ToolAction =
   | { type: "down"; point: Point; scale: number }
   | { type: "move"; point: Point }
   | { type: "up" }
-  /// "Undo" / Cmd+Z / Ctrl+Z: only the last mark goes.
+  /// "Undo" / Cmd+Z / Ctrl+Z: only the last mark goes (or, right after a
+  /// clear, every cleared mark comes back).
   | { type: "undo" }
-  /// "Clear marks": every mark goes, the tool stays.
+  /// "Clear marks": every mark goes (undoable), the tool stays.
   | { type: "clear" }
   /// The base image changed: everything goes, no tool active.
   | { type: "reset" };
 
 export const EMPTY_MARKS: Marks = [];
-export const INITIAL_TOOL_STATE: ToolState = { tool: null, marks: EMPTY_MARKS, drag: null };
+export const INITIAL_TOOL_STATE: ToolState = { tool: null, marks: EMPTY_MARKS, drag: null, cleared: null };
+
+/// Whether Undo has anything to do.
+export function canUndo(state: ToolState): boolean {
+  return state.marks.length > 0 || (state.cleared?.length ?? 0) > 0;
+}
 
 export function hasMarks(marks: Marks): boolean {
   return marks.length > 0;
@@ -102,9 +111,13 @@ export function toolReducer(state: ToolState, action: ToolAction): ToolState {
     case "select":
       return { ...state, tool: state.tool === action.tool ? null : action.tool, drag: null };
     case "undo":
-      return state.marks.length === 0 ? state : { ...state, marks: state.marks.slice(0, -1), drag: null };
+      if (state.marks.length === 0) {
+        return state.cleared && state.cleared.length > 0 ? { ...state, marks: state.cleared, cleared: null, drag: null } : state;
+      }
+      return { ...state, marks: state.marks.slice(0, -1), drag: null };
     case "clear":
-      return { ...state, marks: EMPTY_MARKS, drag: null };
+      if (state.marks.length === 0) return state;
+      return { ...state, marks: EMPTY_MARKS, drag: null, cleared: state.marks };
     case "reset":
       return INITIAL_TOOL_STATE;
     case "up":
@@ -112,7 +125,7 @@ export function toolReducer(state: ToolState, action: ToolAction): ToolState {
     case "down": {
       if (state.tool === "brush") {
         const stroke: Stroke = { kind: "stroke", points: [action.point], width: BRUSH_SCREEN_PX * action.scale };
-        return { ...state, marks: [...state.marks, stroke], drag: { kind: "brush" } };
+        return { ...state, marks: [...state.marks, stroke], drag: { kind: "brush" }, cleared: null };
       }
       if (state.tool === "rect") {
         // The rectangle becomes a mark once the drag has a real size.
@@ -135,7 +148,7 @@ export function toolReducer(state: ToolState, action: ToolAction): ToolState {
       if (rect.w < MIN_RECT_PX || rect.h < MIN_RECT_PX) return state;
       // The first real size adds the mark; later moves resize it.
       const kept = drag.added ? state.marks.slice(0, -1) : state.marks;
-      return { ...state, marks: [...kept, rect], drag: { ...drag, added: true } };
+      return { ...state, marks: [...kept, rect], drag: { ...drag, added: true }, cleared: null };
     }
   }
 }

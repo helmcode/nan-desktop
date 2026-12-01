@@ -15,8 +15,9 @@
 //   message, so it shows in this conversation like any other image.
 //
 // After a successful edit the result becomes the base for the next
-// iteration. While the edit mode is open on the job's conversation, the
-// job's errors show in the edit panel (the chat does not repeat them).
+// iteration. The errors of the edit mode's own job show in the edit panel
+// (`takeError`, fed by the chat's `images://error` listener); every other
+// image error stays in the chat.
 // Every session has a generation number: an `await` inside `submit` that
 // resumes after the user left (another chat, Esc) never starts a job for
 // the session that is gone.
@@ -92,6 +93,9 @@ export interface ImageEditOptions {
   onDone: (instruction: string) => void;
   /// The fixed pointer appended to an annotated instruction.
   annotationSuffix: string;
+  /// The edit mode closed (Esc, the X, another chat) holding `images`: the
+  /// chat gives back the ones it lent (the composer's attached images).
+  onRelease?: (images: EditImage[], conversationId: number | null) => void;
 }
 
 export interface ImageEdit {
@@ -127,9 +131,9 @@ export interface ImageEdit {
   canSubmit: (instruction: string) => boolean;
   /// Run the edit; true when the job started.
   submit: (instruction: string) => Promise<boolean>;
-  /// The edit panel shows this conversation's image errors (the chat then
-  /// does not).
-  showsErrorsFor: (conversationId: number) => boolean;
+  /// An `images://error` for `conversationId`: true when it was this edit
+  /// mode's own job and the panel shows it (the chat then does not).
+  takeError: (conversationId: number, kind: string) => boolean;
 }
 
 export function useImageEdit({
@@ -140,6 +144,7 @@ export function useImageEdit({
   onJob,
   onDone,
   annotationSuffix,
+  onRelease,
 }: ImageEditOptions): ImageEdit {
   const [session, setSessionState] = useState<Session | null>(null);
   // The current session, readable synchronously (event handlers, pickers).
@@ -167,9 +172,17 @@ export function useImageEdit({
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const jobRef = useRef<Job | null>(null);
   const onDoneRef = useRef(onDone);
+  const onReleaseRef = useRef(onRelease);
   useEffect(() => {
     onDoneRef.current = onDone;
+    onReleaseRef.current = onRelease;
   });
+  /// Close the session, handing its images back to whoever lent them.
+  const closeSession = useCallback((): void => {
+    const prev = sessionRef.current;
+    replaceSession(null);
+    if (prev && prev.images.length > 0) onReleaseRef.current?.(prev.images, prev.conversationId);
+  }, [replaceSession]);
   // A submit that creates the conversation is in flight: the switch to the
   // new conversation is ours, not the user leaving.
   const adoptingRef = useRef(false);
@@ -192,10 +205,10 @@ export function useImageEdit({
 
   const exit = useCallback((): void => {
     if (jobRef.current) return;
-    replaceSession(null);
+    closeSession();
     setProblem(null);
     setPreparing(false);
-  }, [replaceSession]);
+  }, [closeSession]);
 
   // Leaving the conversation leaves the edit mode (an edit already running
   // still lands in its own conversation; the chat reports its outcome).
@@ -208,10 +221,10 @@ export function useImageEdit({
     }
     jobRef.current = null;
     setStage(null);
-    replaceSession(null);
+    closeSession();
     setProblem(null);
     setPreparing(false);
-  }, [activeConversationId, setSession, replaceSession]);
+  }, [activeConversationId, setSession, closeSession]);
 
   // Drops on the chat window go to the edit tray while it is on screen,
   // staged by the core up to the room it has left.
@@ -286,18 +299,6 @@ export function useImageEdit({
               prev && prev.conversationId === conversationId ? { ...prev, images: afterEdit(prev.images, result) } : prev,
             );
           });
-      }),
-      // The images, the marks and the instruction stay for a retry.
-      listen<{ conversation_id: number; kind: string }>("images://error", (event) => {
-        const job = mine(event.payload.conversation_id);
-        if (!job) return;
-        endJob();
-        const kind = event.payload.kind;
-        if (kind === "unauthorized") return; // the chat asks to sign in again
-        // A server from before the 6-image deploy answers 400 to more than
-        // 3 images: say what to do instead of "try another instruction".
-        const code = kind === "invalid_request" && job.sent > LEGACY_SERVER_MAX_IMAGES ? TOO_MANY_FOR_SERVER : kind;
-        setProblem({ kind: "error", code });
       }),
       listen<{ conversation_id: number }>("images://stopped", (event) => {
         if (mine(event.payload.conversation_id)) endJob();
@@ -463,9 +464,25 @@ export function useImageEdit({
     ],
   );
 
-  const showsErrorsFor = useCallback(
-    (conversationId: number): boolean => sessionRef.current?.conversationId === conversationId,
-    [],
+  // `images://error` comes through the chat's own listener (one listener,
+  // so there is no ordering between two): the edit mode takes the errors of
+  // ITS job and shows them in the panel, keeping the images, the marks and
+  // the instruction for a retry; any other image job's error (an edit left
+  // running before the user came back, an image being created) stays the
+  // chat's.
+  const takeError = useCallback(
+    (conversationId: number, kind: string): boolean => {
+      const job = jobRef.current?.conversationId === conversationId ? jobRef.current : null;
+      if (!job) return false;
+      endJob();
+      if (kind === "unauthorized") return false; // the chat asks to sign in again
+      // A server from before the 6-image deploy answers 400 to more than
+      // 3 images: say what to do instead of "try another instruction".
+      const code = kind === "invalid_request" && job.sent > LEGACY_SERVER_MAX_IMAGES ? TOO_MANY_FOR_SERVER : kind;
+      setProblem({ kind: "error", code });
+      return true;
+    },
+    [endJob],
   );
 
   return {
@@ -493,6 +510,6 @@ export function useImageEdit({
     exit,
     canSubmit: (instruction: string) => canSubmit(images, instruction, running || preparing || picking, reserved),
     submit,
-    showsErrorsFor,
+    takeError,
   };
 }

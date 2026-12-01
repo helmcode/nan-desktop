@@ -24,6 +24,14 @@ describe("edit mode layout at the minimum window", () => {
     expect(rule(".composer-box")).toContain("max-width: 46rem");
   });
 
+  it("with the composer's tray and note below, the panel leaves them room", () => {
+    expect(rule(".edit-panel.tray-shown")).toContain("max-height: calc(100vh - 360px)");
+    // Measured in review round 2: tray row + note add about 80px to the
+    // composer (the send button reached y=574 with the 280px cap).
+    const windowHeight = 560;
+    expect(58 + (windowHeight - 360) + 165 + 80).toBeLessThanOrEqual(windowHeight);
+  });
+
   it("the canvas follows the window height, from 80px up to 420px", () => {
     const canvas = rule(".edit-canvas");
     expect(canvas).toContain("height: clamp(80px, calc(100vh - 470px), 420px)");

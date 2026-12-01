@@ -1534,6 +1534,11 @@ button:disabled {
   background-color: var(--surface);
 }
 
+/* The composer's tray and its note show below: leave them room. */
+.edit-panel.tray-shown {
+  max-height: calc(100vh - 360px);
+}
+
 .edit-panel:focus {
   outline: none;
 }

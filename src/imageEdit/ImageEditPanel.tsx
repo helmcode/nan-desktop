@@ -16,7 +16,7 @@ import { GrantErrorCard } from "../components/GrantErrorCard";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconBrush, IconPlus, IconSelection, IconTrash, IconUndo, IconX } from "../icons";
-import { isUndoKey, paintMarks, toImagePoint, type Tool } from "./annotate";
+import { canUndo, isUndoKey, paintMarks, toImagePoint, type Tool } from "./annotate";
 import { needsFolderGrant } from "./imageEdit";
 import { TOO_MANY_FOR_SERVER, type ImageEdit } from "./useImageEdit";
 
@@ -68,7 +68,16 @@ function inTextField(target: EventTarget | null): boolean {
   return target.isContentEditable || target.tagName === "TEXTAREA" || target.tagName === "INPUT";
 }
 
-export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOpenSettings: () => void }) {
+export function ImageEditPanel({
+  edit,
+  onOpenSettings,
+  trayShown = false,
+}: {
+  edit: ImageEdit;
+  onOpenSettings: () => void;
+  /// The composer's tray (and its note) shows below: the panel leaves it room.
+  trayShown?: boolean;
+}) {
   const t = useT();
   const s = t.imageEdit;
   const { base, images, tools, dispatch, running, toolsAvailable } = edit;
@@ -114,13 +123,13 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
   // Cmd/Ctrl+Z: the last mark only.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (!isUndoKey(e) || inTextField(e.target) || running || tools.marks.length === 0 || dialogOpen()) return;
+      if (!isUndoKey(e) || inTextField(e.target) || running || !canUndo(tools) || dialogOpen()) return;
       e.preventDefault();
       dispatch({ type: "undo" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dispatch, running, tools.marks.length]);
+  }, [dispatch, running, tools]);
 
   // Esc (an inner menu or lightbox closes first): marks go first; with
   // references a second Esc confirms; then the edit mode closes.
@@ -191,7 +200,42 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
   const busy = running || edit.preparing || edit.picking;
 
   return (
-    <section className="edit-panel" aria-label={s.panelLabel} ref={panelRef} tabIndex={-1}>
+    <section
+      className={`edit-panel${trayShown ? " tray-shown" : ""}`}
+      aria-label={s.panelLabel}
+      ref={panelRef}
+      tabIndex={-1}
+    >
+      {/* Messages first: always visible, even when the panel scrolls. */}
+      {escArmed && (
+        <p className="edit-note" role="status">
+          {s.escAgain}
+        </p>
+      )}
+      {problem?.kind === "error" &&
+        (needsFolderGrant(problem.code) ? (
+          <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />
+        ) : (
+          <p className="inline-error" role="alert">
+            {errorText}
+          </p>
+        ))}
+      {problem?.kind === "rejected" && (
+        <div className="inline-error" role="alert">
+          {problem.files.map((file) => (
+            <p key={file.name}>
+              {s.rejected(
+                file.name,
+                file.kind === "source_not_allowed" ? s.protectedFile : editErrorLabel(t, file.kind),
+              )}
+            </p>
+          ))}
+          {problem.overflow > 0 && <p>{s.leftOut(edit.max)}</p>}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={edit.dismissProblem}>
+            {s.dismiss}
+          </button>
+        </div>
+      )}
       <div className="edit-toolbar" role="toolbar" aria-label={s.toolsLabel}>
         {(
           [
@@ -222,7 +266,7 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
           aria-label={s.undoLabel}
           title={s.undoLabel}
           onClick={() => dispatch({ type: "undo" })}
-          disabled={running || tools.marks.length === 0}
+          disabled={running || !canUndo(tools)}
         >
           <IconUndo size={16} />
         </button>
@@ -344,35 +388,6 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
         )}
       </ul>
 
-      {escArmed && (
-        <p className="edit-note" role="status">
-          {s.escAgain}
-        </p>
-      )}
-      {problem?.kind === "error" &&
-        (needsFolderGrant(problem.code) ? (
-          <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />
-        ) : (
-          <p className="inline-error" role="alert">
-            {errorText}
-          </p>
-        ))}
-      {problem?.kind === "rejected" && (
-        <div className="inline-error" role="alert">
-          {problem.files.map((file) => (
-            <p key={file.name}>
-              {s.rejected(
-                file.name,
-                file.kind === "source_not_allowed" ? s.protectedFile : editErrorLabel(t, file.kind),
-              )}
-            </p>
-          ))}
-          {problem.overflow > 0 && <p>{s.leftOut(edit.max)}</p>}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={edit.dismissProblem}>
-            {s.dismiss}
-          </button>
-        </div>
-      )}
     </section>
   );
 }

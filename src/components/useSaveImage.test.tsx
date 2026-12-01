@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { I18nProvider } from "../i18n";
-import { useSaveImage, type SaveImageResult } from "./SaveImageButton";
+import { useSaveImage, type SaveImageResult } from "./useSaveImage";
 import { Toast, type ToastNotice } from "./Toast";
 
 const IMAGE = "/Users/ana/Library/Application Support/app/images/0b8f.png";

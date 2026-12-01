@@ -44,7 +44,7 @@ import { ChipSection } from "./components/ChipSection";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FolderPicker } from "./components/FolderPicker";
 import { LanguageScreen } from "./components/LanguageScreen";
-import type { SaveImageResult } from "./components/SaveImageButton";
+import type { SaveImageResult } from "./components/useSaveImage";
 import { Toast, type ToastNotice } from "./components/Toast";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useAppUpdates, type AppUpdates } from "./useAppUpdates";
@@ -654,6 +654,7 @@ function ConversationMenu({
             className={`ws-menu-item conv-menu-delete${armed ? " armed" : ""}`}
             aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
             aria-disabled={deleteLocked ? "true" : undefined}
+            aria-describedby={deleteLocked ? `conv-delete-lock-${id}` : undefined}
             title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
             onClick={() => {
               if (!deleteLocked) onDelete();
@@ -662,6 +663,11 @@ function ConversationMenu({
             <IconTrash size={15} />
             <span className="ws-menu-text">{armed ? t.sidebar.deleteArmed : t.sidebar.deleteTitle}</span>
           </button>
+          {deleteLocked && (
+            <span id={`conv-delete-lock-${id}`} className="visually-hidden">
+              {t.sidebar.deleteImageBusy}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -979,9 +985,15 @@ function ChatShell({
   // server-side), and the plan is enforced there (403 tier_restricted, 404
   // not_available when a route is not mounted).
   const [editingIds, setEditingIds] = useState<Set<number>>(() => new Set());
-  // Set once the edit mode exists (below): whether its panel shows a
-  // conversation's image errors.
-  const editShowsErrorsRef = useRef<(conversationId: number) => boolean>(() => false);
+  // Set once the edit mode exists (below): hands an image error to it; true
+  // when it was the edit mode's own job and its panel shows it.
+  const editTakesErrorRef = useRef<(conversationId: number, kind: string) => boolean>(() => false);
+  // The composer's attached images the edit mode holds as references (by
+  // path), to give back to the tray when it closes.
+  const lentFromTrayRef = useRef<Map<string, PendingAttachment>>(new Map());
+  const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: number) => void>(
+    () => undefined,
+  );
   // The ref is updated synchronously so the image event handlers always know
   // whether the job that just ended was an edit.
   const editingIdsRef = useRef(editingIds);
@@ -1563,11 +1575,12 @@ function ChatShell({
         const { conversation_id, kind } = event.payload;
         // Read before markGenerating clears it: edits get their own copy.
         const prefix = editingIdsRef.current.has(conversation_id) ? "edit" : "image";
+        // The edit mode takes its own job's errors (shown in its panel).
+        const inPanel = editTakesErrorRef.current(conversation_id, kind);
         markGenerating(conversation_id, false);
         if (kind === "unauthorized") {
           setSessionExpired(true);
-        } else if (activeConvRef.current === conversation_id && !editShowsErrorsRef.current(conversation_id)) {
-          // The open edit mode shows its own errors in its panel.
+        } else if (activeConvRef.current === conversation_id && !inPanel) {
           setInlineError(`${prefix}:${kind}`);
         }
         void refreshConversations();
@@ -2003,8 +2016,21 @@ function ChatShell({
       setComposer((current) => (current.trim() === instruction ? "" : current));
     }, []),
     annotationSuffix: t.imageEdit.annotationSuffix,
+    // Images lent by the composer's tray go back to it when the edit mode
+    // closes (still attached for the next message, files untouched).
+    onRelease: useCallback(
+      (images: { path: string }[], conversationId: number | null): void => {
+        const back = images.flatMap((image) => {
+          const lent = lentFromTrayRef.current.get(image.path);
+          lentFromTrayRef.current.delete(image.path);
+          return lent ? [lent] : [];
+        });
+        if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
+      },
+      [],
+    ),
   });
-  editShowsErrorsRef.current = imageEdit.showsErrorsFor;
+  editTakesErrorRef.current = imageEdit.takeError;
   const startImageEdit = imageEdit.startOn;
 
   // While editing, image chips in the composer's tray (already there, or
@@ -2012,12 +2038,23 @@ function ChatShell({
   // copies are app images, so nothing is copied again. Documents stay in
   // the tray for the next message.
   const takeTrayImages = attach.takeImages;
+  attachRestoreRef.current = attach.restore;
   const addEditImages = imageEdit.addImages;
   const editRoom = imageEdit.editing && !imageEdit.preparing ? imageEdit.max - imageEdit.images.length : 0;
+  // What stays in the tray while editing (documents, or images once the
+  // edit is full), known only once the base is ready: no flicker of image
+  // chips that are about to move into the edit.
+  const trayKeptWhileEditing =
+    imageEdit.editing &&
+    !imageEdit.preparing &&
+    attach.items.some(
+      (item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0,
+    );
   useEffect(() => {
     if (editRoom <= 0) return;
     const taken = takeTrayImages(editRoom);
     if (taken.length === 0) return;
+    for (const item of taken) if (item.previewPath) lentFromTrayRef.current.set(item.previewPath, item);
     addEditImages(
       taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
     );
@@ -3315,7 +3352,9 @@ function ChatShell({
                   />
                 </div>
               )}
-              {imageEdit.editing && <ImageEditPanel edit={imageEdit} onOpenSettings={openFolderSettings} />}
+              {imageEdit.editing && (
+                <ImageEditPanel edit={imageEdit} onOpenSettings={openFolderSettings} trayShown={trayKeptWhileEditing} />
+              )}
               <div
                 className={`composer-box${imageMode || imageEdit.editing ? " image-mode" : ""}${attach.dragging ? " drop-target" : ""}`}
               >
@@ -3365,13 +3404,13 @@ function ChatShell({
                     </button>
                   </div>
                 )}
-                {imageEdit.editing && attach.items.length > 0 && (
+                {trayKeptWhileEditing && (
                   <p className="composer-hint edit-tray-note" role="note">
                     {t.imageEdit.trayNote}
                   </p>
                 )}
                 <AttachmentTray
-                  items={attach.items}
+                  items={imageEdit.editing && !trayKeptWhileEditing ? [] : attach.items}
                   onRemove={attach.remove}
                   onFocusComposer={() => composerRef.current?.focus()}
                   disabled={imageGeneratingActive}

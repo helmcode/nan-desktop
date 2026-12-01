@@ -459,7 +459,7 @@ export const es: Strings = {
     openSettings: "Abrir Ajustes",
     openSettingsLabel: "Abrir Ajustes para añadir una carpeta de trabajo",
     tooManyForServer:
-      "El servicio de imágenes ha aceptado menos imágenes esta vez. Quita alguna referencia o las marcas y vuelve a intentarlo.",
+      "El servicio de imágenes acepta como mucho 3 imágenes ahora mismo (las marcas cuentan como una). Quita alguna y vuelve a intentarlo.",
     escAgain: "Pulsa Esc otra vez para dejar de editar. Se quitarán las imágenes y referencias.",
     trayNote: "Estos archivos no forman parte de la edición. Se quedan adjuntos para tu próximo mensaje.",
     dismiss: "Descartar",

@@ -11,7 +11,7 @@ import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconDownload, IconExpand, IconPencil } from "../icons";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
-import { useSaveImage, type SaveImageResult } from "./SaveImageButton";
+import { useSaveImage, type SaveImageResult } from "./useSaveImage";
 
 export function ChatImage({
   path,

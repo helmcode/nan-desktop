@@ -9,6 +9,7 @@ import {
   annotatedInstruction,
   annotationCanvasSize,
   composeAnnotated,
+  canUndo,
   hasMarks,
   isUndoKey,
   paintMarks,
@@ -142,6 +143,32 @@ describe("the tool state machine", () => {
     expect(empty.marks).toEqual([]);
     // Undo with nothing marked changes nothing.
     expect(toolReducer(empty, { type: "undo" })).toBe(empty);
+  });
+
+  it("one undo right after a clear brings every cleared mark back", () => {
+    const drawn = run([
+      { type: "select", tool: "brush" },
+      { type: "down", point: p(1, 1), scale: 1 },
+      { type: "up" },
+      { type: "down", point: p(5, 5), scale: 1 },
+      { type: "up" },
+    ]);
+    const cleared = toolReducer(drawn, { type: "clear" });
+    expect(cleared.marks).toEqual([]);
+    expect(canUndo(cleared)).toBe(true);
+    const back = toolReducer(cleared, { type: "undo" });
+    expect(back.marks).toEqual(drawn.marks);
+    expect(back.cleared).toBeNull();
+    // Then undo goes one mark at a time again.
+    expect(toolReducer(back, { type: "undo" }).marks).toEqual(drawn.marks.slice(0, 1));
+    // A new mark after a clear forgets the cleared ones.
+    const redrawn = run([{ type: "down", point: p(9, 9), scale: 1 }, { type: "up" }], cleared);
+    expect(redrawn.cleared).toBeNull();
+    expect(toolReducer(toolReducer(redrawn, { type: "undo" }), { type: "undo" }).marks).toEqual([]);
+    // Clearing nothing keeps the stash empty; reset forgets everything.
+    expect(toolReducer(INITIAL_TOOL_STATE, { type: "clear" })).toBe(INITIAL_TOOL_STATE);
+    expect(canUndo(INITIAL_TOOL_STATE)).toBe(false);
+    expect(toolReducer(cleared, { type: "reset" })).toEqual(INITIAL_TOOL_STATE);
   });
 
   it("undo during a rectangle drag drops that rectangle and ends the drag", () => {

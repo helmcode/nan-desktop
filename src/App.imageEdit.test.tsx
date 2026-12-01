@@ -673,9 +673,16 @@ describe("region tools", () => {
     drag(overlay, [20, 20], [60, 50]);
     drag(overlay, [30, 30], [70, 60]);
     fireEvent.click(clearButton() as HTMLElement);
-    expect(undoButton().disabled).toBe(true);
+    expect(clearButton()).toBeNull();
     // The tool stays active after clearing.
     expect(rectTool().getAttribute("aria-pressed")).toBe("true");
+    // One Undo brings every cleared mark back.
+    expect(undoButton().disabled).toBe(false);
+    fireEvent.click(undoButton());
+    expect(clearButton()).not.toBeNull();
+    fireEvent.click(undoButton());
+    fireEvent.click(undoButton());
+    expect(undoButton().disabled).toBe(true);
   });
 
   it("a marked edit sends the base, the marked copy and up to 4 references, with the region suffix", async () => {
@@ -792,7 +799,7 @@ describe("errors, races and running edits (review round)", () => {
     expect((invokedWith("edit_images")[0]?.sourcePaths as string[]).length).toBe(4);
     await act(async () => emit("images://error", { conversation_id: 7, kind: "invalid_request" }));
     const text =
-      "The image service took fewer images this time. Remove some references or the marks and try again.";
+      "The image service accepts up to 3 images right now (the marks count as one). Remove some and try again.";
     expect(within(panel()).getByRole("alert").textContent).toContain(text);
     // Shown once: not repeated as the chat's generic message.
     expect(screen.getAllByText(text)).toHaveLength(1);
@@ -1060,7 +1067,11 @@ describe("Esc and Cmd+Z never throw work away by surprise (review round)", () =>
     expect(undoButton().disabled).toBe(false);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(queryPanel()).not.toBeNull();
-    expect(undoButton().disabled).toBe(true);
+    expect(within(panel()).queryByRole("button", { name: "Clear marks" })).toBeNull();
+    // A stray Esc is undoable: Cmd+Z brings the marks back.
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(within(panel()).getByRole("button", { name: "Clear marks" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(queryPanel()).toBeNull();
   });
@@ -1097,5 +1108,151 @@ describe("Esc and Cmd+Z never throw work away by surprise (review round)", () =>
     expect(undoButton().disabled).toBe(false);
     // Focus is back on the image, not lost.
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Image options: a red fox" }));
+  });
+});
+
+describe("review round 2", () => {
+  const twoChats = {
+    conversation_list: () => [
+      { id: 7, title: "Fox", updated_at: "", last_message: null },
+      { id: 9, title: "Other", updated_at: "", last_message: null },
+    ],
+  };
+
+  it("an edit left running, then reopened, still reports its error (in the chat)", async () => {
+    resetTauri(handlers(twoChats));
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    // Leave A, come back while it runs, open the edit mode again.
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await waitFor(() => expect(queryPanel()).toBeNull());
+    // (A still runs: its row reads "Fox Replying".)
+    fireEvent.click(screen.getByRole("button", { name: /^Fox/ }));
+    await editFromChat();
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "server" }));
+    // Not the edit mode's job: the chat says it, once.
+    expect(screen.getAllByText("The image editor had a problem. Try again.")).toHaveLength(1);
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+  });
+
+  it("an image being created while the edit mode opens reports its own error in the chat", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Image description" }), { target: { value: "a cat" } });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Image description" }), { key: "Enter" });
+    });
+    await waitFor(() => expect(invokedWith("image_generate")).toHaveLength(1));
+    await editFromChat();
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "rate_limited" }));
+    expect(screen.getByText("You reached this month's image limit. It renews next month.")).toBeTruthy();
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+  });
+
+  it("the panel's error sits above the canvas, so it shows even when the panel scrolls", async () => {
+    resetTauri(
+      handlers({
+        edit_images: () => {
+          throw "image_too_large";
+        },
+      }),
+    );
+    renderApp();
+    await editFromChat();
+    await typeAndApply("snow");
+    const alert = await within(panel()).findByRole("alert");
+    const toolbar = within(panel()).getByRole("toolbar", { name: "Editing tools" });
+    expect(alert.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the delete lock's reason is announced, not only shown on hover", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await typeAndApply("snow");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: 'Options for "Fox"' }));
+    const del = screen.getByRole("menuitem", { name: 'Delete chat "Fox"' });
+    const reason = document.getElementById(del.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toBe("Wait for the image to finish before deleting this chat");
+  });
+});
+
+describe("images lent by the composer's tray (review round 2)", () => {
+  const attachHandlers = {
+    attachments_pick: () => ({
+      staged: [
+        { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+      ],
+      rejected: [],
+    }),
+    attachment_discard: () => undefined,
+  };
+
+  async function attachBeach(): Promise<void> {
+    await screen.findByText("a red fox");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    });
+    await screen.findByText("beach.jpg");
+  }
+
+  it("go back to the tray when the edit mode closes with the X", async () => {
+    resetTauri(handlers(attachHandlers));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("go back to their chat's tray when the user switches chat", async () => {
+    resetTauri(
+      handlers({
+        ...attachHandlers,
+        conversation_list: () => [
+          { id: 7, title: "Fox", updated_at: "", last_message: null },
+          { id: 9, title: "Other", updated_at: "", last_message: null },
+        ],
+      }),
+    );
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await waitFor(() => expect(queryPanel()).toBeNull());
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Fox" }));
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+  });
+
+  it("no tray note or chip flickers while the base is still loading", async () => {
+    let ready: (value: { path: string; name: string }) => void = () => {};
+    resetTauri(
+      handlers({
+        ...attachHandlers,
+        image_edit_stage: () => new Promise<{ path: string; name: string }>((resolve) => (ready = resolve)),
+      }),
+    );
+    renderApp();
+    await attachBeach();
+    const menu = await openMenu("a red fox");
+    await act(async () => {
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit" }));
+    });
+    expect(within(panel()).getByText("Preparing the image…")).toBeTruthy();
+    expect(screen.queryByText("These files are not part of the edit. They stay attached for your next message.")).toBeNull();
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
+    await act(async () => ready({ path: "/data/images/r.png", name: "r.png" }));
+    await waitFor(() => expect(trayNames()).toEqual(["Base image: a red fox", "Use beach.jpg as the base"]));
   });
 });
