@@ -93,9 +93,13 @@ export interface ImageEditOptions {
   onDone: (instruction: string) => void;
   /// The fixed pointer appended to an annotated instruction.
   annotationSuffix: string;
-  /// The edit mode closed (Esc, the X, another chat) holding `images`: the
-  /// chat gives back the ones it lent (the composer's attached images).
-  onRelease?: (images: EditImage[], conversationId: number | null) => void;
+  /// The edit mode closed (Esc, the X, another chat) holding `images`;
+  /// `used` says whether an edit ran in this session. The chat gives back
+  /// the attached images it lent only when none was used.
+  onRelease?: (images: EditImage[], conversationId: number | null, used: boolean) => void;
+  /// Images that left the edit while it stays open (removed with their X,
+  /// or the base replaced by another "Edit").
+  onDrop?: (images: EditImage[]) => void;
 }
 
 export interface ImageEdit {
@@ -145,6 +149,7 @@ export function useImageEdit({
   onDone,
   annotationSuffix,
   onRelease,
+  onDrop,
 }: ImageEditOptions): ImageEdit {
   const [session, setSessionState] = useState<Session | null>(null);
   // The current session, readable synchronously (event handlers, pickers).
@@ -173,15 +178,21 @@ export function useImageEdit({
   const jobRef = useRef<Job | null>(null);
   const onDoneRef = useRef(onDone);
   const onReleaseRef = useRef(onRelease);
+  const onDropRef = useRef(onDrop);
   useEffect(() => {
     onDoneRef.current = onDone;
     onReleaseRef.current = onRelease;
+    onDropRef.current = onDrop;
   });
+  // An edit ran since the edit mode opened (its images belong to it now).
+  const usedRef = useRef(false);
   /// Close the session, handing its images back to whoever lent them.
   const closeSession = useCallback((): void => {
     const prev = sessionRef.current;
+    const used = usedRef.current;
+    usedRef.current = false;
     replaceSession(null);
-    if (prev && prev.images.length > 0) onReleaseRef.current?.(prev.images, prev.conversationId);
+    if (prev && prev.images.length > 0) onReleaseRef.current?.(prev.images, prev.conversationId, used);
   }, [replaceSession]);
   // A submit that creates the conversation is in flight: the switch to the
   // new conversation is ours, not the user leaving.
@@ -317,7 +328,10 @@ export function useImageEdit({
       const conversationId = activeConversationId;
       // References gathered in this chat stay; the clicked image is the base.
       const prev = sessionRef.current;
-      const keep = prev && prev.conversationId === conversationId ? prev.images.slice(1) : [];
+      const same = prev !== null && prev.conversationId === conversationId;
+      const keep = same ? prev.images.slice(1) : [];
+      // The previous base leaves the edit.
+      if (same && prev.images[0]) onDropRef.current?.([prev.images[0]]);
       setProblem(null);
       setPreparing(true);
       replaceSession({ conversationId, images: keep });
@@ -374,7 +388,9 @@ export function useImageEdit({
   const remove = useCallback(
     (path: string): void => {
       if (jobRef.current) return;
+      const gone = sessionRef.current?.images.filter((image) => image.path === path) ?? [];
       setSession((prev) => (prev ? { ...prev, images: removeImage(prev.images, path) } : prev));
+      if (gone.length > 0) onDropRef.current?.(gone);
     },
     [setSession],
   );
@@ -422,6 +438,7 @@ export function useImageEdit({
         jobRef.current = { conversationId, instruction: text, sent: sources.length + (annotationPath ? 1 : 0) };
         onJob(conversationId, true, text);
         started = true;
+        usedRef.current = true;
         await invoke("edit_images", {
           conversationId,
           parentMessageId: parent,

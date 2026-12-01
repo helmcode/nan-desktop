@@ -1534,6 +1534,19 @@ button:disabled {
   background-color: var(--surface);
 }
 
+/* The panel's messages stay at the top of its scroll area. */
+.edit-messages {
+  position: sticky;
+  top: -0.6rem;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: -0.6rem -0.6rem 0;
+  padding: 0.6rem 0.6rem 0;
+  background-color: var(--surface);
+}
+
 /* The composer's tray and its note show below: leave them room. */
 .edit-panel.tray-shown {
   max-height: calc(100vh - 360px);

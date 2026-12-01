@@ -457,7 +457,8 @@ export const en = {
     openSettingsLabel: "Open Settings to add a working folder",
     tooManyForServer:
       "The image service accepts up to 3 images right now (the marks count as one). Remove some and try again.",
-    escAgain: "Press Esc again to stop editing. Your images and references will be cleared.",
+    escAgain:
+      "Press Esc again to stop editing. Marks and references will be cleared; images you had attached go back to your message if you did not use them.",
     trayNote: "These files are not part of the edit. They stay attached for your next message.",
     dismiss: "Dismiss",
   },

@@ -1087,7 +1087,9 @@ describe("Esc and Cmd+Z never throw work away by surprise (review round)", () =>
     fireEvent.keyDown(window, { key: "Escape" });
     expect(queryPanel()).not.toBeNull();
     expect(
-      within(panel()).getByText("Press Esc again to stop editing. Your images and references will be cleared."),
+      within(panel()).getByText(
+        "Press Esc again to stop editing. Marks and references will be cleared; images you had attached go back to your message if you did not use them.",
+      ),
     ).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(queryPanel()).toBeNull();
@@ -1254,5 +1256,111 @@ describe("images lent by the composer's tray (review round 2)", () => {
     expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
     await act(async () => ready({ path: "/data/images/r.png", name: "r.png" }));
     await waitFor(() => expect(trayNames()).toEqual(["Base image: a red fox", "Use beach.jpg as the base"]));
+  });
+});
+
+describe("which attached images go back to the message (review round 3)", () => {
+  const handlersWithAttach = {
+    attachments_pick: () => ({
+      staged: [
+        { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+      ],
+      rejected: [],
+    }),
+    attachments_stage_bytes: () => ({
+      id: "p1",
+      kind: "image",
+      name: "Pasted image.png",
+      size: 500,
+      preview_path: "/data/images/attachments/p1.jpg",
+    }),
+    attachment_discard: () => undefined,
+  };
+  const chip = (name: string) => screen.queryByText(name, { selector: ".attach-name" });
+
+  async function attachBeach(): Promise<void> {
+    await screen.findByText("a red fox");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    });
+    await screen.findByText("beach.jpg");
+  }
+
+  async function finishEdit(id: number, path: string): Promise<void> {
+    rows = [...rows, row(id, "assistant", "done", { media_path: path, parent_message_id: 2 })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: path }));
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe(`asset://localhost/${path}`));
+  }
+
+  it("an image pasted during the edit, then used, never comes back to the message", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await editFromChat();
+    const file = new File([new Uint8Array([1, 2, 3])], "clip.png", { type: "image/png" });
+    await act(async () => {
+      fireEvent.paste(instructionBox(), { clipboardData: { files: [file], getData: () => "" } });
+    });
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("use the clip");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await finishEdit(3, "/data/images/e1.png");
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+    expect(chip("Pasted image.png")).toBeNull();
+  });
+
+  it("an image pasted during the edit and never used does not come back either (its file is discarded)", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await editFromChat();
+    const file = new File([new Uint8Array([1, 2, 3])], "clip.png", { type: "image/png" });
+    await act(async () => {
+      fireEvent.paste(instructionBox(), { clipboardData: { files: [file], getData: () => "" } });
+    });
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(chip("Pasted image.png")).toBeNull();
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "p1" }]);
+  });
+
+  it("a chip attached before the edit comes back when no edit ran", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("a chip attached before the edit does not come back once an edit used it", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("put the fox on the beach");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await finishEdit(3, "/data/images/e1.png");
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+    expect(chip("beach.jpg")).toBeNull();
+    // Its file is kept (an edit used it); the 24 h sweep removes it.
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("an attached image removed from the edit with its X is dropped, not returned", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(within(tray()).getByRole("button", { name: "Remove beach.jpg from the edit" }));
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "i1" }]);
+    // It does not come back into the edit, nor to the message on close.
+    expect(trayNames()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(chip("beach.jpg")).toBeNull();
   });
 });

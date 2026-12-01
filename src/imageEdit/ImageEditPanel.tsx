@@ -206,34 +206,38 @@ export function ImageEditPanel({
       ref={panelRef}
       tabIndex={-1}
     >
-      {/* Messages first: always visible, even when the panel scrolls. */}
-      {escArmed && (
-        <p className="edit-note" role="status">
-          {s.escAgain}
-        </p>
-      )}
-      {problem?.kind === "error" &&
-        (needsFolderGrant(problem.code) ? (
-          <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />
-        ) : (
-          <p className="inline-error" role="alert">
-            {errorText}
+      {/* Messages first, and sticky: visible even when the panel scrolls. */}
+      {(escArmed || problem) && (
+        <div className="edit-messages">
+        {escArmed && (
+          <p className="edit-note" role="status">
+            {s.escAgain}
           </p>
-        ))}
-      {problem?.kind === "rejected" && (
-        <div className="inline-error" role="alert">
-          {problem.files.map((file) => (
-            <p key={file.name}>
-              {s.rejected(
-                file.name,
-                file.kind === "source_not_allowed" ? s.protectedFile : editErrorLabel(t, file.kind),
-              )}
+        )}
+        {problem?.kind === "error" &&
+          (needsFolderGrant(problem.code) ? (
+            <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />
+          ) : (
+            <p className="inline-error" role="alert">
+              {errorText}
             </p>
           ))}
-          {problem.overflow > 0 && <p>{s.leftOut(edit.max)}</p>}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={edit.dismissProblem}>
-            {s.dismiss}
-          </button>
+        {problem?.kind === "rejected" && (
+          <div className="inline-error" role="alert">
+            {problem.files.map((file) => (
+              <p key={file.name}>
+                {s.rejected(
+                  file.name,
+                  file.kind === "source_not_allowed" ? s.protectedFile : editErrorLabel(t, file.kind),
+                )}
+              </p>
+            ))}
+            {problem.overflow > 0 && <p>{s.leftOut(edit.max)}</p>}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={edit.dismissProblem}>
+              {s.dismiss}
+            </button>
+          </div>
+        )}
         </div>
       )}
       <div className="edit-toolbar" role="toolbar" aria-label={s.toolsLabel}>

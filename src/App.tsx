@@ -990,7 +990,11 @@ function ChatShell({
   const editTakesErrorRef = useRef<(conversationId: number, kind: string) => boolean>(() => false);
   // The composer's attached images the edit mode holds as references (by
   // path), to give back to the tray when it closes.
-  const lentFromTrayRef = useRef<Map<string, PendingAttachment>>(new Map());
+  const lentFromTrayRef = useRef<Map<string, { item: PendingAttachment; preexisting: boolean }>>(new Map());
+  // The tray's image chips when the edit mode opened (the only ones that
+  // can go back to it).
+  const trayAtEditOpenRef = useRef<Set<string>>(new Set());
+  const attachDiscardRef = useRef<(id: string) => void>(() => undefined);
   const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: number) => void>(
     () => undefined,
   );
@@ -2016,19 +2020,38 @@ function ChatShell({
       setComposer((current) => (current.trim() === instruction ? "" : current));
     }, []),
     annotationSuffix: t.imageEdit.annotationSuffix,
-    // Images lent by the composer's tray go back to it when the edit mode
-    // closes (still attached for the next message, files untouched).
+    // Attached images the edit mode took from the composer's tray. Only the
+    // ones that were in the tray when the edit mode opened, and only when
+    // no edit ran, go back to the tray on close (still attached for the
+    // next message). Images pasted or dropped while editing, and images an
+    // edit used, belong to the edit and are dropped.
     onRelease: useCallback(
-      (images: { path: string }[], conversationId: number | null): void => {
-        const back = images.flatMap((image) => {
+      (images: { path: string }[], conversationId: number | null, used: boolean): void => {
+        const back: PendingAttachment[] = [];
+        for (const image of images) {
           const lent = lentFromTrayRef.current.get(image.path);
+          if (!lent) continue;
           lentFromTrayRef.current.delete(image.path);
-          return lent ? [lent] : [];
-        });
+          if (lent.preexisting && !used) back.push(lent.item);
+          // Never used by an edit: nothing needs the file any more. (A used
+          // one may still be read by an edit that just started; the 24 h
+          // sweep removes it.)
+          else if (!used) attachDiscardRef.current(lent.item.id);
+        }
         if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
       },
       [],
     ),
+    // An attached image removed from the edit (its X, or a base replaced by
+    // another "Edit") is dropped: the user took it out.
+    onDrop: useCallback((images: { path: string }[]): void => {
+      for (const image of images) {
+        const lent = lentFromTrayRef.current.get(image.path);
+        if (!lent) continue;
+        lentFromTrayRef.current.delete(image.path);
+        attachDiscardRef.current(lent.item.id);
+      }
+    }, []),
   });
   editTakesErrorRef.current = imageEdit.takeError;
   const startImageEdit = imageEdit.startOn;
@@ -2038,7 +2061,18 @@ function ChatShell({
   // copies are app images, so nothing is copied again. Documents stay in
   // the tray for the next message.
   const takeTrayImages = attach.takeImages;
+  const attachItemsRef = useRef(attach.items);
+  attachItemsRef.current = attach.items;
   attachRestoreRef.current = attach.restore;
+  attachDiscardRef.current = attach.remove;
+  // Declared before the effect that takes the chips, so the snapshot is
+  // taken first in the commit that opens the edit mode.
+  const editOpen = imageEdit.editing;
+  useEffect(() => {
+    trayAtEditOpenRef.current = editOpen
+      ? new Set(attachItemsRef.current.filter((item) => item.kind === "image").map((item) => item.id))
+      : new Set();
+  }, [editOpen]);
   const addEditImages = imageEdit.addImages;
   const editRoom = imageEdit.editing && !imageEdit.preparing ? imageEdit.max - imageEdit.images.length : 0;
   // What stays in the tray while editing (documents, or images once the
@@ -2054,7 +2088,11 @@ function ChatShell({
     if (editRoom <= 0) return;
     const taken = takeTrayImages(editRoom);
     if (taken.length === 0) return;
-    for (const item of taken) if (item.previewPath) lentFromTrayRef.current.set(item.previewPath, item);
+    for (const item of taken) {
+      if (item.previewPath) {
+        lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.has(item.id) });
+      }
+    }
     addEditImages(
       taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
     );

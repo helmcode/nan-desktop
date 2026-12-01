@@ -32,6 +32,13 @@ describe("edit mode layout at the minimum window", () => {
     expect(58 + (windowHeight - 360) + 165 + 80).toBeLessThanOrEqual(windowHeight);
   });
 
+  it("the panel's messages stay in view while it scrolls (sticky at its top)", () => {
+    const messages = rule(".edit-messages");
+    expect(messages).toContain("position: sticky");
+    expect(messages).toMatch(/top: -?[0-9.]+rem/);
+    expect(messages).toContain("background-color: var(--surface)");
+  });
+
   it("the canvas follows the window height, from 80px up to 420px", () => {
     const canvas = rule(".edit-canvas");
     expect(canvas).toContain("height: clamp(80px, calc(100vh - 470px), 420px)");
