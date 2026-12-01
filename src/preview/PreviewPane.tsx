@@ -22,7 +22,7 @@ import { useT } from "../i18n";
 import { IconDownload, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
 import { BrandMark } from "../brand";
 import { Markdown, openExternal } from "../Markdown";
-import { isEditableImagePath } from "../studio/studio";
+import { isEditableImagePath } from "../imageEdit/imageEdit";
 import { isTopLayer, useEscapeLayer } from "../escapeLayers";
 import { isArtifactShareUrl, previewKind, targetKey, type PreviewTarget } from "./kind";
 import { revealInFolder } from "./reveal";
@@ -328,7 +328,7 @@ export default function PreviewPane({
   onClose: () => void;
   onOpenLink: (url: string) => void;
   /// When set, an editable image (PNG/JPEG/WebP) shows a visible "Edit
-  /// image" button that opens the Image Studio on it.
+  /// image" button that opens the chat's edit mode on it.
   onEditImage?: (target: PreviewTarget) => void;
   /// When set, an image gets a small X on it that takes it OUT of the
   /// preview (the pane forgets it, so another image can be opened). It

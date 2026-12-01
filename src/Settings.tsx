@@ -28,7 +28,6 @@ export function Settings({
   onSignOut,
   signingOut,
   focusSection = null,
-  backLabel,
   update = null,
 }: {
   profile: ProfileView | undefined;
@@ -40,8 +39,6 @@ export function Settings({
   onSignOut: () => void;
   signingOut: boolean;
   focusSection?: SettingsSection;
-  /// The Back button's text (where Back returns to); "Back to chat" by default.
-  backLabel?: string;
   /// Round 14 (C6): the newer version, when the update check found one. The
   /// same busy state as the banner and the account menu (one install at a
   /// time), so the Account section offers the update without leaving chat.
@@ -158,7 +155,7 @@ export function Settings({
       <header className="settings-header">
         <button type="button" className="btn btn-ghost btn-sm" onClick={onBack}>
           <IconArrowLeft size={16} />
-          {backLabel ?? t.settings.back}
+          {t.settings.back}
         </button>
       </header>
 

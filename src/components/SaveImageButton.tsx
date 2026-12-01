@@ -11,8 +11,8 @@ import { IconDownload } from "../icons";
 
 export type SaveImageResult = { kind: "saved"; path: string } | { kind: "failed" };
 
-/// The Save-as flow shared by the "Save as…" button and the round-7 hover
-/// download icon on the image itself: one native dialog at a time.
+/// The Save-as flow shared by the "Save as…" button and the Save item of
+/// the image's own menu: one native dialog at a time.
 export function useSaveImage(path: string, onResult: (result: SaveImageResult) => void) {
   const [busy, setBusy] = useState(false);
 

@@ -54,7 +54,6 @@ export function SharedLinksView({
   profileId,
   admin,
   onBack,
-  backLabel,
   onNotice,
   onSignIn,
 }: {
@@ -62,7 +61,6 @@ export function SharedLinksView({
   /** An org admin on Helmcode: shows the Organization tab. */
   admin: boolean;
   onBack: () => void;
-  backLabel?: string;
   onNotice: (kind: "success" | "error", text: string) => void;
   onSignIn: () => void;
 }) {
@@ -101,7 +99,7 @@ export function SharedLinksView({
       <header className="settings-header">
         <button type="button" className="btn btn-ghost btn-sm" onClick={onBack}>
           <IconArrowLeft size={16} />
-          {backLabel ?? t.settings.back}
+          {t.settings.back}
         </button>
         <h1 id="links-title">{l.title}</h1>
         <p className="section-lede">{l.lede}</p>

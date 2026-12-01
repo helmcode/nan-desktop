@@ -1,13 +1,16 @@
-// Round 7: an image in the chat with a download icon in its top-right corner
-// that appears on hover (and on keyboard focus). The icon opens the same
-// native Save-as dialog as the "Save as…" button below the image; the image
-// itself is left untouched so its own click behaviour does not change.
-// Image edits: an optional Edit icon sits just left of the download icon and
-// opens the Image Studio with this image as the base.
+// An image in the chat (generated, edited, or attached by the user). The
+// image itself is a button: clicking it selects it and opens a small menu
+// next to it with Edit (the chat's edit mode on this image), Expand (the
+// lightbox) and Save (the native Save-as dialog, opened by the core). Esc,
+// a click elsewhere or picking an item closes the menu; focus goes back to
+// the image.
 
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconDownload, IconPencil } from "../icons";
+import { IconDownload, IconExpand, IconPencil } from "../icons";
+import { ImageLightbox } from "../imageEdit/ImageLightbox";
 import { useSaveImage, type SaveImageResult } from "./SaveImageButton";
 
 export function ChatImage({
@@ -15,49 +18,121 @@ export function ChatImage({
   alt,
   onResult,
   onEdit,
+  imageClassName = "msg-image",
+  selected = false,
 }: {
-  /// Absolute path of the image (under the app's images folder).
+  /// Absolute path of the image (an app image: a chat result or a sent
+  /// attachment).
   path: string;
   alt: string;
   onResult: (result: SaveImageResult) => void;
-  /// When set, the hover actions include "Edit image".
+  /// When set, the menu offers Edit.
   onEdit?: () => void;
+  imageClassName?: string;
+  /// The image is the base of the open edit (outlined).
+  selected?: boolean;
 }) {
   const t = useT();
   const { busy, save } = useSaveImage(path, onResult);
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [inside, setInside] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const close = (focusImage: boolean): void => {
+    setOpen(false);
+    if (focusImage) buttonRef.current?.focus();
+  };
+
+  useEscape(open, (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    close(true);
+  });
+
+  // A click anywhere else closes the menu.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent): void => {
+      if (wrapRef.current && e.target instanceof Node && wrapRef.current.contains(e.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  // Focus the first item, and keep the menu inside the window: next to the
+  // image when there is room, over its corner otherwise.
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    menu?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    const wrap = wrapRef.current;
+    if (wrap && menu && typeof window !== "undefined") {
+      const right = wrap.getBoundingClientRect().right + 8 + menu.offsetWidth;
+      setInside(right > window.innerWidth);
+    }
+  }, [open]);
+
+  const items: { key: string; label: string; icon: ReactNode; run: () => void; disabled?: boolean }[] = [
+    ...(onEdit ? [{ key: "edit", label: t.imageEdit.edit, icon: <IconPencil size={15} />, run: onEdit }] : []),
+    { key: "expand", label: t.imageEdit.expand, icon: <IconExpand size={15} />, run: () => setExpanded(true) },
+    { key: "save", label: t.imageEdit.save, icon: <IconDownload size={15} />, run: () => void save(), disabled: busy },
+  ];
+
+  // Arrow keys move between the items (menu pattern).
+  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = (at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  };
 
   return (
-    <div className="msg-image-wrap">
-      <img className="msg-image" src={convertFileSrc(path)} alt={alt} />
-      {onEdit && (
-        <button
-          type="button"
-          className="msg-image-edit"
-          aria-label={t.chat.editImage}
-          title={t.chat.editImage}
-          onClick={(e) => {
-            e.stopPropagation();
-            onEdit();
-          }}
-        >
-          <IconPencil size={16} />
-        </button>
-      )}
+    <div className="msg-image-wrap" ref={wrapRef}>
       <button
+        ref={buttonRef}
         type="button"
-        className="msg-image-download"
-        aria-label={t.chat.downloadImage}
-        title={t.chat.downloadImage}
-        disabled={busy}
-        aria-busy={busy}
-        onClick={(e) => {
-          // The icon sits on top of the image: never let the click reach it.
-          e.stopPropagation();
-          void save();
-        }}
+        className={`msg-image-button${open || selected ? " selected" : ""}`}
+        aria-label={t.imageEdit.imageButton(alt)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
       >
-        <IconDownload size={16} />
+        <img className={imageClassName} src={convertFileSrc(path)} alt={alt} title={alt} />
       </button>
+      {open && (
+        <div
+          ref={menuRef}
+          className={`image-menu${inside ? " inside" : ""}`}
+          role="menu"
+          aria-label={t.imageEdit.menuLabel(alt)}
+          onKeyDown={onMenuKey}
+        >
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="menuitem"
+              className="image-menu-item"
+              disabled={item.disabled}
+              onClick={() => {
+                // Save keeps focus on the image; Edit moves it to the composer.
+                close(item.key === "save");
+                item.run();
+              }}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {expanded && <ImageLightbox path={path} label={alt} onClose={() => setExpanded(false)} />}
     </div>
   );
 }

@@ -94,12 +94,6 @@ export interface MessageAttachment {
   truncated: boolean;
 }
 
-/// A local file picked for an image edit, staged by the core.
-export interface StagedEditSource {
-  path: string;
-  name: string;
-}
-
 export interface Artifact {
   /// A file path; for `video`, the video project id (R-V1).
   path: string;
