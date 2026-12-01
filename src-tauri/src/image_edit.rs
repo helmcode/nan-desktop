@@ -379,7 +379,8 @@ pub struct EditSource {
 /// most one byte past the cap, so a file that grew after the metadata check
 /// is refused without being read whole.
 fn read_image_file(path: &Path) -> Result<EditSource, EditErrorKind> {
-    let file = std::fs::File::open(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    let file =
+        crate::attachments::open_no_follow(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
     read_image_handle(file)
 }
 
@@ -409,7 +410,8 @@ pub fn load_source(app_data: &Path, raw: &str) -> Result<EditSource, EditErrorKi
 fn sniff_file(path: &Path) -> Result<ImageFormat, EditErrorKind> {
     use std::io::Read as _;
     let mut head = [0u8; 12];
-    let mut file = std::fs::File::open(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    let mut file =
+        crate::attachments::open_no_follow(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
     let mut filled = 0;
     while filled < head.len() {
         match file.read(&mut head[filled..]) {
@@ -1139,12 +1141,24 @@ pub async fn image_edit_pick(
         .filter_map(|file| file.into_path().ok())
         .collect();
     let home = std::env::home_dir();
-    let room = room.unwrap_or(MAX_USER_EDIT_IMAGES);
+    // Read the tray's room again now that the dialog is closed: files
+    // dropped while it was open may have filled the edit meanwhile.
+    let room = pick_room(room, app.state::<EditDropState>().room());
     tauri::async_runtime::spawn_blocking(move || {
         stage_user_files(&app_data, home.as_deref(), &paths, room)
     })
     .await
     .map_err(|_| EditErrorKind::Protocol.as_str().to_string())
+}
+
+/// The room a pick stages into: what the renderer asked for when the
+/// dialog opened, lowered to what the tray has left once it closed (the
+/// renderer keeps [`EditDropState`]'s room current).
+pub fn pick_room(requested: Option<usize>, current: usize) -> usize {
+    requested
+        .unwrap_or(MAX_USER_EDIT_IMAGES)
+        .min(current)
+        .min(MAX_USER_EDIT_IMAGES)
 }
 
 /// Event the core emits with the [`StageOutcome`] of files dropped on the
@@ -1156,11 +1170,20 @@ pub const DROPPED_EVENT: &str = "image_edit://dropped";
 /// always come from the window's native drop event, never from the
 /// renderer, so a compromised renderer can at most choose where the user's
 /// own drop lands (the edit tray or the attachment tray).
-#[derive(Default)]
 pub struct EditDropState {
     accepting: std::sync::atomic::AtomicBool,
     /// How many more images the edit takes (only lowers what is staged).
     room: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for EditDropState {
+    /// Closed, with the full room (no edit holds any image yet).
+    fn default() -> Self {
+        Self {
+            accepting: std::sync::atomic::AtomicBool::new(false),
+            room: std::sync::atomic::AtomicUsize::new(MAX_USER_EDIT_IMAGES),
+        }
+    }
 }
 
 impl EditDropState {
@@ -1184,7 +1207,7 @@ impl EditDropState {
     /// The page (re)loaded: no edit mode is open any more, whatever the
     /// renderer said before (a reload or a crash never left it closed).
     pub fn reset(&self) {
-        self.set_accepting(false, 0);
+        self.set_accepting(false, MAX_USER_EDIT_IMAGES);
     }
 }
 
@@ -2046,6 +2069,16 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_stages_into_the_room_left_after_the_dialog_closes() {
+        // Asked for 4, but drops filled the tray to 2 left meanwhile.
+        assert_eq!(pick_room(Some(4), 2), 2);
+        assert_eq!(pick_room(Some(1), 5), 1);
+        assert_eq!(pick_room(None, 5), MAX_USER_EDIT_IMAGES);
+        assert_eq!(pick_room(Some(99), 99), MAX_USER_EDIT_IMAGES);
+        assert_eq!(pick_room(Some(3), 0), 0);
+    }
+
+    #[test]
     fn the_drop_switch_carries_the_room_and_resets_on_page_load() {
         let state = EditDropState::default();
         assert!(!state.accepts_drop());
@@ -2056,7 +2089,12 @@ mod tests {
         assert_eq!(state.room(), MAX_USER_EDIT_IMAGES, "never above the cap");
         state.reset();
         assert!(!state.accepts_drop());
-        assert_eq!(state.room(), 0);
+        assert_eq!(
+            state.room(),
+            MAX_USER_EDIT_IMAGES,
+            "no edit holds images after a reload"
+        );
+        assert_eq!(EditDropState::default().room(), MAX_USER_EDIT_IMAGES);
     }
 
     #[test]
