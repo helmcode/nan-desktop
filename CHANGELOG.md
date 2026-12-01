@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Compartir una skill con personas concretas del equipo: al compartir eliges "Todo el equipo" (como hasta ahora, con aprobacion de un administrador) o "Personas concretas", buscas por nombre o correo y marcas a quien quieras (hasta 50). Esas personas la tienen al momento, sin revision, y nadie mas la ve. En tus skills se ve con quien esta compartida y puedes cambiar las personas cuando quieras. En la biblioteca del equipo, las que te comparten a ti dicen "Compartida contigo por" y su autor. Con un servidor que aun no lo admite, compartir sigue funcionando igual que antes.
+
+### Fixed
+- Tus propias skills del equipo se pueden editar: en la pestana Equipo, las que compartiste tu tienen "Editar" (en lugar de "Duplicar"). Se abren con sus archivos adjuntos para cambiarlos, anadir o quitar, y "Recompartir" actualiza la misma skill del equipo. Antes solo se podian duplicar, y la copia no se podia volver a compartir porque el nombre ya existia.
+- Las skills del equipo vuelven a decir quien las compartio (su correo); antes salia "Compartida por  (equipo)" sin nombre. En el chat, una skill que te compartieron a ti dice "Compartida contigo por" su autor en lugar de "(equipo)".
+- Una skill del equipo que su autor vuelve a enviar a revision (por ejemplo, de personas concretas a todo el equipo) sigue disponible con su version aprobada hasta que un administrador decide; antes desaparecia de la biblioteca mientras tanto.
+- Nota: si vuelves a la version 0.2.23 despues de usar esta, la app olvida que skills tuyas estaban compartidas con el equipo (las skills y la biblioteca del equipo no se pierden; solo tendrias que volver a compartirlas).
+- Para actualizar un archivo adjunto de una skill basta con adjuntar la nueva version con el mismo nombre: sustituye a la anterior en lugar de dar el error "ya hay un archivo adjunto".
+
 ## 0.2.23 - 2026-11-29 - Editar imagenes en Helmcode y fotos del movil
 
 ### Fixed

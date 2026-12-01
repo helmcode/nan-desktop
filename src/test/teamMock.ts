@@ -34,6 +34,12 @@ export function meta(id: string, patch: Partial<TeamMeta> = {}): TeamMeta {
     updated_at: "2026-11-01T10:00:00Z",
     bundle_bytes: 100,
     reject_reason: null,
+    mine: false,
+    audience: "org",
+    pending_audience: null,
+    approved_sha256: null,
+    shared_with_me: false,
+    recipients: [],
     ...patch,
   };
 }
@@ -108,7 +114,14 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
     cached: { ...state.cached },
     links: { ...state.links },
   });
-  const approved = (id: string) => state.skills.find((row) => row.id === id && row.status === "approved");
+  // skills_team.rs `is_served`: approved, or an approved version still
+  // served while a newer submission is pending again; never hidden.
+  const approved = (id: string) =>
+    state.skills.find(
+      (row) =>
+        row.id === id &&
+        (row.status === "approved" || (row.status !== "hidden" && typeof row.approved_sha256 === "string" && row.approved_sha256 !== "")),
+    );
 
   const handlers = {
     skills_team_request: (args: Args) => {
