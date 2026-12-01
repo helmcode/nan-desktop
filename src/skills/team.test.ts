@@ -13,8 +13,13 @@ import {
   TEAM_PREFIX,
   bundlePath,
   bundlesToFetch,
+  fetchPeople,
   fetchSkillsSharing,
+  filterPeople,
   loadTeamSkill,
+  ownTeamSkillForEdit,
+  parsePeople,
+  shareTargetFields,
   parseBundleResponse,
   parseList,
   parseSkillsSharing,
@@ -474,6 +479,8 @@ describe("derived state", () => {
       kind: "rejected",
       edited: false,
       reason: "Too vague",
+      audience: "org",
+      recipients: [],
     });
     expect(shareStateFor(local({ updated_at: 11 }), withRow("approved"))).toMatchObject({ edited: true });
   });
@@ -631,5 +638,170 @@ describe("the bundle contract (round 15/F1)", () => {
   it("refuses non-object bodies", () => {
     expect(parseBundleResponse(null)).toBeNull();
     expect(parseBundleResponse("x")).toBeNull();
+  });
+});
+
+describe("share with people: the row fields", () => {
+  it("parseList reads mine, audience, shared_with_me and recipients; an old row reads as org", () => {
+    const parsed = parseList({
+      skills: [
+        {
+          id: "p",
+          name: "brand-kit",
+          status: "approved",
+          mine: true,
+          audience: "people",
+          shared_with_me: false,
+          recipients: [{ user_id: "u1", name: "Ana" }, { name: "no id" }, "junk"],
+        },
+        { id: "o", name: "old", status: "approved" },
+        { id: "w", status: "approved", audience: "everyone", shared_with_me: true, mine: "yes" },
+      ],
+    });
+    expect(parsed?.skills[0]).toMatchObject({
+      mine: true,
+      audience: "people",
+      shared_with_me: false,
+      recipients: [{ user_id: "u1", name: "Ana" }],
+    });
+    expect(parsed?.skills[1]).toMatchObject({ mine: false, audience: "org", shared_with_me: false, recipients: [] });
+    // Unknown audiences fall back to org; only a real true counts.
+    expect(parsed?.skills[2]).toMatchObject({ mine: false, audience: "org", shared_with_me: true });
+  });
+
+  it("a people share is approved at once and shows in the library and the share state with its recipients", () => {
+    const row = meta("sk", { audience: "people", mine: true, recipients: [{ user_id: "u1", name: "Ana" }] });
+    const v = { ...EMPTY_VIEW, skills: [row], links: { [LOCAL]: { remote_id: "sk", sha: "s", local_updated_at: 10 } } };
+    expect(teamLibrary(v).map((m) => m.id)).toEqual(["sk"]);
+    expect(shareStateFor(local(), v)).toEqual({
+      kind: "approved",
+      edited: false,
+      reason: null,
+      audience: "people",
+      recipients: [{ user_id: "u1", name: "Ana" }],
+    });
+  });
+
+  it("a 304 keeps the stored people rows (the ETag logic is unchanged)", async () => {
+    const rows = [meta("sw", { audience: "people", shared_with_me: true, author_name: "Luis" })];
+    const core = fakeTeamCore(api([{ status: 200, etag: '"v1"', body: { skills: rows } }, { status: 304, etag: '"v1"' }]));
+    resetTauri(core.handlers);
+    await syncTeam(P);
+    const second = await syncTeam(P);
+    expect(core.requests.filter((r) => r.path === "/api/skills").map((r) => r.ifNoneMatch)).toEqual([null, '"v1"']);
+    expect(second.problem).toBeNull();
+    expect(teamLibrary(second.view)[0]).toMatchObject({ id: "sw", shared_with_me: true, author_name: "Luis" });
+  });
+});
+
+describe("share with people: the members", () => {
+  const ana = { user_id: "u1", name: "Ana Pérez", email: "ana@example.com" };
+  const luis = { user_id: "u2", name: "Luis", email: "luis@corp.example" };
+
+  it("parsePeople accepts a bare array or {people}, drops rows without an id", () => {
+    expect(parsePeople([ana, { name: "x" }, null])).toEqual([ana]);
+    expect(parsePeople({ people: [luis] })).toEqual([luis]);
+    expect(parsePeople({ user_id: "u1" })).toBeNull();
+    expect(parsePeople("nope")).toBeNull();
+  });
+
+  it("filterPeople matches name or email, without accents or case", () => {
+    expect(filterPeople([ana, luis], "PEREZ")).toEqual([ana]);
+    expect(filterPeople([ana, luis], "corp")).toEqual([luis]);
+    expect(filterPeople([ana, luis], "  ")).toEqual([ana, luis]);
+  });
+
+  it("fetchPeople: 200 lists, 404 is an older server (unsupported), other failures are problems", async () => {
+    const cases: Array<[ApiReply, unknown]> = [
+      [{ status: 200, body: [ana] }, { people: [ana] }],
+      [{ status: 404 }, { unsupported: true }],
+      [{ status: 401 }, { problem: "expired" }],
+      [{ status: 429 }, { problem: "rate_limited" }],
+      [{ status: 200, body: { nope: 1 } }, { problem: "generic" }],
+      [{ fail: "offline" }, { problem: "offline" }],
+    ];
+    for (const [reply, expected] of cases) {
+      const core = fakeTeamCore(() => reply);
+      resetTauri(core.handlers);
+      expect(await fetchPeople(P)).toEqual(expected);
+      expect(core.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/skills/people"]);
+    }
+  });
+});
+
+describe("share with people: the publish body", () => {
+  it("shareTargetFields: none keeps the row's audience; org; people deduplicated", () => {
+    expect(shareTargetFields(null)).toEqual({});
+    expect(shareTargetFields({ audience: "org" })).toEqual({ audience: "org" });
+    expect(shareTargetFields({ audience: "people", recipients: ["u1", "u2", "u1"] })).toEqual({
+      audience: "people",
+      recipients: ["u1", "u2"],
+    });
+  });
+
+  it("shareSkill sends the audience and recipients next to {name, title, files}", async () => {
+    const skill = local();
+    const core = fakeTeamCore(
+      api([], (req) =>
+        req.method === "POST"
+          ? { status: 201, body: { skill: meta("sk_p", { audience: "people", recipients: [{ user_id: "u1", name: "Ana" }] }) } }
+          : null,
+      ),
+      () => [skill],
+    );
+    resetTauri(core.handlers);
+    const result = await shareSkill(P, skill, null, [], { audience: "people", recipients: ["u1"] });
+    expect(result.ok).toBe(true);
+    const sent = core.requests.find((r) => r.method === "POST")?.body as Record<string, unknown>;
+    expect(Object.keys(sent).sort()).toEqual(["audience", "files", "name", "recipients", "title"]);
+    expect(sent.recipients).toEqual(["u1"]);
+    if (result.ok) expect(result.view.skills.find((m) => m.id === "sk_p")?.audience).toBe("people");
+  });
+});
+
+describe("bug fix: editing your own team skill", () => {
+  const row = meta("sk_brand", { name: "brand-kit", title: "Brand Kit", mine: true });
+
+  it("with a linked local copy, returns it and creates nothing", async () => {
+    const skill = local();
+    const v: CacheView = { ...EMPTY_VIEW, skills: [row], links: { [LOCAL]: { remote_id: "sk_brand", sha: "s", local_updated_at: 10 } } };
+    const core = fakeTeamCore(api([]));
+    resetTauri({ ...core.handlers, skills_create: () => { throw new Error("must not create"); } });
+    const result = await ownTeamSkillForEdit(P, row, [skill], v);
+    expect(result).toEqual({ ok: true, skill, view: v, created: false });
+  });
+
+  it("a link whose local skill is gone does not count: the bundle becomes a new local copy LINKED to the row", async () => {
+    const created = local({ id: "c".repeat(32), name: "brand-kit-2", title: "Brand Kit", updated_at: 77 });
+    const core = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]), () => [created]);
+    resetTauri({
+      ...core.handlers,
+      skills_create: () => created,
+      skills_bundle: bundleHonoringName(() => [created]),
+    });
+    await syncTeam(P);
+    const v: CacheView = { ...(await syncTeam(P)).view };
+    v.links = { ["d".repeat(32)]: { remote_id: "sk_brand", sha: "s", local_updated_at: 1 } };
+    const result = await ownTeamSkillForEdit(P, row, [], v);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.created).toBe(true);
+    expect(result.skill).toBe(created);
+    // The reshare later sends the ROW's slug, never the copy's own one.
+    expect(core.state.links[created.id]).toEqual({
+      remote_id: "sk_brand",
+      remote_name: "brand-kit",
+      sha: `sha-${created.id}-77`,
+      local_updated_at: 77,
+    });
+    expect(result.view.links[created.id]?.remote_id).toBe("sk_brand");
+  });
+
+  it("a bundle that cannot load reports the problem and creates nothing", async () => {
+    const core = fakeTeamCore(() => ({ status: 429 }));
+    let creates = 0;
+    resetTauri({ ...core.handlers, skills_create: () => { creates += 1; return local(); } });
+    expect(await ownTeamSkillForEdit(P, row, [], EMPTY_VIEW)).toEqual({ ok: false, problem: "rate_limited" });
+    expect(creates).toBe(0);
   });
 });

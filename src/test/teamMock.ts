@@ -34,6 +34,10 @@ export function meta(id: string, patch: Partial<TeamMeta> = {}): TeamMeta {
     updated_at: "2026-11-01T10:00:00Z",
     bundle_bytes: 100,
     reject_reason: null,
+    mine: false,
+    audience: "org",
+    shared_with_me: false,
+    recipients: [],
     ...patch,
   };
 }

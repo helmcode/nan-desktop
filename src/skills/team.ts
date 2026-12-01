@@ -4,7 +4,7 @@
 //
 // The session JWT never leaves the Rust core, so every library call goes
 // through `skills_team_request` (a closed route allowlist: /api/auth/me and
-// /api/skills[/{id}]) and the core adds the Bearer. The sync DECISIONS live
+// /api/skills[/{id}], GET /api/skills/people) and the core adds the Bearer. The sync DECISIONS live
 // here (ETag / 304, purge, error states) and the core keeps the offline
 // cache (app_data/skills-cache/<profile>/): the last list, its ETag, one
 // file per cached team bundle and the local -> shared links.
@@ -14,7 +14,7 @@
 // block, with a "Shared by <author> (team)" provenance line.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { ReferenceFile, Skill } from "./skills";
+import { createSkill, fold, type ReferenceFile, type Skill } from "./skills";
 
 /** The only tenant with orgs (and so with a team library). */
 export const TEAM_PROFILE = "helmcode";
@@ -31,8 +31,28 @@ export const TEAM_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 export const TEAM_RETRY_DELAYS_MS = [60 * 1000, 5 * 60 * 1000] as const;
 const SKILLS_PATH = "/api/skills";
 const ME_PATH = "/api/auth/me";
+/** The org members a skill can be shared with (everyone but the caller). */
+export const PEOPLE_PATH = "/api/skills/people";
+/** Most people one skill can be shared with (enterprise-api's cap). */
+export const MAX_RECIPIENTS = 50;
 
 export type TeamStatus = "pending" | "approved" | "rejected" | "hidden";
+
+/**
+ * Who a shared skill reaches: the whole org (an admin approves it first) or
+ * the people the author picked (served to them at once, invisible to the
+ * rest). A row from a server without audiences reads as "org".
+ */
+export type ShareAudience = "org" | "people";
+
+/** One person a skill is shared with, as the author sees the row. */
+export type Recipient = { user_id: string; name: string };
+
+/** One org member the author can pick (`GET /api/skills/people`). */
+export type Person = { user_id: string; name: string; email: string };
+
+/** What a share sends besides the bundle: the audience and, for people, who. */
+export type ShareTarget = { audience: "org" } | { audience: "people"; recipients: string[] };
 
 /** One row of `GET /api/skills`. */
 export type TeamMeta = {
@@ -46,6 +66,14 @@ export type TeamMeta = {
   updated_at: string;
   bundle_bytes: number;
   reject_reason?: string | null;
+  /** The caller authored this row (enterprise-api `mine`). */
+  mine?: boolean;
+  /** "org" or "people"; absent on a server without audiences (= org). */
+  audience?: ShareAudience;
+  /** Someone shared it with the caller personally (audience "people"). */
+  shared_with_me?: boolean;
+  /** Who it is shared with; only the author receives it. */
+  recipients?: Recipient[];
 };
 
 /**
@@ -341,7 +369,71 @@ function asMeta(value: unknown): TeamMeta | null {
     updated_at: text("updated_at"),
     bundle_bytes: typeof row.bundle_bytes === "number" ? row.bundle_bytes : 0,
     reject_reason: typeof row.reject_reason === "string" ? row.reject_reason : null,
+    mine: row.mine === true,
+    audience: row.audience === "people" ? "people" : "org",
+    shared_with_me: row.shared_with_me === true,
+    recipients: Array.isArray(row.recipients) ? row.recipients.map(asRecipient).filter(isPresent) : [],
   };
+}
+
+function isPresent<T>(value: T | null): value is T {
+  return value !== null;
+}
+
+function asRecipient(value: unknown): Recipient | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.user_id !== "string" || !row.user_id) return null;
+  return { user_id: row.user_id, name: typeof row.name === "string" ? row.name : "" };
+}
+
+function asPerson(value: unknown): Person | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.user_id !== "string" || !row.user_id) return null;
+  const text = (key: string): string => (typeof row[key] === "string" ? (row[key] as string) : "");
+  return { user_id: row.user_id, name: text("name"), email: text("email") };
+}
+
+/**
+ * The members of `GET /api/skills/people`: a bare array, or `{people: [...]}`.
+ * `null` for a body of another shape.
+ */
+export function parsePeople(body: unknown): Person[] | null {
+  const list = Array.isArray(body)
+    ? body
+    : body && typeof body === "object" && Array.isArray((body as { people?: unknown }).people)
+      ? (body as { people: unknown[] }).people
+      : null;
+  return list ? list.map(asPerson).filter(isPresent) : null;
+}
+
+/**
+ * The people a skill can be shared with. `unsupported`: the server has no
+ * per-person sharing (an older enterprise-api answers 404 while the library
+ * itself works), so the UI hides the option; any other failure is a problem.
+ */
+export async function fetchPeople(
+  profileId: string,
+): Promise<{ people: Person[] } | { unsupported: true } | { problem: TeamProblem }> {
+  let res: TeamResponse;
+  try {
+    res = await request(profileId, "GET", PEOPLE_PATH);
+  } catch (err) {
+    return { problem: problemForError(err) };
+  }
+  if (res.status === 404) return { unsupported: true };
+  const problem = problemForStatus(res.status);
+  if (problem) return { problem };
+  const people = parsePeople(res.body);
+  return people ? { people } : { problem: "generic" };
+}
+
+/** Members matching a search (name or email, accents and case ignored). */
+export function filterPeople(people: readonly Person[], query: string): Person[] {
+  const q = fold(query.trim());
+  if (!q) return [...people];
+  return people.filter((person) => fold(person.name).includes(q) || fold(person.email).includes(q));
 }
 
 /** `{skills: [...], etag}`; `null` for a body of another shape. */
@@ -526,6 +618,7 @@ export async function shareSkill(
   skill: Skill,
   link: ShareLink | null,
   rows: TeamMeta[] = [],
+  target: ShareTarget | null = null,
 ): Promise<ShareResult> {
   const name = link ? remoteNameFor(link, rows, skill) : skill.name;
   let bundle: Awaited<ReturnType<typeof localBundle>>;
@@ -540,7 +633,10 @@ export async function shareSkill(
     return { ok: false, problem: reason ? "invalid" : "generic", reason, detail: parseErrorDetail(err) };
   }
   try {
-    const body = { name, title: skill.title, files: bundle.files };
+    // No target keeps what the row has (a PUT without `audience` keeps the
+    // current one; a POST without it shares with the whole org, which is
+    // also all an older server understands).
+    const body = { name, title: skill.title, files: bundle.files, ...shareTargetFields(target) };
     let res = link
       ? await request(profileId, "PUT", `${SKILLS_PATH}/${encodeURIComponent(link.remote_id)}`, body)
       : await request(profileId, "POST", SKILLS_PATH, body);
@@ -557,6 +653,69 @@ export async function shareSkill(
     return { ok: true, meta, view: withRow(view, meta) };
   } catch (err) {
     return { ok: false, ...shareFailureForError(err) };
+  }
+}
+
+/** The publish body fields of a share target (none for `null`). */
+export function shareTargetFields(
+  target: ShareTarget | null,
+): { audience?: ShareAudience; recipients?: string[] } {
+  if (!target) return {};
+  if (target.audience === "org") return { audience: "org" };
+  return { audience: "people", recipients: [...new Set(target.recipients)] };
+}
+
+/**
+ * Bug fix (own team skills): "Edit" on a team skill the caller authored.
+ * The local copy linked to the row when there is one; otherwise the
+ * approved bundle becomes a new local skill LINKED to the row (its slug as
+ * `remote_name`), so the author can change the text and the attached files
+ * and "Share again" updates the SAME row (PUT) instead of a POST that the
+ * library refuses as `name_taken`. Duplicate stays an unlinked copy.
+ */
+export async function ownTeamSkillForEdit(
+  profileId: string,
+  meta: TeamMeta,
+  skills: readonly Skill[],
+  view: CacheView,
+): Promise<{ ok: true; skill: Skill; view: CacheView; created: boolean } | { ok: false; problem: TeamProblem } | { ok: false; error: unknown }> {
+  const linked = Object.entries(view.links).find(
+    ([localId, link]) => link.remote_id === meta.id && skills.some((skill) => skill.id === localId),
+  );
+  if (linked) {
+    const skill = skills.find((candidate) => candidate.id === linked[0]) as Skill;
+    return { ok: true, skill, view, created: false };
+  }
+  const loaded = await loadTeamSkill(profileId, meta.id);
+  if ("problem" in loaded) return { ok: false, problem: loaded.problem };
+  let created: Skill;
+  try {
+    created = await createSkill({
+      title: loaded.skill.title,
+      description: loaded.skill.description,
+      instructions: loaded.skill.instructions,
+      references: loaded.skill.references.map((reference) => ({ ...reference })),
+    });
+  } catch (err) {
+    return { ok: false, error: err };
+  }
+  const remoteName = meta.name || created.name;
+  let sha = "";
+  try {
+    sha = (await localBundle(created.id, remoteName)).sha;
+  } catch {
+    // The hash is informative only; the link is what matters.
+  }
+  try {
+    const next = await setLink(profileId, created.id, {
+      remote_id: meta.id,
+      remote_name: remoteName,
+      sha,
+      local_updated_at: created.updated_at,
+    });
+    return { ok: true, skill: created, view: next, created: true };
+  } catch (err) {
+    return { ok: false, problem: problemForError(err) };
   }
 }
 
@@ -584,7 +743,15 @@ export function withRow(view: CacheView, meta: TeamMeta): CacheView {
 
 export type ShareState =
   | { kind: "local" }
-  | { kind: "pending" | "approved" | "rejected" | "hidden"; edited: boolean; reason: string | null };
+  | {
+      kind: "pending" | "approved" | "rejected" | "hidden";
+      edited: boolean;
+      reason: string | null;
+      /** Who the row reaches; "org" for a server without audiences. */
+      audience: ShareAudience;
+      /** The people it is shared with (audience "people"). */
+      recipients: Recipient[];
+    };
 
 /** The share state of a local skill: local, in review, shared, not approved. */
 export function shareStateFor(skill: Skill, view: CacheView): ShareState {
@@ -593,7 +760,13 @@ export function shareStateFor(skill: Skill, view: CacheView): ShareState {
   const row = view.skills.find((meta) => meta.id === link.remote_id);
   if (!row) return { kind: "local" };
   const kind = row.status === "approved" || row.status === "rejected" || row.status === "hidden" ? row.status : "pending";
-  return { kind, edited: skill.updated_at > link.local_updated_at, reason: row.reject_reason ?? null };
+  return {
+    kind,
+    edited: skill.updated_at > link.local_updated_at,
+    reason: row.reject_reason ?? null,
+    audience: row.audience === "people" ? "people" : "org",
+    recipients: row.recipients ?? [],
+  };
 }
 
 /** The team library: approved rows, featured first (server order kept). */

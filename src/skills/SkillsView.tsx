@@ -25,12 +25,20 @@ import {
   type SkillDraft,
 } from "./skills";
 import {
+  fetchPeople,
+  filterPeople,
   isBundleCached,
   loadTeamSkill,
+  MAX_RECIPIENTS,
   MAX_SHARED_TITLE_CHARS,
+  ownTeamSkillForEdit,
+  type Person,
+  type Recipient,
+  type ShareAudience,
   type ShareFailure,
   shareSkill,
   shareStateFor,
+  type ShareTarget,
   teamLibrary,
   type ShareState,
   type TeamMeta,
@@ -73,6 +81,10 @@ export type SkillsViewProps = {
 };
 
 type Tab = "mine" | "team";
+
+/** What the share dialog does: a first share, a new version, or only who
+ *  can see it (people sharing: same bundle, new recipients). */
+type ShareMode = "share" | "reshare" | "people";
 
 /** True when the draft holds anything closing it would throw away. */
 /**
@@ -120,7 +132,7 @@ export function SkillsView({
   const [armedId, setArmedId] = useState<string | null>(null);
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
-  const [sharing, setSharing] = useState<{ skill: Skill; reshare: boolean } | null>(null);
+  const [sharing, setSharing] = useState<{ skill: Skill; mode: ShareMode; state: ShareState } | null>(null);
   const showTabs = !form && team !== null;
   const activeTab: Tab = showTabs ? tab : "mine";
   const formOpen = form !== null;
@@ -201,11 +213,20 @@ export function SkillsView({
         ) : activeTab === "team" && team ? (
           <TeamPanel
             team={team}
+            skills={skills}
             onUseTeam={team.onUse}
             onDuplicated={(created) => {
               onSaved(created);
               setTab("mine");
               setNotice(s.team.duplicated(created.title));
+            }}
+            onEditOwn={(skill, created) => {
+              // A new linked copy joins the list first; then its form opens
+              // (both land in the same render, so the form wins).
+              if (created) onSaved(skill);
+              setTab("mine");
+              setNotice("");
+              onFormChange(draftFromSkill(skill));
             }}
           />
         ) : (
@@ -249,6 +270,10 @@ export function SkillsView({
                     const state: ShareState | null = team?.sharing ? shareStateFor(skill, team.state.view) : null;
                     const canShare = state !== null && state.kind === "local";
                     const canReshare = state !== null && state.kind !== "local" && state.edited;
+                    // People sharing needs no review: who can see it changes
+                    // at any time (an edited copy does it with Share again).
+                    const canChangePeople =
+                      state !== null && state.kind === "approved" && state.audience === "people" && !state.edited;
                     // Round 15 (F3): on Helmcode the action is always visible;
                     // with the org flag off it is disabled and says why.
                     const shareOff = team !== null && team.sharing === false;
@@ -262,6 +287,11 @@ export function SkillsView({
                           <p className="skill-description">{skill.description}</p>
                           {state && state.kind === "rejected" && state.reason && (
                             <p className="skill-share-note">{s.team.rejectReason(state.reason)}</p>
+                          )}
+                          {state && state.kind !== "local" && state.audience === "people" && state.recipients.length > 0 && (
+                            <p className="skill-share-note">
+                              {s.team.sharedWithNames(state.recipients.map(recipientLabel).join(", "))}
+                            </p>
                           )}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
                         </div>
@@ -279,9 +309,19 @@ export function SkillsView({
                               type="button"
                               className="btn btn-ghost btn-sm"
                               aria-label={canShare ? s.team.shareLabel(skill.title) : s.team.reshareLabel(skill.title)}
-                              onClick={() => setSharing({ skill, reshare: canReshare })}
+                              onClick={() => setSharing({ skill, mode: canReshare ? "reshare" : "share", state })}
                             >
                               {canShare ? s.team.share : s.team.reshare}
+                            </button>
+                          )}
+                          {canChangePeople && state && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.team.changePeopleLabel(skill.title)}
+                              onClick={() => setSharing({ skill, mode: "people", state })}
+                            >
+                              {s.team.changePeople}
                             </button>
                           )}
                           {shareOff && (
@@ -327,12 +367,22 @@ export function SkillsView({
       {sharing && team && (
         <ShareDialog
           skill={sharing.skill}
-          reshare={sharing.reshare}
+          mode={sharing.mode}
+          current={sharing.state}
           team={team}
           onCancel={() => setSharing(null)}
-          onShared={(title) => {
+          onShared={(title, target) => {
+            const mode = sharing.mode;
             setSharing(null);
-            setNotice(s.team.shared(title));
+            if (target?.audience === "people") {
+              setNotice(
+                mode === "people"
+                  ? s.team.peopleSaved(title)
+                  : s.team.sharedWithPeople(title, target.recipients.length),
+              );
+            } else {
+              setNotice(s.team.shared(title));
+            }
           }}
         />
       )}
@@ -341,6 +391,16 @@ export function SkillsView({
 }
 
 // ------------------------------------------------------------- sharing --
+
+/** A recipient as listed: the name, or the id when the server sent none. */
+function recipientLabel(recipient: Recipient): string {
+  return recipient.name.trim() || recipient.user_id;
+}
+
+/** A member as listed in the picker: name, else email. */
+function personLabel(person: Person): string {
+  return person.name.trim() || person.email || person.user_id;
+}
 
 function ShareBadge({ state }: { state: ShareState }) {
   const s = useT().skills.team;
@@ -357,6 +417,9 @@ function ShareBadge({ state }: { state: ShareState }) {
   // Round 17 (S3): a share still awaiting an admin says so, with the why in
   // a tooltip (and in the badge's text for assistive tech). The next sync
   // that brings the row approved or rejected replaces it.
+  if (state.kind === "approved" && state.audience === "people") {
+    return <span className="skill-badge skill-badge-approved">{s.statusSharedWith(state.recipients.length)}</span>;
+  }
   if (state.kind === "pending") {
     return (
       <span className="skill-badge skill-badge-pending" title={s.pendingHint} data-testid="share-pending">
@@ -493,27 +556,48 @@ function ShareProblemLine({
   );
 }
 
+/** The people picker's source: loading, the members, an older server
+ *  without per-person sharing, or a failure. */
+type PeopleSource =
+  | { kind: "loading" }
+  | { kind: "ready"; people: Person[] }
+  | { kind: "unsupported" }
+  | { kind: "failed" };
+
 /**
  * The confirmation before sharing: EXACTLY what teammates will see (title,
  * description, the rendered instructions, the file names) and the warning.
+ * Who sees it: the whole team (an admin approves it first) or specific
+ * people (served to them at once). The people option only appears when the
+ * server lists the members (`GET /api/skills/people`); an older server
+ * answers 404 and the dialog stays the org share it always was.
  */
 function ShareDialog({
   skill,
-  reshare,
+  mode,
+  current,
   team,
   onCancel,
   onShared,
 }: {
   skill: Skill;
-  reshare: boolean;
+  mode: ShareMode;
+  /** The skill's share state when the dialog opened (its audience and recipients). */
+  current: ShareState;
   team: TeamProps;
   onCancel: () => void;
-  onShared: (title: string) => void;
+  onShared: (title: string, target: ShareTarget | null) => void;
 }) {
   const t = useT();
   const s = t.skills.team;
+  const initialAudience: ShareAudience = current.kind !== "local" ? current.audience : "org";
+  const initialRecipients = current.kind !== "local" ? current.recipients : [];
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ShareFailure | null>(null);
+  const [audience, setAudience] = useState<ShareAudience>(mode === "people" ? "people" : initialAudience);
+  const [picked, setPicked] = useState<string[]>(() => initialRecipients.map((r) => r.user_id));
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState<PeopleSource>({ kind: "loading" });
   // Round 16 (UX): the editor allows longer titles than the library; say so
   // as the dialog opens and never offer a share the server will refuse.
   const titleTooLong = [...skill.title].length > MAX_SHARED_TITLE_CHARS;
@@ -521,6 +605,18 @@ function ShareDialog({
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
+  useEffect(() => {
+    let alive = true;
+    void fetchPeople(team.profileId).then((result) => {
+      if (!alive) return;
+      if ("people" in result) setSource({ kind: "ready", people: result.people });
+      else if ("unsupported" in result) setSource({ kind: "unsupported" });
+      else setSource({ kind: "failed" });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [team.profileId]);
   // Round 14 (B1): the dialog is the innermost surface and consumes Esc
   // (round 14 review F2: only the innermost one).
   useEscape(true, (e) => {
@@ -528,20 +624,51 @@ function ShareDialog({
     onCancel();
   });
 
+  // The choice is offered once the server lists the members, or when the
+  // skill already goes to people (its recipients must stay editable).
+  const choosing = source.kind === "ready" || initialAudience === "people" || mode === "people";
+  const toPeople = choosing && audience === "people";
+  const target: ShareTarget | null = !choosing
+    ? null
+    : toPeople
+      ? { audience: "people", recipients: picked }
+      : { audience: "org" };
+  const noneChosen = toPeople && picked.length === 0;
+
+  const toggle = (userId: string): void => {
+    setPicked((prev) => {
+      if (prev.includes(userId)) return prev.filter((id) => id !== userId);
+      return prev.length >= MAX_RECIPIENTS ? prev : [...prev, userId];
+    });
+  };
+
   const confirm = async (): Promise<void> => {
-    if (busy || titleTooLong) return;
+    if (busy || titleTooLong || noneChosen) return;
     setBusy(true);
     setFailure(null);
     const link = team.state.view.links[skill.id] ?? null;
-    const result = await shareSkill(team.profileId, skill, link, team.state.view.skills);
+    const result = await shareSkill(team.profileId, skill, link, team.state.view.skills, target);
     setBusy(false);
     if (result.ok) {
       team.onState({ ...team.state, view: result.view });
-      onShared(skill.title);
+      onShared(skill.title, target);
       return;
     }
     setFailure({ problem: result.problem, reason: result.reason, detail: result.detail });
   };
+
+  const people = source.kind === "ready" ? source.people : [];
+  // Who is picked, by name: the member list first, the row's own names for
+  // anyone the list no longer has (they left the org meanwhile).
+  const pickedLabel = (userId: string): string => {
+    const person = people.find((p) => p.user_id === userId);
+    if (person) return personLabel(person);
+    const recipient = initialRecipients.find((r) => r.user_id === userId);
+    return recipient ? recipientLabel(recipient) : userId;
+  };
+  const matches = filterPeople(people, query);
+  const title = mode === "people" ? s.dialogPeopleTitle : mode === "reshare" ? s.dialogResubmitTitle : s.dialogTitle;
+  const action = busy ? s.sharing : mode === "people" ? s.save : mode === "reshare" ? s.reshare : s.confirm;
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onCancel}>
@@ -553,7 +680,7 @@ function ShareDialog({
         aria-describedby="share-warning"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <h2 id="share-title">{reshare ? s.dialogResubmitTitle : s.dialogTitle}</h2>
+        <h2 id="share-title">{title}</h2>
         <p className="modal-note">{s.dialogLede}</p>
         <div className="share-preview" aria-label={s.dialogLede}>
           <p className="skill-title">{skill.title}</p>
@@ -575,8 +702,94 @@ function ShareDialog({
             </>
           )}
         </div>
+        {choosing && (
+          <fieldset className="artifact-scopes">
+            <legend className="artifact-label">{s.audienceLegend}</legend>
+            {(["org", "people"] as const).map((option) => (
+              <label key={option} className="artifact-radio">
+                <input
+                  type="radio"
+                  name="skill-audience"
+                  value={option}
+                  checked={audience === option}
+                  onChange={() => setAudience(option)}
+                />
+                <span>{option === "org" ? s.audienceOrg : s.audiencePeople}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {toPeople && (
+          <div className="artifact-field">
+            <span className="artifact-label">{s.peopleLabel}</span>
+            {picked.length > 0 && (
+              <ul className="artifact-chips" aria-label={s.peopleChosen}>
+                {picked.map((userId) => (
+                  <li key={userId} className="artifact-chip">
+                    <span>{pickedLabel(userId)}</span>
+                    <button
+                      type="button"
+                      className="artifact-chip-remove"
+                      aria-label={s.removePerson(pickedLabel(userId))}
+                      onClick={() => toggle(userId)}
+                    >
+                      <IconX size={12} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {source.kind === "loading" ? (
+              <p className="skills-notice">{s.peopleLoading}</p>
+            ) : source.kind !== "ready" ? (
+              <p className="inline-error" role="alert">
+                {s.peopleUnavailable}
+              </p>
+            ) : (
+              <>
+                <input
+                  className="text-input"
+                  type="search"
+                  placeholder={s.peopleSearch}
+                  aria-label={s.peopleSearch}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                <ul className="artifact-members" aria-label={s.peopleLabel}>
+                  {matches.length === 0 && (
+                    <li className="skills-notice">{people.length === 0 ? s.peopleOnlyYou : s.peopleNone}</li>
+                  )}
+                  {matches.map((person) => {
+                    const checked = picked.includes(person.user_id);
+                    return (
+                      <li key={person.user_id}>
+                        <label className="artifact-radio">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!checked && picked.length >= MAX_RECIPIENTS}
+                            onChange={() => toggle(person.user_id)}
+                          />
+                          <span>
+                            {personLabel(person)}
+                            {person.name.trim() && person.email && (
+                              <span className="skill-hint"> {person.email}</span>
+                            )}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+            <span className="skill-hint">
+              {picked.length >= MAX_RECIPIENTS ? s.peopleMax(MAX_RECIPIENTS) : s.peopleSelected(picked.length)}
+            </span>
+          </div>
+        )}
         <p id="share-warning" className="share-warning">
-          {s.warning}
+          {toPeople ? s.warningPeople : s.warning}
         </p>
         {titleTooLong ? (
           <p className="inline-error" role="alert" data-testid="share-problem">
@@ -589,8 +802,13 @@ function ShareDialog({
           <button ref={cancelRef} type="button" className="btn btn-ghost" onClick={onCancel}>
             {t.skills.cancel}
           </button>
-          <button type="button" className="btn btn-primary" disabled={busy || titleTooLong} onClick={() => void confirm()}>
-            {busy ? s.sharing : reshare ? s.reshare : s.confirm}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || titleTooLong || noneChosen}
+            onClick={() => void confirm()}
+          >
+            {action}
           </button>
         </div>
       </div>
@@ -606,14 +824,31 @@ function formatDate(value: string, locale: string): string {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(locale);
 }
 
+/** Where a team row comes from, as its provenance line says it. */
+function provenanceFor(s: Strings["skills"]["team"], meta: TeamMeta, fallbackAuthor = ""): string {
+  const author = meta.author_name || fallbackAuthor;
+  if (meta.mine) {
+    const names = (meta.recipients ?? []).map(recipientLabel).join(", ");
+    return meta.audience === "people" && names ? s.sharedByYouWith(names) : s.sharedByYou;
+  }
+  return meta.shared_with_me ? s.sharedWithYou(author) : s.sharedBy(author);
+}
+
 function TeamPanel({
   team,
+  skills,
   onUseTeam,
   onDuplicated,
+  onEditOwn,
 }: {
   team: TeamProps;
+  /** The local skills (an own team skill may already have its linked copy). */
+  skills: Skill[];
   onUseTeam: (meta: TeamMeta) => void;
   onDuplicated: (created: Skill) => void;
+  /** Bug fix: open the author's own team skill in the form (`created`: a
+   *  new linked local copy was made for it). */
+  onEditOwn: (skill: Skill, created: boolean) => void;
 }) {
   const { t, locale } = useI18n();
   const s = t.skills.team;
@@ -660,6 +895,21 @@ function TeamPanel({
     if (await load(meta)) onUseTeam(meta);
   };
 
+  const editOwn = async (meta: TeamMeta): Promise<void> => {
+    setBusyId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    const result = await ownTeamSkillForEdit(team.profileId, meta, skills, team.state.view);
+    setBusyId(null);
+    if (!result.ok) {
+      if ("problem" in result) setProblem(result.problem);
+      else setDuplicateError(skillErrorText(t, result.error));
+      return;
+    }
+    if (result.view !== team.state.view) team.onState({ ...team.state, view: result.view });
+    onEditOwn(result.skill, result.created);
+  };
+
   const duplicate = async (meta: TeamMeta): Promise<void> => {
     const skill = await load(meta);
     if (!skill) return;
@@ -696,15 +946,30 @@ function TeamPanel({
       >
         {s.use}
       </button>
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm"
-        aria-label={s.duplicateLabel(meta.title)}
-        disabled={busyId === meta.id}
-        onClick={() => void duplicate(meta)}
-      >
-        {s.duplicate}
-      </button>
+      {/* The author edits their own skill (its files too) and shares the
+          new version to the same row; anyone else duplicates it. */}
+      {meta.mine ? (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={s.editOwnLabel(meta.title)}
+          disabled={busyId === meta.id}
+          onClick={() => void editOwn(meta)}
+        >
+          <IconPencil size={14} />
+          {s.editOwn}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={s.duplicateLabel(meta.title)}
+          disabled={busyId === meta.id}
+          onClick={() => void duplicate(meta)}
+        >
+          {s.duplicate}
+        </button>
+      )}
     </>
   );
 
@@ -729,7 +994,7 @@ function TeamPanel({
           {s.back}
         </button>
         <h2 id="team-skill-title">{skill.title}</h2>
-        <p className="skill-provenance">{s.sharedBy(meta.author_name || skill.author_name)}</p>
+        <p className="skill-provenance">{provenanceFor(s, meta, skill.author_name)}</p>
         <p className="skill-description">{skill.description}</p>
         <div className="team-skill-body">
           <Markdown text={skill.instructions} />
@@ -798,7 +1063,7 @@ function TeamPanel({
                   </p>
                   <p className="skill-description">{meta.description}</p>
                   <p className="skill-provenance">
-                    {s.sharedBy(meta.author_name)}
+                    {provenanceFor(s, meta)}
                     {date && ` · ${s.updated(date)}`}
                   </p>
                 </div>
