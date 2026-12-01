@@ -62,8 +62,8 @@ type Setup = {
   bundle?: (req: ApiRequest) => ApiReply | null;
   /** Overrides for a publish (`POST /api/skills`, `PUT /api/skills/{id}`). */
   publish?: (req: ApiRequest) => ApiReply | null;
-  /** `GET /api/skills/people`; unset answers 404 like a server without it. */
-  people?: ApiReply;
+  /** `GET /api/skills/people[?...]`; unset answers 404 like a server without it. */
+  people?: ApiReply | ((req: ApiRequest) => ApiReply);
   /** Core command overrides, applied after the fake team core. */
   core?: Record<string, (args: Record<string, unknown> | undefined) => unknown>;
 };
@@ -95,7 +95,10 @@ function setup(opts: Setup = {}) {
       if (req.ifNoneMatch === etag) return { status: 304, etag };
       return { status: 200, etag, body: { skills: rows, etag } };
     }
-    if (req.method === "GET" && req.path === "/api/skills/people") return opts.people ?? { status: 404 };
+    if (req.method === "GET" && /^\/api\/skills\/people(\?|$)/.test(req.path)) {
+      const people = opts.people ?? { status: 404 };
+      return typeof people === "function" ? people(req) : people;
+    }
     const { id, query } = skillRoute(req.path) ?? { id: "", query: "" };
     if (req.method === "GET") {
       const override = opts.bundle?.(req);
@@ -1106,7 +1109,7 @@ async function attach(name: string, content: string): Promise<void> {
 
 describe("Bug fix: editing your own team skill and its attached files", () => {
   it("a team skill you authored offers Edit (not Duplicate)", async () => {
-    setup({ rows: [brandRow(), meta("other", { title: "Other", author_name: "Luis" })] });
+    setup({ rows: [brandRow(), meta("other", { title: "Other", author_name: LUIS_EMAIL })] });
     renderApp();
     await openSkills();
     await openTeamTab();
@@ -1192,12 +1195,18 @@ describe("Bug fix: editing your own team skill and its attached files", () => {
 
 const ANA_ID = "6f1c2b9e-5d3a-4c1e-9b8f-0a1b2c3d4e5f";
 const LUIS_ID = "0b7e1d2c-3f4a-4b5c-8d6e-7f8091a2b3c4";
+// enterprise-api's shape: users have no display name, so name is the email.
+const ANA_EMAIL = "ana.perez@example.com";
+const LUIS_EMAIL = "luis@example.com";
 const PEOPLE: ApiReply = {
   status: 200,
-  body: [
-    { user_id: ANA_ID, name: "Ana Pérez", email: "ana.perez@example.com" },
-    { user_id: LUIS_ID, name: "Luis", email: "luis@example.com" },
-  ],
+  body: {
+    people: [
+      { user_id: ANA_ID, name: ANA_EMAIL, email: ANA_EMAIL },
+      { user_id: LUIS_ID, name: LUIS_EMAIL, email: LUIS_EMAIL },
+    ],
+    total: 2,
+  },
 };
 
 describe("Share with specific people", () => {
@@ -1216,7 +1225,7 @@ describe("Share with specific people", () => {
                   status: "approved",
                   mine: true,
                   audience: "people",
-                  recipients: [{ user_id: ANA_ID, name: "Ana Pérez" }],
+                  recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }],
                 }),
               },
             }
@@ -1241,9 +1250,14 @@ describe("Share with specific people", () => {
     // Search ignores accents and case, by name or email.
     fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search people…" }), { target: { value: "perez" } });
     const list = within(dialog).getByRole("list", { name: "People" });
-    expect(within(list).queryByText("Luis")).toBeNull();
-    fireEvent.click(within(list).getByRole("checkbox", { name: /Ana Pérez/ }));
-    expect(within(dialog).getByRole("list", { name: "Chosen people" }).textContent).toContain("Ana Pérez");
+    expect(within(list).queryByText(LUIS_EMAIL)).toBeNull();
+    fireEvent.click(within(list).getByRole("checkbox", { name: new RegExp(ANA_EMAIL) }));
+    expect(within(dialog).getByRole("list", { name: "Chosen people" }).textContent).toContain(ANA_EMAIL);
+    // The email is the name: shown once, never twice.
+    expect(within(list).getAllByText(ANA_EMAIL)).toHaveLength(1);
+    // The whole org fit in one page: the search stayed local.
+    const peopleCalls = core.requests.filter((r) => r.path.startsWith("/api/skills/people")).map((r) => r.path);
+    expect(peopleCalls).toEqual(["/api/skills/people?limit=200"]);
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
     });
@@ -1252,7 +1266,7 @@ describe("Share with specific people", () => {
     expect(post?.body).toMatchObject({ name: "weekly-report", audience: "people", recipients: [ANA_ID] });
     expect(await screen.findByText('"Weekly report" is now shared with 1 person.')).toBeTruthy();
     expect(screen.getByText("Shared with 1 person")).toBeTruthy();
-    expect(screen.getByText("Shared with Ana Pérez")).toBeTruthy();
+    expect(screen.getByText(`Shared with ${ANA_EMAIL}`)).toBeTruthy();
   });
 
   it("Whole team sends audience org when the server knows audiences", async () => {
@@ -1277,7 +1291,7 @@ describe("Share with specific people", () => {
     await openSkills();
     fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
     const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(core.requests.some((r) => r.path === "/api/skills/people")).toBe(true));
+    await waitFor(() => expect(core.requests.some((r) => r.path.startsWith("/api/skills/people"))).toBe(true));
     expect(within(dialog).queryByRole("radio")).toBeNull();
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
@@ -1298,7 +1312,7 @@ describe("Share with specific people", () => {
           status: "approved",
           mine: true,
           audience: "people",
-          recipients: [{ user_id: ANA_ID, name: "Ana Pérez" }],
+          recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }],
         }),
       ],
       links: { [LOCAL]: { remote_id: "sk_1", remote_name: "weekly-report", sha: "s", local_updated_at: 5 } },
@@ -1311,7 +1325,7 @@ describe("Share with specific people", () => {
                   status: "approved",
                   mine: true,
                   audience: "people",
-                  recipients: [{ user_id: LUIS_ID, name: "Luis" }],
+                  recipients: [{ user_id: LUIS_ID, name: LUIS_EMAIL }],
                 }),
               },
             }
@@ -1319,14 +1333,14 @@ describe("Share with specific people", () => {
     });
     renderApp();
     await openSkills();
-    expect(await screen.findByText("Shared with Ana Pérez")).toBeTruthy();
+    expect(await screen.findByText(`Shared with ${ANA_EMAIL}`)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Share the new version/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: 'Change who can see "Weekly report"' }));
     const dialog = await screen.findByRole("dialog", { name: "Change who can see it" });
     expect((within(dialog).getByRole("radio", { name: "Specific people" }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Ana Pérez" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: `Remove ${ANA_EMAIL}` }));
     const list = await within(dialog).findByRole("list", { name: "People" });
-    fireEvent.click(within(list).getByRole("checkbox", { name: /Luis/ }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: new RegExp(LUIS_EMAIL) }));
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     });
@@ -1335,7 +1349,7 @@ describe("Share with specific people", () => {
     expect(put?.path).toBe("/api/skills/sk_1");
     expect(put?.body).toMatchObject({ name: "weekly-report", audience: "people", recipients: [LUIS_ID] });
     expect(await screen.findByText('Saved who can see "Weekly report".')).toBeTruthy();
-    expect(screen.getByText("Shared with Luis")).toBeTruthy();
+    expect(screen.getByText(`Shared with ${LUIS_EMAIL}`)).toBeTruthy();
   });
 
   it("the library marks a skill shared with you, by its author", async () => {
@@ -1367,5 +1381,116 @@ describe("Share with specific people", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }));
     await openTeamTab("Equipo");
     expect(await screen.findByText(/Compartida contigo por Luis/)).toBeTruthy();
+  });
+});
+
+describe("Share with specific people: the final contract (enterprise-api #176)", () => {
+  it("a large org (total > first page) searches the server with q while typing", async () => {
+    const page = Array.from({ length: 200 }, (_, i) => {
+      const email = `user${String(i).padStart(3, "0")}@example.com`;
+      return { user_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, name: email, email };
+    });
+    const zoe = { user_id: "99999999-0000-4000-8000-000000000000", name: "zoe@corp.example", email: "zoe@corp.example" };
+    const { core } = setup({
+      sharing: true,
+      skills: [weekly()],
+      people: (req) =>
+        req.path.includes("q=zoe")
+          ? { status: 200, body: { people: [zoe], total: 1 } }
+          : { status: 200, body: { people: page, total: 250 } },
+    });
+    renderApp();
+    await openSkills();
+    fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await within(dialog).findByRole("radio", { name: "Specific people" }));
+    fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search people…" }), { target: { value: "zoe" } });
+    const list = within(dialog).getByRole("list", { name: "People" });
+    expect(await within(list).findByRole("checkbox", { name: /zoe@corp\.example/ })).toBeTruthy();
+    expect(core.requests.map((r) => r.path)).toContain("/api/skills/people?limit=200&q=zoe");
+  });
+
+  it("someone no longer in the team: the 400 recipient_not_member says so", async () => {
+    setup({
+      sharing: true,
+      skills: [weekly()],
+      people: PEOPLE,
+      publish: () => ({ status: 400, body: { error: "recipient_not_member", detail: "every recipient must be a member" } }),
+    });
+    renderApp();
+    await openSkills();
+    fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await within(dialog).findByRole("radio", { name: "Specific people" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(LUIS_EMAIL) }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
+    });
+    expect((await within(dialog).findByTestId("share-problem")).textContent).toContain(
+      "Someone you picked is no longer in the team. Review the people and try again.",
+    );
+  });
+
+  it("a people share sent to the whole team says it awaits approval and still reaches its people", async () => {
+    setup({
+      sharing: true,
+      skills: [weekly({ updated_at: 5 })],
+      rows: [
+        meta("sk_1", {
+          status: "pending",
+          mine: true,
+          audience: "people",
+          pending_audience: "org",
+          approved_sha256: "abc",
+          recipients: [
+            { user_id: ANA_ID, name: ANA_EMAIL },
+            { user_id: LUIS_ID, name: LUIS_EMAIL },
+          ],
+        }),
+      ],
+      links: { [LOCAL]: { remote_id: "sk_1", remote_name: "weekly-report", sha: "s", local_updated_at: 5 } },
+    });
+    renderApp();
+    await openSkills();
+    expect(
+      await screen.findByText("Pending admin approval to share with the whole team; still shared with 2 people."),
+    ).toBeTruthy();
+    expect(screen.getByText("Pending approval")).toBeTruthy();
+  });
+
+  it("recipients keep using it while it awaits org approval, and never get Edit", async () => {
+    setup({
+      rows: [
+        meta("sw", {
+          title: "Pitch deck",
+          author_name: "",
+          status: "pending",
+          approved_sha256: "abc",
+          audience: "people",
+          shared_with_me: true,
+        } as Partial<TeamMeta> & { author_email?: string }),
+      ],
+      list: () => ({
+        status: 200,
+        etag: '"p1"',
+        body: {
+          skills: [
+            {
+              ...meta("sw", { title: "Pitch deck", status: "pending", audience: "people", shared_with_me: true }),
+              author_name: undefined,
+              author_email: "luis@example.com",
+              approved_sha256: "abc",
+            },
+          ],
+        },
+      }),
+    });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    const list = await screen.findByRole("list", { name: "Team" });
+    expect(within(list).getByText(/Shared with you by luis@example\.com/)).toBeTruthy();
+    expect(within(list).getByRole("button", { name: 'Use "Pitch deck" in the chat' })).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /Edit your skill/ })).toBeNull();
   });
 });

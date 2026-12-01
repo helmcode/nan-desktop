@@ -58,6 +58,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The status a library row has once an admin approved it.
 pub const APPROVED: &str = "approved";
+/// The status of a row an admin hid: never served.
+pub const HIDDEN: &str = "hidden";
 /// The members a skill can be shared with (everyone in the org but the caller).
 pub const API_PEOPLE: &str = "/api/skills/people";
 /// Most people one skill can be shared with (enterprise-api's cap).
@@ -155,6 +157,10 @@ pub struct TeamMeta {
     pub featured: bool,
     #[serde(default)]
     pub author_name: String,
+    /// Who shared it, as enterprise-api sends it (users have no display
+    /// name): the fallback when `author_name` is empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_email: String,
     /// Opaque (an RFC 3339 string today): compared, never parsed here.
     #[serde(default)]
     pub updated_at: serde_json::Value,
@@ -168,12 +174,47 @@ pub struct TeamMeta {
     /// "org" or "people"; empty on a server without audiences (= org).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub audience: String,
+    /// The audience a pending submission asks for when it differs from
+    /// `audience` (author only): "org" while a people share awaits review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_audience: Option<String>,
+    /// Hash of the approved bundle; set while an approved version is served,
+    /// even when a newer submission is pending again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_sha256: Option<String>,
     /// Someone shared the row with the caller personally.
     #[serde(default)]
     pub shared_with_me: bool,
     /// Who the row is shared with; only the author receives it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<Recipient>,
+}
+
+impl TeamMeta {
+    /// Whether the row has a version the caller may use, enterprise-api's
+    /// `skillServable`: approved, or an approved version still served while
+    /// a newer submission is pending again (an edit, a people share asking
+    /// for the whole org). Hidden is never served; a row without an approved
+    /// version (a first submission, a rejected one) is not either.
+    pub fn is_served(&self) -> bool {
+        if self.status == APPROVED {
+            return true;
+        }
+        self.status != HIDDEN
+            && self
+                .approved_sha256
+                .as_deref()
+                .is_some_and(|sha| !sha.is_empty())
+    }
+
+    /// Who shared it, for display and the chat provenance.
+    pub fn author(&self) -> &str {
+        if self.author_name.trim().is_empty() {
+            &self.author_email
+        } else {
+            &self.author_name
+        }
+    }
 }
 
 /// A cached bundle: which content and for which `updated_at`.
@@ -227,7 +268,7 @@ impl Index {
     fn approved(&self, id: &str) -> Option<&TeamMeta> {
         self.skills
             .iter()
-            .find(|meta| meta.id == id && meta.status == APPROVED)
+            .find(|meta| meta.id == id && meta.is_served())
     }
 }
 
@@ -292,8 +333,46 @@ pub fn is_valid_remote_id(id: &str) -> bool {
 /// so the sync always asks for `approved` explicitly.
 pub const VERSION_QUERIES: [&str; 2] = ["version=approved", "version=pending"];
 
+/// Longest `q` the people search sends, percent-encoded (an email is at
+/// most 320 characters; each may take 3 when encoded).
+pub const MAX_PEOPLE_QUERY_BYTES: usize = 3 * 320;
+
+/// The query `GET /api/skills/people` may carry: each of `q`, `limit` and
+/// `offset` at most once; `limit`/`offset` short decimal numbers; `q` in the
+/// `encodeURIComponent` alphabet (so it can never smuggle another `&` key,
+/// a fragment or a path), bounded.
+pub fn people_query_allowed(query: &str) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        if seen.contains(&key) {
+            return false;
+        }
+        seen.push(key);
+        let ok = match key {
+            "limit" | "offset" => {
+                !value.is_empty() && value.len() <= 6 && value.bytes().all(|b| b.is_ascii_digit())
+            }
+            "q" => {
+                value.len() <= MAX_PEOPLE_QUERY_BYTES
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 /// The closed route allowlist of [`skills_team_request`]. `people` is a
-/// route of its own (GET only, no query), never a skill id.
+/// route of its own (GET only, with at most `q`/`limit`/`offset`), never a
+/// skill id.
 pub fn route_allowed(method: &str, path: &str) -> bool {
     let item = |path: &str| {
         path.strip_prefix(API_SKILLS)
@@ -303,6 +382,9 @@ pub fn route_allowed(method: &str, path: &str) -> bool {
     match (method, path) {
         ("GET", API_ME) => true,
         ("GET", API_PEOPLE) => true,
+        ("GET", _) if path.starts_with(&format!("{API_PEOPLE}?")) => path
+            .split_once('?')
+            .is_some_and(|(_, query)| people_query_allowed(query)),
         ("GET" | "POST", API_SKILLS) => true,
         ("GET", _) if path.contains('?') => path
             .split_once('?')
@@ -583,7 +665,7 @@ fn team_skill(skill: &skills::Skill, meta: &TeamMeta) -> TeamSkill {
         id: meta.id.clone(),
         title: skill.title.clone(),
         description: skill.description.clone(),
-        author_name: meta.author_name.clone(),
+        author_name: meta.author().to_string(),
         instructions: skill.instructions.clone(),
         references: skill.references.clone(),
     }
@@ -617,12 +699,19 @@ pub fn get(dir: &Path, id: &str) -> Result<TeamSkill, TeamError> {
 /// with its author as provenance.
 pub fn active(dir: &Path, id: &str) -> Result<ActiveSkill, TeamError> {
     let (skill, meta) = load(dir, id)?;
-    let author = if meta.author_name.trim().is_empty() {
+    let author = if meta.author().trim().is_empty() {
         "a teammate".to_string()
     } else {
-        meta.author_name
+        meta.author().to_string()
     };
-    Ok(ActiveSkill::team(skill, author))
+    let scope = if meta.audience != "people" {
+        skills::TeamScope::Org
+    } else if meta.mine {
+        skills::TeamScope::OwnPeople
+    } else {
+        skills::TeamScope::SharedWithMe
+    };
+    Ok(ActiveSkill::team_scoped(skill, author, scope))
 }
 
 /// Drop the whole cache of a profile (the org turned sharing off).
@@ -874,14 +963,39 @@ mod tests {
     /// no sub-route, no other method).
     #[test]
     fn the_people_route_is_get_only_and_nothing_broader() {
-        assert!(route_allowed("GET", "/api/skills/people"));
+        for path in [
+            "/api/skills/people",
+            "/api/skills/people?limit=200",
+            "/api/skills/people?q=ana%40example.com&limit=200",
+            "/api/skills/people?limit=200&offset=200&q=p%C3%A9rez",
+            "/api/skills/people?q=",
+        ] {
+            assert!(route_allowed("GET", path), "{path}");
+        }
         for (method, path) in [
             ("POST", "/api/skills/people"),
             ("PUT", "/api/skills/people"),
             ("DELETE", "/api/skills/people"),
             ("PATCH", "/api/skills/people"),
             ("GET", "/api/skills/people?version=approved"),
-            ("GET", "/api/skills/people?q=ana"),
+            ("GET", "/api/skills/people?q=ana&q=luis"),
+            ("GET", "/api/skills/people?limit=200&x=1"),
+            ("GET", "/api/skills/people?limit=-1"),
+            ("GET", "/api/skills/people?limit=1e3"),
+            ("GET", "/api/skills/people?limit=9999999"),
+            ("GET", "/api/skills/people?offset="),
+            ("GET", "/api/skills/people?q=a&b"),
+            ("GET", "/api/skills/people?q=a/../../admin"),
+            ("GET", "/api/skills/people?q=a#frag"),
+            ("GET", "/api/skills/people?q=a b"),
+            ("GET", "/api/skills/people?"),
+            (
+                "GET",
+                &format!(
+                    "/api/skills/people?q={}",
+                    "a".repeat(MAX_PEOPLE_QUERY_BYTES + 1)
+                ),
+            ),
             ("GET", "/api/skills/people/"),
             ("GET", "/api/skills/people/123"),
             ("GET", "/api/people"),
@@ -984,6 +1098,7 @@ mod tests {
             "recipients": [{ "user_id": ANA, "name": "Ana" }],
         }))
         .unwrap();
+        assert!(row.is_served());
         let old: TeamMeta =
             serde_json::from_value(serde_json::json!({ "id": "sk_old", "status": "approved" }))
                 .unwrap();
@@ -1305,6 +1420,64 @@ mod tests {
         assert!(content.contains("Shared by Ana (team)."));
         assert!(content.contains("Use bullets."));
         assert!(content.ends_with("</skill>"));
+    }
+
+    /// A people share in the chat: the recipient reads "Shared with you by
+    /// <author>" (the server's author_email when there is no name), never
+    /// "(team)".
+    #[test]
+    fn a_people_share_is_provenanced_as_shared_with_you() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let row = TeamMeta {
+            author_name: String::new(),
+            author_email: "luis@example.com".into(),
+            audience: "people".into(),
+            shared_with_me: true,
+            ..meta(REMOTE, APPROVED, "t1")
+        };
+        store_list(dir, None, vec![row]).unwrap();
+        let cached = put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        assert_eq!(cached.author_name, "luis@example.com");
+        let active = active(dir, REMOTE).unwrap();
+        let content = active.context_message()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(content.contains("Shared with you by luis@example.com.\n"));
+        assert!(!content.contains("(team)"));
+    }
+
+    /// enterprise-api's `skillServable`: an approved version stays served
+    /// while a newer submission is pending again (a people share sent to
+    /// the whole org keeps reaching its recipients), so the cache must not
+    /// purge it. Hidden, or pending without an approved version, is not.
+    #[test]
+    fn a_pending_row_with_an_approved_version_stays_served_and_cached() {
+        let served = |status: &str, sha: Option<&str>| TeamMeta {
+            approved_sha256: sha.map(str::to_string),
+            ..meta(REMOTE, status, "t1")
+        };
+        assert!(served(APPROVED, None).is_served());
+        assert!(served("pending", Some("abc")).is_served());
+        assert!(served("rejected", Some("abc")).is_served());
+        assert!(!served("pending", None).is_served());
+        assert!(!served("pending", Some("")).is_served());
+        assert!(!served(HIDDEN, Some("abc")).is_served());
+
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![served(APPROVED, Some("abc"))]).unwrap();
+        put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let pending = TeamMeta {
+            pending_audience: Some("org".into()),
+            audience: "people".into(),
+            ..served("pending", Some("abc"))
+        };
+        store_list(dir, None, vec![pending]).unwrap();
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
+        store_list(dir, None, vec![served(HIDDEN, Some("abc"))]).unwrap();
+        assert_eq!(get(dir, REMOTE), Err(TeamError::NotFound));
     }
 
     /// Round 15 (F1): what the renderer sends to `skills_team_cache_put` is

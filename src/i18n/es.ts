@@ -858,6 +858,14 @@ export const es: Strings = {
       dialogPeopleTitle: "Cambiar quién puede verla",
       save: "Guardar",
       peopleSaved: (title: string) => `Guardado quién puede ver «${title}».`,
+      recipientNotMember: "Alguien que elegiste ya no está en el equipo. Revisa las personas y vuelve a intentarlo.",
+      recipientsRequired: "Elige al menos una persona.",
+      recipientIsAuthor: "No puedes compartir una skill contigo. Quítate de la lista de personas.",
+      audienceInvalid: "No se ha podido guardar quién puede verla. Cierra esta ventana y vuelve a intentarlo.",
+      pendingOrgFromPeople: (n: number) =>
+        n === 1
+          ? "Pendiente de que un administrador apruebe compartirla con todo el equipo; sigue compartida con 1 persona."
+          : `Pendiente de que un administrador apruebe compartirla con todo el equipo; sigue compartida con ${n} personas.`,
     },
   },
   artifacts: {

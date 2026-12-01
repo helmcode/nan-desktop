@@ -863,6 +863,14 @@ export const en = {
       dialogPeopleTitle: "Change who can see it",
       save: "Save",
       peopleSaved: (title: string) => `Saved who can see "${title}".`,
+      recipientNotMember: "Someone you picked is no longer in the team. Review the people and try again.",
+      recipientsRequired: "Pick at least one person.",
+      recipientIsAuthor: "You cannot share a skill with yourself. Remove yourself from the people.",
+      audienceInvalid: "Could not save who can see it. Close this window and try again.",
+      pendingOrgFromPeople: (n: number) =>
+        n === 1
+          ? "Pending admin approval to share with the whole team; still shared with 1 person."
+          : `Pending admin approval to share with the whole team; still shared with ${n} people.`,
     },
   },
   artifacts: {

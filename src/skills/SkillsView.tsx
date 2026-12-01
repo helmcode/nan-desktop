@@ -27,6 +27,7 @@ import {
 import {
   fetchPeople,
   filterPeople,
+  peopleComplete,
   isBundleCached,
   loadTeamSkill,
   MAX_RECIPIENTS,
@@ -85,6 +86,9 @@ type Tab = "mine" | "team";
 /** What the share dialog does: a first share, a new version, or only who
  *  can see it (people sharing: same bundle, new recipients). */
 type ShareMode = "share" | "reshare" | "people";
+
+/** Pause after the last keystroke before searching the server's members. */
+const PEOPLE_SEARCH_DELAY_MS = 250;
 
 /** True when the draft holds anything closing it would throw away. */
 /**
@@ -290,7 +294,9 @@ export function SkillsView({
                           )}
                           {state && state.kind !== "local" && state.audience === "people" && state.recipients.length > 0 && (
                             <p className="skill-share-note">
-                              {s.team.sharedWithNames(state.recipients.map(recipientLabel).join(", "))}
+                              {state.kind === "pending" && state.pendingAudience === "org"
+                                ? s.team.pendingOrgFromPeople(state.recipients.length)
+                                : s.team.sharedWithNames(state.recipients.map(recipientLabel).join(", "))}
                             </p>
                           )}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
@@ -402,6 +408,13 @@ function personLabel(person: Person): string {
   return person.name.trim() || person.email || person.user_id;
 }
 
+/** The email shown under a member's name, only when it says something more
+ *  (enterprise-api sends the email as the name: never show it twice). */
+function personDetail(person: Person): string {
+  const name = person.name.trim();
+  return name && person.email && name.toLowerCase() !== person.email.toLowerCase() ? person.email : "";
+}
+
 function ShareBadge({ state }: { state: ShareState }) {
   const s = useT().skills.team;
   const label =
@@ -457,6 +470,16 @@ export function teamProblemText(t: Strings, problem: TeamProblem): string {
       return s.limitReached;
     case "name_mismatch":
       return s.nameMismatch;
+    case "recipient_not_member":
+      return s.recipientNotMember;
+    case "too_many_recipients":
+      return s.peopleMax(MAX_RECIPIENTS);
+    case "recipients_required":
+      return s.recipientsRequired;
+    case "recipient_is_author":
+      return s.recipientIsAuthor;
+    case "audience_invalid":
+      return s.audienceInvalid;
     default:
       return s.generic;
   }
@@ -560,7 +583,7 @@ function ShareProblemLine({
  *  without per-person sharing, or a failure. */
 type PeopleSource =
   | { kind: "loading" }
-  | { kind: "ready"; people: Person[] }
+  | { kind: "ready"; people: Person[]; complete: boolean }
   | { kind: "unsupported" }
   | { kind: "failed" };
 
@@ -598,6 +621,17 @@ function ShareDialog({
   const [picked, setPicked] = useState<string[]>(() => initialRecipients.map((r) => r.user_id));
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<PeopleSource>({ kind: "loading" });
+  // A large org: the first page is not everyone, so typing searches the
+  // server (`q`, an email substring) instead of only the page in hand.
+  const [found, setFound] = useState<{ query: string; people: Person[] } | null>(null);
+  // Every member seen so far, so a chip keeps its name after a new search.
+  const [known, setKnown] = useState<Record<string, Person>>({});
+  const remember = (list: Person[]): void =>
+    setKnown((prev) => {
+      const next = { ...prev };
+      for (const person of list) next[person.user_id] = person;
+      return next;
+    });
   // Round 16 (UX): the editor allows longer titles than the library; say so
   // as the dialog opens and never offer a share the server will refuse.
   const titleTooLong = [...skill.title].length > MAX_SHARED_TITLE_CHARS;
@@ -609,7 +643,10 @@ function ShareDialog({
     let alive = true;
     void fetchPeople(team.profileId).then((result) => {
       if (!alive) return;
-      if ("people" in result) setSource({ kind: "ready", people: result.people });
+      if ("people" in result) {
+        setSource({ kind: "ready", people: result.people, complete: peopleComplete(result) });
+        remember(result.people);
+      }
       else if ("unsupported" in result) setSource({ kind: "unsupported" });
       else setSource({ kind: "failed" });
     });
@@ -617,6 +654,23 @@ function ShareDialog({
       alive = false;
     };
   }, [team.profileId]);
+  const searchServer = source.kind === "ready" && !source.complete;
+  const trimmed = query.trim();
+  useEffect(() => {
+    if (!searchServer || !trimmed) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void fetchPeople(team.profileId, trimmed).then((result) => {
+        if (!alive || !("people" in result)) return;
+        setFound({ query: trimmed, people: result.people });
+        remember(result.people);
+      });
+    }, PEOPLE_SEARCH_DELAY_MS);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [searchServer, trimmed, team.profileId]);
   // Round 14 (B1): the dialog is the innermost surface and consumes Esc
   // (round 14 review F2: only the innermost one).
   useEscape(true, (e) => {
@@ -661,12 +715,19 @@ function ShareDialog({
   // Who is picked, by name: the member list first, the row's own names for
   // anyone the list no longer has (they left the org meanwhile).
   const pickedLabel = (userId: string): string => {
-    const person = people.find((p) => p.user_id === userId);
+    const person = known[userId];
     if (person) return personLabel(person);
     const recipient = initialRecipients.find((r) => r.user_id === userId);
     return recipient ? recipientLabel(recipient) : userId;
   };
-  const matches = filterPeople(people, query);
+  // The server's answer for this exact search when the org is larger than
+  // one page (the page in hand filtered meanwhile), else a local filter.
+  const matches =
+    searchServer && trimmed
+      ? found?.query === trimmed
+        ? found.people
+        : filterPeople(people, query)
+      : filterPeople(people, query);
   const title = mode === "people" ? s.dialogPeopleTitle : mode === "reshare" ? s.dialogResubmitTitle : s.dialogTitle;
   const action = busy ? s.sharing : mode === "people" ? s.save : mode === "reshare" ? s.reshare : s.confirm;
 
@@ -772,9 +833,7 @@ function ShareDialog({
                           />
                           <span>
                             {personLabel(person)}
-                            {person.name.trim() && person.email && (
-                              <span className="skill-hint"> {person.email}</span>
-                            )}
+                            {personDetail(person) && <span className="skill-hint"> {personDetail(person)}</span>}
                           </span>
                         </label>
                       </li>

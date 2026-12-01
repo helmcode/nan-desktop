@@ -70,6 +70,12 @@ export type TeamMeta = {
   mine?: boolean;
   /** "org" or "people"; absent on a server without audiences (= org). */
   audience?: ShareAudience;
+  /** The audience a pending submission asks for (author only): "org"
+   *  while a people share waits for an admin to publish it org-wide. */
+  pending_audience?: ShareAudience | null;
+  /** Hash of the approved bundle: set while an approved version is served,
+   *  even when a newer submission is pending again. */
+  approved_sha256?: string | null;
   /** Someone shared it with the caller personally (audience "people"). */
   shared_with_me?: boolean;
   /** Who it is shared with; only the author receives it. */
@@ -116,6 +122,11 @@ export type TeamResponse = { status: number; etag: string | null; body: unknown 
  * - library_full: 429 skill_limit_reached, the library holds its maximum
  * - limit_reached: 429 pending_limit_reached, too many awaiting review
  * - name_mismatch: 400, the slug sent is not the row's (it never changes)
+ * - recipient_not_member: 400, someone picked is no longer in the org
+ * - too_many_recipients / recipients_required / recipient_is_author: 400,
+ *   the people list is too long, empty, or holds the author
+ * - audience_invalid: 400 invalid_audience / invalid_recipient /
+ *   recipients_not_allowed (an app bug, never the user's input)
  * - generic: anything else
  */
 export type TeamProblem =
@@ -130,6 +141,11 @@ export type TeamProblem =
   | "library_full"
   | "limit_reached"
   | "name_mismatch"
+  | "recipient_not_member"
+  | "too_many_recipients"
+  | "recipients_required"
+  | "recipient_is_author"
+  | "audience_invalid"
   | "generic";
 
 export type TeamState = { view: CacheView; problem: TeamProblem | null };
@@ -283,6 +299,17 @@ const SERVER_REASONS: Record<string, string> = {
   invalid_name: "name_invalid",
 };
 
+/** enterprise-api's audience / recipient 400 codes as share problems. */
+const RECIPIENT_PROBLEMS: Record<string, TeamProblem> = {
+  recipient_not_member: "recipient_not_member",
+  too_many_recipients: "too_many_recipients",
+  recipients_required: "recipients_required",
+  recipient_is_author: "recipient_is_author",
+  invalid_audience: "audience_invalid",
+  invalid_recipient: "audience_invalid",
+  recipients_not_allowed: "audience_invalid",
+};
+
 /** A non-2xx publish reply (`{error, detail}`) as a share failure. */
 export function shareFailureForReply(status: number, body: unknown): ShareFailure {
   const reply = body && typeof body === "object" ? (body as { error?: unknown; detail?: unknown }) : {};
@@ -296,6 +323,7 @@ export function shareFailureForReply(status: number, body: unknown): ShareFailur
     return { problem: "invalid", reason: path ? { code: mapped, path } : { code: mapped }, detail };
   }
   if (status === 400 && code === "name_mismatch") return { problem: "name_mismatch", reason: null, detail };
+  if (status === 400 && Object.prototype.hasOwnProperty.call(RECIPIENT_PROBLEMS, code)) return { problem: RECIPIENT_PROBLEMS[code], reason: null, detail };
   if (status === 409) {
     return { problem: code === "name_taken" ? "name_taken" : "stale", reason: null, detail };
   }
@@ -365,12 +393,15 @@ function asMeta(value: unknown): TeamMeta | null {
     description: text("description"),
     status: text("status"),
     featured: row.featured === true,
-    author_name: text("author_name"),
+    // enterprise-api sends `author_email` (users have no display name).
+    author_name: text("author_name") || text("author_email"),
     updated_at: text("updated_at"),
     bundle_bytes: typeof row.bundle_bytes === "number" ? row.bundle_bytes : 0,
     reject_reason: typeof row.reject_reason === "string" ? row.reject_reason : null,
     mine: row.mine === true,
     audience: row.audience === "people" ? "people" : "org",
+    pending_audience: row.pending_audience === "org" || row.pending_audience === "people" ? row.pending_audience : null,
+    approved_sha256: typeof row.approved_sha256 === "string" && row.approved_sha256 ? row.approved_sha256 : null,
     shared_with_me: row.shared_with_me === true,
     recipients: Array.isArray(row.recipients) ? row.recipients.map(asRecipient).filter(isPresent) : [],
   };
@@ -395,17 +426,39 @@ function asPerson(value: unknown): Person | null {
   return { user_id: row.user_id, name: text("name"), email: text("email") };
 }
 
+/** How many members one `GET /api/skills/people` asks for (the server's max). */
+export const PEOPLE_PAGE = 200;
+
+/** A page of members and how many match in total. */
+export type PeoplePage = { people: Person[]; total: number };
+
 /**
- * The members of `GET /api/skills/people`: a bare array, or `{people: [...]}`.
- * `null` for a body of another shape.
+ * `GET /api/skills/people` -> `{people: [...], total}` (a bare array is
+ * accepted too). `null` for a body of another shape. A missing total is
+ * the count received.
  */
-export function parsePeople(body: unknown): Person[] | null {
+export function parsePeople(body: unknown): PeoplePage | null {
   const list = Array.isArray(body)
     ? body
     : body && typeof body === "object" && Array.isArray((body as { people?: unknown }).people)
       ? (body as { people: unknown[] }).people
       : null;
-  return list ? list.map(asPerson).filter(isPresent) : null;
+  if (!list) return null;
+  const people = list.map(asPerson).filter(isPresent);
+  const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as { total?: unknown }).total : undefined;
+  const total = typeof raw === "number" && Number.isFinite(raw) && raw >= people.length ? raw : people.length;
+  return { people, total };
+}
+
+/** The people route with the page size and, when searching, `q`. */
+export function peoplePath(query = ""): string {
+  const q = query.trim();
+  return `${PEOPLE_PATH}?limit=${PEOPLE_PAGE}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+}
+
+/** Whether the first page holds every member (no server search needed). */
+export function peopleComplete(page: PeoplePage): boolean {
+  return page.total <= page.people.length;
 }
 
 /**
@@ -415,18 +468,18 @@ export function parsePeople(body: unknown): Person[] | null {
  */
 export async function fetchPeople(
   profileId: string,
-): Promise<{ people: Person[] } | { unsupported: true } | { problem: TeamProblem }> {
+  query = "",
+): Promise<PeoplePage | { unsupported: true } | { problem: TeamProblem }> {
   let res: TeamResponse;
   try {
-    res = await request(profileId, "GET", PEOPLE_PATH);
+    res = await request(profileId, "GET", peoplePath(query));
   } catch (err) {
     return { problem: problemForError(err) };
   }
   if (res.status === 404) return { unsupported: true };
   const problem = problemForStatus(res.status);
   if (problem) return { problem };
-  const people = parsePeople(res.body);
-  return people ? { people } : { problem: "generic" };
+  return parsePeople(res.body) ?? { problem: "generic" };
 }
 
 /** Members matching a search (name or email, accents and case ignored). */
@@ -450,6 +503,17 @@ function sameVersion(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/**
+ * Whether the row has a version the caller may use (enterprise-api
+ * `skillServable`, mirrored by skills_team.rs `is_served`): approved, or an
+ * approved version still served while a newer submission is pending again
+ * (an edit, or a people share asking for the whole org). Never hidden.
+ */
+export function isServed(meta: TeamMeta): boolean {
+  if (meta.status === "approved") return true;
+  return meta.status !== "hidden" && typeof meta.approved_sha256 === "string" && meta.approved_sha256 !== "";
+}
+
 /** Whether the cache holds the row's current bundle (Use needs it on disk). */
 export function isBundleCached(view: CacheView, meta: TeamMeta): boolean {
   return meta.id in view.cached && sameVersion(view.cached[meta.id], meta.updated_at);
@@ -457,7 +521,7 @@ export function isBundleCached(view: CacheView, meta: TeamMeta): boolean {
 
 /** Approved rows whose bundle is missing from the cache or outdated. */
 export function bundlesToFetch(view: CacheView): TeamMeta[] {
-  return view.skills.filter((meta) => meta.status === "approved" && !isBundleCached(view, meta));
+  return view.skills.filter((meta) => isServed(meta) && !isBundleCached(view, meta));
 }
 
 /**
@@ -751,6 +815,8 @@ export type ShareState =
       audience: ShareAudience;
       /** The people it is shared with (audience "people"). */
       recipients: Recipient[];
+      /** A pending submission's audience when it differs (people -> org). */
+      pendingAudience: ShareAudience | null;
     };
 
 /** The share state of a local skill: local, in review, shared, not approved. */
@@ -766,12 +832,13 @@ export function shareStateFor(skill: Skill, view: CacheView): ShareState {
     reason: row.reject_reason ?? null,
     audience: row.audience === "people" ? "people" : "org",
     recipients: row.recipients ?? [],
+    pendingAudience: row.pending_audience ?? null,
   };
 }
 
-/** The team library: approved rows, featured first (server order kept). */
+/** The team library: served rows, featured first (server order kept). */
 export function teamLibrary(view: CacheView): TeamMeta[] {
-  const approved = view.skills.filter((meta) => meta.status === "approved");
+  const approved = view.skills.filter(isServed);
   return [...approved.filter((meta) => meta.featured), ...approved.filter((meta) => !meta.featured)];
 }
 

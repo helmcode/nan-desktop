@@ -18,7 +18,10 @@ import {
   filterPeople,
   loadTeamSkill,
   ownTeamSkillForEdit,
+  isServed,
   parsePeople,
+  peopleComplete,
+  peoplePath,
   shareTargetFields,
   parseBundleResponse,
   parseList,
@@ -481,6 +484,7 @@ describe("derived state", () => {
       reason: "Too vague",
       audience: "org",
       recipients: [],
+      pendingAudience: null,
     });
     expect(shareStateFor(local({ updated_at: 11 }), withRow("approved"))).toMatchObject({ edited: true });
   });
@@ -679,6 +683,7 @@ describe("share with people: the row fields", () => {
       reason: null,
       audience: "people",
       recipients: [{ user_id: "u1", name: "Ana" }],
+      pendingAudience: null,
     });
   });
 
@@ -698,9 +703,14 @@ describe("share with people: the members", () => {
   const ana = { user_id: "u1", name: "Ana Pérez", email: "ana@example.com" };
   const luis = { user_id: "u2", name: "Luis", email: "luis@corp.example" };
 
-  it("parsePeople accepts a bare array or {people}, drops rows without an id", () => {
-    expect(parsePeople([ana, { name: "x" }, null])).toEqual([ana]);
-    expect(parsePeople({ people: [luis] })).toEqual([luis]);
+  it("parsePeople reads {people, total} (or a bare array), drops rows without an id", () => {
+    expect(parsePeople({ people: [ana, luis], total: 250 })).toEqual({ people: [ana, luis], total: 250 });
+    expect(parsePeople([ana, { name: "x" }, null])).toEqual({ people: [ana], total: 1 });
+    // A missing or impossible total is the count received.
+    expect(parsePeople({ people: [luis] })).toEqual({ people: [luis], total: 1 });
+    expect(parsePeople({ people: [luis], total: -3 })).toEqual({ people: [luis], total: 1 });
+    expect(peopleComplete({ people: [luis], total: 1 })).toBe(true);
+    expect(peopleComplete({ people: [luis], total: 2 })).toBe(false);
     expect(parsePeople({ user_id: "u1" })).toBeNull();
     expect(parsePeople("nope")).toBeNull();
   });
@@ -713,7 +723,7 @@ describe("share with people: the members", () => {
 
   it("fetchPeople: 200 lists, 404 is an older server (unsupported), other failures are problems", async () => {
     const cases: Array<[ApiReply, unknown]> = [
-      [{ status: 200, body: [ana] }, { people: [ana] }],
+      [{ status: 200, body: { people: [ana], total: 1 } }, { people: [ana], total: 1 }],
       [{ status: 404 }, { unsupported: true }],
       [{ status: 401 }, { problem: "expired" }],
       [{ status: 429 }, { problem: "rate_limited" }],
@@ -724,8 +734,52 @@ describe("share with people: the members", () => {
       const core = fakeTeamCore(() => reply);
       resetTauri(core.handlers);
       expect(await fetchPeople(P)).toEqual(expected);
-      expect(core.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/skills/people"]);
+      expect(core.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/skills/people?limit=200"]);
     }
+  });
+
+  it("asks the server's max page and searches with an encoded q", async () => {
+    expect(peoplePath()).toBe("/api/skills/people?limit=200");
+    expect(peoplePath("  ")).toBe("/api/skills/people?limit=200");
+    expect(peoplePath("ana@x.com&admin=1")).toBe("/api/skills/people?limit=200&q=ana%40x.com%26admin%3D1");
+    const core = fakeTeamCore(() => ({ status: 200, body: { people: [luis], total: 1 } }));
+    resetTauri(core.handlers);
+    expect(await fetchPeople(P, "luis")).toEqual({ people: [luis], total: 1 });
+    expect(core.requests[0].path).toBe("/api/skills/people?limit=200&q=luis");
+  });
+
+  it("maps the audience / recipient 400 codes to their own problems", () => {
+    const cases: Array<[string, string]> = [
+      ["recipient_not_member", "recipient_not_member"],
+      ["too_many_recipients", "too_many_recipients"],
+      ["recipients_required", "recipients_required"],
+      ["recipient_is_author", "recipient_is_author"],
+      ["invalid_audience", "audience_invalid"],
+      ["invalid_recipient", "audience_invalid"],
+      ["recipients_not_allowed", "audience_invalid"],
+    ];
+    for (const [code, problem] of cases) {
+      expect(shareFailureForReply(400, { error: code, detail: "d" }).problem).toBe(problem);
+    }
+    // Inherited keys are not codes.
+    expect(shareFailureForReply(400, { error: "constructor" }).problem).toBe("invalid");
+  });
+
+  it("served rows: approved, or an approved version pending again; never hidden", () => {
+    expect(isServed(meta("a"))).toBe(true);
+    expect(isServed(meta("a", { status: "pending", approved_sha256: "abc" }))).toBe(true);
+    expect(isServed(meta("a", { status: "pending" }))).toBe(false);
+    expect(isServed(meta("a", { status: "hidden", approved_sha256: "abc" }))).toBe(false);
+    const v = { ...EMPTY_VIEW, skills: [meta("a", { status: "pending", approved_sha256: "abc" }), meta("b", { status: "pending" })] };
+    expect(teamLibrary(v).map((m) => m.id)).toEqual(["a"]);
+    expect(bundlesToFetch(v).map((m) => m.id)).toEqual(["a"]);
+  });
+
+  it("the author falls back to author_email (enterprise-api sends no name)", () => {
+    const parsed = parseList({ skills: [{ id: "x", status: "approved", author_email: "luis@example.com" }] });
+    expect(parsed?.skills[0].author_name).toBe("luis@example.com");
+    const both = parseList({ skills: [{ id: "x", status: "approved", author_name: "Luis", author_email: "l@x" }] });
+    expect(both?.skills[0].author_name).toBe("Luis");
   });
 });
 
