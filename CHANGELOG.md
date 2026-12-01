@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.24 - 2026-12-01 - Editar imagenes desde el chat y compartir skills con personas concretas
 
 ### Changed
 - Las imagenes se editan en el propio chat: el Estudio de imagen desaparece. Pulsa cualquier imagen del chat (creada, editada o adjuntada) y elige Editar, Ampliar o Guardar. Al editar aparecen encima del cuadro de texto la imagen, el pincel y el rectangulo; escribe el cambio en el chat y pulsa Intro. El resultado sale en la misma conversacion y queda como base para seguir cambiandolo. La X de "Editando..." sale del modo edicion; Esc primero borra las marcas y, si hay referencias, te pide pulsarlo otra vez. El boton "Guardar como..." bajo cada imagen pasa al menu (Guardar).
