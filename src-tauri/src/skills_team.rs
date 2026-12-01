@@ -8,10 +8,13 @@
 //!   library API. The session JWT never leaves the core, so the renderer
 //!   asks for a route and the core adds the Bearer. The route allowlist is
 //!   closed: `GET /api/auth/me`, `GET|POST /api/skills`, `GET|PUT|DELETE
-//!   /api/skills/{id}`; a POST/PUT body must be exactly `{name, title,
-//!   files:[{path, content}]}` (enterprise-api's publish contract: it
-//!   refuses a body without the slug and the title) and the files must pass
-//!   the SAME bundle validator as a local save. The
+//!   /api/skills/{id}` and `GET /api/skills/people` (the members a skill
+//!   can be shared with); a POST/PUT body must be exactly `{name, title,
+//!   files:[{path, content}]}` plus, optionally, `audience` ("org" or
+//!   "people") and, for "people", `recipients` (1..=50 member UUIDs)
+//!   (enterprise-api's publish contract: it refuses a body without the slug
+//!   and the title) and the files must pass the SAME bundle validator as a
+//!   local save. The
 //!   reply is handed back as `{status, etag, body}`; the renderer owns the
 //!   sync decisions (ETag, 304, purge), which keeps them unit-testable.
 //! - The offline cache: `app_data/skills-cache/<profile>/index.json` (the
@@ -55,6 +58,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The status a library row has once an admin approved it.
 pub const APPROVED: &str = "approved";
+/// The members a skill can be shared with (everyone in the org but the caller).
+pub const API_PEOPLE: &str = "/api/skills/people";
+/// Most people one skill can be shared with (enterprise-api's cap).
+pub const MAX_RECIPIENTS: usize = 50;
 /// Longest title the library accepts (enterprise-api `maxSkillTitleRunes`).
 /// Local titles may be longer (`skills::MAX_TITLE_CHARS`), so sharing one
 /// is refused here with `title_too_long` instead of a server 400.
@@ -122,9 +129,18 @@ impl Serialize for TeamError {
     }
 }
 
+/// One person a row is shared with, as its author sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Recipient {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// One row of `GET /api/skills`. Unknown fields are ignored; missing
 /// optional ones default.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TeamMeta {
     pub id: String,
     #[serde(default)]
@@ -146,6 +162,18 @@ pub struct TeamMeta {
     pub bundle_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_reason: Option<String>,
+    /// The caller authored the row (the author may edit and reshare it).
+    #[serde(default)]
+    pub mine: bool,
+    /// "org" or "people"; empty on a server without audiences (= org).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audience: String,
+    /// Someone shared the row with the caller personally.
+    #[serde(default)]
+    pub shared_with_me: bool,
+    /// Who the row is shared with; only the author receives it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<Recipient>,
 }
 
 /// A cached bundle: which content and for which `updated_at`.
@@ -264,15 +292,17 @@ pub fn is_valid_remote_id(id: &str) -> bool {
 /// so the sync always asks for `approved` explicitly.
 pub const VERSION_QUERIES: [&str; 2] = ["version=approved", "version=pending"];
 
-/// The closed route allowlist of [`skills_team_request`].
+/// The closed route allowlist of [`skills_team_request`]. `people` is a
+/// route of its own (GET only, no query), never a skill id.
 pub fn route_allowed(method: &str, path: &str) -> bool {
     let item = |path: &str| {
         path.strip_prefix(API_SKILLS)
             .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(is_valid_remote_id)
+            .is_some_and(|id| is_valid_remote_id(id) && id != "people")
     };
     match (method, path) {
         ("GET", API_ME) => true,
+        ("GET", API_PEOPLE) => true,
         ("GET" | "POST", API_SKILLS) => true,
         ("GET", _) if path.contains('?') => path
             .split_once('?')
@@ -297,6 +327,10 @@ pub fn checked_body(
         name: String,
         title: String,
         files: Vec<WireFile>,
+        #[serde(default)]
+        audience: Option<String>,
+        #[serde(default)]
+        recipients: Option<Vec<String>>,
     }
     match method {
         "POST" | "PUT" => {
@@ -314,15 +348,56 @@ pub fn checked_body(
             if title.chars().count() > MAX_SHARED_TITLE_CHARS {
                 return Err(bundle_error(SkillError::TitleTooLong));
             }
+            let target = checked_target(upload.audience, upload.recipients)?;
             let mut files = upload.files;
             skills::validate_bundle(&skills::wire_to_bundle(&files)).map_err(bundle_error)?;
             skills::canonical_order(&mut files);
-            Ok(Some(
-                serde_json::json!({ "name": upload.name, "title": title, "files": files }),
-            ))
+            let mut out =
+                serde_json::json!({ "name": upload.name, "title": title, "files": files });
+            if let Some((audience, recipients)) = target {
+                out["audience"] = serde_json::json!(audience);
+                if let Some(recipients) = recipients {
+                    out["recipients"] = serde_json::json!(recipients);
+                }
+            }
+            Ok(Some(out))
         }
         _ if body.is_some() => Err(TeamError::RequestInvalid),
         _ => Ok(None),
+    }
+}
+
+/// A share target: no audience (the row keeps its own; a new row is shared
+/// with the org), `org` with no recipients, or `people` with 1..=50
+/// distinct member UUIDs in their canonical hyphenated form. Recipients
+/// without an audience, or any other shape, are refused.
+#[allow(clippy::type_complexity)]
+fn checked_target(
+    audience: Option<String>,
+    recipients: Option<Vec<String>>,
+) -> Result<Option<(String, Option<Vec<String>>)>, TeamError> {
+    match (audience.as_deref(), recipients) {
+        (None, None) => Ok(None),
+        (Some("org"), None) => Ok(Some(("org".into(), None))),
+        (Some("people"), Some(list)) => {
+            if list.is_empty() || list.len() > MAX_RECIPIENTS {
+                return Err(TeamError::RequestInvalid);
+            }
+            let mut seen: Vec<String> = Vec::with_capacity(list.len());
+            for id in list {
+                let canonical = uuid::Uuid::parse_str(&id)
+                    .ok()
+                    .map(|parsed| parsed.hyphenated().to_string())
+                    .filter(|canonical| *canonical == id.to_ascii_lowercase())
+                    .ok_or(TeamError::RequestInvalid)?;
+                if seen.contains(&canonical) {
+                    return Err(TeamError::RequestInvalid);
+                }
+                seen.push(canonical);
+            }
+            Ok(Some(("people".into(), Some(seen))))
+        }
+        _ => Err(TeamError::RequestInvalid),
     }
 }
 
@@ -713,6 +788,7 @@ mod tests {
             updated_at: serde_json::json!(updated_at),
             bundle_bytes: 10,
             reject_reason: None,
+            ..Default::default()
         }
     }
 
@@ -791,6 +867,135 @@ mod tests {
         ] {
             assert!(!route_allowed(method, path), "{method} {path}");
         }
+    }
+
+    /// Share with people: exactly `GET /api/skills/people` joins the
+    /// allowlist; `people` is never a skill id (no PUT/DELETE/query on it,
+    /// no sub-route, no other method).
+    #[test]
+    fn the_people_route_is_get_only_and_nothing_broader() {
+        assert!(route_allowed("GET", "/api/skills/people"));
+        for (method, path) in [
+            ("POST", "/api/skills/people"),
+            ("PUT", "/api/skills/people"),
+            ("DELETE", "/api/skills/people"),
+            ("PATCH", "/api/skills/people"),
+            ("GET", "/api/skills/people?version=approved"),
+            ("GET", "/api/skills/people?q=ana"),
+            ("GET", "/api/skills/people/"),
+            ("GET", "/api/skills/people/123"),
+            ("GET", "/api/people"),
+        ] {
+            assert!(!route_allowed(method, path), "{method} {path}");
+        }
+    }
+
+    const ANA: &str = "6f1c2b9e-5d3a-4c1e-9b8f-0a1b2c3d4e5f";
+    const LUIS: &str = "0b7e1d2c-3f4a-4b5c-8d6e-7f8091a2b3c4";
+
+    fn with_target(extra: serde_json::Value) -> serde_json::Value {
+        let mut body = upload("Body.");
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    }
+
+    #[test]
+    fn uploads_may_name_an_audience_and_its_recipients() {
+        // No audience: unchanged body (a PUT keeps the row's own audience).
+        let plain = checked_body("POST", Some(upload("Body.")))
+            .unwrap()
+            .unwrap();
+        assert!(plain.get("audience").is_none());
+        assert!(plain.get("recipients").is_none());
+
+        let org = checked_body(
+            "PUT",
+            Some(with_target(serde_json::json!({ "audience": "org" }))),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(org["audience"], "org");
+        assert!(org.get("recipients").is_none());
+
+        let people = checked_body(
+            "POST",
+            Some(with_target(
+                serde_json::json!({ "audience": "people", "recipients": [ANA, LUIS.to_uppercase()] }),
+            )),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(people["audience"], "people");
+        // Canonical lowercase hyphenated ids go upstream.
+        assert_eq!(people["recipients"], serde_json::json!([ANA, LUIS]));
+        assert_eq!(people["name"], "weekly-report");
+        assert!(people["files"].is_array());
+    }
+
+    #[test]
+    fn uploads_refuse_a_malformed_audience_or_recipient_list() {
+        let fifty_one: Vec<String> = (0..51)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012}"))
+            .collect();
+        let fifty: Vec<String> = fifty_one[..50].to_vec();
+        assert!(
+            checked_body(
+                "POST",
+                Some(with_target(
+                    serde_json::json!({ "audience": "people", "recipients": fifty })
+                ))
+            )
+            .is_ok()
+        );
+        for extra in [
+            serde_json::json!({ "audience": "everyone" }),
+            serde_json::json!({ "audience": "people" }),
+            serde_json::json!({ "audience": "people", "recipients": [] }),
+            serde_json::json!({ "audience": "people", "recipients": fifty_one }),
+            serde_json::json!({ "audience": "people", "recipients": [ANA, ANA] }),
+            serde_json::json!({ "audience": "people", "recipients": ["not-a-uuid"] }),
+            serde_json::json!({ "audience": "people", "recipients": ["6f1c2b9e5d3a4c1e9b8f0a1b2c3d4e5f"] }),
+            serde_json::json!({ "audience": "people", "recipients": ["../../api/admin"] }),
+            serde_json::json!({ "audience": "people", "recipients": [42] }),
+            serde_json::json!({ "audience": "org", "recipients": [ANA] }),
+            serde_json::json!({ "recipients": [ANA] }),
+            serde_json::json!({ "audience": "people", "recipients": [ANA], "notify": true }),
+        ] {
+            assert_eq!(
+                checked_body("POST", Some(with_target(extra.clone()))),
+                Err(TeamError::RequestInvalid),
+                "{extra}"
+            );
+        }
+    }
+
+    /// The new row fields survive the cache (the renderer reads them back
+    /// from the stored list on the next 304), and an old server's row
+    /// without them still loads.
+    #[test]
+    fn the_cached_list_keeps_mine_audience_and_recipients() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let row: TeamMeta = serde_json::from_value(serde_json::json!({
+            "id": REMOTE, "name": "brand-kit", "status": "approved", "updated_at": "t1",
+            "mine": true, "audience": "people", "shared_with_me": false,
+            "recipients": [{ "user_id": ANA, "name": "Ana" }],
+        }))
+        .unwrap();
+        let old: TeamMeta =
+            serde_json::from_value(serde_json::json!({ "id": "sk_old", "status": "approved" }))
+                .unwrap();
+        assert!(!old.mine && old.audience.is_empty() && old.recipients.is_empty());
+        store_list(dir, Some("\"v1\"".into()), vec![row.clone(), old]).unwrap();
+        let cached = view(dir);
+        assert_eq!(cached.skills[0], row);
+        let json = serde_json::to_value(&cached).unwrap();
+        assert_eq!(json["skills"][0]["mine"], true);
+        assert_eq!(json["skills"][0]["audience"], "people");
+        assert_eq!(json["skills"][0]["recipients"][0]["name"], "Ana");
+        assert_eq!(cached.etag.as_deref(), Some("\"v1\""));
     }
 
     fn upload(instructions: &str) -> serde_json::Value {
