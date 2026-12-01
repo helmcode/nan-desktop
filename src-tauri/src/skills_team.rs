@@ -42,8 +42,12 @@ use crate::skills::{self, ActiveSkill, SkillError, WireFile};
 pub const CACHE_DIR: &str = "skills-cache";
 /// The per-profile cache index.
 pub const INDEX_FILE: &str = "index.json";
-/// Index schema version; anything else is reset (a cache, never data).
-pub const INDEX_VERSION: u32 = 1;
+/// Index schema version; anything else is reset (a cache, never data),
+/// except the previous version, which is migrated (see [`migrate_index`]).
+pub const INDEX_VERSION: u32 = 2;
+/// The index before the rows carried `mine` / `audience` /
+/// `shared_with_me` / `recipients`: migrated by dropping only its ETag.
+const INDEX_VERSION_V1: u32 = 1;
 /// The org library resource.
 pub const API_SKILLS: &str = "/api/skills";
 /// The account endpoint carrying the `skills_sharing` flag.
@@ -333,14 +337,46 @@ pub fn is_valid_remote_id(id: &str) -> bool {
 /// so the sync always asks for `approved` explicitly.
 pub const VERSION_QUERIES: [&str; 2] = ["version=approved", "version=pending"];
 
-/// Longest `q` the people search sends, percent-encoded (an email is at
-/// most 320 characters; each may take 3 when encoded).
-pub const MAX_PEOPLE_QUERY_BYTES: usize = 3 * 320;
+/// Longest `q` the people search accepts, in characters once decoded (an
+/// email is at most 320; enterprise-api refuses longer).
+pub const MAX_PEOPLE_QUERY_CHARS: usize = 320;
+/// Largest `limit` of a people page (enterprise-api's max).
+pub const MAX_PEOPLE_LIMIT: u32 = 200;
+/// Largest `offset` the people search may ask for.
+pub const MAX_PEOPLE_OFFSET: u32 = 10_000;
+
+/// Decode a percent-encoded query value; `None` for a malformed escape or
+/// bytes that are not UTF-8.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// A plain decimal (digits only, at most 6) in `min..=max`.
+fn number_in(value: &str, min: u32, max: u32) -> bool {
+    !value.is_empty()
+        && value.len() <= 6
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<u32>().is_ok_and(|n| (min..=max).contains(&n))
+}
 
 /// The query `GET /api/skills/people` may carry: each of `q`, `limit` and
-/// `offset` at most once; `limit`/`offset` short decimal numbers; `q` in the
-/// `encodeURIComponent` alphabet (so it can never smuggle another `&` key,
-/// a fragment or a path), bounded.
+/// `offset` at most once, nothing else. `limit` is 1..=200, `offset`
+/// 0..=10000; `q` is percent-encoded (the `encodeURIComponent` alphabet, so
+/// it can never smuggle another key, a fragment or a path) and decodes to
+/// UTF-8 of at most 320 characters, trimmed, without control characters.
 pub fn people_query_allowed(query: &str) -> bool {
     let mut seen: Vec<&str> = Vec::new();
     for pair in query.split('&') {
@@ -352,14 +388,18 @@ pub fn people_query_allowed(query: &str) -> bool {
         }
         seen.push(key);
         let ok = match key {
-            "limit" | "offset" => {
-                !value.is_empty() && value.len() <= 6 && value.bytes().all(|b| b.is_ascii_digit())
-            }
+            "limit" => number_in(value, 1, MAX_PEOPLE_LIMIT),
+            "offset" => number_in(value, 0, MAX_PEOPLE_OFFSET),
             "q" => {
-                value.len() <= MAX_PEOPLE_QUERY_BYTES
+                value.len() <= 3 * 4 * MAX_PEOPLE_QUERY_CHARS
                     && value
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
+                    && percent_decode(value).is_some_and(|text| {
+                        text.chars().count() <= MAX_PEOPLE_QUERY_CHARS
+                            && text.trim() == text
+                            && !text.chars().any(char::is_control)
+                    })
             }
             _ => false,
         };
@@ -377,6 +417,8 @@ pub fn route_allowed(method: &str, path: &str) -> bool {
     let item = |path: &str| {
         path.strip_prefix(API_SKILLS)
             .and_then(|rest| rest.strip_prefix('/'))
+            // Case-sensitive on purpose: enterprise-api (chi) routes are
+            // case-sensitive, so `People` is just an ordinary (unknown) id.
             .is_some_and(|id| is_valid_remote_id(id) && id != "people")
     };
     match (method, path) {
@@ -559,8 +601,25 @@ fn load_index(dir: &Path) -> Index {
     std::fs::read_to_string(dir.join(INDEX_FILE))
         .ok()
         .and_then(|raw| serde_json::from_str::<Index>(&raw).ok())
-        .filter(|index| index.version == INDEX_VERSION)
+        .and_then(migrate_index)
         .unwrap_or_else(Index::fresh)
+}
+
+/// Bring a stored index to [`INDEX_VERSION`]. A v1 index keeps its links
+/// (the local -> shared map is user data), its cached bundles and its rows,
+/// but loses its ETag: its rows lack the fields this version reads, and a
+/// 304 would keep serving them, so the first sync after the upgrade must be
+/// a full 200. Any other version is dropped (the caller starts fresh).
+fn migrate_index(mut index: Index) -> Option<Index> {
+    match index.version {
+        INDEX_VERSION => Some(index),
+        INDEX_VERSION_V1 => {
+            index.version = INDEX_VERSION;
+            index.etag = None;
+            Some(index)
+        }
+        _ => None,
+    }
 }
 
 fn save_index(dir: &Path, index: &Index) -> Result<(), TeamError> {
@@ -969,6 +1028,9 @@ mod tests {
             "/api/skills/people?q=ana%40example.com&limit=200",
             "/api/skills/people?limit=200&offset=200&q=p%C3%A9rez",
             "/api/skills/people?q=",
+            "/api/skills/people?limit=1&offset=0",
+            "/api/skills/people?limit=200&offset=10000",
+            "/api/skills/people?q=a%26admin%3D1",
         ] {
             assert!(route_allowed("GET", path), "{path}");
         }
@@ -993,9 +1055,19 @@ mod tests {
                 "GET",
                 &format!(
                     "/api/skills/people?q={}",
-                    "a".repeat(MAX_PEOPLE_QUERY_BYTES + 1)
+                    "a".repeat(MAX_PEOPLE_QUERY_CHARS + 1)
                 ),
             ),
+            ("GET", "/api/skills/people?limit=0"),
+            ("GET", "/api/skills/people?limit=201"),
+            ("GET", "/api/skills/people?offset=10001"),
+            ("GET", "/api/skills/people?offset=-1"),
+            ("GET", "/api/skills/people?q=%20ana"),
+            ("GET", "/api/skills/people?q=ana%0A"),
+            ("GET", "/api/skills/people?q=%ZZ"),
+            ("GET", "/api/skills/people?q=%"),
+            ("GET", "/api/skills/people?q=%FF%FE"),
+            ("GET", "/api/skills/people?q=a%26admin%3D1&q=b"),
             ("GET", "/api/skills/people/"),
             ("GET", "/api/skills/people/123"),
             ("GET", "/api/people"),
@@ -1420,6 +1492,59 @@ mod tests {
         assert!(content.contains("Shared by Ana (team)."));
         assert!(content.contains("Use bullets."));
         assert!(content.ends_with("</skill>"));
+    }
+
+    /// QA1: an index written by the previous release (v1: rows without
+    /// mine/audience/recipients) must not be revalidated by a 304: it loses
+    /// its ETag on load but keeps the links (user data) and cached bundles.
+    #[test]
+    fn a_v1_index_loses_its_etag_and_keeps_links_and_bundles() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(
+            dir,
+            Some("\"v1\"".into()),
+            vec![meta(REMOTE, APPROVED, "t1")],
+        )
+        .unwrap();
+        put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let local = "0123456789abcdef0123456789abcdef";
+        set_link(
+            dir,
+            local,
+            Some(ShareLink {
+                remote_id: REMOTE.into(),
+                remote_name: Some("weekly-report".into()),
+                sha: "s".into(),
+                local_updated_at: 5,
+            }),
+        )
+        .unwrap();
+        // Rewrite it exactly as 0.2.23 left it: version 1, old row shape.
+        let raw = std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        json["version"] = serde_json::json!(1);
+        for row in json["skills"].as_array_mut().unwrap() {
+            let row = row.as_object_mut().unwrap();
+            for key in ["mine", "audience", "shared_with_me", "recipients"] {
+                row.remove(key);
+            }
+        }
+        std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let migrated = view(dir);
+        assert_eq!(migrated.etag, None);
+        assert_eq!(
+            migrated.links.get(local).map(|l| l.remote_id.as_str()),
+            Some(REMOTE)
+        );
+        assert_eq!(migrated.skills.len(), 1);
+        assert!(migrated.cached.contains_key(REMOTE));
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
+        // An unknown version still resets.
+        json["version"] = serde_json::json!(99);
+        std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(view(dir).links.len(), 0);
     }
 
     /// A people share in the chat: the recipient reads "Shared with you by

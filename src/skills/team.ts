@@ -52,7 +52,15 @@ export type Recipient = { user_id: string; name: string };
 export type Person = { user_id: string; name: string; email: string };
 
 /** What a share sends besides the bundle: the audience and, for people, who. */
-export type ShareTarget = { audience: "org" } | { audience: "people"; recipients: string[] };
+export type ShareTarget =
+  | { audience: "org" }
+  | {
+      audience: "people";
+      recipients: string[];
+      /** Display names by id, never sent: they fill the row when the reply
+       *  leaves the recipients out. */
+      names?: Record<string, string>;
+    };
 
 /** One row of `GET /api/skills`. */
 export type TeamMeta = {
@@ -278,6 +286,8 @@ export type ShareFailure = {
   problem: TeamProblem;
   reason: { code: string; path?: string } | null;
   detail: string | null;
+  /** `recipient_not_member`: who is no longer in the org (their ids). */
+  recipients?: string[];
 };
 
 /** enterprise-api validation codes (internal/skills/validate.go) as the
@@ -323,7 +333,14 @@ export function shareFailureForReply(status: number, body: unknown): ShareFailur
     return { problem: "invalid", reason: path ? { code: mapped, path } : { code: mapped }, detail };
   }
   if (status === 400 && code === "name_mismatch") return { problem: "name_mismatch", reason: null, detail };
-  if (status === 400 && Object.prototype.hasOwnProperty.call(RECIPIENT_PROBLEMS, code)) return { problem: RECIPIENT_PROBLEMS[code], reason: null, detail };
+  if (status === 400 && Object.prototype.hasOwnProperty.call(RECIPIENT_PROBLEMS, code)) {
+    const failure: ShareFailure = { problem: RECIPIENT_PROBLEMS[code], reason: null, detail };
+    const ids = (body as { recipients?: unknown } | null)?.recipients;
+    if (code === "recipient_not_member" && Array.isArray(ids)) {
+      failure.recipients = ids.filter((id): id is string => typeof id === "string");
+    }
+    return failure;
+  }
   if (status === 409) {
     return { problem: code === "name_taken" ? "name_taken" : "stale", reason: null, detail };
   }
@@ -706,8 +723,10 @@ export async function shareSkill(
       : await request(profileId, "POST", SKILLS_PATH, body);
     if (link && res.status === 404) res = await request(profileId, "POST", SKILLS_PATH, body);
     if (problemForStatus(res.status)) return { ok: false, ...shareFailureForReply(res.status, res.body) };
-    const meta = asMeta(res.body && typeof res.body === "object" ? (res.body as { skill?: unknown }).skill : null);
-    if (!meta) return { ok: false, problem: "generic", reason: null, detail: `HTTP ${res.status} unexpected reply` };
+    const raw = res.body && typeof res.body === "object" ? (res.body as { skill?: unknown }).skill : null;
+    const parsed = asMeta(raw);
+    if (!parsed) return { ok: false, problem: "generic", reason: null, detail: `HTTP ${res.status} unexpected reply` };
+    const meta = publishedRow(parsed, raw as Record<string, unknown>, rows.find((row) => row.id === parsed.id), target);
     const view = await setLink(profileId, skill.id, {
       remote_id: meta.id,
       remote_name: name,
@@ -720,13 +739,41 @@ export async function shareSkill(
   }
 }
 
-/** The publish body fields of a share target (none for `null`). */
+/** The publish body fields of a share target (none for `null`). Ids are
+ *  lowercased before deduplicating (the core refuses a repeated id). */
 export function shareTargetFields(
   target: ShareTarget | null,
 ): { audience?: ShareAudience; recipients?: string[] } {
   if (!target) return {};
   if (target.audience === "org") return { audience: "org" };
-  return { audience: "people", recipients: [...new Set(target.recipients)] };
+  return { audience: "people", recipients: [...new Set(target.recipients.map((id) => id.toLowerCase()))] };
+}
+
+/**
+ * The row a publish reply describes. The publisher is the author, so it is
+ * `mine`; when the reply leaves out `audience` or `recipients`, what was
+ * just sent (or, with no target, what the row had) fills them, so the card
+ * never reads "Shared with 0 people" until the next sync.
+ */
+export function publishedRow(
+  meta: TeamMeta,
+  raw: Record<string, unknown>,
+  previous: TeamMeta | undefined,
+  target: ShareTarget | null,
+): TeamMeta {
+  const row: TeamMeta = { ...meta, mine: true };
+  if (!("audience" in raw)) row.audience = target?.audience ?? previous?.audience ?? "org";
+  if (!("recipients" in raw)) {
+    if (target?.audience === "people") {
+      row.recipients = shareTargetFields(target).recipients?.map((id) => ({
+        user_id: id,
+        name: target.names?.[id] ?? previous?.recipients?.find((r) => r.user_id === id)?.name ?? "",
+      }));
+    } else if (!target) {
+      row.recipients = previous?.recipients ?? [];
+    }
+  }
+  return row;
 }
 
 /**

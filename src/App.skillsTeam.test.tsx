@@ -1403,7 +1403,7 @@ describe("Share with specific people: the final contract (enterprise-api #176)",
     await openSkills();
     fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(await within(dialog).findByRole("radio", { name: "Specific people" }));
+    await choosePeople(dialog);
     fireEvent.change(within(dialog).getByRole("searchbox", { name: "Search people…" }), { target: { value: "zoe" } });
     const list = within(dialog).getByRole("list", { name: "People" });
     expect(await within(list).findByRole("checkbox", { name: /zoe@corp\.example/ })).toBeTruthy();
@@ -1421,7 +1421,7 @@ describe("Share with specific people: the final contract (enterprise-api #176)",
     await openSkills();
     fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(await within(dialog).findByRole("radio", { name: "Specific people" }));
+    await choosePeople(dialog);
     fireEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(LUIS_EMAIL) }));
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
@@ -1492,5 +1492,247 @@ describe("Share with specific people: the final contract (enterprise-api #176)",
     expect(within(list).getByText(/Shared with you by luis@example\.com/)).toBeTruthy();
     expect(within(list).getByRole("button", { name: 'Use "Pitch deck" in the chat' })).toBeTruthy();
     expect(within(list).queryByRole("button", { name: /Edit your skill/ })).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------------
+// Review round (QA / UX / Security on PR #87).
+
+function manyPeople(n: number) {
+  return Array.from({ length: n }, (_, i) => {
+    const email = `p${String(i).padStart(2, "0")}@example.com`;
+    return { user_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, name: email, email };
+  });
+}
+
+/** "Specific people", once the member list has loaded (it is disabled until then). */
+async function choosePeople(dialog: HTMLElement): Promise<void> {
+  const radio = (await within(dialog).findByRole("radio", { name: "Specific people" })) as HTMLInputElement;
+  await waitFor(() => expect(radio.disabled).toBe(false));
+  fireEvent.click(radio);
+}
+
+async function openShare(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
+  return screen.findByRole("dialog");
+}
+
+describe("Share dialog: review fixes", () => {
+  it("UX2: a failed member list keeps the choice, says why and retries", async () => {
+    let calls = 0;
+    setup({
+      sharing: true,
+      skills: [weekly()],
+      people: () => {
+        calls += 1;
+        return calls === 1 ? { status: 500 } : PEOPLE;
+      },
+    });
+    renderApp();
+    await openSkills();
+    const dialog = await openShare();
+    await waitFor(() => expect(calls).toBe(1));
+    const people = within(dialog).getByRole("radio", { name: "Specific people" }) as HTMLInputElement;
+    await waitFor(() => expect(people.disabled).toBe(false));
+    fireEvent.click(people);
+    expect(within(dialog).getByRole("alert").textContent).toContain(
+      "Could not load your team. Try again later, or share with the whole team.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByRole("checkbox", { name: new RegExp(LUIS_EMAIL) })).toBeTruthy();
+    expect(calls).toBe(2);
+  });
+
+  it("UX nit: while the members load, Specific people is shown but disabled", async () => {
+    setup({ sharing: true, skills: [weekly()], people: PEOPLE });
+    // Hold the people request open (restored after, so no other test sees it).
+    const pending = new Promise<never>(() => {});
+    const { invoke } = await import("./test/tauriMock");
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === "skills_team_request" && String(args?.path).startsWith("/api/skills/people") ? pending : real(cmd, args),
+    );
+    try {
+      renderApp();
+      await openSkills();
+      const dialog = await openShare();
+      const people = (await within(dialog).findByRole("radio", { name: "Specific people" })) as HTMLInputElement;
+      expect(people.disabled).toBe(true);
+      expect(within(dialog).getByText("Loading people…")).toBeTruthy();
+      expect(
+        (within(dialog).getByRole("radio", { name: "Whole team (needs admin approval)" }) as HTMLInputElement).checked,
+      ).toBe(true);
+    } finally {
+      invoke.mockImplementation(real);
+    }
+  });
+
+  it("the 50-person cap disables the rest and says so (announced politely)", async () => {
+    setup({ sharing: true, skills: [weekly()], people: { status: 200, body: { people: manyPeople(51), total: 51 } } });
+    renderApp();
+    await openSkills();
+    const dialog = await openShare();
+    await choosePeople(dialog);
+    const list = await within(dialog).findByRole("list", { name: "People" });
+    const boxes = within(list).getAllByRole("checkbox") as HTMLInputElement[];
+    for (const box of boxes.slice(0, 50)) fireEvent.click(box);
+    expect(boxes[50].disabled).toBe(true);
+    const count = within(dialog).getByText("You can share with 50 people at most.");
+    expect(count.getAttribute("aria-live")).toBe("polite");
+    // The title says where it goes.
+    expect(within(dialog).getByRole("heading", { name: "Share with specific people" })).toBeTruthy();
+  });
+
+  it("removing a chosen person moves focus to the next chip", async () => {
+    setup({ sharing: true, skills: [weekly()], people: PEOPLE });
+    renderApp();
+    await openSkills();
+    const dialog = await openShare();
+    await choosePeople(dialog);
+    fireEvent.click(await within(dialog).findByRole("checkbox", { name: new RegExp(ANA_EMAIL) }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(LUIS_EMAIL) }));
+    fireEvent.click(within(dialog).getByRole("button", { name: `Remove ${ANA_EMAIL}` }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: `Remove ${LUIS_EMAIL}` })),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: `Remove ${LUIS_EMAIL}` }));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("searchbox")));
+  });
+
+  it("recipient_not_member names who left and marks their chip", async () => {
+    setup({
+      sharing: true,
+      skills: [weekly()],
+      people: PEOPLE,
+      publish: () => ({ status: 400, body: { error: "recipient_not_member", detail: "x", recipients: [LUIS_ID] } }),
+    });
+    renderApp();
+    await openSkills();
+    const dialog = await openShare();
+    await choosePeople(dialog);
+    fireEvent.click(await within(dialog).findByRole("checkbox", { name: new RegExp(LUIS_EMAIL) }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
+    });
+    expect((await within(dialog).findByTestId("share-problem")).textContent).toContain(
+      `No longer in the team: ${LUIS_EMAIL}.`,
+    );
+    const chips = within(dialog).getByRole("list", { name: "Chosen people" });
+    expect(within(chips).getByText("No longer in the team")).toBeTruthy();
+  });
+
+  it("Change people can move a people share back to the whole team (PUT org, back to review)", async () => {
+    const { core } = setup({
+      sharing: true,
+      skills: [weekly({ updated_at: 5 })],
+      people: PEOPLE,
+      rows: [
+        meta("sk_1", { status: "approved", mine: true, audience: "people", recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }] }),
+      ],
+      links: { [LOCAL]: { remote_id: "sk_1", remote_name: "weekly-report", sha: "s", local_updated_at: 5 } },
+      publish: () => ({
+        status: 200,
+        body: {
+          skill: {
+            ...meta("sk_1", { status: "pending", mine: true, audience: "people", pending_audience: "org", approved_sha256: "a" }),
+            recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }],
+          },
+        },
+      }),
+    });
+    renderApp();
+    await openSkills();
+    fireEvent.click(await screen.findByRole("button", { name: 'Change who can see "Weekly report"' }));
+    const dialog = await screen.findByRole("dialog", { name: "Change who can see it" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Whole team (needs admin approval)" }));
+    expect(
+      within(dialog).getByText("Your name will appear as the author. An administrator will review it before your team sees it."),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(core.requests.some((r) => r.method === "PUT")).toBe(true));
+    const body = core.requests.find((r) => r.method === "PUT")?.body as Record<string, unknown>;
+    expect(body.audience).toBe("org");
+    expect(body.recipients).toBeUndefined();
+    expect(await screen.findByText(/was sent for review/)).toBeTruthy();
+    expect(
+      screen.getByText("Pending admin approval to share with the whole team; still shared with 1 person."),
+    ).toBeTruthy();
+  });
+
+  it("a rejected people -> org request shows its reason to the author while the people share stays", async () => {
+    setup({
+      sharing: true,
+      skills: [weekly({ updated_at: 5 })],
+      rows: [
+        meta("sk_1", {
+          status: "approved",
+          mine: true,
+          audience: "people",
+          reject_reason: "Not for everyone",
+          recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }],
+        }),
+      ],
+      links: { [LOCAL]: { remote_id: "sk_1", remote_name: "weekly-report", sha: "s", local_updated_at: 5 } },
+    });
+    renderApp();
+    await openSkills();
+    expect(await screen.findByText("Reason: Not for everyone")).toBeTruthy();
+    expect(screen.getByText(`Shared with ${ANA_EMAIL}`)).toBeTruthy();
+  });
+
+  it("an edited people share says it goes to its people, not 'my team'", async () => {
+    setup({
+      sharing: true,
+      skills: [weekly({ updated_at: 50 })],
+      rows: [meta("sk_1", { status: "approved", mine: true, audience: "people", recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }] })],
+      links: { [LOCAL]: { remote_id: "sk_1", remote_name: "weekly-report", sha: "s", local_updated_at: 5 } },
+    });
+    renderApp();
+    await openSkills();
+    expect(await screen.findByRole("button", { name: 'Share the new version of "Weekly report" with its people' })).toBeTruthy();
+  });
+});
+
+describe("Team tab: review fixes", () => {
+  it("the opened skill's header says it was shared with you, by whom", async () => {
+    setup({ rows: [meta("sw", { title: "Pitch deck", author_name: "Luis", audience: "people", shared_with_me: true })] });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    fireEvent.click(await screen.findByRole("button", { name: 'View "Pitch deck"' }));
+    expect(await screen.findByRole("heading", { name: "Pitch deck" })).toBeTruthy();
+    expect(document.querySelector(".team-skill-detail .skill-provenance")?.textContent).toBe("Shared with you by Luis");
+  });
+
+  it("the opened own people share says who it is shared with", async () => {
+    setup({
+      rows: [brandRow({ audience: "people", recipients: [{ user_id: ANA_ID, name: ANA_EMAIL }] })],
+    });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    fireEvent.click(await screen.findByRole("button", { name: 'View "Brand Kit"' }));
+    await screen.findByRole("heading", { name: "Brand Kit" });
+    expect(document.querySelector(".team-skill-detail .skill-provenance")?.textContent).toBe(
+      `Shared by you with ${ANA_EMAIL}`,
+    );
+  });
+
+  it("Edit on an own skill whose bundle cannot load says why and creates nothing", async () => {
+    const { created } = setup({
+      rows: [brandRow()],
+      bundle: () => ({ status: 429 }),
+    });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: 'Edit your skill "Brand Kit"' }));
+    });
+    expect(await screen.findAllByText("Wait a moment and try again.")).not.toHaveLength(0);
+    expect(created()).toBe(0);
+    expect(screen.queryByRole("heading", { name: "Edit skill", level: 1 })).toBeNull();
   });
 });

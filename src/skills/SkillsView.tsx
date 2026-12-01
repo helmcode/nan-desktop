@@ -289,7 +289,7 @@ export function SkillsView({
                             {state && <ShareBadge state={state} />}
                           </p>
                           <p className="skill-description">{skill.description}</p>
-                          {state && state.kind === "rejected" && state.reason && (
+                          {state && state.kind !== "local" && state.kind !== "pending" && state.reason && (
                             <p className="skill-share-note">{s.team.rejectReason(state.reason)}</p>
                           )}
                           {state && state.kind !== "local" && state.audience === "people" && state.recipients.length > 0 && (
@@ -314,7 +314,13 @@ export function SkillsView({
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
-                              aria-label={canShare ? s.team.shareLabel(skill.title) : s.team.reshareLabel(skill.title)}
+                              aria-label={
+                                canShare
+                                  ? s.team.shareLabel(skill.title)
+                                  : state !== null && "audience" in state && state.audience === "people"
+                                    ? s.team.reshareLabelPeople(skill.title)
+                                    : s.team.reshareLabel(skill.title)
+                              }
                               onClick={() => setSharing({ skill, mode: canReshare ? "reshare" : "share", state })}
                             >
                               {canShare ? s.team.share : s.team.reshare}
@@ -546,10 +552,13 @@ function ShareProblemLine({
   failure,
   title,
   onSignIn,
+  gone = [],
 }: {
   failure: ShareFailure;
   title: string;
   onSignIn: () => void;
+  /** Who left the org, by name (recipient_not_member). */
+  gone?: string[];
 }) {
   const t = useT();
   const { text, detail } = shareFailureText(t, failure, title);
@@ -567,6 +576,12 @@ function ShareProblemLine({
           <button type="button" className="btn btn-ghost btn-sm" onClick={onSignIn}>
             {t.skills.team.signIn}
           </button>
+        </>
+      )}
+      {gone.length > 0 && (
+        <>
+          <br />
+          {t.skills.team.peopleGone(gone.join(", "))}
         </>
       )}
       {detail && (
@@ -636,24 +651,28 @@ function ShareDialog({
   // as the dialog opens and never offer a share the server will refuse.
   const titleTooLong = [...skill.title].length > MAX_SHARED_TITLE_CHARS;
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const chipsRef = useRef<HTMLUListElement | null>(null);
+  // Bumped by "Try again" after the member list failed to load.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
   useEffect(() => {
     let alive = true;
+    setSource({ kind: "loading" });
     void fetchPeople(team.profileId).then((result) => {
       if (!alive) return;
       if ("people" in result) {
         setSource({ kind: "ready", people: result.people, complete: peopleComplete(result) });
         remember(result.people);
-      }
-      else if ("unsupported" in result) setSource({ kind: "unsupported" });
+      } else if ("unsupported" in result) setSource({ kind: "unsupported" });
       else setSource({ kind: "failed" });
     });
     return () => {
       alive = false;
     };
-  }, [team.profileId]);
+  }, [team.profileId, attempt]);
   const searchServer = source.kind === "ready" && !source.complete;
   const trimmed = query.trim();
   useEffect(() => {
@@ -678,14 +697,19 @@ function ShareDialog({
     onCancel();
   });
 
-  // The choice is offered once the server lists the members, or when the
-  // skill already goes to people (its recipients must stay editable).
-  const choosing = source.kind === "ready" || initialAudience === "people" || mode === "people";
+  // The choice is offered unless the server has no per-person sharing (a
+  // 404 on /people), and always when the skill already goes to people (its
+  // recipients must stay editable). While the members load, "Specific
+  // people" is shown but disabled; a failed load keeps it, with the reason
+  // and a retry, instead of silently leaving only the org share.
+  const alreadyPeople = initialAudience === "people" || mode === "people";
+  const choosing = source.kind !== "unsupported" || alreadyPeople;
+  const peopleLoading = source.kind === "loading" && !alreadyPeople;
   const toPeople = choosing && audience === "people";
   const target: ShareTarget | null = !choosing
     ? null
     : toPeople
-      ? { audience: "people", recipients: picked }
+      ? { audience: "people", recipients: picked, names: Object.fromEntries(picked.map((id) => [id, pickedLabel(id)])) }
       : { audience: "org" };
   const noneChosen = toPeople && picked.length === 0;
 
@@ -708,18 +732,31 @@ function ShareDialog({
       onShared(skill.title, target);
       return;
     }
-    setFailure({ problem: result.problem, reason: result.reason, detail: result.detail });
+    setFailure({ problem: result.problem, reason: result.reason, detail: result.detail, recipients: result.recipients });
   };
+
+  /** Remove a chosen person; focus moves to the next chip, else the search. */
+  const removePicked = (userId: string): void => {
+    const index = picked.indexOf(userId);
+    const next = picked[index + 1] ?? picked[index - 1] ?? null;
+    toggle(userId);
+    window.setTimeout(() => {
+      const chip = next ? chipsRef.current?.querySelector<HTMLButtonElement>(`[data-person="${next}"]`) : null;
+      (chip ?? searchRef.current)?.focus();
+    }, 0);
+  };
+  // People the server said are no longer in the org (400 recipient_not_member).
+  const gone = new Set(failure?.problem === "recipient_not_member" ? (failure.recipients ?? []) : []);
 
   const people = source.kind === "ready" ? source.people : [];
   // Who is picked, by name: the member list first, the row's own names for
   // anyone the list no longer has (they left the org meanwhile).
-  const pickedLabel = (userId: string): string => {
+  function pickedLabel(userId: string): string {
     const person = known[userId];
     if (person) return personLabel(person);
     const recipient = initialRecipients.find((r) => r.user_id === userId);
     return recipient ? recipientLabel(recipient) : userId;
-  };
+  }
   // The server's answer for this exact search when the org is larger than
   // one page (the page in hand filtered meanwhile), else a local filter.
   const matches =
@@ -728,7 +765,14 @@ function ShareDialog({
         ? found.people
         : filterPeople(people, query)
       : filterPeople(people, query);
-  const title = mode === "people" ? s.dialogPeopleTitle : mode === "reshare" ? s.dialogResubmitTitle : s.dialogTitle;
+  const title =
+    mode === "people"
+      ? s.dialogPeopleTitle
+      : mode === "reshare"
+        ? s.dialogResubmitTitle
+        : toPeople
+          ? s.dialogPeopleShareTitle
+          : s.dialogTitle;
   const action = busy ? s.sharing : mode === "people" ? s.save : mode === "reshare" ? s.reshare : s.confirm;
 
   return (
@@ -773,26 +817,30 @@ function ShareDialog({
                   name="skill-audience"
                   value={option}
                   checked={audience === option}
+                  disabled={option === "people" && peopleLoading}
                   onChange={() => setAudience(option)}
                 />
                 <span>{option === "org" ? s.audienceOrg : s.audiencePeople}</span>
               </label>
             ))}
+            {peopleLoading && <span className="skill-hint">{s.peopleLoading}</span>}
           </fieldset>
         )}
         {toPeople && (
-          <div className="artifact-field">
-            <span className="artifact-label">{s.peopleLabel}</span>
+          <fieldset className="artifact-field share-people">
+            <legend className="artifact-label">{s.peopleLabel}</legend>
             {picked.length > 0 && (
-              <ul className="artifact-chips" aria-label={s.peopleChosen}>
+              <ul className="artifact-chips" aria-label={s.peopleChosen} ref={chipsRef}>
                 {picked.map((userId) => (
                   <li key={userId} className="artifact-chip">
                     <span>{pickedLabel(userId)}</span>
+                    {gone.has(userId) && <span className="skill-badge artifact-external">{s.personGone}</span>}
                     <button
                       type="button"
                       className="artifact-chip-remove"
+                      data-person={userId}
                       aria-label={s.removePerson(pickedLabel(userId))}
-                      onClick={() => toggle(userId)}
+                      onClick={() => removePicked(userId)}
                     >
                       <IconX size={12} />
                     </button>
@@ -804,11 +852,15 @@ function ShareDialog({
               <p className="skills-notice">{s.peopleLoading}</p>
             ) : source.kind !== "ready" ? (
               <p className="inline-error" role="alert">
-                {s.peopleUnavailable}
+                {s.peopleUnavailable}{" "}
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAttempt((n) => n + 1)}>
+                  {s.retry}
+                </button>
               </p>
             ) : (
               <>
                 <input
+                  ref={searchRef}
                   className="text-input"
                   type="search"
                   placeholder={s.peopleSearch}
@@ -842,10 +894,10 @@ function ShareDialog({
                 </ul>
               </>
             )}
-            <span className="skill-hint">
+            <span className="skill-hint" aria-live="polite">
               {picked.length >= MAX_RECIPIENTS ? s.peopleMax(MAX_RECIPIENTS) : s.peopleSelected(picked.length)}
             </span>
-          </div>
+          </fieldset>
         )}
         <p id="share-warning" className="share-warning">
           {toPeople ? s.warningPeople : s.warning}
@@ -855,7 +907,14 @@ function ShareDialog({
             {s.titleTooLong(MAX_SHARED_TITLE_CHARS)}
           </p>
         ) : (
-          failure && <ShareProblemLine failure={failure} title={skill.title} onSignIn={team.onSignIn} />
+          failure && (
+            <ShareProblemLine
+              failure={failure}
+              title={skill.title}
+              onSignIn={team.onSignIn}
+              gone={[...gone].map(pickedLabel)}
+            />
+          )
         )}
         <div className="modal-actions">
           <button ref={cancelRef} type="button" className="btn btn-ghost" onClick={onCancel}>

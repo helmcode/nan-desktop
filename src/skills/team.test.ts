@@ -22,6 +22,7 @@ import {
   parsePeople,
   peopleComplete,
   peoplePath,
+  publishedRow,
   shareTargetFields,
   parseBundleResponse,
   parseList,
@@ -857,5 +858,61 @@ describe("bug fix: editing your own team skill", () => {
     resetTauri({ ...core.handlers, skills_create: () => { creates += 1; return local(); } });
     expect(await ownTeamSkillForEdit(P, row, [], EMPTY_VIEW)).toEqual({ ok: false, problem: "rate_limited" });
     expect(creates).toBe(0);
+  });
+});
+
+describe("review fixes", () => {
+  it("Security nit: recipient ids are lowercased before deduplicating", () => {
+    expect(shareTargetFields({ audience: "people", recipients: ["AB-1", "ab-1", "Cd-2"] })).toEqual({
+      audience: "people",
+      recipients: ["ab-1", "cd-2"],
+    });
+  });
+
+  it("recipient_not_member carries who left", () => {
+    const failure = shareFailureForReply(400, { error: "recipient_not_member", detail: "x", recipients: ["u2", 7] });
+    expect(failure).toMatchObject({ problem: "recipient_not_member", recipients: ["u2"] });
+    expect(shareFailureForReply(400, { error: "too_many_recipients" }).recipients).toBeUndefined();
+  });
+
+  it("a publish reply without audience or recipients keeps what was sent (QA nit)", () => {
+    const parsed = meta("sk", { mine: false, audience: "org", recipients: [] });
+    const people = publishedRow(parsed, { id: "sk" }, undefined, {
+      audience: "people",
+      recipients: ["U1"],
+      names: { u1: "ana@example.com" },
+    });
+    expect(people).toMatchObject({ mine: true, audience: "people", recipients: [{ user_id: "u1", name: "ana@example.com" }] });
+    const previous = meta("sk", { audience: "people", recipients: [{ user_id: "u9", name: "Old" }] });
+    // No target (a plain reshare): the row's own audience and people stay.
+    expect(publishedRow(parsed, { id: "sk" }, previous, null)).toMatchObject({
+      audience: "people",
+      recipients: [{ user_id: "u9", name: "Old" }],
+    });
+    // A reply that says it wins.
+    expect(
+      publishedRow(meta("sk", { audience: "org" }), { id: "sk", audience: "org", recipients: [] }, previous, null),
+    ).toMatchObject({ audience: "org", recipients: [] });
+  });
+
+  it("ownTeamSkillForEdit: a refused create or a failed link is reported", async () => {
+    const row = meta("sk_brand", { name: "brand-kit", mine: true });
+    const core = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]));
+    resetTauri({ ...core.handlers, skills_create: () => { throw { code: "too_many_files" }; } });
+    await syncTeam(P);
+    expect(await ownTeamSkillForEdit(P, row, [], (await syncTeam(P)).view)).toEqual({
+      ok: false,
+      error: { code: "too_many_files" },
+    });
+
+    const created = local({ id: "c".repeat(32) });
+    const core2 = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]), () => [created]);
+    resetTauri({
+      ...core2.handlers,
+      skills_create: () => created,
+      skills_team_link: () => { throw { code: "io" }; },
+    });
+    const v = (await syncTeam(P)).view;
+    expect(await ownTeamSkillForEdit(P, row, [], v)).toEqual({ ok: false, problem: "generic" });
   });
 });

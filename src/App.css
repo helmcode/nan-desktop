@@ -3695,6 +3695,23 @@ button:disabled {
 
 .share-dialog {
   max-width: 560px;
+  /* With the people picker the dialog outgrows small windows: it scrolls
+     inside the viewport so Cancel/Share always stay reachable. */
+  max-height: calc(100vh - 3rem);
+  overflow-y: auto;
+}
+
+/* Up to 50 chosen people: the chips scroll instead of growing the dialog. */
+.share-dialog .artifact-chips {
+  max-height: 6.5rem;
+  overflow-y: auto;
+}
+
+.share-dialog .share-people {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
 }
 
 .share-preview {
