@@ -155,10 +155,11 @@ export function ImageEditPanel({
 
   const pointAt = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!layout) return null;
-    return toImagePoint({ x: e.clientX, y: e.clientY }, e.currentTarget.getBoundingClientRect(), {
-      width: layout.naturalWidth,
-      height: layout.naturalHeight,
-    });
+    return toImagePoint(
+      { x: e.clientX, y: e.clientY },
+      e.currentTarget.getBoundingClientRect(),
+      { width: layout.naturalWidth, height: layout.naturalHeight },
+    );
   };
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
     if (!tools.tool || running || e.button !== 0) return;
@@ -194,7 +195,8 @@ export function ImageEditPanel({
           ? s.tooManyForServer
           : editErrorLabel(t, problem.code)
       : "";
-  const stageText = edit.stage === "uploading" ? s.stageUploading : edit.stage === "saving" ? s.stageSaving : s.running;
+  const stageText =
+    edit.stage === "uploading" ? s.stageUploading : edit.stage === "saving" ? s.stageSaving : s.running;
   const busy = running || edit.preparing || edit.picking;
 
   return (
@@ -389,6 +391,7 @@ export function ImageEditPanel({
           </li>
         )}
       </ul>
+
     </section>
   );
 }

@@ -312,9 +312,7 @@ export function useImageEdit({
           .then((messageId) => {
             const result: EditImage = { path: mediaPath, label: job.instruction, messageId };
             setSession((prev) =>
-              prev && prev.conversationId === conversationId
-                ? { ...prev, images: afterEdit(prev.images, result) }
-                : prev,
+              prev && prev.conversationId === conversationId ? { ...prev, images: afterEdit(prev.images, result) } : prev,
             );
           });
       }),
@@ -347,7 +345,9 @@ export function useImageEdit({
         const ready = await invoke<StagedEditSource>("image_edit_stage", { profileId, path });
         if (genRef.current !== gen) return;
         const chosen: EditImage = { path: ready.path, label: ready.path === path ? label : ready.name, messageId };
-        setSession((cur) => (cur ? { ...cur, images: addToImages([chosen], cur.images, max).images } : cur));
+        setSession((cur) =>
+          cur ? { ...cur, images: addToImages([chosen], cur.images, max).images } : cur,
+        );
       } catch (err) {
         if (genRef.current === gen) setProblem({ kind: "error", code: String(err) });
       } finally {

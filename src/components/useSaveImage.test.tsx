@@ -43,7 +43,9 @@ describe("useSaveImage (round 6, the image menu's Save)", () => {
     resetTauri({ image_save_as: () => "/Users/ana/Desktop/zorro.png" });
     const onResult = renderButton();
     fireEvent.click(button());
-    await waitFor(() => expect(onResult).toHaveBeenCalledWith({ kind: "saved", path: "/Users/ana/Desktop/zorro.png" }));
+    await waitFor(() =>
+      expect(onResult).toHaveBeenCalledWith({ kind: "saved", path: "/Users/ana/Desktop/zorro.png" }),
+    );
     // Only the source crosses IPC: the core opens the native dialog itself.
     expect(invokedWith("image_save_as")).toEqual([{ sourcePath: IMAGE }]);
     await waitFor(() => expect(button().disabled).toBe(false));

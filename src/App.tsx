@@ -655,9 +655,7 @@ function ConversationMenu({
             aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
             aria-disabled={deleteLocked ? "true" : undefined}
             aria-describedby={deleteLocked ? `conv-delete-lock-${id}` : undefined}
-            title={
-              deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle
-            }
+            title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
             onClick={() => {
               if (!deleteLocked) onDelete();
             }}
@@ -2039,20 +2037,23 @@ function ChatShell({
     // no edit ran, go back to the tray on close (still attached for the
     // next message). Images pasted or dropped while editing, and images an
     // edit used, belong to the edit and are dropped.
-    onRelease: useCallback((images: { path: string }[], conversationId: number | null, used: boolean): void => {
-      const back: PendingAttachment[] = [];
-      for (const image of images) {
-        const lent = lentFromTrayRef.current.get(image.path);
-        if (!lent) continue;
-        lentFromTrayRef.current.delete(image.path);
-        if (lent.preexisting && !used) back.push(lent.item);
-        // Never used by an edit: nothing needs the file any more. (A used
-        // one may still be read by an edit that just started; the 24 h
-        // sweep removes it.)
-        else if (!used) attachDiscardRef.current(lent.item.id);
-      }
-      if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
-    }, []),
+    onRelease: useCallback(
+      (images: { path: string }[], conversationId: number | null, used: boolean): void => {
+        const back: PendingAttachment[] = [];
+        for (const image of images) {
+          const lent = lentFromTrayRef.current.get(image.path);
+          if (!lent) continue;
+          lentFromTrayRef.current.delete(image.path);
+          if (lent.preexisting && !used) back.push(lent.item);
+          // Never used by an edit: nothing needs the file any more. (A used
+          // one may still be read by an edit that just started; the 24 h
+          // sweep removes it.)
+          else if (!used) attachDiscardRef.current(lent.item.id);
+        }
+        if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
+      },
+      [],
+    ),
     // An attached image removed from the edit (its X, or a base replaced by
     // another "Edit") is dropped: the user took it out.
     onDrop: useCallback((images: { path: string }[]): void => {
@@ -2093,7 +2094,9 @@ function ChatShell({
   const trayKeptWhileEditing =
     imageEdit.editing &&
     !imageEdit.preparing &&
-    attach.items.some((item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0);
+    attach.items.some(
+      (item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0,
+    );
   useEffect(() => {
     if (editRoom <= 0) return;
     const taken = takeTrayImages(editRoom);
@@ -2103,7 +2106,9 @@ function ChatShell({
         lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.has(item.id) });
       }
     }
-    addEditImages(taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })));
+    addEditImages(
+      taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
+    );
   }, [editRoom, attach.items, takeTrayImages, addEditImages]);
   const startEdit = useCallback(
     (messageId: number | null, path: string, label: string): void => {

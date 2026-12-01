@@ -57,11 +57,7 @@ describe("ChatImage menu", () => {
     renderImage({ onEdit: vi.fn() });
     fireEvent.click(imageButton());
     expect(imageButton().getAttribute("aria-expanded")).toBe("true");
-    expect(
-      within(menu())
-        .getAllByRole("menuitem")
-        .map((b) => b.textContent),
-    ).toEqual(["Edit", "Expand", "Save"]);
+    expect(within(menu()).getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["Edit", "Expand", "Save"]);
     await waitFor(() => expect(document.activeElement).toBe(item("Edit")));
     // Arrow keys move through the items, wrapping around.
     fireEvent.keyDown(menu(), { key: "ArrowUp" });
@@ -73,11 +69,7 @@ describe("ChatImage menu", () => {
   it("has no Edit item unless one is wired", () => {
     renderImage();
     fireEvent.click(imageButton());
-    expect(
-      within(menu())
-        .getAllByRole("menuitem")
-        .map((b) => b.textContent),
-    ).toEqual(["Expand", "Save"]);
+    expect(within(menu()).getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["Expand", "Save"]);
   });
 
   it("Edit runs the edit action and closes the menu, without reaching the chat", () => {
@@ -96,7 +88,9 @@ describe("ChatImage menu", () => {
     const { onResult } = renderImage();
     fireEvent.click(imageButton());
     fireEvent.click(item("Save"));
-    await waitFor(() => expect(onResult).toHaveBeenCalledWith({ kind: "saved", path: "/Users/ana/Desktop/zorro.png" }));
+    await waitFor(() =>
+      expect(onResult).toHaveBeenCalledWith({ kind: "saved", path: "/Users/ana/Desktop/zorro.png" }),
+    );
     expect(invokedWith("image_save_as")).toEqual([{ sourcePath: IMAGE }]);
     expect(document.activeElement).toBe(imageButton());
   });
@@ -148,11 +142,11 @@ describe("ChatImage menu", () => {
     renderImage({ locale: "es", onEdit: vi.fn() });
     fireEvent.click(screen.getByRole("button", { name: "Opciones de imagen: A red fox" }));
     const spanish = screen.getByRole("menu", { name: "Opciones de la imagen: A red fox" });
-    expect(
-      within(spanish)
-        .getAllByRole("menuitem")
-        .map((b) => b.textContent),
-    ).toEqual(["Editar", "Ampliar", "Guardar"]);
+    expect(within(spanish).getAllByRole("menuitem").map((b) => b.textContent)).toEqual([
+      "Editar",
+      "Ampliar",
+      "Guardar",
+    ]);
   });
 });
 

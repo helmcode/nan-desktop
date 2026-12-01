@@ -43,7 +43,8 @@ export function ImageLightbox({ path, label, onClose }: { path: string; label: s
 
   const zoomed = zoom !== "fit";
   const percent = zoom === "fit" ? null : Math.round(zoom * 100);
-  const size = zoomed && natural ? { width: natural.width * zoom, height: natural.height * zoom } : undefined;
+  const size =
+    zoomed && natural ? { width: natural.width * zoom, height: natural.height * zoom } : undefined;
 
   return (
     <div className="lightbox" role="dialog" aria-modal="true" aria-label={t.imageEdit.lightboxLabel(label)}>
@@ -84,7 +85,12 @@ export function ImageLightbox({ path, label, onClose }: { path: string; label: s
         >
           <IconFit size={16} />
         </button>
-        <button type="button" className="btn btn-ghost btn-sm" aria-pressed={zoom === 1} onClick={() => setZoom(1)}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-pressed={zoom === 1}
+          onClick={() => setZoom(1)}
+        >
           {t.imageEdit.actualSize}
         </button>
         <button
@@ -110,7 +116,9 @@ export function ImageLightbox({ path, label, onClose }: { path: string; label: s
           src={convertFileSrc(path)}
           alt={label}
           style={size}
-          onLoad={(e) => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
+          onLoad={(e) =>
+            setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+          }
         />
       </div>
     </div>
