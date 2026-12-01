@@ -8,7 +8,7 @@
 //! Contract (multipart/form-data): `prompt` (the edit instruction,
 //! 1..=2000 chars; OpenAI field name, the platform reads `prompt`),
 //! `image[]` (1..=N image files, N set by the tenant's edit model: see
-//! [`max_edit_images_for`]), `n=1`. The reply is ALWAYS
+//! [`edit_caps_for`]), `n=1`. The reply is ALWAYS
 //! `{"data":[{"b64_json": ...}]}`; a `url` reply is a protocol error and is
 //! never fetched. Status mapping (UI kinds): 400 `invalid_request`, 401
 //! `unauthorized`, 403 `tier_restricted`, 404 `not_available` (the feature
@@ -48,7 +48,7 @@
 //! Every source is re-verified at edit time: regular file (never a
 //! symlink), inside those two folders, at most [`MAX_EDIT_IMAGE_BYTES`]
 //! (one cap for both tenants, also enforced when a file is picked or
-//! staged), PNG/JPEG/WebP by magic bytes, 1..=[`max_edit_images_for`]
+//! staged), PNG/JPEG/WebP by magic bytes, 1..=[`edit_caps_for`]
 //! user sources (plus the marked copy) for the profile's edit model (refused locally first, before the
 //! server would 400).
 //!
@@ -124,12 +124,6 @@ pub fn edit_caps_for(model: &str) -> EditCaps {
     }
 }
 
-/// Most user images (base + references) an edit on `model` accepts. See
-/// [`edit_caps_for`].
-pub fn max_edit_images_for(model: &str) -> usize {
-    edit_caps_for(model).user
-}
-
 /// Largest source file accepted (20 MiB, both tenants). Larger than what
 /// the bridge takes per image on purpose: a source over the bridge's limit
 /// is shrunk before the upload ([`crate::image_edit_fit`]), so this only
@@ -165,7 +159,7 @@ pub enum EditErrorKind {
     InvalidInstruction,
     /// No source image.
     NoImages,
-    /// More sources than the edit model accepts ([`max_edit_images_for`]).
+    /// More sources than the edit model accepts ([`edit_caps_for`]).
     TooManyImages,
     /// A source is larger than [`MAX_EDIT_IMAGE_BYTES`].
     ImageTooLarge,
@@ -310,7 +304,7 @@ pub fn validate_instruction(raw: &str) -> Result<String, EditErrorKind> {
     Ok(instruction.to_string())
 }
 
-/// 1..=`max` sources (`max` from [`max_edit_images_for`]).
+/// 1..=`max` sources (`max` from [`edit_caps_for`]).
 pub fn validate_source_count(count: usize, max: usize) -> Result<(), EditErrorKind> {
     match count {
         0 => Err(EditErrorKind::NoImages),
@@ -423,7 +417,7 @@ fn sniff_file(path: &Path) -> Result<ImageFormat, EditErrorKind> {
 
 /// Everything the command validates before spawning the task: the
 /// instruction, the source count against the edit model's cap (`max`, from
-/// [`max_edit_images_for`]), and each source (ownership, size, magic).
+/// [`edit_caps_for`]), and each source (ownership, size, magic).
 /// Returns the trimmed instruction and the canonical source paths.
 pub fn validate_edit_request(
     app_data: &Path,
@@ -1403,7 +1397,6 @@ mod tests {
         assert_eq!(edit_model_for("unknown"), None);
         // The user picks up to 5 images (base + 4 references) and the wire
         // carries one more for the marked copy (bridge `MaxEditImages = 6`).
-        assert_eq!(max_edit_images_for("gemini-nano-banana-2.1"), 5);
         assert_eq!(
             edit_caps_for("gemini-nano-banana-2.1"),
             EditCaps {
@@ -1414,7 +1407,7 @@ mod tests {
         assert_eq!(MAX_USER_EDIT_IMAGES, 5);
         assert_eq!(MAX_EDIT_REQUEST_IMAGES, 6);
         // Retired models and unknown ones get the strictest caps.
-        assert_eq!(max_edit_images_for("flux-3-image-klein"), 1);
+        assert_eq!(edit_caps_for("flux-3-image-klein").user, 1);
         assert_eq!(
             edit_caps_for("something-new"),
             EditCaps {
