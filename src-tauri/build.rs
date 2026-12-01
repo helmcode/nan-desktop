@@ -51,6 +51,7 @@ const APP_COMMANDS: &[&str] = &[
     "image_edit_pick",
     "image_edit_stage",
     "image_edit_stage_annotation",
+    "image_edit_drop_target",
     "tools_grant_add",
     "tools_grant_computer_wide",
     "tools_grant_list",

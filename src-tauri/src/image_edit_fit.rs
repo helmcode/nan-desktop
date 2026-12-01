@@ -1,4 +1,4 @@
-//! Fits Image Studio edit sources to the IMAGE BRIDGE's limits right before
+//! Fits image edit sources to the IMAGE BRIDGE's limits right before
 //! the upload.
 //!
 //! Both platforms (cloud-api `/v1/images/edits`, enterprise-api
@@ -41,9 +41,11 @@ pub const IMAGE_BUDGET_BYTES: u64 = 7 * 1024 * 1024 / 2;
 /// Budget for the base64 of all sources together: 15 MiB. The rest of the
 /// bridge's 18 MiB body is the instruction (2000 UTF-16 units, at most
 /// ~6 KB of UTF-8, JSON-escaped), the `data:image/...;base64,` prefixes and
-/// the JSON framing, all far below the 3 MiB left. With three images at the
-/// per-image budget the base64 is 14 MiB, so this only bites in theory, but
-/// it keeps the guarantee explicit.
+/// the JSON framing, all far below the 3 MiB left. An edit carries up to six
+/// images (five of the user's plus the marked copy,
+/// [`crate::image_edit::MAX_EDIT_REQUEST_IMAGES`]); when their base64 is over
+/// this budget, the largest ones go down another long-side step until it
+/// fits, so six phone photos still make one valid request.
 pub const BODY_BUDGET_BASE64_BYTES: u64 = 15 * 1024 * 1024;
 
 // The budgets stay under the bridge's limits (checked at compile time).
@@ -394,6 +396,27 @@ pub(crate) mod tests {
         let sources = vec![phone_photo(1), phone_photo(2), phone_photo(3)];
         let fitted = fit_for_bridge(sources, None).expect("fits");
         assert_eq!(fitted.len(), 3);
+        let total: u64 = fitted
+            .iter()
+            .map(|source| {
+                assert!(source.bytes.len() as u64 <= IMAGE_BUDGET_BYTES);
+                base64_len(source.bytes.len() as u64)
+            })
+            .sum();
+        assert!(total <= BODY_BUDGET_BASE64_BYTES, "{total}");
+        assert!(total < BRIDGE_MAX_EDIT_BODY_BYTES);
+    }
+
+    #[test]
+    fn six_large_photos_fit_the_body_budget() {
+        // Five user images plus a marked copy: the most one edit carries.
+        let count = crate::image_edit::MAX_EDIT_REQUEST_IMAGES;
+        assert_eq!(count, 6);
+        let sources: Vec<EditSource> = (0..count as u64)
+            .map(|seed| phone_photo(seed + 21))
+            .collect();
+        let fitted = fit_for_bridge(sources, Some(1)).expect("fits");
+        assert_eq!(fitted.len(), count);
         let total: u64 = fitted
             .iter()
             .map(|source| {

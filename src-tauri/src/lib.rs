@@ -237,6 +237,27 @@ fn accepts_file_drops(window_label: &str) -> bool {
     window_label == "main"
 }
 
+/// Where a native file drop on the chat window goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropRoute {
+    /// The composer's attachment tray (it applies its own checks).
+    Attachments,
+    /// The chat's image edit mode (its image tray).
+    ImageEdit,
+    /// Nowhere: a drag that started inside the page.
+    Ignore,
+}
+
+/// The edit mode, while open, takes the drop; an in-page drag (WebKitGTK
+/// may surface one as a native drop) is never staged by it.
+fn route_drop(edit_accepting: bool, in_page_drag: bool) -> DropRoute {
+    match (edit_accepting, in_page_drag) {
+        (true, true) => DropRoute::Ignore,
+        (true, false) => DropRoute::ImageEdit,
+        (false, _) => DropRoute::Attachments,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Debug and release builds expose exactly the same IPC surface: the
@@ -246,6 +267,7 @@ pub fn run() {
         .manage(device_flow::DeviceLoginState::default())
         .manage(chat::ChatState::default())
         .manage(attachments::AttachmentsState::default())
+        .manage(image_edit::EditDropState::default())
         .manage(tts::TtsState::default())
         .manage(images::ImagesState::default())
         .manage(tools::ToolsState::default())
@@ -313,16 +335,26 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
-        // Chat attachments: files dropped on the MAIN window are read by the
-        // core from the native drop event (the renderer never names a
-        // path) and announced as `attachments://dropped`.
+        // Files dropped on the MAIN window are read by the core from the
+        // native drop event (the renderer never names a path) and announced
+        // as `attachments://dropped`, or `image_edit://dropped` while the
+        // chat's image edit mode is open.
         .on_window_event(|window, event| {
             if accepts_file_drops(window.label())
                 && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
                     event
                 && !paths.is_empty()
             {
-                attachments::stage_dropped(window.app_handle(), paths.clone());
+                let app = window.app_handle();
+                let route = route_drop(
+                    app.state::<image_edit::EditDropState>().accepts_drop(),
+                    app.state::<attachments::AttachmentsState>().in_page_drag(),
+                );
+                match route {
+                    DropRoute::ImageEdit => image_edit::stage_dropped(app, paths.clone()),
+                    DropRoute::Attachments => attachments::stage_dropped(app, paths.clone()),
+                    DropRoute::Ignore => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -373,6 +405,7 @@ pub fn run() {
             image_edit::image_edit_pick,
             image_edit::image_edit_stage,
             image_edit::image_edit_stage_annotation,
+            image_edit::image_edit_drop_target,
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
@@ -529,6 +562,15 @@ mod tests {
             assert!(!text.contains(&format!("\"{}\"", browser::LABEL)));
             assert!(!text.contains("\"remote\""));
         }
+    }
+
+    #[test]
+    fn a_drop_goes_to_the_edit_mode_only_while_it_is_open() {
+        assert_eq!(route_drop(false, false), DropRoute::Attachments);
+        // The attachment tray applies its own in-page-drag check.
+        assert_eq!(route_drop(false, true), DropRoute::Attachments);
+        assert_eq!(route_drop(true, false), DropRoute::ImageEdit);
+        assert_eq!(route_drop(true, true), DropRoute::Ignore);
     }
 
     #[test]

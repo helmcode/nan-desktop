@@ -140,8 +140,9 @@ pub fn image_edits_path(id: &str) -> Option<&'static str> {
 pub const DESKTOP_IMAGE_MODEL: &str = "gemini-nano-banana-2.1";
 
 /// The model each tenant's edit route runs (the server picks it; the app
-/// never sends `model`). Mirrored by `editModelFor` in `src/studio/studio.ts`
-/// so the Studio tray offers exactly as many images as the model accepts.
+/// never sends `model`). Mirrored by `editModelFor` in
+/// `src/imageEdit/imageEdit.ts` so the chat's edit tray offers exactly as
+/// many images as the model accepts.
 pub fn image_edit_model(id: &str) -> Option<&'static str> {
     match id {
         NAN_ID | HELMCODE_ID => Some(DESKTOP_IMAGE_MODEL),
