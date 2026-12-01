@@ -362,6 +362,12 @@ pub(crate) mod tests {
         assert_eq!(BRIDGE_MAX_EDIT_IMAGE_BYTES, 4 * MIB);
         assert_eq!(BRIDGE_MAX_EDIT_BODY_BYTES, 18 * MIB);
         assert_eq!(IMAGE_BUDGET_BYTES, 3 * MIB + MIB / 2);
+        // Pinned on purpose: the desktop never depends on a server's raised
+        // body cap (the 6-image deploy raises it to ~33 MiB). 15 MiB fits
+        // both the current 18 MiB bridge and the raised one, so a desktop
+        // release does not depend on the deploy order; six photos still fit
+        // by shrinking (six_large_photos_fit_the_body_budget).
+        assert_eq!(BODY_BUDGET_BASE64_BYTES, 15 * MIB);
         // Three images at the per-image budget fit the body budget...
         assert!(3 * base64_len(IMAGE_BUDGET_BYTES) <= BODY_BUDGET_BASE64_BYTES);
         // ...and the body budget leaves room for the instruction, the data:
