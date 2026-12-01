@@ -655,7 +655,7 @@ pub fn stage_path(
 
 /// Open a file for reading without following a final symlink (Unix:
 /// `O_NOFOLLOW`; elsewhere a plain open of the canonical path).
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

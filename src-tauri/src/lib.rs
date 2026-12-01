@@ -335,6 +335,19 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
+        // A (re)loaded chat page starts with the edit mode closed: a reload
+        // or a renderer crash never leaves drops routed to an edit tray
+        // nobody shows.
+        .on_page_load(|webview, payload| {
+            if accepts_file_drops(webview.label())
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                webview
+                    .app_handle()
+                    .state::<image_edit::EditDropState>()
+                    .reset();
+            }
+        })
         // Files dropped on the MAIN window are read by the core from the
         // native drop event (the renderer never names a path) and announced
         // as `attachments://dropped`, or `image_edit://dropped` while the

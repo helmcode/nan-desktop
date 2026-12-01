@@ -379,8 +379,14 @@ pub struct EditSource {
 /// most one byte past the cap, so a file that grew after the metadata check
 /// is refused without being read whole.
 fn read_image_file(path: &Path) -> Result<EditSource, EditErrorKind> {
-    use std::io::Read as _;
     let file = std::fs::File::open(path).map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    read_image_handle(file)
+}
+
+/// [`read_image_file`] on a handle that is already open (what was checked
+/// is what is read).
+fn read_image_handle(file: std::fs::File) -> Result<EditSource, EditErrorKind> {
+    use std::io::Read as _;
     let mut bytes = Vec::new();
     file.take(MAX_EDIT_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -605,14 +611,21 @@ fn stage_checked(
     {
         return Err(EditErrorKind::SourceNotAllowed);
     }
-    let meta = std::fs::metadata(canonical).map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    // Opened once without following a final symlink swapped in after the
+    // canonicalize (Unix), then checked on the HANDLE: what is read is what
+    // was checked (the attachments core does the same).
+    let file = crate::attachments::open_no_follow(canonical)
+        .map_err(|_| EditErrorKind::SourceNotAllowed)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| EditErrorKind::SourceNotAllowed)?;
     if !meta.is_file() {
         return Err(EditErrorKind::SourceNotAllowed);
     }
     if meta.len() > MAX_EDIT_IMAGE_BYTES {
         return Err(EditErrorKind::ImageTooLarge);
     }
-    let source = read_image_file(canonical)?;
+    let source = read_image_handle(file)?;
     crate::image_edit_fit::check_dimensions(&source.bytes, source.format)?;
     let dir = staged_dir(app_data);
     std::fs::create_dir_all(&dir).map_err(|_| EditErrorKind::Protocol)?;
@@ -646,17 +659,24 @@ pub struct StageOutcome {
     pub rejected: Vec<RejectedSource>,
 }
 
-/// Stage several user-chosen files ([`stage_user_file`]). At most
-/// [`MAX_USER_EDIT_IMAGES`] are staged per call (one edit never takes more);
-/// the rest are rejected as `too_many_images` without being read.
-pub fn stage_user_files(app_data: &Path, home: Option<&Path>, chosen: &[PathBuf]) -> StageOutcome {
+/// Stage several user-chosen files ([`stage_user_file`]). At most `room`
+/// (what the edit still takes, never more than [`MAX_USER_EDIT_IMAGES`])
+/// are staged; the rest are rejected as `too_many_images` without being
+/// read, so nothing is copied only to be thrown away.
+pub fn stage_user_files(
+    app_data: &Path,
+    home: Option<&Path>,
+    chosen: &[PathBuf],
+    room: usize,
+) -> StageOutcome {
+    let room = room.min(MAX_USER_EDIT_IMAGES);
     let mut outcome = StageOutcome::default();
     for path in chosen {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default();
-        if outcome.staged.len() >= MAX_USER_EDIT_IMAGES {
+        if outcome.staged.len() >= room {
             outcome.rejected.push(RejectedSource {
                 name,
                 kind: EditErrorKind::TooManyImages,
@@ -1091,7 +1111,13 @@ async fn run_image_edit(app: AppHandle, window: Window, job: EditJob) {
 /// `async` on purpose (P0-3): the dialog's blocking call must never run on
 /// the main thread.
 #[tauri::command]
-pub async fn image_edit_pick(app: AppHandle, profile_id: String) -> Result<StageOutcome, String> {
+pub async fn image_edit_pick(
+    app: AppHandle,
+    profile_id: String,
+    // How many more images the edit takes (the renderer's tray); optional
+    // for older callers. It can only LOWER what is staged.
+    room: Option<usize>,
+) -> Result<StageOutcome, String> {
     use tauri_plugin_dialog::DialogExt;
     if !crate::profile::is_known_profile_id(&profile_id) {
         return Err(EditErrorKind::Protocol.as_str().to_string());
@@ -1113,8 +1139,9 @@ pub async fn image_edit_pick(app: AppHandle, profile_id: String) -> Result<Stage
         .filter_map(|file| file.into_path().ok())
         .collect();
     let home = std::env::home_dir();
+    let room = room.unwrap_or(MAX_USER_EDIT_IMAGES);
     tauri::async_runtime::spawn_blocking(move || {
-        stage_user_files(&app_data, home.as_deref(), &paths)
+        stage_user_files(&app_data, home.as_deref(), &paths, room)
     })
     .await
     .map_err(|_| EditErrorKind::Protocol.as_str().to_string())
@@ -1132,10 +1159,16 @@ pub const DROPPED_EVENT: &str = "image_edit://dropped";
 #[derive(Default)]
 pub struct EditDropState {
     accepting: std::sync::atomic::AtomicBool,
+    /// How many more images the edit takes (only lowers what is staged).
+    room: std::sync::atomic::AtomicUsize,
 }
 
 impl EditDropState {
-    pub fn set_accepting(&self, accepting: bool) {
+    pub fn set_accepting(&self, accepting: bool, room: usize) {
+        self.room.store(
+            room.min(MAX_USER_EDIT_IMAGES),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         self.accepting
             .store(accepting, std::sync::atomic::Ordering::SeqCst);
     }
@@ -1143,13 +1176,28 @@ impl EditDropState {
     pub fn accepts_drop(&self) -> bool {
         self.accepting.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    pub fn room(&self) -> usize {
+        self.room.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The page (re)loaded: no edit mode is open any more, whatever the
+    /// renderer said before (a reload or a crash never left it closed).
+    pub fn reset(&self) {
+        self.set_accepting(false, 0);
+    }
 }
 
-/// The edit mode opened (true) or closed (false): files dropped on the chat
-/// window go to the edit tray instead of the attachment tray meanwhile.
+/// The edit mode is on screen (true) or not (false), with the `room` its
+/// tray still has: files dropped on the chat window go to the edit tray
+/// instead of the attachment tray meanwhile.
 #[tauri::command]
-pub fn image_edit_drop_target(state: tauri::State<'_, EditDropState>, accepting: bool) {
-    state.set_accepting(accepting);
+pub fn image_edit_drop_target(
+    state: tauri::State<'_, EditDropState>,
+    accepting: bool,
+    room: Option<usize>,
+) {
+    state.set_accepting(accepting, room.unwrap_or(MAX_USER_EDIT_IMAGES));
 }
 
 /// Files dropped on the chat window while the edit mode takes drops (wired
@@ -1159,10 +1207,11 @@ pub fn stage_dropped(app: &AppHandle, paths: Vec<PathBuf>) {
     let Ok(app_data) = app.path().app_data_dir() else {
         return;
     };
+    let room = app.state::<EditDropState>().room();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let home = std::env::home_dir();
-        let outcome = stage_user_files(&app_data, home.as_deref(), &paths);
+        let outcome = stage_user_files(&app_data, home.as_deref(), &paths, room);
         let _ = app.emit_to("main", DROPPED_EVENT, outcome);
     });
 }
@@ -1946,7 +1995,7 @@ mod tests {
         let bad = dir.join("notes.png");
         std::fs::write(&bad, b"hello").expect("write");
         chosen.insert(1, bad);
-        let outcome = stage_user_files(&app, None, &chosen);
+        let outcome = stage_user_files(&app, None, &chosen, MAX_USER_EDIT_IMAGES);
         assert_eq!(outcome.staged.len(), MAX_USER_EDIT_IMAGES);
         let names: Vec<&str> = outcome.staged.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["p0.png", "p1.png", "p2.png", "p3.png", "p4.png"]);
@@ -1964,12 +2013,50 @@ mod tests {
             ]
         );
         // A cancelled dialog is an empty outcome.
-        assert_eq!(stage_user_files(&app, None, &[]), StageOutcome::default());
+        assert_eq!(
+            stage_user_files(&app, None, &[], MAX_USER_EDIT_IMAGES),
+            StageOutcome::default()
+        );
+        // The tray's room lowers what is staged (never raises it past 5):
+        // the rest is refused without being read or copied.
+        let before = std::fs::read_dir(staged_dir(&app)).expect("dir").count();
+        let two = stage_user_files(&app, None, &chosen, 2);
+        assert_eq!(two.staged.len(), 2);
+        assert!(
+            two.rejected
+                .iter()
+                .filter(|r| r.kind == EditErrorKind::TooManyImages)
+                .count()
+                >= 4
+        );
+        assert_eq!(
+            std::fs::read_dir(staged_dir(&app)).expect("dir").count(),
+            before + 2
+        );
+        assert!(stage_user_files(&app, None, &chosen, 0).staged.is_empty());
+        assert_eq!(
+            stage_user_files(&app, None, &chosen, 99).staged.len(),
+            MAX_USER_EDIT_IMAGES
+        );
         // The wire shape the renderer reads.
         let json = serde_json::to_value(&outcome).expect("json");
         assert_eq!(json["rejected"][0]["kind"], "unsupported_image");
         assert_eq!(json["rejected"][1]["kind"], "too_many_images");
         assert!(json["staged"][0]["path"].is_string());
+    }
+
+    #[test]
+    fn the_drop_switch_carries_the_room_and_resets_on_page_load() {
+        let state = EditDropState::default();
+        assert!(!state.accepts_drop());
+        state.set_accepting(true, 3);
+        assert!(state.accepts_drop());
+        assert_eq!(state.room(), 3);
+        state.set_accepting(true, 42);
+        assert_eq!(state.room(), MAX_USER_EDIT_IMAGES, "never above the cap");
+        state.reset();
+        assert!(!state.accepts_drop());
+        assert_eq!(state.room(), 0);
     }
 
     #[test]
