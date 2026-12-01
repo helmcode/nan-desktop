@@ -3,8 +3,9 @@
 ## Unreleased
 
 ### Changed
-- Las imagenes se editan en el propio chat: el Estudio de imagen desaparece. Pulsa cualquier imagen del chat (creada, editada o adjuntada) y elige Editar, Ampliar o Guardar. Al editar aparecen encima del cuadro de texto la imagen, el pincel y el rectangulo; escribe el cambio en el chat y pulsa Intro. El resultado sale en la misma conversacion y queda como base para seguir cambiandolo. Esc o la X de "Editando..." salen del modo edicion.
-- Hasta 5 imagenes por edicion: una base (la que cambia) y hasta 4 de referencia. Pulsa cualquiera para hacerla la base antes de enviar.
+- Las imagenes se editan en el propio chat: el Estudio de imagen desaparece. Pulsa cualquier imagen del chat (creada, editada o adjuntada) y elige Editar, Ampliar o Guardar. Al editar aparecen encima del cuadro de texto la imagen, el pincel y el rectangulo; escribe el cambio en el chat y pulsa Intro. El resultado sale en la misma conversacion y queda como base para seguir cambiandolo. La X de "Editando..." sale del modo edicion; Esc primero borra las marcas y, si hay referencias, te pide pulsarlo otra vez. El boton "Guardar como..." bajo cada imagen pasa al menu (Guardar).
+- Hasta 5 imagenes por edicion: una base (la que cambia) y hasta 4 de referencia. Pulsa cualquiera para hacerla la base antes de enviar. Las imagenes que ya tenias adjuntas o que pegas mientras editas entran en la edicion como referencias.
+- Mientras se crea o se edita una imagen, la conversacion no se puede borrar hasta que termine.
 
 ### New
 - Ampliar una imagen: se ve en grande, ajustada a la ventana o con zoom (del 50 % al 400 %).

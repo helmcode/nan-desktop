@@ -117,6 +117,11 @@ login-item, shell-startup, key-file or `.env`-style locations; the checked
 bytes are copied to `<app data>/images/staged` and kept there so the next
 iterations can reuse them (the copies are removed at startup once they are
 older than 24 h).
+Image chips already in the composer (attached or pasted) join the edit as
+references: their prepared copies under `<app data>/images/attachments`
+are used as they are, nothing is copied again. A pick or a drop stages at
+most as many files as the edit still takes, so nothing is copied only to be
+thrown away.
 The edit mode keeps its images and marks in memory only while it is open;
 nothing about it is persisted beyond the chat rows each edit creates.
 Leaving it (Esc, the X on the "Editing" chip, or another chat) deletes
