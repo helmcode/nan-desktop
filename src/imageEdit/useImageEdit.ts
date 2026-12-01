@@ -6,7 +6,8 @@
 //   app's own images as they are; a user file from a working folder as a
 //   staged copy, through the folder grants);
 // - `image_edit_pick` opens the NATIVE multi-select dialog in the core and
-//   stages only the chosen files (any folder, no grant needed);
+//   stages only the chosen files (any folder, no grant needed), at most as
+//   many as the tray still takes;
 // - files dropped on the chat window while editing arrive staged by the core
 //   as `image_edit://dropped` (the paths come from the native drop event);
 // - `image_edit_stage_annotation` stores the marked copy (base + magenta
@@ -14,7 +15,11 @@
 //   message, so it shows in this conversation like any other image.
 //
 // After a successful edit the result becomes the base for the next
-// iteration; Esc or "Stop editing" leaves the mode.
+// iteration. While the edit mode is open on the job's conversation, the
+// job's errors show in the edit panel (the chat does not repeat them).
+// Every session has a generation number: an `await` inside `submit` that
+// resumes after the user left (another chat, Esc) never starts a job for
+// the session that is gone.
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -31,7 +36,8 @@ import {
   type ToolState,
 } from "./annotate";
 import {
-  addImages,
+  LEGACY_SERVER_MAX_IMAGES,
+  addImages as addToImages,
   afterEdit,
   canSubmit,
   editModelFor,
@@ -47,6 +53,10 @@ import {
 } from "./imageEdit";
 
 export type EditStage = "starting" | "uploading" | "saving";
+
+/// The error code the panel shows for a 400 on a request with more images
+/// than servers before the 6-image deploy take.
+export const TOO_MANY_FOR_SERVER = "too_many_for_server";
 
 /// A problem to show in the edit panel: an error kind from the core, or the
 /// names of files a pick or drop could not use.
@@ -64,11 +74,16 @@ interface Session {
 interface Job {
   conversationId: number;
   instruction: string;
+  /// Images on the wire (the marked copy included).
+  sent: number;
 }
 
 export interface ImageEditOptions {
   profileId: string | null;
   activeConversationId: number | null;
+  /// The chat (and so the edit mode) is on screen: drops go to the edit
+  /// tray only then.
+  visible: boolean;
   /// Creates the conversation on the blank chat (the composer's own helper).
   ensureConversation: () => Promise<number | null>;
   /// An edit started (true) or ended before any event (false).
@@ -102,6 +117,9 @@ export interface ImageEdit {
   startOn: (path: string, label: string, messageId: number | null) => Promise<void>;
   /// "Edit images" / "Add images": the native multi-select dialog.
   pick: () => Promise<void>;
+  /// Images the app already owns (the composer's attached images); returns
+  /// how many were taken.
+  addImages: (images: EditImage[]) => number;
   makeBase: (path: string) => void;
   remove: (path: string) => void;
   /// Leave the edit mode (not while an edit runs: its result lands here).
@@ -109,13 +127,15 @@ export interface ImageEdit {
   canSubmit: (instruction: string) => boolean;
   /// Run the edit; true when the job started.
   submit: (instruction: string) => Promise<boolean>;
-  /// Stop the running edit.
-  cancel: () => Promise<void>;
+  /// The edit panel shows this conversation's image errors (the chat then
+  /// does not).
+  showsErrorsFor: (conversationId: number) => boolean;
 }
 
 export function useImageEdit({
   profileId,
   activeConversationId,
+  visible,
   ensureConversation,
   onJob,
   onDone,
@@ -124,11 +144,21 @@ export function useImageEdit({
   const [session, setSessionState] = useState<Session | null>(null);
   // The current session, readable synchronously (event handlers, pickers).
   const sessionRef = useRef<Session | null>(null);
+  // Bumped whenever the session is replaced or closed (not when it only
+  // changes its images or adopts the conversation its first edit created).
+  const genRef = useRef(0);
   const setSession = useCallback((next: Session | null | ((prev: Session | null) => Session | null)): void => {
     const value = typeof next === "function" ? next(sessionRef.current) : next;
     sessionRef.current = value;
     setSessionState(value);
   }, []);
+  const replaceSession = useCallback(
+    (next: Session | null): void => {
+      genRef.current += 1;
+      setSession(next);
+    },
+    [setSession],
+  );
   const [stage, setStage] = useState<EditStage | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -137,7 +167,9 @@ export function useImageEdit({
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const jobRef = useRef<Job | null>(null);
   const onDoneRef = useRef(onDone);
-  onDoneRef.current = onDone;
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  });
   // A submit that creates the conversation is in flight: the switch to the
   // new conversation is ours, not the user leaving.
   const adoptingRef = useRef(false);
@@ -160,10 +192,10 @@ export function useImageEdit({
 
   const exit = useCallback((): void => {
     if (jobRef.current) return;
-    setSession(null);
+    replaceSession(null);
     setProblem(null);
     setPreparing(false);
-  }, [setSession]);
+  }, [replaceSession]);
 
   // Leaving the conversation leaves the edit mode (an edit already running
   // still lands in its own conversation; the chat reports its outcome).
@@ -176,18 +208,21 @@ export function useImageEdit({
     }
     jobRef.current = null;
     setStage(null);
-    setSession(null);
+    replaceSession(null);
     setProblem(null);
-  }, [activeConversationId, setSession]);
+    setPreparing(false);
+  }, [activeConversationId, setSession, replaceSession]);
 
-  // Drops on the chat window go to the edit tray while editing.
+  // Drops on the chat window go to the edit tray while it is on screen,
+  // staged by the core up to the room it has left.
   const editing = session !== null;
+  const room = Math.max(0, max - images.length);
   useEffect(() => {
-    void invoke("image_edit_drop_target", { accepting: editing }).catch(() => {});
-  }, [editing]);
+    void invoke("image_edit_drop_target", { accepting: editing && visible, room }).catch(() => {});
+  }, [editing, visible, room]);
   useEffect(
     () => () => {
-      void invoke("image_edit_drop_target", { accepting: false }).catch(() => {});
+      void invoke("image_edit_drop_target", { accepting: false, room: 0 }).catch(() => {});
     },
     [],
   );
@@ -195,20 +230,24 @@ export function useImageEdit({
   const addOutcome = useCallback(
     (outcome: StageOutcome, conversationId: number | null): void => {
       const start = sessionRef.current ?? { conversationId, images: [] };
-      const added = addImages(start.images, outcome.staged.map(stagedImage), max);
-      if (added.images.length > 0) setSession({ ...start, images: added.images });
+      const added = addToImages(start.images, outcome.staged.map(stagedImage), max);
+      if (added.images.length > 0) {
+        if (sessionRef.current) setSession({ ...start, images: added.images });
+        else replaceSession({ ...start, images: added.images });
+      }
       const tooMany = outcome.rejected.filter((r) => r.kind === "too_many_images").length;
       const files = outcome.rejected.filter((r) => r.kind !== "too_many_images");
       const left = added.overflow.length + tooMany;
       setProblem(files.length > 0 || left > 0 ? { kind: "rejected", files, overflow: left } : null);
     },
-    [max, setSession],
+    [max, setSession, replaceSession],
   );
 
+  // Dropped files join the edit, also while an edit runs (that edit already
+  // took its snapshot; they are there for the next one).
   useEffect(() => {
     if (!editing) return;
     const unlisten = listen<StageOutcome>("image_edit://dropped", (event) => {
-      if (jobRef.current) return;
       addOutcome(event.payload, null);
     });
     return () => {
@@ -248,9 +287,17 @@ export function useImageEdit({
             );
           });
       }),
-      // The chat shows job errors (inline, like any image job).
+      // The images, the marks and the instruction stay for a retry.
       listen<{ conversation_id: number; kind: string }>("images://error", (event) => {
-        if (mine(event.payload.conversation_id)) endJob();
+        const job = mine(event.payload.conversation_id);
+        if (!job) return;
+        endJob();
+        const kind = event.payload.kind;
+        if (kind === "unauthorized") return; // the chat asks to sign in again
+        // A server from before the 6-image deploy answers 400 to more than
+        // 3 images: say what to do instead of "try another instruction".
+        const code = kind === "invalid_request" && job.sent > LEGACY_SERVER_MAX_IMAGES ? TOO_MANY_FOR_SERVER : kind;
+        setProblem({ kind: "error", code });
       }),
       listen<{ conversation_id: number }>("images://stopped", (event) => {
         if (mine(event.payload.conversation_id)) endJob();
@@ -267,60 +314,86 @@ export function useImageEdit({
     async (path: string, label: string, messageId: number | null): Promise<void> => {
       if (jobRef.current || !profileId) return;
       const conversationId = activeConversationId;
+      // References gathered in this chat stay; the clicked image is the base.
+      const prev = sessionRef.current;
+      const keep = prev && prev.conversationId === conversationId ? prev.images.slice(1) : [];
       setProblem(null);
       setPreparing(true);
-      setSession({ conversationId, images: [] });
+      replaceSession({ conversationId, images: keep });
+      const gen = genRef.current;
       try {
         const ready = await invoke<StagedEditSource>("image_edit_stage", { profileId, path });
-        setSession((prev) =>
-          prev && prev.conversationId === conversationId
-            ? { ...prev, images: [{ path: ready.path, label: ready.path === path ? label : ready.name, messageId }] }
-            : prev,
+        if (genRef.current !== gen) return;
+        const chosen: EditImage = { path: ready.path, label: ready.path === path ? label : ready.name, messageId };
+        setSession((cur) =>
+          cur ? { ...cur, images: addToImages([chosen], cur.images, max).images } : cur,
         );
       } catch (err) {
-        setProblem({ kind: "error", code: String(err) });
+        if (genRef.current === gen) setProblem({ kind: "error", code: String(err) });
       } finally {
-        setPreparing(false);
+        if (genRef.current === gen) setPreparing(false);
       }
     },
-    [profileId, activeConversationId, setSession],
+    [profileId, activeConversationId, max, setSession, replaceSession],
   );
 
   const pick = useCallback(async (): Promise<void> => {
-    if (jobRef.current || !profileId) return;
+    if (!profileId) return;
     setPicking(true);
     try {
-      const outcome = await invoke<StageOutcome>("image_edit_pick", { profileId });
+      const taken = sessionRef.current?.images.length ?? 0;
+      const outcome = await invoke<StageOutcome>("image_edit_pick", { profileId, room: Math.max(0, max - taken) });
       addOutcome(outcome, activeConversationId);
     } catch (err) {
       setProblem({ kind: "error", code: String(err) });
     } finally {
       setPicking(false);
     }
-  }, [profileId, activeConversationId, addOutcome]);
+  }, [profileId, max, activeConversationId, addOutcome]);
 
-  const makeBase = useCallback((path: string): void => {
-    if (jobRef.current) return;
-    setSession((prev) => (prev ? { ...prev, images: setBase(prev.images, path) } : prev));
-  }, [setSession]);
+  const addImages = useCallback(
+    (incoming: EditImage[]): number => {
+      const cur = sessionRef.current;
+      if (!cur) return 0;
+      const added = addToImages(cur.images, incoming, max);
+      setSession({ ...cur, images: added.images });
+      return incoming.length - added.overflow.length;
+    },
+    [max, setSession],
+  );
 
-  const remove = useCallback((path: string): void => {
-    if (jobRef.current) return;
-    setSession((prev) => (prev ? { ...prev, images: removeImage(prev.images, path) } : prev));
-  }, [setSession]);
+  const makeBase = useCallback(
+    (path: string): void => {
+      if (jobRef.current) return;
+      setSession((prev) => (prev ? { ...prev, images: setBase(prev.images, path) } : prev));
+    },
+    [setSession],
+  );
+
+  const remove = useCallback(
+    (path: string): void => {
+      if (jobRef.current) return;
+      setSession((prev) => (prev ? { ...prev, images: removeImage(prev.images, path) } : prev));
+    },
+    [setSession],
+  );
 
   const submit = useCallback(
     async (instruction: string): Promise<boolean> => {
       const text = instruction.trim();
-      if (!session || !base || !canSubmit(images, text, running || preparing, reserved)) return false;
+      if (!session || !base || !canSubmit(images, text, running || preparing || picking, reserved)) return false;
       // Snapshot what is on screen when the user sends.
       const marks = annotated ? tools.marks : null;
       const size = natural;
       const sources = editSources(images, max);
       const parent = base.messageId;
+      const gen = genRef.current;
+      // The user left while an await ran: never start that job.
+      const gone = (): boolean => genRef.current !== gen;
       setProblem(null);
       setStage("starting");
       let conversationId = session.conversationId;
+      let started = false;
       try {
         if (marks && (!size || size.width <= 0 || size.height <= 0)) throw new Error("protocol");
         if (conversationId === null) {
@@ -330,6 +403,7 @@ export function useImageEdit({
           } finally {
             adoptingRef.current = false;
           }
+          if (gone()) return false;
           if (conversationId === null) throw new Error("protocol");
           const created = conversationId;
           setSession((prev) => (prev ? { ...prev, conversationId: created } : prev));
@@ -339,11 +413,14 @@ export function useImageEdit({
           const png = await renderAnnotatedPng(convertFileSrc(base.path), size, marks).catch(() => {
             throw new Error("protocol");
           });
+          if (gone()) return false;
           const staged = await invoke<StagedEditSource>("image_edit_stage_annotation", { profileId, pngBase64: png });
+          if (gone()) return false;
           annotationPath = staged.path;
         }
-        jobRef.current = { conversationId, instruction: text };
+        jobRef.current = { conversationId, instruction: text, sent: sources.length + (annotationPath ? 1 : 0) };
         onJob(conversationId, true, text);
+        started = true;
         await invoke("edit_images", {
           conversationId,
           parentMessageId: parent,
@@ -354,11 +431,15 @@ export function useImageEdit({
         return true;
       } catch (err) {
         // Refused before the job started: no event will follow.
-        if (conversationId !== null && jobRef.current) onJob(conversationId, false, text);
+        if (started && conversationId !== null) onJob(conversationId, false, text);
+        if (gone()) return false;
         endJob();
         // The instruction, the images and the marks stay for a retry.
         setProblem({ kind: "error", code: err instanceof Error ? err.message : String(err) });
         return false;
+      } finally {
+        // A submit abandoned mid-way leaves no "starting" behind.
+        if (gone() && !jobRef.current) setStage(null);
       }
     },
     [
@@ -368,6 +449,7 @@ export function useImageEdit({
       max,
       running,
       preparing,
+      picking,
       reserved,
       annotated,
       tools.marks,
@@ -381,15 +463,10 @@ export function useImageEdit({
     ],
   );
 
-  const cancel = useCallback(async (): Promise<void> => {
-    const job = jobRef.current;
-    if (!job) return;
-    try {
-      await invoke("image_cancel", { conversationId: job.conversationId });
-    } catch (err) {
-      setProblem({ kind: "error", code: String(err) });
-    }
-  }, []);
+  const showsErrorsFor = useCallback(
+    (conversationId: number): boolean => sessionRef.current?.conversationId === conversationId,
+    [],
+  );
 
   return {
     editing,
@@ -410,11 +487,12 @@ export function useImageEdit({
     setNatural,
     startOn,
     pick,
+    addImages,
     makeBase,
     remove,
     exit,
     canSubmit: (instruction: string) => canSubmit(images, instruction, running || preparing || picking, reserved),
     submit,
-    cancel,
+    showsErrorsFor,
   };
 }

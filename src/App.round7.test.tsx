@@ -142,8 +142,8 @@ describe("chat images offer Save from their menu (round 7, now the image menu)",
     await screen.findByText("Here it is.");
     const images = screen.getAllByRole("button", { name: /^Image options: / });
     expect(images).toHaveLength(2);
-    // The existing "Save as…" buttons stay.
-    expect(screen.getAllByRole("button", { name: "Save as…" })).toHaveLength(2);
+    // No second "Save as…" under the images: the menu has Save.
+    expect(screen.queryByRole("button", { name: "Save as…" })).toBeNull();
     fireEvent.click(images[1]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Save" }));
     await waitFor(() => expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/t.png" }]));

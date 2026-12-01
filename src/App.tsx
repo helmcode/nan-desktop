@@ -44,7 +44,7 @@ import { ChipSection } from "./components/ChipSection";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FolderPicker } from "./components/FolderPicker";
 import { LanguageScreen } from "./components/LanguageScreen";
-import { SaveImageButton, type SaveImageResult } from "./components/SaveImageButton";
+import type { SaveImageResult } from "./components/SaveImageButton";
 import { Toast, type ToastNotice } from "./components/Toast";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useAppUpdates, type AppUpdates } from "./useAppUpdates";
@@ -567,12 +567,15 @@ function ConversationMenu({
   id,
   title,
   armed,
+  deleteLocked,
   onRename,
   onDelete,
 }: {
   id: number;
   title: string;
   armed: boolean;
+  /// An image job (creation or edit) writes to this chat: deleting waits.
+  deleteLocked: boolean;
   onRename: () => void;
   onDelete: () => void;
 }) {
@@ -650,8 +653,11 @@ function ConversationMenu({
             role="menuitem"
             className={`ws-menu-item conv-menu-delete${armed ? " armed" : ""}`}
             aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
-            title={armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
-            onClick={onDelete}
+            aria-disabled={deleteLocked ? "true" : undefined}
+            title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
+            onClick={() => {
+              if (!deleteLocked) onDelete();
+            }}
           >
             <IconTrash size={15} />
             <span className="ws-menu-text">{armed ? t.sidebar.deleteArmed : t.sidebar.deleteTitle}</span>
@@ -912,6 +918,8 @@ function ChatShell({
   const imageMode = imageModes.has(activeConvId ?? NEW_CHAT_KEY);
   const [imageSize, setImageSize] = useState(DEFAULT_IMAGE_SIZE);
   const [imageGeneratingIds, setImageGeneratingIds] = useState<Set<number>>(() => new Set());
+  const imageGeneratingIdsRef = useRef(imageGeneratingIds);
+  imageGeneratingIdsRef.current = imageGeneratingIds;
 
   // Local skills (T14/S1). `activeSkills` is the skill turned on per
   // conversation (the blank chat uses NEW_CHAT_KEY until its row exists);
@@ -971,6 +979,9 @@ function ChatShell({
   // server-side), and the plan is enforced there (403 tier_restricted, 404
   // not_available when a route is not mounted).
   const [editingIds, setEditingIds] = useState<Set<number>>(() => new Set());
+  // Set once the edit mode exists (below): whether its panel shows a
+  // conversation's image errors.
+  const editShowsErrorsRef = useRef<(conversationId: number) => boolean>(() => false);
   // The ref is updated synchronously so the image event handlers always know
   // whether the job that just ended was an edit.
   const editingIdsRef = useRef(editingIds);
@@ -1555,7 +1566,8 @@ function ChatShell({
         markGenerating(conversation_id, false);
         if (kind === "unauthorized") {
           setSessionExpired(true);
-        } else if (activeConvRef.current === conversation_id) {
+        } else if (activeConvRef.current === conversation_id && !editShowsErrorsRef.current(conversation_id)) {
+          // The open edit mode shows its own errors in its panel.
           setInlineError(`${prefix}:${kind}`);
         }
         void refreshConversations();
@@ -1778,6 +1790,8 @@ function ChatShell({
   const deleteArmTimer = useRef<number | null>(null);
   const confirmDeleteConversation = useCallback(
     (conversationId: number): void => {
+      // An image job (creation or edit) still writes to this chat.
+      if (imageGeneratingIdsRef.current.has(conversationId)) return;
       if (pendingDeleteId !== conversationId) {
         setPendingDeleteId(conversationId);
         if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
@@ -1970,6 +1984,7 @@ function ChatShell({
   const imageEdit = useImageEdit({
     profileId: overview.active_profile,
     activeConversationId: activeConvId,
+    visible: view === "chat",
     ensureConversation,
     onJob: useCallback(
       (conversationId: number, running: boolean, instruction: string): void => {
@@ -1989,7 +2004,24 @@ function ChatShell({
     }, []),
     annotationSuffix: t.imageEdit.annotationSuffix,
   });
+  editShowsErrorsRef.current = imageEdit.showsErrorsFor;
   const startImageEdit = imageEdit.startOn;
+
+  // While editing, image chips in the composer's tray (already there, or
+  // pasted) join the edit as references, up to its cap; their prepared
+  // copies are app images, so nothing is copied again. Documents stay in
+  // the tray for the next message.
+  const takeTrayImages = attach.takeImages;
+  const addEditImages = imageEdit.addImages;
+  const editRoom = imageEdit.editing && !imageEdit.preparing ? imageEdit.max - imageEdit.images.length : 0;
+  useEffect(() => {
+    if (editRoom <= 0) return;
+    const taken = takeTrayImages(editRoom);
+    if (taken.length === 0) return;
+    addEditImages(
+      taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
+    );
+  }, [editRoom, attach.items, takeTrayImages, addEditImages]);
   const startEdit = useCallback(
     (messageId: number | null, path: string, label: string): void => {
       setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
@@ -2767,9 +2799,6 @@ function ChatShell({
             </p>
           )}
           <p className="image-caption">{m.content}</p>
-          <div className="msg-actions">
-            <SaveImageButton path={m.media_path} onResult={onImageSaved} />
-          </div>
         </article>
       );
     }
@@ -2806,9 +2835,6 @@ function ChatShell({
               onEdit={() => startEdit(m.id, path, t.chat.generatedImage)}
               selected={imageEdit.base?.path === path}
             />
-            <div className="msg-actions">
-              <SaveImageButton path={path} onResult={onImageSaved} />
-            </div>
           </figure>
         ))}
         {m.partial && (
@@ -2961,6 +2987,7 @@ function ChatShell({
                     id={c.id}
                     title={c.title}
                     armed={armed}
+                    deleteLocked={imageGeneratingIds.has(c.id)}
                     onRename={() => setRenaming({ id: c.id, draft: c.title })}
                     onDelete={() => confirmDeleteConversation(c.id)}
                   />
@@ -3337,6 +3364,11 @@ function ChatShell({
                       <IconX size={12} />
                     </button>
                   </div>
+                )}
+                {imageEdit.editing && attach.items.length > 0 && (
+                  <p className="composer-hint edit-tray-note" role="note">
+                    {t.imageEdit.trayNote}
+                  </p>
                 )}
                 <AttachmentTray
                   items={attach.items}

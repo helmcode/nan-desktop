@@ -28,8 +28,6 @@ export function ImageLightbox({ path, label, onClose }: { path: string; label: s
   const [zoom, setZoom] = useState<Zoom>("fit");
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
-  // Focus comes back to whatever opened the lightbox.
-  const openerRef = useRef<Element | null>(typeof document !== "undefined" ? document.activeElement : null);
 
   useEscape(true, (e) => {
     e.preventDefault();
@@ -37,12 +35,10 @@ export function ImageLightbox({ path, label, onClose }: { path: string; label: s
     onClose();
   });
 
+  // The caller gives focus back to the image on close (the menu item that
+  // opened the lightbox is gone by then).
   useEffect(() => {
     closeRef.current?.focus();
-    const opener = openerRef.current;
-    return () => {
-      if (opener instanceof HTMLElement) opener.focus();
-    };
   }, []);
 
   const zoomed = zoom !== "fit";

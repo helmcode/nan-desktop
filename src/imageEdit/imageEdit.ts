@@ -20,6 +20,11 @@ export const MAX_EDIT_IMAGES = 5;
 /// `MAX_EDIT_IMAGES`).
 export const MAX_EDIT_REQUEST_IMAGES = MAX_EDIT_IMAGES + 1;
 
+/// Images per request the platforms took before the 6-image deploy. A 400
+/// on a request with more than this is most likely that older cap, so the
+/// edit panel suggests fewer images instead of another instruction.
+export const LEGACY_SERVER_MAX_IMAGES = 3;
+
 /// Longest instruction the platform accepts, in characters.
 export const MAX_EDIT_INSTRUCTION = 2000;
 

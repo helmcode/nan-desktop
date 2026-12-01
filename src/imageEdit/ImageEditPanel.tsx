@@ -5,7 +5,9 @@
 // typed in the composer below.
 //
 // Keys: Cmd/Ctrl+Z removes only the last mark (outside text fields, where
-// it keeps undoing text); Esc leaves the edit mode.
+// it keeps undoing text, and never under a dialog such as the lightbox).
+// Esc never throws work away at once: with marks it clears them first;
+// with references it asks for a second Esc; otherwise it leaves.
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -16,7 +18,7 @@ import { useT } from "../i18n";
 import { IconBrush, IconPlus, IconSelection, IconTrash, IconUndo, IconX } from "../icons";
 import { isUndoKey, paintMarks, toImagePoint, type Tool } from "./annotate";
 import { needsFolderGrant } from "./imageEdit";
-import type { ImageEdit } from "./useImageEdit";
+import { TOO_MANY_FOR_SERVER, type ImageEdit } from "./useImageEdit";
 
 /// Where the image sits inside the canvas box (for the overlay) and its own
 /// pixel size (the overlay's resolution).
@@ -51,6 +53,14 @@ function sameLayout(a: Layout | null, b: Layout): boolean {
     a.naturalHeight === b.naturalHeight
   );
 }
+
+/// A modal dialog (the lightbox) is open over the panel.
+function dialogOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
+}
+
+/// How long a first Esc with references waits for the second one.
+export const ESC_CONFIRM_MS = 4000;
 
 /// A key event inside a text field keeps the field's own Cmd/Ctrl+Z.
 function inTextField(target: EventTarget | null): boolean {
@@ -104,7 +114,7 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
   // Cmd/Ctrl+Z: the last mark only.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (!isUndoKey(e) || inTextField(e.target) || running || tools.marks.length === 0) return;
+      if (!isUndoKey(e) || inTextField(e.target) || running || tools.marks.length === 0 || dialogOpen()) return;
       e.preventDefault();
       dispatch({ type: "undo" });
     };
@@ -112,9 +122,25 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
     return () => window.removeEventListener("keydown", onKey);
   }, [dispatch, running, tools.marks.length]);
 
-  // Esc leaves the edit mode (an inner menu or lightbox closes first).
+  // Esc (an inner menu or lightbox closes first): marks go first; with
+  // references a second Esc confirms; then the edit mode closes.
+  const [escArmed, setEscArmed] = useState(false);
+  useEffect(() => {
+    if (!escArmed) return;
+    const timer = window.setTimeout(() => setEscArmed(false), ESC_CONFIRM_MS);
+    return () => window.clearTimeout(timer);
+  }, [escArmed]);
   useEscape(!running, (e) => {
     e.preventDefault();
+    if (tools.marks.length > 0) {
+      dispatch({ type: "clear" });
+      return;
+    }
+    if (images.length > 1 && !escArmed) {
+      setEscArmed(true);
+      return;
+    }
+    setEscArmed(false);
     edit.exit();
   });
 
@@ -156,7 +182,9 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
     problem?.kind === "error"
       ? problem.code === "unauthorized"
         ? t.chat.sessionExpired
-        : editErrorLabel(t, problem.code)
+        : problem.code === TOO_MANY_FOR_SERVER
+          ? s.tooManyForServer
+          : editErrorLabel(t, problem.code)
       : "";
   const stageText =
     edit.stage === "uploading" ? s.stageUploading : edit.stage === "saving" ? s.stageSaving : s.running;
@@ -316,6 +344,11 @@ export function ImageEditPanel({ edit, onOpenSettings }: { edit: ImageEdit; onOp
         )}
       </ul>
 
+      {escArmed && (
+        <p className="edit-note" role="status">
+          {s.escAgain}
+        </p>
+      )}
       {problem?.kind === "error" &&
         (needsFolderGrant(problem.code) ? (
           <GrantErrorCard message={errorText} onOpenSettings={onOpenSettings} />

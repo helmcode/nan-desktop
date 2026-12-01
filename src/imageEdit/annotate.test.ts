@@ -397,7 +397,6 @@ describe("the region copy in both languages", () => {
         s.toolRegion,
         s.toolBrushHint,
         s.toolRegionHint,
-        s.undo,
         s.undoLabel,
         s.clearMarks,
         s.marksActive,

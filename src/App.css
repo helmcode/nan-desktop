@@ -1517,11 +1517,17 @@ button:disabled {
 
 /* ---- image edit mode in the chat ------------------------------------------- */
 
+/* Never taller than what leaves the composer on screen: at the minimum
+   window (820x560) the panel scrolls inside itself and the composer's
+   Apply / Cancel stay reachable. As wide as the composer box. */
 .edit-panel {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  margin: 0 0 0.6rem;
+  max-width: 46rem;
+  max-height: calc(100vh - 280px);
+  overflow-y: auto;
+  margin: 0 auto 0.6rem;
   padding: 0.6rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -1566,7 +1572,9 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: min(42vh, 420px);
+  /* Follows the window: 420px when there is room, never below 80px. */
+  height: clamp(80px, calc(100vh - 470px), 420px);
+  flex: none;
   overflow: hidden;
   border-radius: var(--radius);
   background-color: var(--surface-2);
@@ -1798,14 +1806,9 @@ button:disabled {
   color: var(--error);
 }
 
-/* A generated image inside a text reply, with its "Save as…" action. */
+/* A generated image inside a text reply (its actions are in its menu). */
 .msg-figure {
   margin: 0.6rem 0 0;
-}
-
-.msg-figure .msg-actions,
-.msg-image + .image-caption + .msg-actions {
-  margin-top: 0.4rem;
 }
 
 .msg-action:disabled {

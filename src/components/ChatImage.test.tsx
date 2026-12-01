@@ -126,6 +126,18 @@ describe("ChatImage menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("Tab out of the menu closes it", () => {
+    renderImage();
+    fireEvent.click(imageButton());
+    const elsewhere = screen.getByRole("button", { name: "elsewhere" });
+    fireEvent.blur(item("Save"), { relatedTarget: elsewhere });
+    expect(screen.queryByRole("menu")).toBeNull();
+    // Moving between its own items keeps it open.
+    fireEvent.click(imageButton());
+    fireEvent.blur(item("Expand"), { relatedTarget: item("Save") });
+    expect(screen.queryByRole("menu")).not.toBeNull();
+  });
+
   it("is labelled in Spanish", () => {
     renderImage({ locale: "es", onEdit: vi.fn() });
     fireEvent.click(screen.getByRole("button", { name: "Opciones de imagen: A red fox" }));
@@ -162,6 +174,19 @@ describe("Expand: the lightbox", () => {
     expect(within(view).getByText("Fit")).toBeTruthy();
     fireEvent.click(within(view).getByRole("button", { name: "Actual size" }));
     expect(within(view).getByText("100%")).toBeTruthy();
+  });
+
+  it("closing the lightbox gives focus back to the image (the menu item that opened it is gone)", async () => {
+    renderImage();
+    fireEvent.click(imageButton());
+    fireEvent.click(item("Expand"));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" })));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(imageButton());
+    fireEvent.click(imageButton());
+    fireEvent.click(item("Expand"));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    expect(document.activeElement).toBe(imageButton());
   });
 
   it("Esc closes the lightbox, and Close too", () => {

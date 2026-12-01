@@ -41,9 +41,13 @@ export function ChatImage({
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const close = (focusImage: boolean): void => {
+  const focusImage = (): void => {
+    const button = buttonRef.current;
+    if (button?.isConnected) button.focus();
+  };
+  const close = (refocus: boolean): void => {
     setOpen(false);
-    if (focusImage) buttonRef.current?.focus();
+    if (refocus) focusImage();
   };
 
   useEscape(open, (e) => {
@@ -112,6 +116,13 @@ export function ChatImage({
           role="menu"
           aria-label={t.imageEdit.menuLabel(alt)}
           onKeyDown={onMenuKey}
+          // Tab out of the menu closes it (menu pattern).
+          onBlur={(e) => {
+            const next = e.relatedTarget;
+            if (next instanceof Node && wrapRef.current?.contains(next)) return;
+            if (next === null) return; // focus left the window, or a click handled by mousedown
+            setOpen(false);
+          }}
         >
           {items.map((item) => (
             <button
@@ -132,7 +143,16 @@ export function ChatImage({
           ))}
         </div>
       )}
-      {expanded && <ImageLightbox path={path} label={alt} onClose={() => setExpanded(false)} />}
+      {expanded && (
+        <ImageLightbox
+          path={path}
+          label={alt}
+          onClose={() => {
+            setExpanded(false);
+            focusImage();
+          }}
+        />
+      )}
     </div>
   );
 }
