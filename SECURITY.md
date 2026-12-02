@@ -257,13 +257,15 @@ with the next flush of the active profile.
 are counted, the app sends one request with no session, no token and no
 cookie: `POST https://cloud-api.nan.builders/api/desktop/install` with
 exactly `install_id`, `app_version`, `os` and `arch` (the same values every
-telemetry batch carries, described below). It goes to the NaN platform
-whichever account is used later, or none. It carries no events, no OS
+telemetry batch carries, described below), so `install_id` is the same one
+telemetry sends for either account. It always goes to the NaN platform,
+whichever account (NaN or Helmcode) is used later, or none. It carries no events, no OS
 version and no user data, and the server does not store your IP. It is retried at
 every flush (network errors, 429 and 5xx back off as described under
-Delivery; 401/403/404 wait for the next launch) until the server answers
-2xx (also for an install it already has) or 400/413 (invalid, never sent
-again). The install id it was sent for is then saved in
+Delivery) until the server answers
+2xx (also for an install it already has) or an explicit 400/413 (invalid,
+never sent again); any other answer (401/403/404, 405, 422, a redirect...)
+waits for the next launch. The install id it was sent for is then saved in
 `telemetry/install_reported`, so it is sent once per install id. Until then,
 telemetry for the NaN community stays queued on the device. After you
 sign in to the NaN community, the telemetry batches carry the same

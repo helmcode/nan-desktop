@@ -21,9 +21,11 @@ third parties**: the app only talks to the two platforms' own APIs.
 the app is used, it sends technical usage and error data (app start, how a
 reply ended, which built-in tool ran and whether it worked, which kind of
 error was shown, where a crash happened) to the signed-in platform's own API.
-On first run, before any sign-in, it also sends one install report (a random
+On first run, whether or not you sign in, it also sends one install report (a random
 install id, the app version, the OS and the CPU architecture, nothing else)
-to the NaN platform's API, so installs are counted even without an account.
+to the NaN platform's API (always the NaN platform, with the same install id
+telemetry uses for either account), so installs are counted even without an
+account.
 It never sends your conversations, prompts, files, file names, paths, URLs,
 commands, searches, emails or anything you write. It cannot be turned off.
 The exact events and fields are listed in

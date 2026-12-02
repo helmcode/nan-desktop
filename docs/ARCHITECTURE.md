@@ -261,10 +261,11 @@ implementation map (`src-tauri/src/telemetry.rs`):
   calls `report_install`, which POSTs `install_body` (`install_id`,
   `app_version`, `os`, `arch` from `Meta`) without any credential to
   `device_flow::platform_base("nan")` + `/api/desktop/install`, whatever
-  profile is signed in. Same `classify_status`: 2xx or 400/413 write the
-  install id to `telemetry/install_reported` (done; a different id is
+  profile is signed in. Same `classify_status`, except that only 2xx or an explicit
+  400/413 write the install id to `telemetry/install_reported` (done; a different id is
   reported again); 408/429/5xx/network use the shared `Backoff` under the
-  `install` slot; 401/403/404 block it until the next launch. Until it is
+  `install` slot; every other status (401/403/404, 405, 422, an unfollowed
+  3xx...) blocks it until the next launch without marking it done. Until it is
   done the NaN profile is skipped (its events stay queued), so no batch
   reaches the server before the install row it links to.
 - **Crash capture:** the panic hook reads only `PanicHookInfo::location()`
