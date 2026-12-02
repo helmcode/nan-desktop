@@ -794,6 +794,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_dotenv_renamed_to_png_is_not_read_anywhere() {
+        // Only the read-secret rule covers it: outside $HOME's deny-list,
+        // no home given, an image extension.
+        let project = tempfile::tempdir().unwrap();
+        let env = project.path().join(".env.png");
+        std::fs::write(&env, PNG).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_dropped_image(&data.path().join("app"), None, &env),
+            Err(DropReject::NotAllowed)
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_dropped_fifo_is_refused_without_blocking() {

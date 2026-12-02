@@ -35,6 +35,28 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+/// Load the app and wait until it is fully mounted. The shortcut listener is
+/// registered by a passive effect, which React may flush AFTER the commit
+/// that shows the account menu (the commit comes from a resolved IPC
+/// promise, outside act): under load a key pressed right away met no
+/// listener yet. Waiting until the shortcut actually works is the signal.
+async function renderAppAndOpenWithShortcut(key: { metaKey?: boolean; ctrlKey?: boolean; key?: string } = {}) {
+  renderApp();
+  await screen.findByRole("button", { name: /Account menu/ });
+  return pressShortcut(key);
+}
+
+/// Press the shortcut until the modal is on screen (a no-op once open: the
+/// open modal blocks the shortcut).
+async function pressShortcut(key: { metaKey?: boolean; ctrlKey?: boolean; key?: string } = {}) {
+  return waitFor(() => {
+    if (!screen.queryByRole("dialog", { name: "Send feedback" })) {
+      fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true, ...key });
+    }
+    return screen.getByRole("dialog", { name: "Send feedback" });
+  });
+}
+
 function renderApp() {
   return render(
     <I18nProvider initial="en">
@@ -61,36 +83,30 @@ describe("Send feedback in the app", () => {
   });
 
   it("opens with Cmd/Ctrl+Shift+F and keeps the draft when closed", async () => {
-    renderApp();
-    await screen.findByRole("button", { name: /Account menu/ });
-    fireEvent.keyDown(window, { key: "F", ctrlKey: true, shiftKey: true });
-    const dialog = screen.getByRole("dialog", { name: "Send feedback" });
+    const dialog = await renderAppAndOpenWithShortcut({ key: "F", ctrlKey: true, metaKey: false });
     fireEvent.change(within(dialog).getByRole("textbox", { name: /Message/ }), { target: { value: "Half written" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true });
-    const again = screen.getByRole("dialog", { name: "Send feedback" });
+    const again = await pressShortcut();
     expect((within(again).getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement).value).toBe("Half written");
   });
 
   it("reopens empty after a sent report", async () => {
-    renderApp();
-    await screen.findByRole("button", { name: /Account menu/ });
-    fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true });
-    const dialog = screen.getByRole("dialog", { name: "Send feedback" });
+    const dialog = await renderAppAndOpenWithShortcut();
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Type" }), { target: { value: "docs" } });
     fireEvent.change(within(dialog).getByRole("textbox", { name: /Message/ }), { target: { value: "Typo." } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Send feedback" })).toBeNull());
-    fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true });
-    const again = screen.getByRole("dialog", { name: "Send feedback" });
+    const again = await pressShortcut();
     expect((within(again).getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement).value).toBe("");
     expect((within(again).getByRole("combobox", { name: "Type" }) as HTMLSelectElement).value).toBe("");
   });
 
   it("the shortcut does nothing while another modal dialog is open", async () => {
-    renderApp();
-    await screen.findByRole("button", { name: /Account menu/ });
+    // The shortcut is live first (so the check below is not vacuous).
+    const dialog = await renderAppAndOpenWithShortcut();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Send feedback" })).toBeNull();
     const other = document.createElement("div");
     other.setAttribute("role", "dialog");
     other.setAttribute("aria-modal", "true");
