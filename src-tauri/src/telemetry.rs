@@ -9,10 +9,12 @@
 //! messages. Every builder below is pinned by tests against the backend's
 //! validation rules and against content canaries.
 //!
-//! Where it goes ("locked endpoints", S8): ONLY to the signed-in profile's
-//! compiled-in platform base + [`API_PATH`] (the same host the memory sync
-//! already talks to), authenticated with the login session JWT exactly like
-//! `memory::RemoteMemory`. The JWT never leaves this core and the renderer
+//! Where it goes ("locked endpoints", S8): usage events go ONLY to the
+//! signed-in profile's compiled-in platform base + [`API_PATH`] (the same
+//! host the memory sync already talks to), authenticated with the login
+//! session JWT exactly like `memory::RemoteMemory`. The one exception is
+//! the install report below: no session, always to the NaN platform's
+//! [`INSTALL_API_PATH`]. The JWT never leaves this core and the renderer
 //! never talks to the network for telemetry: it can only report a renderer
 //! crash NAME through [`telemetry_renderer_crash`], validated here.
 //!
@@ -33,6 +35,21 @@
 //! queued and stop sending for that profile until the app restarts (silent
 //! degradation, like the memory sync). Without a session nothing is sent:
 //! events wait in the queue.
+//!
+//! Install report (first run, no session): [`report_install`] sends
+//! `{install_id, app_version, os, arch}` (the same [`Meta`] values every
+//! batch carries) to the NaN platform's [`INSTALL_API_PATH`] with NO
+//! credential, so installs that never sign in are counted. Each flush
+//! retries it until the server answers 2xx (204, also for a duplicate) or
+//! an explicit 400/413 (never acceptable); then `telemetry/install_reported`
+//! records the install id it was sent for (once per install id, across launches).
+//! 408/429/5xx/network back off like a profile; any other status waits for the
+//! next launch. Linking the install to a member is server-side, from the
+//! `install_id` every authenticated batch already carries; the server only
+//! links an install whose row exists, so the NaN profile's batches stay
+//! queued until the report is done ([`waits_for_install`]). Other profiles
+//! flush first ([`install_last`]): a slow install endpoint never delays
+//! them.
 //!
 //! Crashes: a Rust panic hook appends a `crash` event with ONLY the panic
 //! location (`file:line`, build paths shortened) to `telemetry/crash.jsonl`
@@ -59,12 +76,20 @@ use crate::turn::TurnSummary;
 
 /// API path (relative to the profile's platform base).
 pub const API_PATH: &str = "/api/desktop/telemetry";
+/// Unauthenticated install report path (relative to the NaN platform base).
+pub const INSTALL_API_PATH: &str = "/api/desktop/install";
 /// Folder inside the app data dir.
 pub const DIR: &str = "telemetry";
 const QUEUE_FILE: &str = "queue.jsonl";
 /// Written by the panic hook, merged into the queue on the next launch.
 const CRASH_FILE: &str = "crash.jsonl";
 const INSTALL_FILE: &str = "install_id";
+/// The install id whose install report is done (delivered, or refused as
+/// invalid). A missing file or another id means "report it".
+const INSTALL_REPORTED_FILE: &str = "install_reported";
+/// The install report's slot in the back-off and block sets (keyed by
+/// profile id elsewhere; never a profile id).
+const INSTALL_KEY: &str = "install";
 /// The daily volume guard's counter (`{"day": "YYYY-MM-DD", "count": n}`).
 const DAILY_FILE: &str = "daily.json";
 /// Most events kept on disk; the oldest are dropped first.
@@ -895,15 +920,11 @@ pub struct Attempt {
     pub retry_after: Option<Duration>,
 }
 
-/// POST one batch. The body is never logged.
-pub async fn post_batch(
-    client: &reqwest::Client,
-    base: &str,
-    token: &str,
-    body: &Value,
-) -> Attempt {
-    let url = format!("{}{API_PATH}", base.trim_end_matches('/'));
-    match client.post(url).bearer_auth(token).json(body).send().await {
+/// The outcome of one POST: its disposition and, on a retryable reply, the
+/// server's bounded `Retry-After`. A request that never got a reply
+/// (network, timeout) is retried.
+fn attempt_from(sent: Result<reqwest::Response, reqwest::Error>) -> Attempt {
+    match sent {
         Ok(response) => {
             let disposition = classify_status(response.status().as_u16());
             let retry_after = (disposition == Disposition::Retry)
@@ -921,6 +942,17 @@ pub async fn post_batch(
             retry_after: None,
         },
     }
+}
+
+/// POST one batch. The body is never logged.
+pub async fn post_batch(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    body: &Value,
+) -> Attempt {
+    let url = format!("{}{API_PATH}", base.trim_end_matches('/'));
+    attempt_from(client.post(url).bearer_auth(token).json(body).send().await)
 }
 
 /// The largest prefix of `events` whose body fits [`MAX_BODY_BYTES`].
@@ -977,6 +1009,102 @@ pub struct FlushTarget {
     pub active: bool,
     pub base: String,
     pub token: String,
+}
+
+// ---------------------------------------------------------------------------
+// Install report (first run, no session)
+// ---------------------------------------------------------------------------
+
+/// The install report body: exactly `{install_id, app_version, os, arch}`,
+/// the same coerced values every batch carries. Nothing else.
+pub fn install_body(meta: &Meta) -> Value {
+    json!({
+        "install_id": meta.install_id,
+        "app_version": meta.app_version,
+        "os": meta.os,
+        "arch": meta.arch,
+    })
+}
+
+/// POST the install report WITHOUT any credential (no bearer token, no
+/// cookie). The body is never logged. 2xx = `Sent`, 400/413 = `Drop` (done),
+/// 408/429/5xx/network = `Retry`, everything else = `Block` (next launch).
+pub async fn post_install(client: &reqwest::Client, base: &str, body: &Value) -> Attempt {
+    let url = format!("{}{INSTALL_API_PATH}", base.trim_end_matches('/'));
+    let sent = client.post(url).json(body).send().await;
+    let status = sent
+        .as_ref()
+        .ok()
+        .map(|response| response.status().as_u16());
+    let mut attempt = attempt_from(sent);
+    // Only 400/413 mean "this report can never be accepted". Any other
+    // status `classify_status` drops (405, 409, 410, 415, 422, an
+    // unfollowed 3xx) is a server-side mismatch that a later launch may
+    // fix: stop for this launch, never mark the report done.
+    if attempt.disposition == Disposition::Drop && !matches!(status, Some(400 | 413)) {
+        attempt.disposition = Disposition::Block;
+    }
+    attempt
+}
+
+/// Whether the install report for `install_id` is done.
+fn install_reported(dir: &Path, install_id: &str) -> bool {
+    std::fs::read_to_string(dir.join(INSTALL_REPORTED_FILE))
+        .is_ok_and(|raw| raw.trim() == install_id)
+}
+
+/// Record that the install report for `install_id` is done. A failed write
+/// only means one more (deduplicated) report on a later flush.
+fn mark_install_reported(dir: &Path, install_id: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(INSTALL_REPORTED_FILE), install_id);
+}
+
+/// Send the install report unless it is done. A 2xx (204, also for a
+/// duplicate) or an explicit 400/413 (never acceptable) marks it done;
+/// anything else leaves it for a later flush. `None` = already done, no
+/// request made.
+pub async fn report_install(
+    dir: &Path,
+    meta: &Meta,
+    client: &reqwest::Client,
+    base: &str,
+) -> Option<Attempt> {
+    if install_reported(dir, &meta.install_id) {
+        return None;
+    }
+    let attempt = post_install(client, base, &install_body(meta)).await;
+    if matches!(attempt.disposition, Disposition::Sent | Disposition::Drop) {
+        mark_install_reported(dir, &meta.install_id);
+    }
+    Some(attempt)
+}
+
+/// Whether the install report is done after this flush's attempt.
+///
+/// Done = delivered (2xx) or refused for good (400/413), now or on an
+/// earlier flush/launch (`None` = no request was made this flush).
+pub fn install_done_after(dir: &Path, install_id: &str, attempt: Option<Attempt>) -> bool {
+    matches!(
+        attempt.map(|a| a.disposition),
+        Some(Disposition::Sent | Disposition::Drop)
+    ) || install_reported(dir, install_id)
+}
+
+/// Whether `profile_id`'s batches wait for the install report. Only the NaN
+/// profile's: the server links an install to a member only once its row
+/// exists, and a batch that got there first would be consumed without
+/// linking. Other platforms never link against it.
+pub fn waits_for_install(profile_id: &str) -> bool {
+    profile_id == profile::NAN_ID
+}
+
+/// The flush order: profiles that do not wait for the install report first
+/// (stable otherwise), so a slow or unreachable install endpoint never eats
+/// their share of the exit-time flush ([`EXIT_FLUSH_TIMEOUT`]).
+pub fn install_last(mut profiles: Vec<profile::Profile>) -> Vec<profile::Profile> {
+    profiles.sort_by_key(|p| waits_for_install(&p.id));
+    profiles
 }
 
 /// The per-day volume guard ([`DAILY_EVENT_CAP`]), persisted so a restart
@@ -1125,17 +1253,26 @@ pub fn init(root: &Path, app_version: &str) {
         flushing: tokio::sync::Mutex::new(()),
         renderer_crashes: AtomicU32::new(0),
         daily: Mutex::new(daily),
-        client: reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .ok(),
+        client: build_client(),
     };
     if RUNTIME.set(runtime).is_err() {
         return;
     }
     install_panic_hook();
     record(None, app_start());
+}
+
+/// The HTTP client every telemetry request goes through. Redirects are
+/// never followed: the endpoints do not redirect, and a followed 301/302/303
+/// is replayed as a GET whose 2xx would pass for a delivered report or batch.
+/// A 3xx reaches [`classify_status`] as it is.
+fn build_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
 }
 
 /// Queue one event produced under `profile` (`None` = install-level).
@@ -1217,6 +1354,54 @@ fn persist_crash(runtime: &Runtime, spec: EventSpec) {
     }
 }
 
+/// The install report while it is not done: to `base` (the NaN platform,
+/// host of the install endpoint; `None` = none configured), whatever
+/// profile is active or signed in, with its own back-off and block slot
+/// ([`INSTALL_KEY`]). Returns whether it is done ([`install_done_after`]).
+async fn report_install_due(
+    dir: &Path,
+    blocked: &Mutex<HashSet<String>>,
+    backoff: &Mutex<Backoff>,
+    client: &reqwest::Client,
+    meta: &Meta,
+    base: Option<&str>,
+) -> bool {
+    if install_reported(dir, &meta.install_id) {
+        return true;
+    }
+    let is_blocked = blocked
+        .lock()
+        .map(|set| set.contains(INSTALL_KEY))
+        .unwrap_or(true);
+    let ready = backoff
+        .lock()
+        .map(|b| b.ready(INSTALL_KEY, Instant::now()))
+        .unwrap_or(false);
+    let Some(base) = base.filter(|_| !is_blocked && ready) else {
+        return false;
+    };
+    let attempt = report_install(dir, meta, client, base).await;
+    match attempt.map(|attempt| (attempt.disposition, attempt.retry_after)) {
+        Some((Disposition::Retry, retry_after)) => {
+            if let Ok(mut slots) = backoff.lock() {
+                slots.fail(INSTALL_KEY, Instant::now(), retry_after);
+            }
+        }
+        Some((Disposition::Block, _)) => {
+            if let Ok(mut set) = blocked.lock() {
+                set.insert(INSTALL_KEY.to_string());
+            }
+        }
+        Some(_) => {
+            if let Ok(mut slots) = backoff.lock() {
+                slots.reset(INSTALL_KEY);
+            }
+        }
+        None => {}
+    }
+    install_done_after(dir, &meta.install_id, attempt)
+}
+
 /// Flush every signed-in profile once (serialized with other flushes).
 async fn flush_all() {
     let Some(runtime) = RUNTIME.get() else {
@@ -1232,42 +1417,107 @@ async fn flush_all() {
     let store = read_store(&runtime.root);
     let active = store.as_ref().and_then(|s| s.active_profile.clone());
     let meta = runtime.meta();
-    for profile in profile::canonical_profiles() {
+    flush_profiles(&FlushContext {
+        dir: &runtime.dir,
+        queue: &runtime.queue,
+        blocked: &runtime.blocked,
+        backoff: &runtime.backoff,
+        client,
+        meta: &meta,
+        active: active.as_deref(),
+        install_base: install_base(),
+        realm: &|id| {
+            store
+                .as_ref()
+                .and_then(|s| s.binding(id))
+                .map(|user| user.realm.clone())
+        },
+        platform: &crate::device_flow::platform_base,
+        token: &crate::chat::read_session_token,
+    })
+    .await;
+}
+
+/// The install report's host: always the NaN platform, whichever profile is
+/// active or signed in (it takes no profile on purpose).
+fn install_base() -> Option<String> {
+    crate::device_flow::platform_base(profile::NAN_ID)
+}
+
+/// Everything one flush needs, injected so the flush can be run against a
+/// mock server (`flush_all` fills it from the process-wide runtime).
+struct FlushContext<'a> {
+    dir: &'a Path,
+    queue: &'a Mutex<Queue>,
+    blocked: &'a Mutex<HashSet<String>>,
+    backoff: &'a Mutex<Backoff>,
+    client: &'a reqwest::Client,
+    meta: &'a Meta,
+    active: Option<&'a str>,
+    install_base: Option<String>,
+    /// The realm of the user bound to a profile (`None` = signed out).
+    realm: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// A profile's platform base.
+    platform: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// A profile's session token (read from the vault).
+    token: &'a (dyn Fn(&str) -> Option<String> + Sync),
+}
+
+/// Flush every signed-in profile once: the install report, then each
+/// profile's batches (see [`install_last`], [`waits_for_install`]).
+async fn flush_profiles(ctx: &FlushContext<'_>) {
+    let FlushContext {
+        dir,
+        queue,
+        blocked: blocked_set,
+        backoff: backoff_slots,
+        client,
+        meta,
+        active,
+        ..
+    } = ctx;
+    for profile in install_last(profile::canonical_profiles()) {
         let id = profile.id;
-        let blocked = runtime
-            .blocked
+        // NaN batches stay queued until the install report is done: the
+        // server links an install to a member only once its row exists (an
+        // unknown install id never creates one).
+        if waits_for_install(&id)
+            && !report_install_due(
+                dir,
+                blocked_set,
+                backoff_slots,
+                client,
+                meta,
+                ctx.install_base.as_deref(),
+            )
+            .await
+        {
+            continue;
+        }
+        let blocked = blocked_set
             .lock()
             .map(|set| set.contains(&id))
             .unwrap_or(true);
-        let ready = runtime
-            .backoff
+        let ready = backoff_slots
             .lock()
             .map(|b| b.ready(&id, Instant::now()))
             .unwrap_or(false);
         if blocked || !ready {
             continue;
         }
-        let Some(realm) = store
-            .as_ref()
-            .and_then(|s| s.binding(&id))
-            .map(|user| user.realm.clone())
-        else {
+        let Some(realm) = (ctx.realm)(&id) else {
             continue;
         };
-        let is_active = active.as_deref() == Some(id.as_str());
+        let is_active = *active == Some(id.as_str());
         // Nothing to send: do not even read the credential vault.
-        let queued = runtime
-            .queue
+        let queued = queue
             .lock()
             .map(|queue| queue.has_for(&id, &realm, is_active))
             .unwrap_or(false);
         if !queued {
             continue;
         }
-        let (Some(base), Some(token)) = (
-            crate::device_flow::platform_base(&id),
-            crate::chat::read_session_token(&id),
-        ) else {
+        let (Some(base), Some(token)) = ((ctx.platform)(&id), (ctx.token)(&id)) else {
             continue;
         };
         let target = FlushTarget {
@@ -1277,22 +1527,22 @@ async fn flush_all() {
             base,
             token,
         };
-        match flush_profile(&runtime.queue, &meta, client, &target)
+        match flush_profile(queue, meta, client, &target)
             .await
             .map(|attempt| (attempt.disposition, attempt.retry_after))
         {
             Some((Disposition::Retry, retry_after)) => {
-                if let Ok(mut backoff) = runtime.backoff.lock() {
+                if let Ok(mut backoff) = backoff_slots.lock() {
                     backoff.fail(&id, Instant::now(), retry_after);
                 }
             }
             Some((Disposition::Block, _)) => {
-                if let Ok(mut blocked) = runtime.blocked.lock() {
+                if let Ok(mut blocked) = blocked_set.lock() {
                     blocked.insert(id);
                 }
             }
             Some(_) => {
-                if let Ok(mut backoff) = runtime.backoff.lock() {
+                if let Ok(mut backoff) = backoff_slots.lock() {
                     backoff.reset(&id);
                 }
             }
@@ -2278,10 +2528,26 @@ mod tests {
     fn mock_server(statuses: Vec<u16>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
+        // Every reply carries a Location (only a 3xx makes it matter): back
+        // at this same server, so a followed redirect would be a request.
+        let location = format!("{base}/followed");
+        listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
             for status in statuses {
-                let (mut stream, _) = listener.accept().expect("accept");
+                // A missing request fails the test (join) instead of hanging it.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "no request arrived");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).expect("blocking stream");
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 8192];
                 loop {
@@ -2308,9 +2574,14 @@ mod tests {
                 seen.push(String::from_utf8_lossy(&buf).to_string());
                 // The per-account cap's shape: a 202 that dropped everything is
                 // still delivered (removed from the queue, never retried).
-                let body = r#"{"accepted":0,"duplicates":0,"dropped":3}"#;
+                // A 204 (the install endpoint) has no body.
+                let body = if status == 204 {
+                    ""
+                } else {
+                    r#"{"accepted":0,"duplicates":0,"dropped":3}"#
+                };
                 let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nretry-after: 120\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nretry-after: 120\r\nlocation: {location}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 std::io::Write::write_all(&mut stream, reply.as_bytes()).expect("write");
@@ -2451,5 +2722,472 @@ mod tests {
         ))
         .map(|a| a.disposition);
         assert_eq!(last, None);
+    }
+
+    // ---- install report (first run, no session) ------------------------------
+
+    #[test]
+    fn the_install_body_carries_only_the_four_install_fields() {
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "15.1");
+        let body = install_body(&meta);
+        let keys: HashSet<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            HashSet::from(["install_id", "app_version", "os", "arch"])
+        );
+        assert_eq!(body["install_id"], meta.install_id.as_str());
+        assert_eq!(body["app_version"], "0.2.24");
+        assert!(matches!(
+            body["os"].as_str(),
+            Some("macos" | "windows" | "linux")
+        ));
+        assert_eq!(body["arch"], meta.arch.as_str());
+    }
+
+    #[test]
+    fn the_install_is_reported_once_without_credentials() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "15.1");
+        let (base, server) = mock_server(vec![204]);
+        let first =
+            tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client(), &base));
+        assert_eq!(first.map(|a| a.disposition), Some(Disposition::Sent));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert!(request.starts_with("POST /api/desktop/install "));
+        let split = request.find("\r\n\r\n").unwrap();
+        let head = request[..split].to_ascii_lowercase();
+        assert!(!head.contains("\r\nauthorization:"), "no session token");
+        assert!(!head.contains("\r\ncookie:"), "no cookie");
+        let body: Value = serde_json::from_str(&request[split + 4..]).unwrap();
+        assert_eq!(body, install_body(&meta));
+        assert!(install_reported(tmp.path(), &meta.install_id));
+        // Later flushes and launches make no request (nothing listens on 9).
+        let again = tauri::async_runtime::block_on(report_install(
+            tmp.path(),
+            &meta,
+            &client(),
+            "http://127.0.0.1:9",
+        ));
+        assert_eq!(again, None);
+    }
+
+    #[test]
+    fn install_report_outcomes_follow_the_server_contract() {
+        // 204 = accepted or duplicate; 400/413 = invalid, never resent;
+        // 408/429/5xx = retry later; 404 (endpoint missing) = next launch.
+        for (status, want, done) in [
+            (204, Disposition::Sent, true),
+            (400, Disposition::Drop, true),
+            (413, Disposition::Drop, true),
+            // Any other status classify_status drops is NOT "invalid for
+            // good": stop for this launch, never mark it done.
+            (405, Disposition::Block, false),
+            (409, Disposition::Block, false),
+            (422, Disposition::Block, false),
+            (300, Disposition::Block, false),
+            (408, Disposition::Retry, false),
+            (429, Disposition::Retry, false),
+            (500, Disposition::Retry, false),
+            (503, Disposition::Retry, false),
+            (404, Disposition::Block, false),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let (base, server) = mock_server(vec![status]);
+            let attempt =
+                tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client(), &base));
+            server.join().unwrap();
+            assert_eq!(attempt.map(|a| a.disposition), Some(want), "{status}");
+            assert_eq!(
+                install_reported(tmp.path(), &meta.install_id),
+                done,
+                "{status}"
+            );
+            let hint = attempt.and_then(|a| a.retry_after);
+            if want == Disposition::Retry {
+                assert_eq!(hint, Some(Duration::from_secs(120)), "{status}");
+            } else {
+                assert_eq!(hint, None, "{status}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_redirected_install_report_is_not_followed_and_not_done() {
+        // The production client (never follows): a 302 must not be replayed
+        // as a GET whose 2xx would mark the report delivered. One request
+        // only (the mock serves one), blocked for this launch.
+        for status in [301, 302, 303, 307] {
+            let tmp = TempDir::new().unwrap();
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let (base, server) = mock_server(vec![status]);
+            let client = build_client().expect("client");
+            let attempt =
+                tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client, &base));
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1, "{status}");
+            assert!(requests[0].starts_with("POST /api/desktop/install "));
+            assert_eq!(
+                attempt.map(|a| a.disposition),
+                Some(Disposition::Block),
+                "{status}"
+            );
+            assert!(!install_reported(tmp.path(), &meta.install_id), "{status}");
+        }
+    }
+
+    #[test]
+    fn an_unreachable_install_endpoint_is_retried_later() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let attempt = tauri::async_runtime::block_on(report_install(
+            tmp.path(),
+            &meta,
+            &client(),
+            &format!("http://127.0.0.1:{port}"),
+        ));
+        assert_eq!(attempt.map(|a| a.disposition), Some(Disposition::Retry));
+        assert!(!install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn the_install_reported_flag_belongs_to_one_install_id() {
+        let tmp = TempDir::new().unwrap();
+        let id = load_install_id(tmp.path());
+        assert!(!install_reported(tmp.path(), &id), "first run");
+        mark_install_reported(tmp.path(), &id);
+        assert!(
+            install_reported(tmp.path(), &id),
+            "persisted across launches"
+        );
+        assert!(
+            !install_reported(tmp.path(), &uuid::Uuid::new_v4().to_string()),
+            "a new install id is reported again"
+        );
+        assert!(
+            !crate::profile::is_known_profile_id(INSTALL_KEY),
+            "its back-off/block slot never clashes with a profile"
+        );
+    }
+
+    /// The flusher's install-report slots, as on a fresh launch: the block
+    /// set and the back-off.
+    fn install_slots() -> (Mutex<HashSet<String>>, Mutex<Backoff>) {
+        (Mutex::new(HashSet::new()), Mutex::new(Backoff::default()))
+    }
+
+    /// One flush's install step (what `flush_all` runs before the NaN
+    /// profile's batches).
+    fn install_due(
+        dir: &Path,
+        slots: &(Mutex<HashSet<String>>, Mutex<Backoff>),
+        meta: &Meta,
+        base: Option<&str>,
+    ) -> bool {
+        tauri::async_runtime::block_on(report_install_due(
+            dir,
+            &slots.0,
+            &slots.1,
+            &client(),
+            meta,
+            base,
+        ))
+    }
+
+    #[test]
+    fn the_install_report_always_goes_to_the_nan_platform() {
+        let nan = crate::device_flow::platform_base(crate::profile::NAN_ID);
+        assert!(nan.is_some());
+        assert_eq!(install_base(), nan);
+        // Never the Helmcode platform (a debug mock override serves both).
+        if std::env::var("NAN_DESKTOP_MOCK_PLATFORM").is_err() {
+            assert_ne!(
+                install_base(),
+                crate::device_flow::platform_base(crate::profile::HELMCODE_ID)
+            );
+        }
+    }
+
+    #[test]
+    fn only_nan_batches_wait_and_they_flush_last() {
+        assert!(waits_for_install(crate::profile::NAN_ID));
+        assert!(!waits_for_install(crate::profile::HELMCODE_ID));
+        let order: Vec<String> = install_last(crate::profile::canonical_profiles())
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(order.len(), crate::profile::canonical_profiles().len());
+        assert_eq!(order[0], crate::profile::HELMCODE_ID, "never starved");
+        assert_eq!(order.last().unwrap(), crate::profile::NAN_ID);
+    }
+
+    #[test]
+    fn the_install_is_done_once_delivered_or_refused_for_good() {
+        let tmp = TempDir::new().unwrap();
+        let refused = Some(Attempt {
+            disposition: Disposition::Drop,
+            retry_after: None,
+        });
+        assert!(
+            install_done_after(tmp.path(), "id", refused),
+            "400/413 is terminal"
+        );
+        let retry = Some(Attempt {
+            disposition: Disposition::Retry,
+            retry_after: None,
+        });
+        assert!(!install_done_after(tmp.path(), "id", retry));
+        assert!(!install_done_after(tmp.path(), "id", None));
+        mark_install_reported(tmp.path(), "id");
+        assert!(
+            install_done_after(tmp.path(), "id", None),
+            "done on an earlier launch"
+        );
+    }
+
+    #[test]
+    fn a_throttled_install_report_backs_off_and_keeps_nan_waiting() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![429]);
+        assert!(!install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert_eq!(server.join().unwrap().len(), 1);
+        let delay = |slots: &(Mutex<HashSet<String>>, Mutex<Backoff>)| {
+            slots.1.lock().unwrap().until[INSTALL_KEY].1
+        };
+        assert_eq!(delay(&slots), Duration::from_secs(120), "Retry-After");
+        // Still backing off: no request (a refused one would double it).
+        assert!(!install_due(
+            tmp.path(),
+            &slots,
+            &meta,
+            Some("http://127.0.0.1:9")
+        ));
+        assert_eq!(delay(&slots), Duration::from_secs(120));
+        assert!(!slots.0.lock().unwrap().contains(INSTALL_KEY));
+        assert!(!install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn a_missing_install_endpoint_waits_for_the_next_launch() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![404]);
+        assert!(!install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(slots.0.lock().unwrap().contains(INSTALL_KEY));
+        // Blocked: no request (a refused one would add a back-off entry).
+        assert!(!install_due(
+            tmp.path(),
+            &slots,
+            &meta,
+            Some("http://127.0.0.1:9")
+        ));
+        assert!(slots.1.lock().unwrap().until.is_empty());
+        assert!(!install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn a_delivered_install_report_releases_nan_batches_for_good() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        assert!(
+            !install_due(tmp.path(), &slots, &meta, None),
+            "no platform: not done"
+        );
+        let (base, server) = mock_server(vec![204]);
+        assert!(install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(install_reported(tmp.path(), &meta.install_id));
+        assert!(slots.1.lock().unwrap().until.is_empty());
+        assert!(
+            install_due(tmp.path(), &slots, &meta, None),
+            "done: no request, no platform needed"
+        );
+    }
+
+    #[test]
+    fn a_whole_flush_sends_helmcode_regardless_and_nan_only_after_the_install() {
+        let tmp = TempDir::new().unwrap();
+        let mut queue = Queue::open(tmp.path(), unix_now());
+        for _ in 0..2 {
+            queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
+        }
+        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
+        let queue = Mutex::new(queue);
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        // Flush 1: Helmcode batch, install 429 (NaN waits). Flush 2: install
+        // 204, then the NaN batch.
+        let (base, server) = mock_server(vec![202, 429, 204, 202]);
+        let realm = |id: &str| match id {
+            "nan" => Some("realm-a".to_string()),
+            "helmcode" => Some("realm-h".to_string()),
+            _ => None,
+        };
+        let platform = |_: &str| Some(base.clone());
+        let token = |id: &str| Some(format!("jwt-{id}"));
+        let flush = || {
+            tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+                dir: tmp.path(),
+                queue: &queue,
+                blocked: &slots.0,
+                backoff: &slots.1,
+                client: &client(),
+                meta: &meta,
+                active: Some("nan"),
+                install_base: Some(base.clone()),
+                realm: &realm,
+                platform: &platform,
+                token: &token,
+            }))
+        };
+        flush();
+        assert_eq!(queue.lock().unwrap().len(), 2, "NaN kept, Helmcode sent");
+        slots.1.lock().unwrap().reset(INSTALL_KEY);
+        flush();
+        assert_eq!(queue.lock().unwrap().len(), 0);
+        let requests = server.join().unwrap();
+        let paths: Vec<&str> = requests
+            .iter()
+            .map(|r| r.split(' ').nth(1).unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/api/desktop/telemetry",
+                "/api/desktop/install",
+                "/api/desktop/install",
+                "/api/desktop/telemetry",
+            ]
+        );
+        assert!(requests[0].contains("jwt-helmcode"), "Helmcode first");
+        assert!(requests[3].contains("jwt-nan"), "NaN only after the 204");
+        let batch = &requests[3];
+        let body: Value =
+            serde_json::from_str(&batch[batch.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(
+            body["install_id"],
+            meta.install_id.as_str(),
+            "links the install"
+        );
+        assert_eq!(body["events"].as_array().unwrap().len(), 2);
+        assert!(install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn the_install_report_backs_off_until_delivered_then_clears_it() {
+        // Only the install step (the batch that follows it is covered by
+        // `a_whole_flush_...`): 429 and 500 back off, a 204 is done and
+        // clears the slot. One mock server answers in arrival order.
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![429, 500, 204]);
+        for status in [429, 500] {
+            assert!(
+                !install_due(tmp.path(), &slots, &meta, Some(&base)),
+                "{status}"
+            );
+            assert!(slots.1.lock().unwrap().until.contains_key(INSTALL_KEY));
+            // The next flush, still backing off: no request.
+            assert!(!install_due(tmp.path(), &slots, &meta, Some(&base)));
+            // The back-off elapses (its delay is kept, as in production).
+            if let Some((at, _)) = slots.1.lock().unwrap().until.get_mut(INSTALL_KEY) {
+                *at = Instant::now();
+            }
+        }
+        // Delivered after the failures: done, and the back-off is cleared.
+        assert!(install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert!(slots.1.lock().unwrap().until.is_empty());
+        let paths: Vec<String> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|r| r.split(' ').nth(1).unwrap().to_string())
+            .collect();
+        assert_eq!(paths, ["/api/desktop/install"; 3]);
+    }
+
+    #[test]
+    fn the_install_is_reported_before_anyone_signs_in() {
+        // Nobody signed in (no realm for any profile), nothing queued: the
+        // install report still goes out, once, to the install base.
+        let tmp = TempDir::new().unwrap();
+        let queue = Mutex::new(Queue::open(tmp.path(), unix_now()));
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![204]);
+        let realm = |_: &str| None;
+        let platform = |_: &str| None;
+        let token = |_: &str| None;
+        tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+            dir: tmp.path(),
+            queue: &queue,
+            blocked: &slots.0,
+            backoff: &slots.1,
+            client: &client(),
+            meta: &meta,
+            active: None,
+            install_base: Some(base),
+            realm: &realm,
+            platform: &platform,
+            token: &token,
+        }));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /api/desktop/install "));
+        assert!(install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn the_install_goes_to_the_install_base_when_only_helmcode_is_signed_in() {
+        let tmp = TempDir::new().unwrap();
+        let mut queue = Queue::open(tmp.path(), unix_now());
+        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
+        let queue = Mutex::new(queue);
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (nan_base, nan_server) = mock_server(vec![204]);
+        let (helmcode_base, helmcode_server) = mock_server(vec![202]);
+        let realm = |id: &str| (id == "helmcode").then(|| "realm-h".to_string());
+        let platform = |_: &str| Some(helmcode_base.clone());
+        let token = |id: &str| Some(format!("jwt-{id}"));
+        tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+            dir: tmp.path(),
+            queue: &queue,
+            blocked: &slots.0,
+            backoff: &slots.1,
+            client: &client(),
+            meta: &meta,
+            active: Some("helmcode"),
+            install_base: Some(nan_base),
+            realm: &realm,
+            platform: &platform,
+            token: &token,
+        }));
+        let installs = nan_server.join().unwrap();
+        assert_eq!(installs.len(), 1);
+        assert!(installs[0].starts_with("POST /api/desktop/install "));
+        let batches = helmcode_server.join().unwrap();
+        assert_eq!(batches.len(), 1, "only the Helmcode batch, no install");
+        assert!(batches[0].starts_with("POST /api/desktop/telemetry "));
+        assert!(batches[0].contains("jwt-helmcode"));
+        assert!(install_reported(tmp.path(), &meta.install_id));
     }
 }
