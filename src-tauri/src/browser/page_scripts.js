@@ -165,11 +165,32 @@ function nanPageScripts(d, w) {
     return clip(form.getAttribute('name') || form.getAttribute('id') || path, LABEL_MAX);
   }
 
-  // Whether `el` (or something inside it) is what the page shows at the
-  // viewport point x, y.
-  function under(el, x, y) {
+  // Content embedded from another document: the scripts cannot see into
+  // it, so a click there is never one the core checked.
+  var FRAME = /^(IFRAME|FRAME|OBJECT|EMBED)$/;
+
+  // The innermost element the page shows at viewport point x, y, looking
+  // through open shadow roots (document.elementFromPoint stops at their
+  // host). A closed shadow root cannot be looked into.
+  function deepHit(x, y) {
     var hit = d.elementFromPoint(x, y);
-    return !!hit && (hit === el || el.contains(hit));
+    for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth++) {
+      var root = hit.shadowRoot, inner = root.elementFromPoint ? root.elementFromPoint(x, y) : null;
+      if (!inner || inner === hit || !root.contains(inner)) break;
+      hit = inner;
+    }
+    return hit;
+  }
+
+  // Why a click at viewport point x, y would not land on `el` (or
+  // something inside it): 'covered' when another element is there,
+  // 'embedded_frame' when what is there is a frame, even one inside
+  // `el` or inside a shadow root; null when it would.
+  function missAt(el, x, y) {
+    var hit = d.elementFromPoint(x, y);
+    if (!hit || !(hit === el || el.contains(hit))) return 'covered';
+    var deep = deepHit(x, y);
+    return deep && FRAME.test(deep.tagName) ? 'embedded_frame' : null;
   }
 
   // P.at (D21): the viewport CSS point of the last screenshot the model
@@ -187,7 +208,7 @@ function nanPageScripts(d, w) {
       x -= (w.scrollX || 0) - bx; y -= (w.scrollY || 0) - by;
       if (outside()) return { error: 'covered' };
     }
-    if (!under(el, x, y)) return { error: 'covered' };
+    var miss = missAt(el, x, y); if (miss) return { error: miss };
     return { x: Math.round(x), y: Math.round(y) };
   }
 
@@ -223,7 +244,7 @@ function nanPageScripts(d, w) {
     var c = clickable(P); if (c.error) return c;
     if (c.at) return { ok: true, x: c.at.x, y: c.at.y };
     var r = c.el.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
-    if (!under(c.el, x, y)) return { error: 'covered' };
+    var miss = missAt(c.el, x, y); if (miss) return { error: miss };
     return { ok: true, x: x, y: y };
   }
 
@@ -341,11 +362,13 @@ function nanPageScripts(d, w) {
   // The element at viewport point (P.x, P.y) of the last screenshot (D21):
   // the interactive element there (or the element itself), registered and
   // described, with the address and scroll the core compares with the
-  // screenshot's. An embedded frame is described as itself, never as an
-  // interactive ancestor, so the core sees it is a frame and refuses it.
+  // screenshot's. An embedded frame there (even inside an open shadow
+  // root) is described as itself, never as an interactive ancestor or
+  // shadow host, so the core sees it is a frame and refuses it.
   function point(P) {
     var hit = d.elementFromPoint(P.x, P.y); if (!hit) return { error: 'no_element' };
-    var el = /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(hit.tagName) ? hit : (hit.closest(SEL) || hit);
+    var deep = deepHit(P.x, P.y);
+    var el = deep && FRAME.test(deep.tagName) ? deep : (hit.closest(SEL) || hit);
     var out = describeElement(el);
     out.id = idFor(registry(), el);
     out.url = String(w.location.href);

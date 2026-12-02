@@ -414,6 +414,39 @@ describe("page scripts: pointing at a screenshot point (D21)", () => {
     const hit = run("point", { x: 5, y: 5 }) as Result & { field: { tag: string } };
     expect(hit.field.tag).toBe("iframe");
   });
+  it("describes a frame inside an open shadow root as the frame, not its host", () => {
+    document.body.innerHTML = `<x-pay aria-label="Pay with card" role="button"></x-pay>`;
+    const host = document.querySelector("x-pay")!;
+    const frame = host.attachShadow({ mode: "open" }).appendChild(document.createElement("iframe"));
+    stub(document, "elementFromPoint", { value: () => host });
+    stub(host.shadowRoot!, "elementFromPoint", { value: () => frame });
+    const hit = run("point", { x: 5, y: 5 }) as Result & { field: { tag: string } };
+    expect(hit.field.tag).toBe("iframe");
+  });
+  it("refuses a trusted click that would land in a frame inside the element or a shadow root", () => {
+    // The wrapper is what gets numbered and labelled; the click at its
+    // centre (or at a pointed spot) would land in the frame inside it.
+    document.body.innerHTML = `<div role="button" aria-label="Continue"><iframe title="Pay"></iframe></div><x-pay role="button" aria-label="Checkout"></x-pay>`;
+    const frame = document.querySelector("iframe")!;
+    const host = document.querySelector("x-pay")!;
+    const inner = host.attachShadow({ mode: "open" }).appendChild(document.createElement("iframe"));
+    let hit: Element = frame;
+    stub(document, "elementFromPoint", { value: () => hit });
+    stub(host.shadowRoot!, "elementFromPoint", { value: () => inner });
+    const page = read();
+    const wrapper = idOf(page, "Continue");
+    expect(run("aimClick", { id: wrapper, label: "Continue" }).error).toBe("embedded_frame");
+    expect(run("aimClick", { id: wrapper, label: "Continue", at: { x: 40, y: 20 } }).error).toBe("embedded_frame");
+    hit = host;
+    const shadowed = idOf(page, "Checkout");
+    expect(run("aimClick", { id: shadowed, label: "Checkout" }).error).toBe("embedded_frame");
+    expect(run("aimClick", { id: shadowed, label: "Checkout", at: { x: 40, y: 20 } }).error).toBe("embedded_frame");
+    // An ordinary element inside the wrapper is still clicked.
+    const span = document.createElement("span");
+    document.querySelector("div")!.appendChild(span);
+    hit = span;
+    expect(run("aimClick", { id: wrapper, label: "Continue" }).ok).toBe(true);
+  });
   it("aims at the pointed spot of the element, without scrolling it to its centre", () => {
     document.body.innerHTML = `<canvas aria-label="Map" role="img"></canvas><input aria-label="Note"><div id="banner">Cookies</div>`;
     const canvas = document.querySelector("canvas")!;

@@ -966,6 +966,9 @@ impl BrowserError {
                 ),
                 "sensitive" => sensitive_field_error(FieldClass::Password),
                 "bad_selector" => tools::error("bad_selector", "That CSS selector is not valid."),
+                // The page scripts found a frame where the click would land
+                // (inside the element, or inside a shadow root).
+                "embedded_frame" => embedded_frame_error(),
                 // Codes of the Chrome extension (its docs/PROTOCOL.md).
                 "covered" => tools::error(
                     "covered",
@@ -3149,6 +3152,9 @@ mod tests {
         assert!(
             page("covered").contains("\"covered\"") && page("covered").contains("browser_read")
         );
+        // A frame where the click would land (inside the element or a
+        // shadow root): the same answer as clicking the frame itself.
+        assert_eq!(page("embedded_frame"), embedded_frame_error());
         let busy = page("debugger_unavailable");
         assert!(busy.contains("browser_busy") && busy.contains("another debugger"));
         // F5 copy rule: the advice names every cause the user can act on
