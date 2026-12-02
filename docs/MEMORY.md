@@ -93,35 +93,56 @@ chat never blocks and you are never signed out because of it.
 
 ## Image edits (lineage)
 
-Editing an image (NaN community, desktop sessions only) sends the 1 to 3
-selected images and your instruction to `POST /v1/images/edits` on the
-platform API, authenticated with your desktop login session (never the
+Editing an image happens in the chat (both profiles, desktop sessions
+only): "Edit" in a chat image's menu (generated, edited or attached), or
+"Edit images" in the composer, opens the edit mode above the composer, and
+the composer text is the instruction. An edit sends 1 to 5 selected images
+(the base plus up to 4 references) and your instruction to the profile's
+platform API (`POST /v1/images/edits` on NaN, `POST /v1/desktop/images/edits` on
+Helmcode; each image at most 20 MB, checked when a file is picked and again
+before sending; a copy larger than the image service takes, 3.5 MB, is
+scaled down and re-encoded in memory just for the upload, the original
+file is never changed), authenticated with your desktop login session (never the
 inference key). The Rust core reads the image bytes from disk itself; only
-this app's own images are accepted: chat images under `<app data>/images`
-and files you pick with the native dialog (or open from the preview pane
-in the Image Studio), which must sit inside one of your working folders
-and are never taken from credential, login-item, shell-startup or key-file
-locations (copied to `<app data>/images/staged` and kept there so the
-Studio can reuse them across edits; the copies are removed at startup once
-they are older than 24 h).
-The Image Studio keeps its session (base, references, history) in memory
-only while the app runs; nothing about it is persisted beyond the chat
-rows each edit creates. Removing the base (the X on it) only drops that
-in-memory session (base, references, history, marks); it deletes nothing on
-disk or in `chat.db`, and the next edit starts a new conversation. Likewise
+this app's own images are accepted: chat images under `<app data>/images`,
+images you attached to a sent message (`<app data>/images/attachments`),
+and staged copies of your own files. Files you choose with the native
+multi-select dialog (opened by the core) or drop on the chat window while
+editing can come from ANY folder: the path comes from the operating system,
+never from the app's web view, so no working-folder grant is needed and
+none is widened. A file the chat or the preview pane shows from a working
+folder is staged only through that folder's grant. Whatever the source, a
+file is never taken from the app data folder or from credential,
+login-item, shell-startup, key-file or `.env`-style locations; the checked
+bytes are copied to `<app data>/images/staged` and kept there so the next
+iterations can reuse them (the copies are removed at startup once they are
+older than 24 h).
+Image chips already in the composer (attached or pasted) join the edit as
+references: their prepared copies under `<app data>/images/attachments`
+are used as they are, nothing is copied again. A pick or a drop stages at
+most as many files as the edit still takes, so nothing is copied only to be
+thrown away.
+The edit mode keeps its images and marks in memory only while it is open;
+nothing about it is persisted beyond the chat rows each edit creates.
+Leaving it (Esc, the X on the "Editing" chip, or another chat) deletes
+nothing on disk or in `chat.db`. Likewise
 "Remove from preview" only makes the preview pane forget the image; the
-file and its chat row are untouched. Region marks (brush strokes, the rectangle) stay
+file and its chat row are untouched. Region marks (brush strokes,
+rectangles; Undo or Cmd/Ctrl+Z removes the last one) stay
 on an overlay in memory and are never drawn into your image. An edit with
-marks paints them onto a copy of the base (PNG, written by the core to
+marks paints them onto a copy of the base (PNG at most 2048 px on its
+long side, written by the core to
 `<app data>/images/annotations`), sends that copy as the second image right
 after the untouched base, and adds a fixed sentence to the instruction
 ("only change the area marked in magenta in the second image"); the stored
 chat row carries that full instruction. The marked copy is deleted as soon
-as its edit ends (done, error or cancel), is never a history image, and a
+as its edit ends (done, error or cancel), never shows in the chat, and a
 copy left by a crash is removed by the same 24 h startup sweep as the
-staged files. The region tools need an edit model that takes at least two
-images (the community's qwen); on a one-image model they are shown as
-unavailable. The result comes back
+staged files. The marked copy rides in one extra slot, so a request
+carries at most 6 images (5 of yours plus the marked copy). The region
+tools need an edit model that takes at least two images per request (both
+profiles' `gemini-nano-banana-2.1` takes six); on a one-image model they
+are shown as unavailable. The result comes back
 inline (`b64_json`), is saved locally like a generated image and stored in
 `chat.db` as a new assistant row whose `parent_message_id` points at the
 message the source image came from; the chat shows it with an "Edited"

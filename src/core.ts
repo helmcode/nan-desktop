@@ -135,6 +135,10 @@ export type ChatSendArgs = {
   /// `share_artifact`; `paywall` only adds a one-line hint so it can explain
   /// the plan lacks them. Omitted when off/unknown.
   artifacts?: "on" | "paywall";
+  /// R-V1: the technical details of a video request ("Ask for a change in
+  /// this scene"), for the model only: the core validates them and adds a
+  /// system note for this reply; they are never stored or shown.
+  videoContext?: import("./video/api").VideoAskContext;
 };
 
 // ---------------------------------------------------------------------------
@@ -340,6 +344,56 @@ export type WebPreviewErrorKind =
 
 export function fetchWebPreview(profileId: string, url: string): Promise<WebPreview> {
   return invoke<WebPreview>("web_preview_fetch", { profileId, url });
+}
+
+// ---------------------------------------------------------------------------
+// Shared artifact links in the preview (issue #57) - src/artifact_link.rs
+//
+// The core fetches the share page and the artifact bytes itself (no
+// credentials). HTML comes back as a sandboxed site URL (the same
+// ephemeral document class as a user's own HTML file); every other type as
+// base64 bytes for the existing renderers.
+// ---------------------------------------------------------------------------
+
+export type ArtifactLinkKind = "html" | "pdf" | "image" | "markdown" | "text" | "sheet" | "docx";
+
+export interface ArtifactLinkPayload {
+  kind: string;
+  title?: string | null;
+  filename?: string | null;
+  size: number;
+  base64?: string;
+  siteUrl?: string;
+}
+
+export interface ArtifactLinkPreview {
+  kind: ArtifactLinkKind | "unsupported";
+  title: string | null;
+  filename: string | null;
+  bytes: Uint8Array;
+  /// HTML only, and only the core's sandboxed scheme; null otherwise.
+  siteUrl: string | null;
+}
+
+const ARTIFACT_KINDS: ReadonlySet<string> = new Set(["html", "pdf", "image", "markdown", "text", "sheet", "docx"]);
+
+/// The sandboxed URL of an HTML artifact, or null (any other kind, or a
+/// URL that is not the core's site scheme: never frame an arbitrary URL).
+export function artifactSiteUrl(payload: ArtifactLinkPayload): string | null {
+  if (payload.kind !== "html" || typeof payload.siteUrl !== "string") return null;
+  return SITE_URL.test(payload.siteUrl) ? payload.siteUrl : null;
+}
+
+export async function fetchArtifactLinkPreview(url: string): Promise<ArtifactLinkPreview> {
+  const payload = await invoke<ArtifactLinkPayload>("artifact_link_preview", { url });
+  const label = (value: unknown) => (typeof value === "string" && value.trim() ? value : null);
+  return {
+    kind: ARTIFACT_KINDS.has(payload.kind) ? (payload.kind as ArtifactLinkKind) : "unsupported",
+    title: label(payload.title),
+    filename: label(payload.filename),
+    bytes: typeof payload.base64 === "string" ? base64ToBytes(payload.base64) : new Uint8Array(),
+    siteUrl: artifactSiteUrl(payload),
+  };
 }
 
 // ---------------------------------------------------------------------------

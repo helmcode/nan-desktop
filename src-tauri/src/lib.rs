@@ -29,6 +29,7 @@ mod credentials;
 mod device_flow;
 // Image editing (`/v1/images/edits`, desktop sessions only).
 mod image_edit;
+mod image_edit_fit;
 mod images;
 // Safe URL handling: open_external validation + main-window navigation
 // guard (external review B3).
@@ -40,6 +41,8 @@ mod memory;
 mod native_host;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
+// Issue #57: shared artifact links shown with their content in the pane.
+mod artifact_link;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;
@@ -67,6 +70,9 @@ mod tools;
 mod tts;
 // Turn continuity: end reasons, step budget, tool-trace replay, summary.
 mod turn;
+// R-V1: videos (HyperFrames projects): library, model tools, sandboxed
+// preview, server-side MP4 export.
+mod video;
 // Auto-update (round 7): silent check, install only on the user's click.
 mod updater;
 // Built-in web search the model can call (proxied by the platform API).
@@ -241,6 +247,27 @@ pub fn native_host_relay(first_arg: Option<std::ffi::OsString>) -> Option<i32> {
     native_host::relay::main(first_arg.as_deref())
 }
 
+/// Where a native file drop on the chat window goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropRoute {
+    /// The composer's attachment tray (it applies its own checks).
+    Attachments,
+    /// The chat's image edit mode (its image tray).
+    ImageEdit,
+    /// Nowhere: a drag that started inside the page.
+    Ignore,
+}
+
+/// The edit mode, while open, takes the drop; an in-page drag (WebKitGTK
+/// may surface one as a native drop) is never staged by it.
+fn route_drop(edit_accepting: bool, in_page_drag: bool) -> DropRoute {
+    match (edit_accepting, in_page_drag) {
+        (true, true) => DropRoute::Ignore,
+        (true, false) => DropRoute::ImageEdit,
+        (false, _) => DropRoute::Attachments,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Debug and release builds expose exactly the same IPC surface: the
@@ -250,6 +277,7 @@ pub fn run() {
         .manage(device_flow::DeviceLoginState::default())
         .manage(chat::ChatState::default())
         .manage(attachments::AttachmentsState::default())
+        .manage(image_edit::EditDropState::default())
         .manage(tts::TtsState::default())
         .manage(images::ImagesState::default())
         .manage(tools::ToolsState::default())
@@ -257,6 +285,7 @@ pub fn run() {
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
         .manage(browser::BrowserState::default())
+        .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
         // preview_read_file already gated and registered (never the disk),
         // under the site CSP header (no network) + a sandbox directive.
@@ -295,6 +324,9 @@ pub fn run() {
                 // Telemetry: install id, queue (+ last launch's crash),
                 // panic hook, `app_start`; then the background flusher.
                 telemetry::init(&dir, &app.package_info().version.to_string());
+                // How the last update ended (`update_applied` /
+                // `update_not_applied`), from the marker written before it.
+                updater::report_pending_update(&dir, &app.package_info().version.to_string());
                 telemetry::spawn_flusher();
                 // Round 6: best-effort cleanup of generated images no
                 // conversation references any more (background, never fails
@@ -304,6 +336,9 @@ pub fn run() {
             // Browser extension (F1): the local IPC server the native host
             // relay connects to. Background; never fails startup.
             native_host::init(app);
+            // The in-app browser's own WebView2 folder (Windows): start
+            // every session from an empty one.
+            browser::clear_profile_dir(app.handle());
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")
@@ -313,16 +348,39 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
-        // Chat attachments: files dropped on the MAIN window are read by the
-        // core from the native drop event (the renderer never names a
-        // path) and announced as `attachments://dropped`.
+        // A (re)loaded chat page starts with the edit mode closed: a reload
+        // or a renderer crash never leaves drops routed to an edit tray
+        // nobody shows.
+        .on_page_load(|webview, payload| {
+            if accepts_file_drops(webview.label())
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                webview
+                    .app_handle()
+                    .state::<image_edit::EditDropState>()
+                    .reset();
+            }
+        })
+        // Files dropped on the MAIN window are read by the core from the
+        // native drop event (the renderer never names a path) and announced
+        // as `attachments://dropped`, or `image_edit://dropped` while the
+        // chat's image edit mode is open.
         .on_window_event(|window, event| {
             if accepts_file_drops(window.label())
                 && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
                     event
                 && !paths.is_empty()
             {
-                attachments::stage_dropped(window.app_handle(), paths.clone());
+                let app = window.app_handle();
+                let route = route_drop(
+                    app.state::<image_edit::EditDropState>().accepts_drop(),
+                    app.state::<attachments::AttachmentsState>().in_page_drag(),
+                );
+                match route {
+                    DropRoute::ImageEdit => image_edit::stage_dropped(app, paths.clone()),
+                    DropRoute::Attachments => attachments::stage_dropped(app, paths.clone()),
+                    DropRoute::Ignore => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -373,6 +431,7 @@ pub fn run() {
             image_edit::image_edit_pick,
             image_edit::image_edit_stage,
             image_edit::image_edit_stage_annotation,
+            image_edit::image_edit_drop_target,
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
@@ -388,6 +447,26 @@ pub fn run() {
             preview::preview_release_site,
             preview::preview_reveal_location,
             preview::web_preview_fetch,
+            artifact_link::artifact_link_preview,
+            video::video_list,
+            video::video_preview,
+            video::video_layout_probe,
+            video::video_templates,
+            video::video_template_preview,
+            video::video_create_from_template,
+            video::video_get,
+            video::video_update,
+            video::video_pick_asset,
+            video::video_delete,
+            video::video_export_start,
+            video::video_export_abort,
+            video::video_export_status,
+            video::video_export_cancel,
+            video::video_export_quota,
+            video::video_export_download,
+            video::video_export_open,
+            video::video_export_reveal,
+            video::video_export_save_as,
             links::open_external,
             telemetry::telemetry_renderer_crash,
             updater::update_check,
@@ -513,6 +592,15 @@ mod tests {
             assert!(!text.contains(&format!("\"{}\"", browser::LABEL)));
             assert!(!text.contains("\"remote\""));
         }
+    }
+
+    #[test]
+    fn a_drop_goes_to_the_edit_mode_only_while_it_is_open() {
+        assert_eq!(route_drop(false, false), DropRoute::Attachments);
+        // The attachment tray applies its own in-page-drag check.
+        assert_eq!(route_drop(false, true), DropRoute::Attachments);
+        assert_eq!(route_drop(true, false), DropRoute::ImageEdit);
+        assert_eq!(route_drop(true, true), DropRoute::Ignore);
     }
 
     #[test]

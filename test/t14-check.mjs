@@ -11,7 +11,7 @@
 //   Authorization header (also across redirects), 20 MiB cap, non-200 →
 //   protocol → the generate_image tool saves it under app_data/images and
 //   persists an `image` artifact whose row JSON is exactly what the
-//   renderer reads. A FLUX JPEG reply is saved as `.jpg`. Plus the route
+//   renderer reads. A JPEG reply is saved as `.jpg`. Plus the route
 //   pins (desktop generate on both tenants, per-profile edit paths) and the
 //   memory sync keeping artifacts.
 //
@@ -35,7 +35,7 @@ const isWindows = process.platform === "win32";
 const REQUIRED_RUST = [
   "images::tests::generation_url_is_the_desktop_route_on_both_tenants",
   "images::tests::edit_urls_are_resolved_per_profile",
-  "images::tests::e2e_a_flux_jpeg_reply_is_saved_as_jpg",
+  "images::tests::e2e_a_jpeg_reply_is_saved_as_jpg",
   "images::tests::the_production_request_path_uses_the_compiled_in_base_unchanged",
   "images::tests::parses_b64_json_reply_into_exact_bytes",
   "images::tests::https_url_reply_is_the_live_community_shape",

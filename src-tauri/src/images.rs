@@ -1,5 +1,6 @@
-//! Inline image generation (T5, S5; FLUX since T10c): `flux-3-image-klein`
-//! through the DESKTOP-ONLY route
+//! Inline image generation (T5, S5): the desktop image model
+//! ([`IMAGE_MODEL`], `gemini-nano-banana-2.1` on both tenants) through the
+//! DESKTOP-ONLY route
 //! `POST {platform_base}/v1/desktop/images/generations` (see
 //! [`generations_url`]), served by both tenants' platform APIs to desktop
 //! sessions. The server forces the model and `n=1`; the tenant's
@@ -13,7 +14,7 @@
 //! public route's fields (`prompt`, `size`, `n=1`; never `model`, see
 //! [`generation_parts`]), and the reply is decoded and saved under
 //! `app_data_dir/images/<uuid>.<png|jpg>`: the extension follows the image's
-//! magic bytes (FLUX answers JPEG, see [`save_image`]). The web renderer
+//! magic bytes (the model may answer JPEG or PNG, see [`save_image`]). The web renderer
 //! never sees the token, any URL, or the image bytes, only status events and
 //! the saved file's path:
 //!
@@ -93,8 +94,9 @@ use crate::profile;
 pub type ImageErrorKind = crate::image_edit::EditErrorKind;
 
 /// The image-generation model the desktop route runs on both tenants (the
-/// server forces it; it is only stored on the result row).
-pub const IMAGE_MODEL: &str = "flux-3-image-klein";
+/// server forces it; it is only stored on the result row). The same bridge
+/// model edits, see [`crate::profile::DESKTOP_IMAGE_MODEL`].
+pub const IMAGE_MODEL: &str = crate::profile::DESKTOP_IMAGE_MODEL;
 
 /// Default generation size (1k tier; see `validate_size`).
 pub const DEFAULT_SIZE: &str = "1024x1024";
@@ -405,11 +407,39 @@ pub fn verify_generated_image(app_data: &Path, raw: &Path) -> Result<PathBuf, &'
     Ok(canonical)
 }
 
+/// What the user's own "Save as…" in the chat accepts: an image this app
+/// generated ([`verify_generated_image`]) or an image the user attached to a
+/// sent message (`<images>/attachments/<uuid>.jpg`, the attachments core's
+/// prepared copy). Only the native save dialog's destination receives it.
+/// Agent tools keep using [`verify_generated_image`] alone.
+pub fn verify_user_saveable_image(app_data: &Path, raw: &Path) -> Result<PathBuf, &'static str> {
+    if let Ok(path) = verify_generated_image(app_data, raw) {
+        return Ok(path);
+    }
+    let meta = std::fs::symlink_metadata(raw).map_err(|_| "the image no longer exists")?;
+    if !meta.file_type().is_file() {
+        return Err("the image is not a regular file");
+    }
+    let canonical = std::fs::canonicalize(raw).map_err(|_| "the image does not resolve")?;
+    let dir = std::fs::canonicalize(crate::attachments::images_dir(app_data))
+        .map_err(|_| "the attachments folder does not resolve")?;
+    let is_attachment = canonical.parent() == Some(dir.as_path())
+        && canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".jpg"))
+            .is_some_and(|stem| uuid::Uuid::parse_str(stem).is_ok());
+    if !is_attachment {
+        return Err("only images of this chat can be saved");
+    }
+    Ok(canonical)
+}
+
 /// Copy a generated image (see [`verify_generated_image`]) to `dest`, a path
 /// the user picked in the native save dialog. Refuses to copy an image onto
 /// itself. Returns the bytes written.
 pub fn copy_generated_image(app_data: &Path, source: &Path, dest: &Path) -> Result<u64, String> {
-    let source = verify_generated_image(app_data, source).map_err(str::to_string)?;
+    let source = verify_user_saveable_image(app_data, source).map_err(str::to_string)?;
     if std::fs::canonicalize(dest).is_ok_and(|dest| dest == source) {
         return Err("the destination is the generated image itself".into());
     }
@@ -419,7 +449,7 @@ pub fn copy_generated_image(app_data: &Path, source: &Path, dest: &Path) -> Resu
 }
 
 /// The save dialog's file-type filter for a generated image: JPEG for a
-/// `.jpg` image (FLUX), PNG otherwise. The copy keeps the bytes as they
+/// `.jpg` image, PNG otherwise. The copy keeps the bytes as they
 /// are, so the offered extension must match them.
 pub fn save_dialog_filter(source: &Path) -> (&'static str, &'static [&'static str]) {
     const JPEG_EXTENSIONS: &[&str] = &["jpg", "jpeg"];
@@ -448,7 +478,7 @@ pub async fn image_save_as(app: AppHandle, source_path: String) -> Result<Option
     use tauri_plugin_dialog::DialogExt;
     let app_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
     let source =
-        verify_generated_image(&app_data, Path::new(&source_path)).map_err(str::to_string)?;
+        verify_user_saveable_image(&app_data, Path::new(&source_path)).map_err(str::to_string)?;
     let file_name = source
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -621,8 +651,8 @@ pub fn sweep_orphans_in_background(app_data: PathBuf) {
 }
 
 /// The extension an image is saved under, decided by its MAGIC BYTES:
-/// `jpg` for JPEG (FLUX answers `media_type: image/jpeg`), `png` for
-/// everything else (PNG, and the qwen results). A reply's `media_type`
+/// `jpg` for JPEG (`media_type: image/jpeg` replies), `png` for
+/// everything else. A reply's `media_type`
 /// claim is never trusted on its own, like a file extension: bytes that do
 /// not start with the JPEG signature are never named `.jpg`.
 pub fn saved_extension(bytes: &[u8]) -> &'static str {
@@ -930,7 +960,7 @@ async fn run_image_generation(
 }
 
 /// Generate one image for `profile_id` and return the decoded bytes (JPEG
-/// from FLUX; see [`save_image`] for the file name): the vault's desktop
+/// or PNG; see [`save_image`] for the file name): the vault's desktop
 /// session + the compiled-in platform base (Rust core only, S4), then
 /// `POST {base}/v1/desktop/images/generations`. Shared by the composer's
 /// image mode and the chat's `generate_image` tool. No session in the vault
@@ -1312,7 +1342,7 @@ mod tests {
 
     // ---- images_dir + save_image ---------------------------------------------------
 
-    /// A JPEG header (what FLUX answers with `media_type: image/jpeg`).
+    /// A JPEG header (a reply with `media_type: image/jpeg`).
     const FAKE_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01";
 
     #[test]
@@ -1982,8 +2012,8 @@ mod tests {
     }
 
     #[test]
-    fn e2e_a_flux_jpeg_reply_is_saved_as_jpg() {
-        // FLUX answers `media_type: image/jpeg` with JPEG bytes: the bytes
+    fn e2e_a_jpeg_reply_is_saved_as_jpg() {
+        // A `media_type: image/jpeg` reply carries JPEG bytes: the bytes
         // arrive intact and the saved file is `<uuid>.jpg`.
         let jpeg_b64 = BASE64_STANDARD.encode(FAKE_JPEG);
         let tenant = Loopback::start(move |_, _| {
@@ -2225,6 +2255,40 @@ mod tests {
         assert_eq!(std::fs::read(&saved).expect("intact"), b"png-bytes");
     }
 
+    #[test]
+    fn save_as_also_copies_a_sent_attachment_but_agent_tools_do_not_see_it() {
+        let app_data = TempDir::new().expect("app data");
+        let dir = crate::attachments::images_dir(app_data.path());
+        std::fs::create_dir_all(&dir).expect("dir");
+        let attached = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
+        std::fs::write(&attached, b"jpeg-bytes").expect("write");
+        let out = TempDir::new().expect("out");
+        let dest = out.path().join("photo.jpg");
+        assert_eq!(
+            copy_generated_image(app_data.path(), &attached, &dest),
+            Ok(10)
+        );
+        assert_eq!(std::fs::read(&dest).expect("copy"), b"jpeg-bytes");
+        // Agent tools (generate_image save_path, sharing, videos) keep the
+        // generated-only rule.
+        assert!(verify_generated_image(app_data.path(), &attached).is_err());
+        // Only `<uuid>.jpg` directly in the attachments folder.
+        let named = dir.join("notes.jpg");
+        std::fs::write(&named, b"x").expect("write");
+        assert!(verify_user_saveable_image(app_data.path(), &named).is_err());
+        let png = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&png, b"x").expect("write");
+        assert!(verify_user_saveable_image(app_data.path(), &png).is_err());
+        #[cfg(unix)]
+        {
+            let secret = out.path().join("secret.jpg");
+            std::fs::write(&secret, "secret").expect("secret");
+            let link = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
+            std::os::unix::fs::symlink(&secret, &link).expect("symlink");
+            assert!(verify_user_saveable_image(app_data.path(), &link).is_err());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn save_as_refuses_a_symlink_planted_in_the_images_folder() {
@@ -2260,7 +2324,7 @@ mod tests {
         let conn = chat_store::open_db(app_data.path()).expect("db");
         let conv = chat_store::insert_conversation(&conn, "nan", "t").expect("conv");
 
-        // Referenced by an image row (composer image mode; a FLUX JPEG).
+        // Referenced by an image row (composer image mode; a JPEG).
         let by_media = save_image(&dir, FAKE_JPEG).expect("jpg");
         assert_eq!(by_media.extension().and_then(|e| e.to_str()), Some("jpg"));
         chat_store::insert_image_message(
@@ -2468,8 +2532,9 @@ mod tests {
     }
 
     #[test]
-    fn image_model_is_flux_on_the_desktop_route() {
-        assert_eq!(IMAGE_MODEL, "flux-3-image-klein");
+    fn image_model_is_the_desktop_image_model_on_the_desktop_route() {
+        // enterprise-api + cloud-api `DesktopGenerateModelName`.
+        assert_eq!(IMAGE_MODEL, "gemini-nano-banana-2.1");
         assert_eq!(DEFAULT_SIZE, "1024x1024");
         assert_eq!(MIN_DIM, 512);
         assert_eq!(MAX_DIM, 1280);

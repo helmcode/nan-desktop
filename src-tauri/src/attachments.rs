@@ -397,11 +397,13 @@ pub const MAX_CONCURRENT_DECODES: usize = 2;
 
 static DECODES: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
 
-/// A slot of the decode semaphore, released on drop.
-struct DecodePermit;
+/// A slot of the decode semaphore, released on drop. Shared with the image
+/// edit's pre-upload shrink (`image_edit_fit`), so the two never decode
+/// more than [`MAX_CONCURRENT_DECODES`] images at once between them.
+pub(crate) struct DecodePermit;
 
 impl DecodePermit {
-    fn acquire() -> Self {
+    pub(crate) fn acquire() -> Self {
         let (lock, freed) = &DECODES;
         let mut running = lock.lock().unwrap_or_else(|e| e.into_inner());
         while *running >= MAX_CONCURRENT_DECODES {
@@ -511,6 +513,11 @@ impl AttachmentsState {
     pub fn set_internal_drag(&self, active: bool) {
         self.internal_drag
             .store(active, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A drag that started inside the page is running.
+    pub fn in_page_drag(&self) -> bool {
+        self.internal_drag.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// A native drop is staged only while the composer accepts drops and no
@@ -648,7 +655,7 @@ pub fn stage_path(
 
 /// Open a file for reading without following a final symlink (Unix:
 /// `O_NOFOLLOW`; elsewhere a plain open of the canonical path).
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

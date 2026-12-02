@@ -1,6 +1,6 @@
 [package]
 name = "nan-desktop"
-version = "0.2.16"
+version = "0.2.24"
 description = "nan-desktop — native desktop app for the NaN and Helmcode inference platforms (Tauri v2, no third parties)"
 authors = ["Helmcode S.L."]
 edition = "2024"
@@ -52,9 +52,9 @@ keyring = { version = "4.2.0", features = ["apple-native-keyring-store"] }
 # file; only its 32-byte master key touches the OS keychain (release builds).
 # `getrandom` supplies the master key and the per-write nonces from the OS
 # CSPRNG. See `credentials.rs` and SECURITY.md.
-aes-gcm = "0.10"
-getrandom = "0.3"
-rusqlite = { version = "0.41.0", features = ["bundled"] }
+aes-gcm = "0.11"
+getrandom = "0.4"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 # Inline image generation (T5, S5): uuid v4 file names for the saved PNGs and
 # base64 decoding of the OpenAI images `b64_json` reply. Both are already in
 # the dependency tree transitively (tauri uses uuid; reqwest/tauri use base64).
@@ -65,7 +65,11 @@ base64 = "0.23"
 icu_normalizer = "2"
 # Shared skills (S4): content hash of a bundle (share link + the offline
 # cache file name). Already in the tree transitively.
-sha2 = "0.10"
+sha2 = "0.11"
+# R-V1: CRC-32 of the stored zip the video export uploads (the bundle is
+# written by hand: deterministic, no compression). Already in the tree
+# transitively (flate2/png).
+crc32fast = "1"
 # Chat attachments (vision): decode PNG/JPEG/WebP/GIF (first frame), downscale
 # to the long-side cap and re-encode as JPEG before an image is sent to the
 # model. Pure Rust codecs only; no default features (no TIFF/AVIF/EXR...).
@@ -84,6 +88,20 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Image codecs are compiled optimized in debug builds too: the Image Studio
+# shrinks phone photos before an edit (`image_edit_fit`), and unoptimized
+# JPEG/PNG coding of a 12 MP photo takes seconds (dev app and tests).
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
 
 # T8 run_command (S7): SIGKILL the child's whole process GROUP on timeout so
 # forked grandchildren cannot keep the pipes open past the kill. Already in
@@ -114,3 +132,6 @@ cairo-rs = { version = "0.18", features = ["png"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# R-V1: reads back the hand-written export zip in tests (already in the
+# lock file through the updater).
+zip = { version = "9", default-features = false }

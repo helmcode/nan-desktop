@@ -4,7 +4,7 @@
 //
 // The session JWT never leaves the Rust core, so every library call goes
 // through `skills_team_request` (a closed route allowlist: /api/auth/me and
-// /api/skills[/{id}]) and the core adds the Bearer. The sync DECISIONS live
+// /api/skills[/{id}], GET /api/skills/people) and the core adds the Bearer. The sync DECISIONS live
 // here (ETag / 304, purge, error states) and the core keeps the offline
 // cache (app_data/skills-cache/<profile>/): the last list, its ETag, one
 // file per cached team bundle and the local -> shared links.
@@ -14,7 +14,7 @@
 // block, with a "Shared by <author> (team)" provenance line.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { ReferenceFile, Skill } from "./skills";
+import { createSkill, fold, type ReferenceFile, type Skill } from "./skills";
 
 /** The only tenant with orgs (and so with a team library). */
 export const TEAM_PROFILE = "helmcode";
@@ -31,8 +31,36 @@ export const TEAM_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 export const TEAM_RETRY_DELAYS_MS = [60 * 1000, 5 * 60 * 1000] as const;
 const SKILLS_PATH = "/api/skills";
 const ME_PATH = "/api/auth/me";
+/** The org members a skill can be shared with (everyone but the caller). */
+export const PEOPLE_PATH = "/api/skills/people";
+/** Most people one skill can be shared with (enterprise-api's cap). */
+export const MAX_RECIPIENTS = 50;
 
 export type TeamStatus = "pending" | "approved" | "rejected" | "hidden";
+
+/**
+ * Who a shared skill reaches: the whole org (an admin approves it first) or
+ * the people the author picked (served to them at once, invisible to the
+ * rest). A row from a server without audiences reads as "org".
+ */
+export type ShareAudience = "org" | "people";
+
+/** One person a skill is shared with, as the author sees the row. */
+export type Recipient = { user_id: string; name: string };
+
+/** One org member the author can pick (`GET /api/skills/people`). */
+export type Person = { user_id: string; name: string; email: string };
+
+/** What a share sends besides the bundle: the audience and, for people, who. */
+export type ShareTarget =
+  | { audience: "org" }
+  | {
+      audience: "people";
+      recipients: string[];
+      /** Display names by id, never sent: they fill the row when the reply
+       *  leaves the recipients out. */
+      names?: Record<string, string>;
+    };
 
 /** One row of `GET /api/skills`. */
 export type TeamMeta = {
@@ -46,6 +74,20 @@ export type TeamMeta = {
   updated_at: string;
   bundle_bytes: number;
   reject_reason?: string | null;
+  /** The caller authored this row (enterprise-api `mine`). */
+  mine?: boolean;
+  /** "org" or "people"; absent on a server without audiences (= org). */
+  audience?: ShareAudience;
+  /** The audience a pending submission asks for (author only): "org"
+   *  while a people share waits for an admin to publish it org-wide. */
+  pending_audience?: ShareAudience | null;
+  /** Hash of the approved bundle: set while an approved version is served,
+   *  even when a newer submission is pending again. */
+  approved_sha256?: string | null;
+  /** Someone shared it with the caller personally (audience "people"). */
+  shared_with_me?: boolean;
+  /** Who it is shared with; only the author receives it. */
+  recipients?: Recipient[];
 };
 
 /**
@@ -88,6 +130,11 @@ export type TeamResponse = { status: number; etag: string | null; body: unknown 
  * - library_full: 429 skill_limit_reached, the library holds its maximum
  * - limit_reached: 429 pending_limit_reached, too many awaiting review
  * - name_mismatch: 400, the slug sent is not the row's (it never changes)
+ * - recipient_not_member: 400, someone picked is no longer in the org
+ * - too_many_recipients / recipients_required / recipient_is_author: 400,
+ *   the people list is too long, empty, or holds the author
+ * - audience_invalid: 400 invalid_audience / invalid_recipient /
+ *   recipients_not_allowed (an app bug, never the user's input)
  * - generic: anything else
  */
 export type TeamProblem =
@@ -102,6 +149,11 @@ export type TeamProblem =
   | "library_full"
   | "limit_reached"
   | "name_mismatch"
+  | "recipient_not_member"
+  | "too_many_recipients"
+  | "recipients_required"
+  | "recipient_is_author"
+  | "audience_invalid"
   | "generic";
 
 export type TeamState = { view: CacheView; problem: TeamProblem | null };
@@ -234,6 +286,8 @@ export type ShareFailure = {
   problem: TeamProblem;
   reason: { code: string; path?: string } | null;
   detail: string | null;
+  /** `recipient_not_member`: who is no longer in the org (their ids). */
+  recipients?: string[];
 };
 
 /** enterprise-api validation codes (internal/skills/validate.go) as the
@@ -255,6 +309,17 @@ const SERVER_REASONS: Record<string, string> = {
   invalid_name: "name_invalid",
 };
 
+/** enterprise-api's audience / recipient 400 codes as share problems. */
+const RECIPIENT_PROBLEMS: Record<string, TeamProblem> = {
+  recipient_not_member: "recipient_not_member",
+  too_many_recipients: "too_many_recipients",
+  recipients_required: "recipients_required",
+  recipient_is_author: "recipient_is_author",
+  invalid_audience: "audience_invalid",
+  invalid_recipient: "audience_invalid",
+  recipients_not_allowed: "audience_invalid",
+};
+
 /** A non-2xx publish reply (`{error, detail}`) as a share failure. */
 export function shareFailureForReply(status: number, body: unknown): ShareFailure {
   const reply = body && typeof body === "object" ? (body as { error?: unknown; detail?: unknown }) : {};
@@ -268,6 +333,14 @@ export function shareFailureForReply(status: number, body: unknown): ShareFailur
     return { problem: "invalid", reason: path ? { code: mapped, path } : { code: mapped }, detail };
   }
   if (status === 400 && code === "name_mismatch") return { problem: "name_mismatch", reason: null, detail };
+  if (status === 400 && Object.prototype.hasOwnProperty.call(RECIPIENT_PROBLEMS, code)) {
+    const failure: ShareFailure = { problem: RECIPIENT_PROBLEMS[code], reason: null, detail };
+    const ids = (body as { recipients?: unknown } | null)?.recipients;
+    if (code === "recipient_not_member" && Array.isArray(ids)) {
+      failure.recipients = ids.filter((id): id is string => typeof id === "string");
+    }
+    return failure;
+  }
   if (status === 409) {
     return { problem: code === "name_taken" ? "name_taken" : "stale", reason: null, detail };
   }
@@ -337,11 +410,100 @@ function asMeta(value: unknown): TeamMeta | null {
     description: text("description"),
     status: text("status"),
     featured: row.featured === true,
-    author_name: text("author_name"),
+    // enterprise-api sends `author_email` (users have no display name).
+    author_name: text("author_name") || text("author_email"),
     updated_at: text("updated_at"),
     bundle_bytes: typeof row.bundle_bytes === "number" ? row.bundle_bytes : 0,
     reject_reason: typeof row.reject_reason === "string" ? row.reject_reason : null,
+    mine: row.mine === true,
+    audience: row.audience === "people" ? "people" : "org",
+    pending_audience: row.pending_audience === "org" || row.pending_audience === "people" ? row.pending_audience : null,
+    approved_sha256: typeof row.approved_sha256 === "string" && row.approved_sha256 ? row.approved_sha256 : null,
+    shared_with_me: row.shared_with_me === true,
+    recipients: Array.isArray(row.recipients) ? row.recipients.map(asRecipient).filter(isPresent) : [],
   };
+}
+
+function isPresent<T>(value: T | null): value is T {
+  return value !== null;
+}
+
+function asRecipient(value: unknown): Recipient | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.user_id !== "string" || !row.user_id) return null;
+  return { user_id: row.user_id, name: typeof row.name === "string" ? row.name : "" };
+}
+
+function asPerson(value: unknown): Person | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.user_id !== "string" || !row.user_id) return null;
+  const text = (key: string): string => (typeof row[key] === "string" ? (row[key] as string) : "");
+  return { user_id: row.user_id, name: text("name"), email: text("email") };
+}
+
+/** How many members one `GET /api/skills/people` asks for (the server's max). */
+export const PEOPLE_PAGE = 200;
+
+/** A page of members and how many match in total. */
+export type PeoplePage = { people: Person[]; total: number };
+
+/**
+ * `GET /api/skills/people` -> `{people: [...], total}` (a bare array is
+ * accepted too). `null` for a body of another shape. A missing total is
+ * the count received.
+ */
+export function parsePeople(body: unknown): PeoplePage | null {
+  const list = Array.isArray(body)
+    ? body
+    : body && typeof body === "object" && Array.isArray((body as { people?: unknown }).people)
+      ? (body as { people: unknown[] }).people
+      : null;
+  if (!list) return null;
+  const people = list.map(asPerson).filter(isPresent);
+  const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as { total?: unknown }).total : undefined;
+  const total = typeof raw === "number" && Number.isFinite(raw) && raw >= people.length ? raw : people.length;
+  return { people, total };
+}
+
+/** The people route with the page size and, when searching, `q`. */
+export function peoplePath(query = ""): string {
+  const q = query.trim();
+  return `${PEOPLE_PATH}?limit=${PEOPLE_PAGE}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+}
+
+/** Whether the first page holds every member (no server search needed). */
+export function peopleComplete(page: PeoplePage): boolean {
+  return page.total <= page.people.length;
+}
+
+/**
+ * The people a skill can be shared with. `unsupported`: the server has no
+ * per-person sharing (an older enterprise-api answers 404 while the library
+ * itself works), so the UI hides the option; any other failure is a problem.
+ */
+export async function fetchPeople(
+  profileId: string,
+  query = "",
+): Promise<PeoplePage | { unsupported: true } | { problem: TeamProblem }> {
+  let res: TeamResponse;
+  try {
+    res = await request(profileId, "GET", peoplePath(query));
+  } catch (err) {
+    return { problem: problemForError(err) };
+  }
+  if (res.status === 404) return { unsupported: true };
+  const problem = problemForStatus(res.status);
+  if (problem) return { problem };
+  return parsePeople(res.body) ?? { problem: "generic" };
+}
+
+/** Members matching a search (name or email, accents and case ignored). */
+export function filterPeople(people: readonly Person[], query: string): Person[] {
+  const q = fold(query.trim());
+  if (!q) return [...people];
+  return people.filter((person) => fold(person.name).includes(q) || fold(person.email).includes(q));
 }
 
 /** `{skills: [...], etag}`; `null` for a body of another shape. */
@@ -358,6 +520,17 @@ function sameVersion(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/**
+ * Whether the row has a version the caller may use (enterprise-api
+ * `skillServable`, mirrored by skills_team.rs `is_served`): approved, or an
+ * approved version still served while a newer submission is pending again
+ * (an edit, or a people share asking for the whole org). Never hidden.
+ */
+export function isServed(meta: TeamMeta): boolean {
+  if (meta.status === "approved") return true;
+  return meta.status !== "hidden" && typeof meta.approved_sha256 === "string" && meta.approved_sha256 !== "";
+}
+
 /** Whether the cache holds the row's current bundle (Use needs it on disk). */
 export function isBundleCached(view: CacheView, meta: TeamMeta): boolean {
   return meta.id in view.cached && sameVersion(view.cached[meta.id], meta.updated_at);
@@ -365,7 +538,7 @@ export function isBundleCached(view: CacheView, meta: TeamMeta): boolean {
 
 /** Approved rows whose bundle is missing from the cache or outdated. */
 export function bundlesToFetch(view: CacheView): TeamMeta[] {
-  return view.skills.filter((meta) => meta.status === "approved" && !isBundleCached(view, meta));
+  return view.skills.filter((meta) => isServed(meta) && !isBundleCached(view, meta));
 }
 
 /**
@@ -526,6 +699,7 @@ export async function shareSkill(
   skill: Skill,
   link: ShareLink | null,
   rows: TeamMeta[] = [],
+  target: ShareTarget | null = null,
 ): Promise<ShareResult> {
   const name = link ? remoteNameFor(link, rows, skill) : skill.name;
   let bundle: Awaited<ReturnType<typeof localBundle>>;
@@ -540,14 +714,19 @@ export async function shareSkill(
     return { ok: false, problem: reason ? "invalid" : "generic", reason, detail: parseErrorDetail(err) };
   }
   try {
-    const body = { name, title: skill.title, files: bundle.files };
+    // No target keeps what the row has (a PUT without `audience` keeps the
+    // current one; a POST without it shares with the whole org, which is
+    // also all an older server understands).
+    const body = { name, title: skill.title, files: bundle.files, ...shareTargetFields(target) };
     let res = link
       ? await request(profileId, "PUT", `${SKILLS_PATH}/${encodeURIComponent(link.remote_id)}`, body)
       : await request(profileId, "POST", SKILLS_PATH, body);
     if (link && res.status === 404) res = await request(profileId, "POST", SKILLS_PATH, body);
     if (problemForStatus(res.status)) return { ok: false, ...shareFailureForReply(res.status, res.body) };
-    const meta = asMeta(res.body && typeof res.body === "object" ? (res.body as { skill?: unknown }).skill : null);
-    if (!meta) return { ok: false, problem: "generic", reason: null, detail: `HTTP ${res.status} unexpected reply` };
+    const raw = res.body && typeof res.body === "object" ? (res.body as { skill?: unknown }).skill : null;
+    const parsed = asMeta(raw);
+    if (!parsed) return { ok: false, problem: "generic", reason: null, detail: `HTTP ${res.status} unexpected reply` };
+    const meta = publishedRow(parsed, raw as Record<string, unknown>, rows.find((row) => row.id === parsed.id), target);
     const view = await setLink(profileId, skill.id, {
       remote_id: meta.id,
       remote_name: name,
@@ -557,6 +736,102 @@ export async function shareSkill(
     return { ok: true, meta, view: withRow(view, meta) };
   } catch (err) {
     return { ok: false, ...shareFailureForError(err) };
+  }
+}
+
+/** The publish body fields of a share target (none for `null`). Ids are
+ *  lowercased before deduplicating (the core refuses a repeated id). */
+export function shareTargetFields(
+  target: ShareTarget | null,
+): { audience?: ShareAudience; recipients?: string[] } {
+  if (!target) return {};
+  if (target.audience === "org") return { audience: "org" };
+  return { audience: "people", recipients: [...new Set(target.recipients.map((id) => id.toLowerCase()))] };
+}
+
+/** Display names keyed by lowercased id (the body sends lowercased ids). */
+function namesByLowerId(names: Record<string, string> | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(names ?? {}).map(([id, name]) => [id.toLowerCase(), name]));
+}
+
+/**
+ * The row a publish reply describes. The publisher is the author, so it is
+ * `mine`; when the reply leaves out `audience` or `recipients`, what was
+ * just sent (or, with no target, what the row had) fills them, so the card
+ * never reads "Shared with 0 people" until the next sync.
+ */
+export function publishedRow(
+  meta: TeamMeta,
+  raw: Record<string, unknown>,
+  previous: TeamMeta | undefined,
+  target: ShareTarget | null,
+): TeamMeta {
+  const row: TeamMeta = { ...meta, mine: true };
+  if (!("audience" in raw)) row.audience = target?.audience ?? previous?.audience ?? "org";
+  if (!("recipients" in raw)) {
+    if (target?.audience === "people") {
+      row.recipients = shareTargetFields(target).recipients?.map((id) => ({
+        user_id: id,
+        name: namesByLowerId(target.names)[id] ?? previous?.recipients?.find((r) => r.user_id === id)?.name ?? "",
+      }));
+    } else if (!target) {
+      row.recipients = previous?.recipients ?? [];
+    }
+  }
+  return row;
+}
+
+/**
+ * Bug fix (own team skills): "Edit" on a team skill the caller authored.
+ * The local copy linked to the row when there is one; otherwise the
+ * approved bundle becomes a new local skill LINKED to the row (its slug as
+ * `remote_name`), so the author can change the text and the attached files
+ * and "Share again" updates the SAME row (PUT) instead of a POST that the
+ * library refuses as `name_taken`. Duplicate stays an unlinked copy.
+ */
+export async function ownTeamSkillForEdit(
+  profileId: string,
+  meta: TeamMeta,
+  skills: readonly Skill[],
+  view: CacheView,
+): Promise<{ ok: true; skill: Skill; view: CacheView; created: boolean } | { ok: false; problem: TeamProblem } | { ok: false; error: unknown }> {
+  const linked = Object.entries(view.links).find(
+    ([localId, link]) => link.remote_id === meta.id && skills.some((skill) => skill.id === localId),
+  );
+  if (linked) {
+    const skill = skills.find((candidate) => candidate.id === linked[0]) as Skill;
+    return { ok: true, skill, view, created: false };
+  }
+  const loaded = await loadTeamSkill(profileId, meta.id);
+  if ("problem" in loaded) return { ok: false, problem: loaded.problem };
+  let created: Skill;
+  try {
+    created = await createSkill({
+      title: loaded.skill.title,
+      description: loaded.skill.description,
+      instructions: loaded.skill.instructions,
+      references: loaded.skill.references.map((reference) => ({ ...reference })),
+    });
+  } catch (err) {
+    return { ok: false, error: err };
+  }
+  const remoteName = meta.name || created.name;
+  let sha = "";
+  try {
+    sha = (await localBundle(created.id, remoteName)).sha;
+  } catch {
+    // The hash is informative only; the link is what matters.
+  }
+  try {
+    const next = await setLink(profileId, created.id, {
+      remote_id: meta.id,
+      remote_name: remoteName,
+      sha,
+      local_updated_at: created.updated_at,
+    });
+    return { ok: true, skill: created, view: next, created: true };
+  } catch (err) {
+    return { ok: false, problem: problemForError(err) };
   }
 }
 
@@ -584,7 +859,17 @@ export function withRow(view: CacheView, meta: TeamMeta): CacheView {
 
 export type ShareState =
   | { kind: "local" }
-  | { kind: "pending" | "approved" | "rejected" | "hidden"; edited: boolean; reason: string | null };
+  | {
+      kind: "pending" | "approved" | "rejected" | "hidden";
+      edited: boolean;
+      reason: string | null;
+      /** Who the row reaches; "org" for a server without audiences. */
+      audience: ShareAudience;
+      /** The people it is shared with (audience "people"). */
+      recipients: Recipient[];
+      /** A pending submission's audience when it differs (people -> org). */
+      pendingAudience: ShareAudience | null;
+    };
 
 /** The share state of a local skill: local, in review, shared, not approved. */
 export function shareStateFor(skill: Skill, view: CacheView): ShareState {
@@ -593,12 +878,19 @@ export function shareStateFor(skill: Skill, view: CacheView): ShareState {
   const row = view.skills.find((meta) => meta.id === link.remote_id);
   if (!row) return { kind: "local" };
   const kind = row.status === "approved" || row.status === "rejected" || row.status === "hidden" ? row.status : "pending";
-  return { kind, edited: skill.updated_at > link.local_updated_at, reason: row.reject_reason ?? null };
+  return {
+    kind,
+    edited: skill.updated_at > link.local_updated_at,
+    reason: row.reject_reason ?? null,
+    audience: row.audience === "people" ? "people" : "org",
+    recipients: row.recipients ?? [],
+    pendingAudience: row.pending_audience ?? null,
+  };
 }
 
-/** The team library: approved rows, featured first (server order kept). */
+/** The team library: served rows, featured first (server order kept). */
 export function teamLibrary(view: CacheView): TeamMeta[] {
-  const approved = view.skills.filter((meta) => meta.status === "approved");
+  const approved = view.skills.filter(isServed);
   return [...approved.filter((meta) => meta.featured), ...approved.filter((meta) => !meta.featured)];
 }
 

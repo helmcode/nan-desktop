@@ -87,6 +87,14 @@ describe("composer queue", () => {
     expect(release(EMPTY_QUEUES, 8)).toBe(EMPTY_QUEUES);
   });
 
+  it("an automatic message (autoFix) never releases a queue the user held", () => {
+    let q = enqueue(EMPTY_QUEUES, 8, "mine", 1);
+    q = hold(q, 8, "stopped");
+    q = enqueue(q, 8, "fix it", 2, [], { autoFix: true, exportFix: 5 });
+    expect(queueOf(q, 8).held).toBe("stopped");
+    expect(wantsFlush(q, 8)).toBe(false);
+  });
+
   it("a new message releases a held queue (sending again means go)", () => {
     let q = hold(enqueue(EMPTY_QUEUES, 8, "a", 1), 8, "stopped");
     q = enqueue(q, 8, "b", 2);
@@ -129,5 +137,15 @@ describe("queued attachments", () => {
     expect(queueOf(queues, 1).items[0].attachments).toEqual([file]);
     // A plain message carries no attachments key at all.
     expect(queueOf(enqueue(EMPTY_QUEUES, 1, "hola", 3), 1).items[0]).toEqual({ id: 3, text: "hola" });
+  });
+});
+
+describe("app-made queued requests", () => {
+  it("keep a video request's hidden context and go without the skill", () => {
+    const context = { project_id: "0123456789abcdef0123456789abcdef", title: "Promo", problems: ["missing_root"] };
+    const queues = enqueue(EMPTY_QUEUES, 7, "Arregla", 1, [], { videoContext: context, skipSkill: true });
+    expect(queueOf(queues, 7).items).toEqual([{ id: 1, text: "Arregla", videoContext: context, skipSkill: true }]);
+    // A user's message carries neither.
+    expect(queueOf(enqueue(EMPTY_QUEUES, 7, "hola", 2), 7).items).toEqual([{ id: 2, text: "hola" }]);
   });
 });

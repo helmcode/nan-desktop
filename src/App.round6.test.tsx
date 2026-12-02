@@ -62,19 +62,29 @@ function renderApp() {
 beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
 
-describe("Save as… on generated images (round 6)", () => {
+/// The Save item of every image's menu (the round-6 "Save as…" button
+/// under each image now lives there).
+async function saveButtons(): Promise<Array<() => void>> {
+  const images = await screen.findAllByRole("button", { name: /^Image options: / });
+  return images.map((image) => () => {
+    fireEvent.click(image);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save" }));
+  });
+}
+
+describe("Save on generated images (round 6, from the image menu)", () => {
   it("offers it on every generated image and saves exactly the clicked one", async () => {
     resetTauri(handlers(() => "/Users/ana/Desktop/zorro.png"));
     renderApp();
     await screen.findByText("un zorro en la nieve");
-    const buttons = await screen.findAllByRole("button", { name: "Save as…" });
+    const buttons = await saveButtons();
     expect(buttons).toHaveLength(2);
 
-    fireEvent.click(buttons[1]);
+    buttons[1]();
     await screen.findByText("Image saved to /Users/ana/Desktop/zorro.png");
     expect(invokedWith("image_save_as")).toEqual([{ sourcePath: TOOL_IMAGE }]);
 
-    fireEvent.click(buttons[0]);
+    buttons[0]();
     await waitFor(() => expect(invokedWith("image_save_as")).toHaveLength(2));
     expect(invokedWith("image_save_as")[1]).toEqual({ sourcePath: COMPOSER_IMAGE });
   });
@@ -86,8 +96,8 @@ describe("Save as… on generated images (round 6)", () => {
       }),
     );
     renderApp();
-    const [first] = await screen.findAllByRole("button", { name: "Save as…" });
-    fireEvent.click(first);
+    const [first] = await saveButtons();
+    first();
     await screen.findByText("Could not save the image. Try again.");
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(screen.queryByText("Could not save the image. Try again.")).toBeNull());
@@ -96,8 +106,8 @@ describe("Save as… on generated images (round 6)", () => {
   it("a cancelled dialog shows no notice", async () => {
     resetTauri(handlers(() => null));
     renderApp();
-    const [first] = await screen.findAllByRole("button", { name: "Save as…" });
-    fireEvent.click(first);
+    const [first] = await saveButtons();
+    first();
     await waitFor(() => expect(invokedWith("image_save_as")).toHaveLength(1));
     expect(screen.queryByText(/Image saved to/)).toBeNull();
     expect(screen.queryByText("Could not save the image. Try again.")).toBeNull();

@@ -11,6 +11,8 @@ import type { AttachProblem } from "../chat/useComposerAttachments";
 import { IconFile, IconImage, IconTable, IconX } from "../icons";
 import type { AttachmentKind, MessageAttachment } from "../types";
 import { formatSize, type PendingAttachment } from "../chat/attachments";
+import { ChatImage } from "./ChatImage";
+import type { SaveImageResult } from "./useSaveImage";
 
 function KindIcon({ kind }: { kind: AttachmentKind }) {
   if (kind === "image") return <IconImage size={15} />;
@@ -93,7 +95,16 @@ export function AttachmentTray({
   );
 }
 
-export function MessageAttachments({ attachments }: { attachments: MessageAttachment[] }) {
+export function MessageAttachments({
+  attachments,
+  onEdit,
+  onSaved,
+}: {
+  attachments: MessageAttachment[];
+  /// "Edit" in an attached image's menu: the chat's edit mode on it.
+  onEdit?: (path: string, name: string) => void;
+  onSaved?: (result: SaveImageResult) => void;
+}) {
   const { t, locale } = useI18n();
   if (attachments.length === 0) return null;
   const images = attachments.filter((a) => a.kind === "image" && a.path);
@@ -102,15 +113,27 @@ export function MessageAttachments({ attachments }: { attachments: MessageAttach
     <div className="msg-attachments">
       {images.length > 0 && (
         <div className="msg-attach-images">
-          {images.map((image) => (
-            <img
-              key={image.id}
-              className="msg-attach-image"
-              src={convertFileSrc(image.path ?? "")}
-              alt={image.name}
-              title={image.name}
-            />
-          ))}
+          {images.map((image) => {
+            const path = image.path ?? "";
+            return onSaved ? (
+              <ChatImage
+                key={image.id}
+                path={path}
+                alt={image.name}
+                imageClassName="msg-attach-image"
+                onResult={onSaved}
+                onEdit={onEdit ? () => onEdit(path, image.name) : undefined}
+              />
+            ) : (
+              <img
+                key={image.id}
+                className="msg-attach-image"
+                src={convertFileSrc(path)}
+                alt={image.name}
+                title={image.name}
+              />
+            );
+          })}
         </div>
       )}
       {files.length > 0 && (

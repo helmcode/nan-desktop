@@ -20,6 +20,9 @@ export default defineConfig(() => ({
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test-setup.ts"],
     clearMocks: true,
+    // Above testing-library's 5 s async timeout (src/test-setup.ts), so a
+    // slow CI runner fails on the real wait, not on the test deadline.
+    testTimeout: 20000,
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

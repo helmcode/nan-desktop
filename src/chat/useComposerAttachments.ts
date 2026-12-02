@@ -68,6 +68,10 @@ export interface ComposerAttachments {
   /// Clear after a send and return what was there, so a refused send can
   /// `restore` it.
   takeAll: () => PendingAttachment[];
+  /// Take up to `max` ready IMAGE chips off the tray without discarding
+  /// their files (the image edit mode uses them as references); documents
+  /// stay.
+  takeImages: (max: number) => PendingAttachment[];
   /// Put files back on conversation `key` (explicit: the conversation may
   /// have been created, and the screen changed, while the send ran).
   restore: (items: PendingAttachment[], reason: string | undefined, key: number) => void;
@@ -324,6 +328,16 @@ export function useComposerAttachments({
     return taken;
   }, []);
 
+  const takeImages = useCallback((max: number): PendingAttachment[] => {
+    if (max <= 0) return [];
+    const tray = current();
+    const taken = tray.filter((item) => item.kind === "image" && item.status === "ready" && item.previewPath).slice(0, max);
+    if (taken.length === 0) return [];
+    const ids = new Set(taken.map((item) => item.id));
+    commit(withTray(keyRef.current, tray.filter((item) => !ids.has(item.id))));
+    return taken;
+  }, []);
+
   const restore = useCallback((previous: PendingAttachment[], reason: string | undefined, key: number) => {
     commit(withTray(key, [...(traysRef.current.get(key) ?? []), ...previous]));
     if (reason) setProblem({ reason, name: "" }, key);
@@ -358,6 +372,7 @@ export function useComposerAttachments({
     asMessageAttachments,
     validate,
     takeAll,
+    takeImages,
     restore,
     append,
     discardFor,

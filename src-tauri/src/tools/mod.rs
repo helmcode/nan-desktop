@@ -21,7 +21,10 @@
 //! command output ≤ 64 KiB, command timeout 120 s, binary files refused.
 //! `run_command` is ON by default since round 2 (S15), switchable with
 //! `tools_set_run_command_enabled`; it asks in `ask` mode and runs without
-//! a prompt only when its cwd sits in an `allow`-mode grant.
+//! a prompt only when its cwd sits in an `allow`-mode grant. The
+//! conversation's session temp folder is not a stored grant: it follows the
+//! strictest mode of the conversation's selected folders ([`scratch_mode`]),
+//! so it runs without a prompt only when every selected folder allows.
 //!
 //! Destructive tools (S15): `move_path` (both ends inside granted scope,
 //! symlink leaves refused, symlink components refused on the destination,
@@ -443,9 +446,11 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(bytes).into()
 }
 
-/// The synthetic grant over a conversation's session temp folder: ask mode
-/// (it is not in `tools.json`, so [`approval_route`] always shows the
-/// inline card), folder scope.
+/// The synthetic grant over a conversation's session temp folder, folder
+/// scope. It is not in `tools.json`. Its `ask` mode is only the default
+/// (validation, execution and the share reader never read it):
+/// [`approve_proposal`] overrides it with [`scratch_mode`], derived from
+/// the conversation's selected folders, before routing.
 fn scratch_grant(profile_id: &str, conversation_id: i64, canonical: PathBuf) -> grants::Grant {
     grants::Grant {
         id: format!("{SCRATCH_GRANT_PREFIX}{conversation_id}"),
@@ -457,18 +462,145 @@ fn scratch_grant(profile_id: &str, conversation_id: i64, canonical: PathBuf) -> 
     }
 }
 
-/// Create (owner-only on unix) and canonicalize a session temp folder.
-fn ensure_scratch_dir(path: &Path) -> Result<PathBuf, Rejection> {
-    std::fs::create_dir_all(path)
-        .map_err(|err| io_rejection("cannot create the session temp folder", err))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-            .map_err(|err| io_rejection("cannot protect the session temp folder", err))?;
+/// The approval mode `run_command` in a conversation's session temp folder
+/// inherits (R24; file actions there never prompt, see [`scratch_grant_mode`]):
+/// the STRICTEST mode among the conversation's selected folder grants and
+/// the profile's computer-wide grant (when there is one, since it is never
+/// scoped away). It is `allow` only when the conversation has a scope, at
+/// least one selected folder grant still exists, and every one of those
+/// grants allows.
+///
+/// Conservative interpretation, documented: no scope (legacy, every grant
+/// applies), an EMPTY selection (the temp folder is then the only
+/// workspace, and the user picked no folder whose mode it could follow) or
+/// selected ids that no longer exist all keep `ask`. Folder grants in `ask`
+/// that cover the temp folder path itself still win through
+/// [`GrantsStore::governing_mode`] at routing time. Pure.
+pub fn scratch_mode(
+    store: &GrantsStore,
+    profile_id: &str,
+    scope: Option<&[String]>,
+) -> ApprovalMode {
+    let Some(selected) = scope else {
+        return ApprovalMode::Ask;
+    };
+    let grants = store.grants_for(profile_id);
+    let folders: Vec<&grants::Grant> = grants
+        .iter()
+        .copied()
+        .filter(|grant| grant.scope == GrantScope::Folder && selected.contains(&grant.id))
+        .collect();
+    if folders.is_empty() {
+        return ApprovalMode::Ask;
     }
-    std::fs::canonicalize(path)
-        .map_err(|err| io_rejection("cannot resolve the session temp folder", err))
+    let all_allow = folders
+        .iter()
+        .copied()
+        .chain(
+            grants
+                .iter()
+                .copied()
+                .filter(|grant| grant.scope == GrantScope::ComputerWide),
+        )
+        .all(|grant| grant.mode == ApprovalMode::Allow);
+    if all_allow {
+        ApprovalMode::Allow
+    } else {
+        ApprovalMode::Ask
+    }
+}
+
+/// The mode the session temp folder grant gets for one proposal (R25).
+/// File actions there never prompt: the folder is the app's own per
+/// conversation scratch space, so writing or deleting inside it cannot
+/// touch the user's files. `run_command` keeps `inherited` (the
+/// [`scratch_mode`] of the selection), because a command started there can
+/// reach anything on the computer. A user folder grant in `ask` that covers
+/// the temp path, and the post-browsing guard, still apply on top. Pure.
+pub fn scratch_grant_mode(action: &ToolAction, inherited: ApprovalMode) -> ApprovalMode {
+    match action {
+        ToolAction::RunCommand { .. } => inherited,
+        _ => ApprovalMode::Allow,
+    }
+}
+
+/// Create (owner-only on unix) and canonicalize a session temp folder.
+fn ensure_scratch_dir(state: &ToolsState, conversation_id: i64) -> Result<PathBuf, Rejection> {
+    verified_scratch_dir(
+        &state.scratch_base,
+        &state.scratch_dir(conversation_id),
+        true,
+    )
+}
+
+/// The session temp folder `leaf` (under `base`, the system temp dir),
+/// verified level by level before it is trusted as a workspace whose file
+/// actions never prompt (R25). The system temp dir can be shared with
+/// other local users, so every level below `base` must be a real
+/// directory (never a symlink); on unix it must also be owned by this user
+/// and closed to others (a level this user owns with looser bits, e.g.
+/// created by an older version with the umask, is tightened to 0700).
+/// Finally the canonical path must be exactly `canonical(base)/<levels>`,
+/// so nothing can redirect the folder elsewhere. `create` makes missing
+/// levels (mode 0700 on unix).
+fn verified_scratch_dir(base: &Path, leaf: &Path, create: bool) -> Result<PathBuf, Rejection> {
+    let unsafe_folder = || Rejection::new("scope", "the session temp folder is not safe to use");
+    let rel = leaf.strip_prefix(base).map_err(|_| unsafe_folder())?;
+    let mut current = base.to_path_buf();
+    for part in rel.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(unsafe_folder());
+        };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && create => {
+                #[cfg(unix)]
+                let builder = {
+                    use std::os::unix::fs::DirBuilderExt;
+                    let mut builder = std::fs::DirBuilder::new();
+                    builder.mode(0o700);
+                    builder
+                };
+                #[cfg(not(unix))]
+                let builder = std::fs::DirBuilder::new();
+                match builder.create(&current) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        return Err(io_rejection("cannot create the session temp folder", err));
+                    }
+                }
+            }
+            Err(err) => return Err(io_rejection("cannot open the session temp folder", err)),
+            Ok(_) => {}
+        }
+        let meta = std::fs::symlink_metadata(&current)
+            .map_err(|err| io_rejection("cannot open the session temp folder", err))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(unsafe_folder());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // SAFETY: getuid has no preconditions and cannot fail.
+            if meta.uid() != unsafe { libc::getuid() } {
+                return Err(unsafe_folder());
+            }
+            if meta.mode() & 0o077 != 0 {
+                std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|err| io_rejection("cannot protect the session temp folder", err))?;
+            }
+        }
+    }
+    let canonical = std::fs::canonicalize(leaf)
+        .map_err(|err| io_rejection("cannot resolve the session temp folder", err))?;
+    let expected = std::fs::canonicalize(base)
+        .map_err(|err| io_rejection("cannot resolve the temp folder", err))?
+        .join(rel);
+    if canonical != expected {
+        return Err(unsafe_folder());
+    }
+    Ok(canonical)
 }
 
 /// The grants one conversation may use (S-folder-picker):
@@ -491,7 +623,7 @@ pub fn effective_store(
     };
     let mut scoped = store.scoped_to(profile_id, &selected);
     if scoped.grants_for(profile_id).is_empty() {
-        let canonical = ensure_scratch_dir(&state.scratch_dir(conversation_id))?;
+        let canonical = ensure_scratch_dir(state, conversation_id)?;
         scoped
             .grants
             .push(scratch_grant(profile_id, conversation_id, canonical));
@@ -515,7 +647,7 @@ fn with_session_scratch(
     }
     let conversation_id = conversation_id
         .ok_or_else(|| Rejection::new("protocol", "a session temp folder needs a conversation"))?;
-    let canonical = ensure_scratch_dir(&state.scratch_dir(conversation_id))?;
+    let canonical = ensure_scratch_dir(state, conversation_id)?;
     store.grants = vec![scratch_grant(profile_id, conversation_id, canonical)];
     Ok(store)
 }
@@ -532,7 +664,11 @@ fn session_grants(state: &ToolsState, proposal: &PendingProposal) -> Vec<grants:
     if !touches {
         return Vec::new();
     }
-    match std::fs::canonicalize(state.scratch_dir(conversation_id)) {
+    match verified_scratch_dir(
+        &state.scratch_base,
+        &state.scratch_dir(conversation_id),
+        false,
+    ) {
         Ok(canonical) => vec![scratch_grant(
             &proposal.profile_id,
             conversation_id,
@@ -948,7 +1084,7 @@ fn validate_write_website(
 
 /// `save_image`: `path` is an image file or an existing folder (the image
 /// keeps its generated file name). The destination always carries the
-/// generated image's OWN format (`.jpg` for a JPEG from FLUX, `.png`
+/// generated image's OWN format (`.jpg` for a JPEG reply, `.png`
 /// otherwise; the bytes are copied as they are): an extension-less name gets
 /// it, and an image extension of the other format (`.png` asked for a JPEG,
 /// or `.jpg`/`.jpeg` for a PNG) is switched to it. Any other extension is
@@ -3139,12 +3275,19 @@ pub fn approval_route(store: &GrantsStore, proposal: &PendingProposal) -> Approv
     }
 }
 
-/// Actions the browsing guard covers: commands and every change to files.
-/// Reads (`read_file`, `list_files`) stay free.
+/// Actions the browsing guard covers: commands and every change to files,
+/// including `write_website` (its temp folder can run without a prompt,
+/// R24). Reads (`read_file`, `list_files`) stay free.
 pub fn guarded_after_browsing(action_kind: &str) -> bool {
     matches!(
         action_kind,
-        "run_command" | "write_file" | "replace_file" | "move_path" | "delete_path" | "save_image"
+        "run_command"
+            | "write_file"
+            | "replace_file"
+            | "move_path"
+            | "delete_path"
+            | "save_image"
+            | "write_website"
     )
 }
 
@@ -3268,7 +3411,27 @@ pub(crate) async fn approve_proposal<A: Approver>(
     approver: &A,
     proposal: &PendingProposal,
 ) -> Result<ApprovalRoute, Rejection> {
-    let store = load_store(dir)?;
+    let mut store = load_store(dir)?;
+    // The session temp folder is not in `tools.json`: route it with the
+    // mode it inherits from the conversation's selected folders (R24).
+    let mode = scratch_grant_mode(
+        &proposal.action,
+        scratch_mode(
+            &store,
+            &proposal.profile_id,
+            state
+                .conversation_scope(proposal.conversation_id)
+                .as_deref(),
+        ),
+    );
+    store.grants.extend(
+        session_grants(state, proposal)
+            .into_iter()
+            .map(|mut grant| {
+                grant.mode = mode;
+                grant
+            }),
+    );
     let base = approval_route(&store, proposal);
     let route = route_after_browsing(
         base,
@@ -3628,8 +3791,9 @@ pub(crate) async fn save_model_image(
 
 /// R20-D: write a validated website into the conversation's session temp
 /// folder as `website-<slug>.html`, through the core's write rules:
-/// propose a [`ToolAction::WriteWebsite`] confined to that folder (the
-/// inline approval card, whatever else is granted), approve, execute.
+/// propose a [`ToolAction::WriteWebsite`] confined to that folder, approve
+/// (the folder's mode follows the selected folders, [`scratch_mode`]),
+/// execute.
 pub(crate) async fn write_website_in<A: Approver>(
     dir: &Path,
     state: &ToolsState,
@@ -5380,6 +5544,7 @@ mod tests {
             "move_path",
             "delete_path",
             "save_image",
+            "write_website",
         ] {
             assert_eq!(
                 route_after_browsing(Auto, kind, true, true, false),
@@ -6002,7 +6167,7 @@ mod tests {
 
     #[test]
     fn save_image_keeps_the_generated_images_own_format() {
-        // FLUX answers JPEG: the image is saved as `<uuid>.jpg`, and the
+        // A JPEG reply: the image is saved as `<uuid>.jpg`, and the
         // copy (bytes as they are) must never be named `.png`.
         const FAKE_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0round6";
         let (folder, _guard) = tempdir();
@@ -6141,11 +6306,11 @@ mod tests {
         <body><h1>Hola</h1><img src=\"data:image/png;base64,iVBORw0KGgo=\"></body></html>";
 
     #[test]
-    fn write_website_lands_in_the_session_folder_after_an_inline_approval() {
+    fn write_website_lands_in_the_session_folder_without_a_prompt() {
         let (folder, _guard) = tempdir();
         let (dir, _guard2) = granted_dir(&folder);
-        // Even an allow-mode grant elsewhere never auto-approves it.
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        // The grant asks (the default), yet the temp folder is the app's
+        // own scratch space: files there never prompt (R25).
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let approver = FakeApprover::answering(true);
@@ -6158,10 +6323,7 @@ mod tests {
         assert_eq!(outcome.action, "write_website");
         assert_eq!(outcome.produced, vec![path_str(&target)]);
         assert_eq!(fs::read_to_string(&target).expect("site"), SITE);
-        assert_eq!(approver.prompts(), (0, 1), "always the inline card");
-        let card = approver.inline_calls.lock().expect("lock")[0].clone();
-        assert_eq!(card.action, "write_website");
-        assert_eq!(card.path.as_deref(), Some(path_str(&target).as_str()));
+        assert_eq!(approver.prompts(), (0, 0), "no card for the temp folder");
         // The website is the turn's deliverable.
         assert_eq!(
             declare_outputs("write_website", &outcome.produced),
@@ -6224,6 +6386,10 @@ mod tests {
         let (dir, _guard2) = granted_dir(&folder);
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
+        // The temp folder never prompts by itself: the post-browsing guard
+        // (browser in ask) is what can still put a card in front of it.
+        browser_asks(&dir);
+        st.mark_browsed(1);
         let approver = FakeApprover::answering(false);
         let err = tauri::async_runtime::block_on(write_website_in(
             &dir,
@@ -6317,8 +6483,8 @@ mod tests {
     fn save_image_outside_every_grant_falls_back_to_the_session_temp_folder_with_an_approval() {
         let (folder, _guard) = tempdir();
         let (dir, _guard2) = granted_dir(&folder);
-        // Even an allow-mode grant elsewhere never auto-approves the fallback.
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        // The fallback lands in the temp folder without a prompt (R25); the
+        // model is still told the requested folder is not shared.
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let source = generated_image(&dir);
@@ -6339,13 +6505,7 @@ mod tests {
         assert_eq!(outcome.produced, vec![path_str(&temp_target)]);
         assert_eq!(fs::read(&temp_target).expect("temp copy"), FAKE_PNG);
         assert!(!requested.exists(), "nothing lands outside the grants");
-        assert_eq!(
-            approver.prompts(),
-            (0, 1),
-            "the fallback always asks inline"
-        );
-        let card = approver.inline_calls.lock().expect("lock")[0].clone();
-        assert_eq!(card.path.as_deref(), Some(path_str(&temp_target).as_str()));
+        assert_eq!(approver.prompts(), (0, 0), "the temp folder never prompts");
         let report = image_save_for_model(&save);
         assert_eq!(report["saved"], true);
         assert_eq!(report["requested_path"], path_str(&requested));
@@ -6354,21 +6514,6 @@ mod tests {
                 .as_str()
                 .is_some_and(|m| m.contains("ask them to add that folder")),
             "the model is told to ask for the folder: {report}"
-        );
-
-        // Declined: nothing is saved anywhere and the model still learns why.
-        fs::remove_file(&temp_target).expect("reset");
-        let approver = FakeApprover::answering(false);
-        let save = save_image(&dir, &st, &approver, &source, &path_str(&requested));
-        assert!(
-            matches!(&save, ImageSave::Failed { outside: true, .. }),
-            "{save:?}"
-        );
-        assert!(!temp_target.exists() && !requested.exists());
-        assert!(
-            image_save_for_model(&save)["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("ask them to add that folder"))
         );
     }
 
@@ -6881,7 +7026,8 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700, "owner-only");
         }
 
-        // A write there still asks inline (never auto) and then lands.
+        // Nothing selected: a file write in the temp folder needs no
+        // prompt (R25) and lands.
         let approver = FakeApprover::answering(true);
         let target = scratch.join("informe.md");
         let proposal = propose(
@@ -6902,13 +7048,8 @@ mod tests {
         let route =
             tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
                 .expect("approved");
-        assert_eq!(route, ApprovalRoute::Inline);
-        let card = approver.inline_calls.lock().expect("lock")[0].clone();
-        assert_eq!(
-            card.path.as_deref(),
-            Some(path_str(&target).as_str()),
-            "shown plainly"
-        );
+        assert_eq!(route, ApprovalRoute::Auto);
+        assert_eq!(approver.prompts(), (0, 0));
         execute(&dir, &st, &proposal.id).expect("executed");
         assert_eq!(fs::read_to_string(&target).expect("written"), "hola");
 
@@ -6933,6 +7074,367 @@ mod tests {
         )
         .expect_err("root protected");
         assert_eq!(err.kind, "scope");
+    }
+
+    // ------------- R24: the session temp folder follows the selection --
+
+    #[test]
+    fn scratch_mode_is_allow_only_when_every_selected_folder_allows() {
+        let mut store = grants::default_store();
+        for id in ["g1", "g2"] {
+            store
+                .add_grant(
+                    id.into(),
+                    "nan",
+                    PathBuf::from(format!("/{id}")),
+                    "t".into(),
+                )
+                .expect("add");
+        }
+        let both = vec!["g1".to_string(), "g2".to_string()];
+        // Both folders ask (the default).
+        assert_eq!(scratch_mode(&store, "nan", Some(&both)), ApprovalMode::Ask);
+        // Mixed: one asks -> ask.
+        store.set_mode("g1", ApprovalMode::Allow).expect("mode");
+        assert_eq!(scratch_mode(&store, "nan", Some(&both)), ApprovalMode::Ask);
+        // Only the allow folder selected -> allow (unselected g2 is ignored).
+        let only_g1 = vec!["g1".to_string()];
+        assert_eq!(
+            scratch_mode(&store, "nan", Some(&only_g1)),
+            ApprovalMode::Allow
+        );
+        store.set_mode("g2", ApprovalMode::Allow).expect("mode");
+        assert_eq!(
+            scratch_mode(&store, "nan", Some(&both)),
+            ApprovalMode::Allow
+        );
+        // No scope (legacy), an empty selection, stale ids, another
+        // profile: conservative ask.
+        assert_eq!(scratch_mode(&store, "nan", None), ApprovalMode::Ask);
+        assert_eq!(scratch_mode(&store, "nan", Some(&[])), ApprovalMode::Ask);
+        assert_eq!(
+            scratch_mode(&store, "nan", Some(&["gone".to_string()])),
+            ApprovalMode::Ask
+        );
+        assert_eq!(
+            scratch_mode(&store, "other", Some(&both)),
+            ApprovalMode::Ask
+        );
+        // A computer-wide grant in ask (never scoped away) keeps it asking.
+        store.add_computer_wide_grant(
+            "cw".into(),
+            "nan",
+            PathBuf::from("/home"),
+            "t".into(),
+            ApprovalMode::Ask,
+        );
+        assert_eq!(scratch_mode(&store, "nan", Some(&both)), ApprovalMode::Ask);
+        store.set_mode("cw", ApprovalMode::Allow).expect("mode");
+        assert_eq!(
+            scratch_mode(&store, "nan", Some(&both)),
+            ApprovalMode::Allow
+        );
+    }
+
+    /// ROUTING-LEVEL helper: propose `action` against the conversation's
+    /// session temp folder through `with_scratch` and approve it. It forces
+    /// the temp-folder grant for any action kind to exercise
+    /// [`approve_proposal`]'s routing. File actions there route Auto
+    /// ([`scratch_grant_mode`]); run_command follows [`scratch_mode`].
+    fn approve_in_scratch(
+        dir: &Path,
+        st: &ToolsState,
+        approver: &FakeApprover,
+        action: &ToolAction,
+    ) -> ApprovalRoute {
+        let proposal = propose_in(dir, st, "nan", Some(1), action, true).expect("proposed");
+        assert_eq!(
+            proposal.grant_id.as_deref(),
+            Some(format!("{SCRATCH_GRANT_PREFIX}1").as_str())
+        );
+        tauri::async_runtime::block_on(approve_proposal(dir, st, approver, &proposal))
+            .expect("approved")
+    }
+
+    fn scratch_write(st: &ToolsState) -> ToolAction {
+        ToolAction::WriteFile {
+            path: path_str(&st.scratch_dir(1).join("styles.css")),
+            content: "body{}".into(),
+        }
+    }
+
+    fn write_site((dir, st): (&Path, &ToolsState), approver: &FakeApprover) -> ToolOutcome {
+        tauri::async_runtime::block_on(write_website_in(
+            dir,
+            st,
+            approver,
+            "nan",
+            1,
+            &site_draft("Panadería Ana", SITE),
+        ))
+        .expect("written")
+    }
+
+    #[test]
+    fn the_temp_folder_writes_without_a_prompt_when_every_selected_folder_allows() {
+        let TwoFolders {
+            dir, st, _guards, ..
+        } = two_folder_layout();
+        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_grant_mode(&dir, "g2", ApprovalMode::Allow);
+        st.set_conversation_scope(1, Some(vec!["g1".into(), "g2".into()]));
+        // The production paths into the temp folder with folders selected:
+        // write_website and the save_image fallback.
+        let approver = FakeApprover::answering(true);
+        write_site((&dir, &st), &approver);
+        let source = generated_image(&dir);
+        let (elsewhere, _g) = tempdir();
+        let save = save_image(
+            &dir,
+            &st,
+            &approver,
+            &source,
+            &path_str(&canon(&elsewhere).join("zorro.png")),
+        );
+        assert!(matches!(save, ImageSave::SavedToTemp { .. }), "{save:?}");
+        assert_eq!(approver.prompts(), (0, 0), "no prompt at all");
+        // Routing level: any action on the temp-folder grant routes Auto.
+        assert_eq!(
+            approve_in_scratch(&dir, &st, &approver, &scratch_write(&st)),
+            ApprovalRoute::Auto
+        );
+    }
+
+    #[test]
+    fn the_temp_folder_is_created_owner_only_and_resolves_under_the_base() {
+        let (base, _guard) = tempdir();
+        let leaf = base
+            .join("helmcode-desktop")
+            .join("s")
+            .join("conversation-1");
+        let canonical = verified_scratch_dir(&base, &leaf, true).expect("created");
+        assert_eq!(
+            canonical,
+            canon(&base).join("helmcode-desktop/s/conversation-1")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for level in [
+                "helmcode-desktop",
+                "helmcode-desktop/s",
+                "helmcode-desktop/s/conversation-1",
+            ] {
+                let mode = fs::metadata(base.join(level))
+                    .expect("meta")
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o700, "{level} is owner-only");
+            }
+            // A level left open by an older version is tightened.
+            fs::set_permissions(
+                base.join("helmcode-desktop"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .expect("loosen");
+            verified_scratch_dir(&base, &leaf, false).expect("still ours");
+            let mode = fs::metadata(base.join("helmcode-desktop"))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        // Without `create`, a missing folder is an error, never created.
+        let other = base
+            .join("helmcode-desktop")
+            .join("s")
+            .join("conversation-2");
+        assert!(verified_scratch_dir(&base, &other, false).is_err());
+        assert!(!other.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_temp_folder_level_is_refused() {
+        let (base, _guard) = tempdir();
+        let (victim, _guard2) = tempdir();
+        let root = base.join("helmcode-desktop");
+        fs::create_dir(&root).expect("root");
+        // Another user swapped the session folder for a link elsewhere.
+        std::os::unix::fs::symlink(&victim, root.join("s")).expect("link");
+        let leaf = root.join("s").join("conversation-1");
+        let err = verified_scratch_dir(&base, &leaf, true).expect_err("refused");
+        assert_eq!(err.kind, "scope");
+        assert!(
+            !victim.join("conversation-1").exists(),
+            "nothing created through the link"
+        );
+        // A symlinked leaf is refused too.
+        fs::remove_file(root.join("s")).expect("unlink");
+        fs::create_dir(root.join("s")).expect("session");
+        std::os::unix::fs::symlink(&victim, &leaf).expect("leaf link");
+        assert_eq!(
+            verified_scratch_dir(&base, &leaf, false)
+                .expect_err("refused")
+                .kind,
+            "scope"
+        );
+        // And the approval routing never builds a temp grant from it.
+        let st = state_with_scratch(&base);
+        assert!(verified_scratch_dir(&st.scratch_base, &st.scratch_dir(1), false).is_err());
+    }
+
+    #[test]
+    fn a_move_from_a_selected_folder_into_the_temp_folder_is_never_auto_approved() {
+        let TwoFolders {
+            dir,
+            a,
+            st,
+            _guards,
+            ..
+        } = two_folder_layout();
+        // g1 (a) asks; with folders selected the temp folder is not part of
+        // the workspace, so a move there is refused outright rather than
+        // inheriting the temp folder's no-prompt mode.
+        st.set_conversation_scope(1, Some(vec!["g1".into()]));
+        fs::write(a.join("nota.md"), "x").expect("seed");
+        let scratch = ensure_scratch_dir(&st, 1).expect("scratch");
+        let action = ToolAction::MovePath {
+            from: path_str(&a.join("nota.md")),
+            to: path_str(&scratch.join("nota.md")),
+            overwrite: false,
+        };
+        let err = propose(&dir, &st, "nan", Some(1), &action).expect_err("outside");
+        assert_eq!(err.kind, "escape");
+        assert!(a.join("nota.md").exists());
+    }
+
+    #[test]
+    fn an_asking_folder_that_covers_the_temp_folder_still_asks() {
+        let TwoFolders {
+            dir, st, _guards, ..
+        } = two_folder_layout();
+        let scratch = ensure_scratch_dir(&st, 1).expect("scratch");
+        // The user shared a folder (in ask) that contains the temp folder.
+        let mut store = grants::load_or_seed(&dir).expect("load");
+        store
+            .add_grant("g3".into(), "nan", canon(&st.scratch_base), "t".into())
+            .expect("add");
+        grants::save(&dir, &store).expect("save");
+        let approver = FakeApprover::answering(true);
+        let action = ToolAction::WriteFile {
+            path: path_str(&scratch.join("a.css")),
+            content: "body{}".into(),
+        };
+        let proposal = propose(&dir, &st, "nan", Some(1), &action).expect("proposed");
+        let route =
+            tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
+                .expect("approved");
+        assert_eq!(route, ApprovalRoute::Inline, "the covering ask grant wins");
+    }
+
+    #[test]
+    fn temp_folder_file_actions_never_prompt_and_commands_inherit_the_selection() {
+        let scratch = PathBuf::from("/tmp/scratch");
+        let write = ToolAction::WriteFile {
+            path: path_str(&scratch.join("a.css")),
+            content: String::new(),
+        };
+        let command = ToolAction::RunCommand {
+            cmd: "ls".into(),
+            cwd_in_grant: path_str(&scratch),
+        };
+        for inherited in [ApprovalMode::Ask, ApprovalMode::Allow] {
+            assert_eq!(scratch_grant_mode(&write, inherited), ApprovalMode::Allow);
+            assert_eq!(scratch_grant_mode(&command, inherited), inherited);
+        }
+    }
+
+    #[test]
+    fn the_temp_folder_writes_without_a_prompt_even_when_a_selected_folder_asks() {
+        let TwoFolders {
+            dir, st, _guards, ..
+        } = two_folder_layout();
+        let mut store = grants::load_or_seed(&dir).expect("load");
+        store.set_run_command_enabled(true);
+        grants::save(&dir, &store).expect("save");
+        // Every selected folder asks.
+        st.set_conversation_scope(1, Some(vec!["g1".into()]));
+        let approver = FakeApprover::answering(true);
+        write_site((&dir, &st), &approver);
+        assert_eq!(approver.prompts(), (0, 0));
+        // Mixed selection: files still go through without a prompt.
+        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        st.set_conversation_scope(1, Some(vec!["g1".into(), "g2".into()]));
+        write_site((&dir, &st), &approver);
+        assert_eq!(
+            approve_in_scratch(&dir, &st, &approver, &scratch_write(&st)),
+            ApprovalRoute::Auto
+        );
+        assert_eq!(approver.prompts(), (0, 0));
+        // A command in the temp folder follows the strictest selected folder.
+        let command = ToolAction::RunCommand {
+            cmd: "ls".into(),
+            cwd_in_grant: path_str(&st.scratch_dir(1)),
+        };
+        assert_eq!(
+            approve_in_scratch(&dir, &st, &approver, &command),
+            ApprovalRoute::Inline
+        );
+    }
+
+    #[test]
+    fn the_temp_folder_writes_without_a_scope_or_with_nothing_selected() {
+        let TwoFolders {
+            dir, st, _guards, ..
+        } = two_folder_layout();
+        let mut store = grants::load_or_seed(&dir).expect("load");
+        store.set_run_command_enabled(true);
+        grants::save(&dir, &store).expect("save");
+        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_grant_mode(&dir, "g2", ApprovalMode::Allow);
+        let approver = FakeApprover::answering(true);
+        // No scope (legacy): files in the temp folder need no prompt.
+        write_site((&dir, &st), &approver);
+        assert_eq!(approver.prompts(), (0, 0));
+        // Empty selection: files still go through; a command there (the
+        // one production case where run_command runs in the temp folder)
+        // keeps asking, since no selected folder says otherwise.
+        st.set_conversation_scope(1, Some(Vec::new()));
+        write_site((&dir, &st), &approver);
+        assert_eq!(approver.prompts(), (0, 0));
+        let command = ToolAction::RunCommand {
+            cmd: "ls".into(),
+            cwd_in_grant: path_str(&st.scratch_dir(1)),
+        };
+        let proposal = propose(&dir, &st, "nan", Some(1), &command).expect("proposed");
+        let route =
+            tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
+                .expect("approved");
+        assert_eq!(route, ApprovalRoute::Inline);
+        assert_eq!(approver.prompts(), (0, 1));
+    }
+
+    #[test]
+    fn a_temp_folder_website_after_browsing_follows_the_browser_setting() {
+        let TwoFolders {
+            dir, st, _guards, ..
+        } = two_folder_layout();
+        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        st.set_conversation_scope(1, Some(vec!["g1".into()]));
+        st.mark_browsed(1);
+        // Browser in allow (the default): the guard is off.
+        let approver = FakeApprover::answering(true);
+        write_site((&dir, &st), &approver);
+        assert_eq!(approver.prompts(), (0, 0));
+        // Browser in ask: a website written after browsing asks inline, and
+        // the card says why.
+        browser_asks(&dir);
+        write_site((&dir, &st), &approver);
+        assert_eq!(approver.prompts(), (0, 1));
+        let card = approver.inline_calls.lock().expect("lock")[0].clone();
+        assert_eq!(card.action, "write_website");
+        assert!(card.after_browsing, "asked because of the browsing guard");
     }
 
     #[test]

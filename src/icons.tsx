@@ -237,15 +237,7 @@ export const IconPanel = (p: IconProps) => (
   </Icon>
 );
 
-/// Image Studio: the base image is locked as the first reference.
-export const IconLock = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="5" y="11" width="14" height="10" rx="2" />
-    <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-  </Icon>
-);
-
-/// Image Studio tool slot: mask brush (not available yet).
+/// Image edit region tool: the brush.
 export const IconBrush = (p: IconProps) => (
   <Icon {...p}>
     <path d="M14.5 4.5l5 5L11 18l-5-5z" />
@@ -253,7 +245,7 @@ export const IconBrush = (p: IconProps) => (
   </Icon>
 );
 
-/// Image Studio tool slot: region select (not available yet).
+/// Image edit region tool: the rectangle.
 export const IconSelection = (p: IconProps) => (
   <Icon {...p}>
     <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
@@ -261,10 +253,32 @@ export const IconSelection = (p: IconProps) => (
   </Icon>
 );
 
-/// Image Studio zoom: fit the image to the canvas.
+/// Lightbox zoom: fit the image to the view.
 export const IconFit = (p: IconProps) => (
   <Icon {...p}>
     <path d="M9 4H4v5M15 4h5v5M20 15v5h-5M4 15v5h5" />
+  </Icon>
+);
+
+/** Image edit: undo the last mark. */
+export const IconUndo = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </Icon>
+);
+
+/** Lightbox: zoom out. */
+export const IconMinus = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M5 12h14" />
+  </Icon>
+);
+
+/** Image menu: view the image large. */
+export const IconExpand = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
   </Icon>
 );
 
@@ -303,5 +317,25 @@ export const IconTable = (p: IconProps) => (
   <Icon {...p}>
     <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
     <path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10" />
+  </Icon>
+);
+
+/// R-V1: videos (a film frame with a play mark).
+export const IconFilm = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="M10 9.5v5l4.5-2.5z" />
+  </Icon>
+);
+
+export const IconPlay = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M7 5v14l11-7z" />
+  </Icon>
+);
+
+export const IconGrip = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01" />
   </Icon>
 );

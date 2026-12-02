@@ -174,9 +174,30 @@ describe("reference files", () => {
     const sixth = await addReferenceFiles(full.references, [textFile("6.md", "x")]);
     expect(sixth.references).toHaveLength(5);
     expect(sixth.problem).toEqual({ code: "too_many_files", name: "6.md" });
-    const dup = await addReferenceFiles([{ name: "1.md", content: "x" }], [textFile("1.md", "y"), textFile("2.md", "z")]);
-    expect(dup.references.map((r) => r.name)).toEqual(["1.md", "2.md"]);
-    expect(dup.problem).toEqual({ code: "duplicate", name: "1.md" });
+    // The same file picked twice in one go is added once.
+    const twice = await addReferenceFiles([], [textFile("1.md", "a"), textFile("1.md", "b")]);
+    expect(twice.references).toEqual([{ name: "1.md", content: "a" }]);
+    expect(twice.problem).toEqual({ code: "duplicate", name: "1.md" });
+  });
+
+  it("bug fix: attaching a file named like an attached one replaces it (the way to edit an attached file)", async () => {
+    const current = [
+      { name: "brandbook.md", content: "old colours" },
+      { name: "tone.txt", content: "T" },
+    ];
+    const updated = await addReferenceFiles(current, [textFile("brandbook.md", "new colours")]);
+    expect(updated.problem).toBeNull();
+    // Same place in the list, new content, nothing else touched.
+    expect(updated.references).toEqual([
+      { name: "brandbook.md", content: "new colours" },
+      { name: "tone.txt", content: "T" },
+    ]);
+    // A full list (five files) can still replace one of them.
+    const five = [1, 2, 3, 4, 5].map((n) => ({ name: `${n}.md`, content: "x" }));
+    const replaced = await addReferenceFiles(five, [textFile("3.md", "y")]);
+    expect(replaced.problem).toBeNull();
+    expect(replaced.references.find((r) => r.name === "3.md")?.content).toBe("y");
+    expect(replaced.references).toHaveLength(5);
   });
 });
 

@@ -66,6 +66,21 @@ through the same private channel; we route them to the right team.
   with a CSP header of `default-src 'none'; connect-src 'none'`: its scripts
   reach neither the app, nor storage, nor the Tauri bridge, nor the network.
   Implementation: `src-tauri/src/site_preview.rs`.
+- **Videos are isolated, network-free and rendered only on our servers.**
+  Video projects live in the signed-in user's realm (`videos/<id>/`); the
+  renderer names projects by id and never sends a path or HTML (picked files
+  go through the core's native dialog with the attachment refusals). Every
+  scene is validated before it is written: no remote reference (http(s),
+  `//`, absolute or `..` paths; `data:` URIs and relative `assets/` files
+  only), no GSAP, no clocks, randomness, timers, network or storage APIs,
+  finite animations. The preview is ONE assembled document (pinned runtime
+  inlined, assets as `data:` URIs) served from `nan-site:` with the same
+  no-network CSP + sandbox as websites, and the player loads it with an
+  opaque origin. MP4 export zips the project in the core (90 MiB cap),
+  uploads it with the session JWT through a closed route set, and downloads
+  the result from the presigned URL (https, Cloudflare R2 hosts only)
+  without credentials; the renderer never sees the token or the URL. The
+  composition frame may autoplay but never go fullscreen. Details: [docs/VIDEO.md](docs/VIDEO.md).
 - **Sharing is explicit and scoped.** Artifacts are uploaded only when the
   user presses Share and confirms; requests go through a closed route
   allowlist in the Rust core (`src-tauri/src/artifacts.rs`). Helmcode links
@@ -253,6 +268,9 @@ durations and fixed lists; tests pin every builder):
 | `error_shown` | `surface` (`chat`, `images`, `sign_in`, `memory`), `kind` (the classified error kind, e.g. `rate_limited`, `network`) |
 | `attachment_added` | `kind` (`image`, `pdf`, `docx`, `sheet`, `text`, `other`), `count` (how many files of that kind one sent message carried; one event per kind) |
 | `vision_routed` | `from_model`, `to_model` (only ids from the app's built-in model list, else `other`): a reply with images went to the model that can see them because the selected one cannot |
+| `update_install` | `from`, `to` (app versions): the user clicked Update, before the download |
+| `update_applied` | `from`, `to`, `seconds`: the next launch runs the new version; seconds from the click to that launch |
+| `update_not_applied` | `from`, `to`, `running`: the next launch runs a different version than the one installed (the install did not take) |
 | `crash` | `source` (`rust_panic`, `renderer`), `location` (Rust: `file:line` where the panic happened, the app's or a library's source file, build-machine path prefixes removed; renderer: the error name, only standard error classes such as `TypeError` or the `typeof` of a non-Error rejection, anything else is sent as `Error`) |
 
 The `tool` list includes the in-app browser tools (`browser_open`,
@@ -335,6 +353,12 @@ can stop the assistant from the browser bar in the chat window.
   sign-in made in the browser lasts until the window closes, and it is
   shared by every conversation that uses the browser meanwhile (one
   window, one session): close the browser to end it.
+- **Own WebView2 environment on Windows.** Tauri would give the browser
+  the app's WebView2 user data folder, and WebView2 runs every webview of
+  one folder in one browser process. The browser gets its own folder
+  (`<local app data>/browser-webview2`, emptied at startup), so it shares
+  no browser process with the chat window: its teardown can never take
+  the chat's webview with it, and the two never share engine state.
 - **No downloads.** Every download is cancelled; the chat window shows a
   notice and the assistant is told, so it can ask the user to download the
   file from their own browser. Nothing is saved or opened.
