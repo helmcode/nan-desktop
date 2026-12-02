@@ -263,7 +263,7 @@ whichever account (NaN or Helmcode) is used later, or none. It carries no events
 version and no user data. The install record keeps no IP address and the
 server's request log leaves the IP out for this route; as with any request,
 Cloudflare, in front of the server, sees the connection's IP. It is retried at
-every flush (network errors, 429 and 5xx back off as described under
+every flush (network errors, 408, 429 and 5xx back off as described under
 Delivery) until the server answers
 2xx (also for an install it already has) or an explicit 400/413 (invalid,
 never sent again); any other answer (401/403/404, 405, 422, a redirect, which
