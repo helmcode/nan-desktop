@@ -341,10 +341,11 @@ function nanPageScripts(d, w) {
   // The element at viewport point (P.x, P.y) of the last screenshot (D21):
   // the interactive element there (or the element itself), registered and
   // described, with the address and scroll the core compares with the
-  // screenshot's.
+  // screenshot's. An embedded frame is described as itself, never as an
+  // interactive ancestor, so the core sees it is a frame and refuses it.
   function point(P) {
     var hit = d.elementFromPoint(P.x, P.y); if (!hit) return { error: 'no_element' };
-    var el = hit.closest(SEL) || hit;
+    var el = /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(hit.tagName) ? hit : (hit.closest(SEL) || hit);
     var out = describeElement(el);
     out.id = idFor(registry(), el);
     out.url = String(w.location.href);

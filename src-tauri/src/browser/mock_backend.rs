@@ -617,6 +617,46 @@ mod core_gates {
     }
 
     #[test]
+    fn an_embedded_frame_is_never_clicked_or_typed_into() {
+        // The page scripts see an <iframe> as one opaque element: its label
+        // ("PayPal") says nothing about the button drawn inside it, so no
+        // gate could judge the click, and a trusted click at a point lands
+        // on whatever the frame shows (a "Pay" button). Refused in every
+        // mode, before any card: the user does that step.
+        for tag in ["iframe", "frame", "object", "embed"] {
+            let pointed = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+                shot_of_shop(s, (0, 0));
+                *g = MockGates::answering(&[true]);
+                b.scroll_y = Some(0);
+                b.point_id = 4;
+                b.description.field = field(tag, "", "", "PayPal");
+            };
+            let outcome = run(SHOP, &pointed, BrowserCall::ClickAt { x: 30, y: 40 });
+            assert_eq!(error_of(&outcome), "embedded_frame", "{tag}");
+            assert!(outcome.asks.is_empty(), "{tag}: no card");
+            assert_eq!(outcome.calls, ["point 30,40"], "{tag}: nothing clicked");
+            let typing = BrowserCall::TypeAt {
+                x: 30,
+                y: 40,
+                text: "hello".into(),
+                submit: true,
+            };
+            let outcome = run(SHOP, &pointed, typing);
+            assert_eq!(error_of(&outcome), "embedded_frame", "{tag}");
+            assert_eq!(outcome.calls, ["point 30,40"], "{tag}: nothing typed");
+            let numbered = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+                on_shop(s, 6, "PayPal");
+                *g = MockGates::answering(&[true]);
+                b.description.field = field(tag, "", "", "PayPal");
+            };
+            let outcome = run(SHOP, &numbered, BrowserCall::Click { element_id: 6 });
+            assert_eq!(error_of(&outcome), "embedded_frame", "{tag}");
+            assert!(outcome.asks.is_empty(), "{tag}: no card");
+            assert_eq!(outcome.calls, ["describe 6"], "{tag}: nothing clicked");
+        }
+    }
+
+    #[test]
     fn a_point_acts_at_the_point_not_at_the_elements_centre() {
         // A canvas or a map is one element: the page gets the pointed CSS
         // pixel, and refuses (`covered`) if another element is there now.

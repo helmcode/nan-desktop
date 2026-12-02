@@ -406,6 +406,14 @@ describe("page scripts: pointing at a screenshot point (D21)", () => {
     expect(idOf(read(), "Pay")).toBe(hit.id);
     expect(run("point", { x: 1, y: 1 }).error).toBe("no_element");
   });
+  it("describes an embedded frame as itself, even inside an interactive element", () => {
+    // The core refuses frames by tag; a wrapper's label must not hide one.
+    document.body.innerHTML = `<div role="button" aria-label="Continue"><iframe title="PayPal"></iframe></div>`;
+    const frame = document.querySelector("iframe")!;
+    stub(document, "elementFromPoint", { value: () => frame });
+    const hit = run("point", { x: 5, y: 5 }) as Result & { field: { tag: string } };
+    expect(hit.field.tag).toBe("iframe");
+  });
   it("aims at the pointed spot of the element, without scrolling it to its centre", () => {
     document.body.innerHTML = `<canvas aria-label="Map" role="img"></canvas><input aria-label="Note"><div id="banner">Cookies</div>`;
     const canvas = document.querySelector("canvas")!;

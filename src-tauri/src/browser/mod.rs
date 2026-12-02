@@ -1026,6 +1026,17 @@ impl BrowserError {
     }
 }
 
+/// The element is an embedded frame (`policy::is_embedded_frame`):
+/// nothing was done, the user does that step.
+fn embedded_frame_error() -> String {
+    tools::error(
+        "embedded_frame",
+        "This is content embedded from another site (a frame), such as a payment, sign-in \
+         or comment box. You cannot act inside it: ask the user to do this step themselves \
+         in the browser and to tell you when they are done.",
+    )
+}
+
 fn sensitive_field_error(class: FieldClass) -> String {
     let what = match class {
         FieldClass::Payment => "a payment field",
@@ -1995,6 +2006,9 @@ async fn click<B: BrowserBackend, G: Gates>(
     description: page::Description,
     at: Option<(u32, u32)>,
 ) -> Result<String, String> {
+    if policy::is_embedded_frame(&description.field) {
+        return Err(embedded_frame_error());
+    }
     confirm_submit(caller, host, &description, description.is_submit).await?;
     let label = Some(description.field.label.as_str());
     let loaded = match at {
@@ -2017,6 +2031,9 @@ async fn type_text<B: BrowserBackend, G: Gates>(
     submit: bool,
     at: Option<(u32, u32)>,
 ) -> Result<String, String> {
+    if policy::is_embedded_frame(&description.field) {
+        return Err(embedded_frame_error());
+    }
     if let Gate::Block(class) = policy::typing_gate(&description.field) {
         return Err(sensitive_field_error(class));
     }

@@ -553,6 +553,13 @@ extension is asked anything, plus:
   nothing is done either: the screenshot is bound to the tab it was taken
   in and dropped on any change of tab, so a point is never aimed at
   another tab showing the same address.
+- **Embedded frames**: the page scripts run only in the top frame, so an
+  `<iframe>`, `<frame>`, `<object>` or `<embed>` is one opaque element
+  whose label says nothing about the button drawn inside it (a payment,
+  sign-in or comment widget). The core never clicks or types into one,
+  by number or by point, in any mode: the model is told to ask the user
+  to do that step (`embedded_frame`). A point over a frame resolves to the
+  frame itself, never to an interactive ancestor that would hide it.
 - **Batches** (D22): up to 10 actions in one call; every action passes its
   own gates and the batch stops at the first step that fails: a refusal,
   an error, or an answer with `ok: false` (a timeout, a declined site

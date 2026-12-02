@@ -130,6 +130,14 @@ pub fn classify_field(facts: &FieldFacts) -> FieldClass {
     FieldClass::Normal
 }
 
+/// Whether the element is an embedded frame (or plugin content). The page
+/// scripts run only in the top frame, so such an element is opaque: its
+/// label says nothing about the button drawn inside it, and a click at a
+/// point would land there unjudged. The core never acts on one. Pure.
+pub fn is_embedded_frame(field: &FieldFacts) -> bool {
+    matches!(field.tag.as_str(), "iframe" | "frame" | "object" | "embed")
+}
+
 /// Why a click or a submit needs the user every time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sensitive {
@@ -350,6 +358,16 @@ mod tests {
             name: name.into(),
             label: label.into(),
             ..field(tag, kind)
+        }
+    }
+
+    #[test]
+    fn frames_and_plugin_content_are_embedded_frames() {
+        for tag in ["iframe", "frame", "object", "embed"] {
+            assert!(is_embedded_frame(&field(tag, "")), "{tag}");
+        }
+        for tag in ["button", "a", "div", "canvas", "input", "img"] {
+            assert!(!is_embedded_frame(&field(tag, "")), "{tag}");
         }
     }
 
