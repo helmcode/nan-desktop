@@ -1245,8 +1245,10 @@ mod tests {
     fn a_silent_session_idles_out_and_fails_its_pending_request() {
         let hub = hub(None);
         block_on(async {
-            let mut client = session_with(&hub, SHORT).await;
+            // Taken before the handshake: the idle timer starts during it,
+            // so the lower bound below never races the welcome being read.
             let started = tokio::time::Instant::now();
+            let mut client = session_with(&hub, SHORT).await;
             let asking = hub.request("7", "read", json!({}), WITHIN);
             let extension = async {
                 // The request arrives; the extension never says anything.
