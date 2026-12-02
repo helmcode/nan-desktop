@@ -146,6 +146,18 @@ const PAY_LABELS: &[&str] = &[
     "checkout",
     "check out",
     "place order",
+    "submit order",
+    "complete order",
+    "confirm order",
+    "order now",
+    "place your order",
+    "submit your order",
+    "complete your order",
+    "confirm your order",
+    "submit payment",
+    "complete payment",
+    "confirm payment",
+    "make payment",
     "purchase",
     "subscribe",
     "donate",
@@ -157,6 +169,13 @@ const PAY_LABELS: &[&str] = &[
     "confirmar pedido",
     "confirmar compra",
     "confirmar pago",
+    "hacer pedido",
+    "enviar pedido",
+    "completar pedido",
+    "completar compra",
+    "finalizar pedido",
+    "pedir ahora",
+    "realizar pago",
     "suscribir",
     "suscribirse",
     "suscríbete",
@@ -181,8 +200,8 @@ const LOGIN_LABELS: &[&str] = &[
 
 /// Labels that send, publish or delete (D11), es/en.
 const IRREVERSIBLE_LABELS: &[&str] = &[
-    "send", "enviar", "publish", "publicar", "post", "tweet", "delete", "eliminar", "borrar",
-    "suprimir",
+    "send", "submit", "enviar", "publish", "publicar", "post", "tweet", "delete", "eliminar",
+    "borrar", "suprimir",
 ];
 
 /// Whole-word phrase match (`pay` matches "Pay now", not "Display").
@@ -589,6 +608,97 @@ mod tests {
             ..description("Save draft", true, vec![field("input", "text")])
         };
         assert_eq!(submit_gate(&save, true, false), Gate::Run);
+    }
+
+    #[test]
+    fn order_buttons_are_payments_in_every_mode() {
+        for label in [
+            "Submit order",
+            "Complete order",
+            "Confirm order",
+            "Order now",
+            "Place your order",
+            "Submit your order",
+            "Submit payment",
+            "Confirm payment",
+            "Hacer pedido",
+            "Enviar pedido",
+            "Completar compra",
+            "Completar pedido",
+            "Finalizar pedido",
+            "Pedir ahora",
+            "Realizar pago",
+        ] {
+            let button = description(label, false, vec![]);
+            assert_eq!(
+                submit_gate(&button, false, false),
+                Gate::AskSensitive(Sensitive::Payment),
+                "{label}"
+            );
+            assert_eq!(
+                submit_gate(&button, false, true),
+                Gate::AskSensitive(Sensitive::Payment),
+                "{label}"
+            );
+        }
+        // Sorting and listing orders is not ordering.
+        for label in [
+            "Order by",
+            "Sort order",
+            "My orders",
+            "Pedidos",
+            "Ver pedido",
+            "Historial de pedidos",
+            "Payment methods",
+        ] {
+            assert_eq!(
+                submit_gate(&description(label, false, vec![]), false, false),
+                Gate::Run,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn submit_asks_like_send_in_ask_mode_only() {
+        for label in ["Submit", "Submit form", "Submit application"] {
+            let button = description(label, true, vec![field("input", "text")]);
+            assert_eq!(
+                submit_gate(&button, true, false),
+                Gate::AskSensitive(Sensitive::Irreversible),
+                "{label}"
+            );
+            assert_eq!(submit_gate(&button, true, true), Gate::Run, "{label}");
+        }
+        // Typing with `submit` into a form whose control says "Submit".
+        let message = Description {
+            field: named("textarea", "textarea", "", "Message"),
+            in_form: true,
+            submit_label: "Submit".into(),
+            ..Description::default()
+        };
+        assert_eq!(
+            submit_gate(&message, true, false),
+            Gate::AskSensitive(Sensitive::Irreversible)
+        );
+        assert_eq!(submit_gate(&message, true, true), Gate::Run);
+        // ...but a control that submits an order is a payment in every mode.
+        let order = Description {
+            submit_label: "Submit order".into(),
+            ..message
+        };
+        assert_eq!(
+            submit_gate(&order, true, true),
+            Gate::AskSensitive(Sensitive::Payment)
+        );
+        // Whole words only.
+        for label in ["Submitted items", "Submission guidelines"] {
+            assert_eq!(
+                submit_gate(&description(label, false, vec![]), false, false),
+                Gate::Run,
+                "{label}"
+            );
+        }
     }
 
     #[test]
