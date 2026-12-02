@@ -254,6 +254,19 @@ implementation map (`src-tauri/src/telemetry.rs`):
   the vault. A background task flushes 15 s after
   launch, then every 60 s or when 50 events are queued; `RunEvent::Exit`
   runs a 3 s best-effort flush.
+- **Install report:** `flush_all` walks the profiles in `install_last`
+  order (every profile that does not `waits_for_install` first, then NaN),
+  so a slow or unreachable NaN host never eats the Helmcode batches' share
+  of the 3 s exit flush. Right before the NaN profile, `report_install_due`
+  calls `report_install`, which POSTs `install_body` (`install_id`,
+  `app_version`, `os`, `arch` from `Meta`) without any credential to
+  `device_flow::platform_base("nan")` + `/api/desktop/install`, whatever
+  profile is signed in. Same `classify_status`: 2xx or 400/413 write the
+  install id to `telemetry/install_reported` (done; a different id is
+  reported again); 408/429/5xx/network use the shared `Backoff` under the
+  `install` slot; 401/403/404 block it until the next launch. Until it is
+  done the NaN profile is skipped (its events stay queued), so no batch
+  reaches the server before the install row it links to.
 - **Crash capture:** the panic hook reads only `PanicHookInfo::location()`
   (never the payload) and appends to `telemetry/crash.jsonl` without taking
   a lock (release builds abort right after); `Queue::open` merges it on the

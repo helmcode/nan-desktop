@@ -237,20 +237,39 @@ Owner decision (2026-11-17): the app sends technical usage and error data
 to fix bugs and understand usage. It is **always on** and has no setting.
 Implementation: `src-tauri/src/telemetry.rs`.
 
-**Where.** `POST {platform}/api/desktop/telemetry` on the signed-in
-profile's own compiled-in platform (`cloud-api.nan.builders` or
-`cloud-api.helmcode.com`), authenticated with the login session JWT, exactly
-like the conversation memory sync. The JWT never leaves the Rust core; the
-renderer never talks to the network for telemetry. Events are tagged with
-the profile (and signed-in user) they were produced under and only ever go
-to that profile's platform: nothing crosses from one tenant to the other.
+**Where.** Telemetry events go to `POST {platform}/api/desktop/telemetry`
+on the signed-in profile's own compiled-in platform
+(`cloud-api.nan.builders` or `cloud-api.helmcode.com`), authenticated with
+the login session JWT, exactly like the conversation memory sync. The JWT
+never leaves the Rust core; the renderer never talks to the network for
+telemetry. Events are tagged with the profile (and signed-in user) they were
+produced under and only ever go to that profile's platform: no event crosses
+from one tenant to the other. The one exception to this rule is the install
+report below, which carries no events and no session and always goes to the
+NaN platform.
 Events recorded on a profile before any user signed in to it (for example a
 sign-in error on the login screen) are sent with that profile's next
 signed-in user. Install-level events recorded while no profile is active
 (`app_start` on the login screen, a crash there) carry no tenant data and go
 with the next flush of the active profile.
 
-**Every request** carries: `install_id` (random uuid generated once per
+**Install report (before sign-in).** So that installs that never sign in
+are counted, the app sends one request with no session, no token and no
+cookie: `POST https://cloud-api.nan.builders/api/desktop/install` with
+exactly `install_id`, `app_version`, `os` and `arch` (the same values every
+telemetry batch carries, described below). It goes to the NaN platform
+whichever account is used later, or none. It carries no events, no OS
+version and no user data, and the server does not store your IP. It is retried at
+every flush (network errors, 429 and 5xx back off as described under
+Delivery; 401/403/404 wait for the next launch) until the server answers
+2xx (also for an install it already has) or 400/413 (invalid, never sent
+again). The install id it was sent for is then saved in
+`telemetry/install_reported`, so it is sent once per install id. Until then,
+telemetry for the NaN community stays queued on the device. After you
+sign in to the NaN community, the telemetry batches carry the same
+`install_id`, which lets the platform link this install to your account.
+
+**Every telemetry batch** carries: `install_id` (random uuid generated once per
 install, stored in the app data dir), `app_version`, `os`
 (`macos` / `windows` / `linux`), `os_version` (e.g. `15.1`,
 `ubuntu 22.04`, `10.0.22631.4317`), `arch` (`aarch64`, `x86_64`). **Every
