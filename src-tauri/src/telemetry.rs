@@ -41,10 +41,10 @@
 //! batch carries) to the NaN platform's [`INSTALL_API_PATH`] with NO
 //! credential, so installs that never sign in are counted. Each flush
 //! retries it until the server answers 2xx (204, also for a duplicate) or
-//! 400/413 (never acceptable); then `telemetry/install_reported` records the
+//! an explicit 400/413 (never acceptable); then `telemetry/install_reported` records the
 //! install id it was sent for (once per install id, across launches).
-//! 429/5xx/network back off like a profile; 401/403/404 wait for the next
-//! launch. Linking the install to a member is server-side, from the
+//! 429/5xx/network back off like a profile; any other status waits for the
+//! next launch. Linking the install to a member is server-side, from the
 //! `install_id` every authenticated batch already carries; the server only
 //! links an install whose row exists, so the NaN profile's batches stay
 //! queued until the report is done ([`waits_for_install`]). Other profiles
@@ -1027,10 +1027,24 @@ pub fn install_body(meta: &Meta) -> Value {
 }
 
 /// POST the install report WITHOUT any credential (no bearer token, no
-/// cookie). The body is never logged.
+/// cookie). The body is never logged. 2xx = `Sent`, 400/413 = `Drop` (done),
+/// 429/5xx/network = `Retry`, everything else = `Block` (next launch).
 pub async fn post_install(client: &reqwest::Client, base: &str, body: &Value) -> Attempt {
     let url = format!("{}{INSTALL_API_PATH}", base.trim_end_matches('/'));
-    attempt_from(client.post(url).json(body).send().await)
+    let sent = client.post(url).json(body).send().await;
+    let status = sent
+        .as_ref()
+        .ok()
+        .map(|response| response.status().as_u16());
+    let mut attempt = attempt_from(sent);
+    // Only 400/413 mean "this report can never be accepted". Any other
+    // status `classify_status` drops (405, 409, 410, 415, 422, an
+    // unfollowed 3xx) is a server-side mismatch that a later launch may
+    // fix: stop for this launch, never mark the report done.
+    if attempt.disposition == Disposition::Drop && !matches!(status, Some(400 | 413)) {
+        attempt.disposition = Disposition::Block;
+    }
+    attempt
 }
 
 /// Whether the install report for `install_id` is done.
@@ -1047,8 +1061,7 @@ fn mark_install_reported(dir: &Path, install_id: &str) {
 }
 
 /// Send the install report unless it is done. A 2xx (204, also for a
-/// duplicate) or a refusal that can never be accepted (400/413) marks it
-/// done; anything else leaves it for a later flush. `None` = already done,
+/// duplicate) or an explicit 400/413 (never acceptable) marks it done; anything else leaves it for a later flush. `None` = already done,
 /// no request made.
 pub async fn report_install(
     dir: &Path,
@@ -1392,8 +1405,60 @@ async fn flush_all() {
     let store = read_store(&runtime.root);
     let active = store.as_ref().and_then(|s| s.active_profile.clone());
     let meta = runtime.meta();
-    // The install report's host: the NaN platform, whatever is signed in.
-    let install_base = crate::device_flow::platform_base(profile::NAN_ID);
+    flush_profiles(&FlushContext {
+        dir: &runtime.dir,
+        queue: &runtime.queue,
+        blocked: &runtime.blocked,
+        backoff: &runtime.backoff,
+        client,
+        meta: &meta,
+        active: active.as_deref(),
+        // The install report's host: the NaN platform, whatever is signed in.
+        install_base: crate::device_flow::platform_base(profile::NAN_ID),
+        realm: &|id| {
+            store
+                .as_ref()
+                .and_then(|s| s.binding(id))
+                .map(|user| user.realm.clone())
+        },
+        platform: &crate::device_flow::platform_base,
+        token: &crate::chat::read_session_token,
+    })
+    .await;
+}
+
+/// Everything one flush needs, injected so the flush can be run against a
+/// mock server (`flush_all` fills it from the process-wide runtime).
+struct FlushContext<'a> {
+    dir: &'a Path,
+    queue: &'a Mutex<Queue>,
+    blocked: &'a Mutex<HashSet<String>>,
+    backoff: &'a Mutex<Backoff>,
+    client: &'a reqwest::Client,
+    meta: &'a Meta,
+    active: Option<&'a str>,
+    install_base: Option<String>,
+    /// The realm of the user bound to a profile (`None` = signed out).
+    realm: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// A profile's platform base.
+    platform: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// A profile's session token (read from the vault).
+    token: &'a (dyn Fn(&str) -> Option<String> + Sync),
+}
+
+/// Flush every signed-in profile once: the install report, then each
+/// profile's batches (see [`install_last`], [`waits_for_install`]).
+async fn flush_profiles(ctx: &FlushContext<'_>) {
+    let FlushContext {
+        dir,
+        queue,
+        blocked: blocked_set,
+        backoff: backoff_slots,
+        client,
+        meta,
+        active,
+        ..
+    } = ctx;
     for profile in install_last(profile::canonical_profiles()) {
         let id = profile.id;
         // NaN batches stay queued until the install report is done: the
@@ -1401,51 +1466,41 @@ async fn flush_all() {
         // unknown install id never creates one).
         if waits_for_install(&id)
             && !report_install_due(
-                &runtime.dir,
-                &runtime.blocked,
-                &runtime.backoff,
+                dir,
+                blocked_set,
+                backoff_slots,
                 client,
-                &meta,
-                install_base.as_deref(),
+                meta,
+                ctx.install_base.as_deref(),
             )
             .await
         {
             continue;
         }
-        let blocked = runtime
-            .blocked
+        let blocked = blocked_set
             .lock()
             .map(|set| set.contains(&id))
             .unwrap_or(true);
-        let ready = runtime
-            .backoff
+        let ready = backoff_slots
             .lock()
             .map(|b| b.ready(&id, Instant::now()))
             .unwrap_or(false);
         if blocked || !ready {
             continue;
         }
-        let Some(realm) = store
-            .as_ref()
-            .and_then(|s| s.binding(&id))
-            .map(|user| user.realm.clone())
-        else {
+        let Some(realm) = (ctx.realm)(&id) else {
             continue;
         };
-        let is_active = active.as_deref() == Some(id.as_str());
+        let is_active = *active == Some(id.as_str());
         // Nothing to send: do not even read the credential vault.
-        let queued = runtime
-            .queue
+        let queued = queue
             .lock()
             .map(|queue| queue.has_for(&id, &realm, is_active))
             .unwrap_or(false);
         if !queued {
             continue;
         }
-        let (Some(base), Some(token)) = (
-            crate::device_flow::platform_base(&id),
-            crate::chat::read_session_token(&id),
-        ) else {
+        let (Some(base), Some(token)) = ((ctx.platform)(&id), (ctx.token)(&id)) else {
             continue;
         };
         let target = FlushTarget {
@@ -1455,22 +1510,22 @@ async fn flush_all() {
             base,
             token,
         };
-        match flush_profile(&runtime.queue, &meta, client, &target)
+        match flush_profile(queue, meta, client, &target)
             .await
             .map(|attempt| (attempt.disposition, attempt.retry_after))
         {
             Some((Disposition::Retry, retry_after)) => {
-                if let Ok(mut backoff) = runtime.backoff.lock() {
+                if let Ok(mut backoff) = backoff_slots.lock() {
                     backoff.fail(&id, Instant::now(), retry_after);
                 }
             }
             Some((Disposition::Block, _)) => {
-                if let Ok(mut blocked) = runtime.blocked.lock() {
+                if let Ok(mut blocked) = blocked_set.lock() {
                     blocked.insert(id);
                 }
             }
             Some(_) => {
-                if let Ok(mut backoff) = runtime.backoff.lock() {
+                if let Ok(mut backoff) = backoff_slots.lock() {
                     backoff.reset(&id);
                 }
             }
@@ -1478,7 +1533,6 @@ async fn flush_all() {
         }
     }
 }
-
 /// The background flusher: first flush shortly after launch, then every
 /// [`FLUSH_INTERVAL`] or as soon as [`FLUSH_THRESHOLD`] events are queued.
 pub fn spawn_flusher() {
@@ -2698,6 +2752,12 @@ mod tests {
             (204, Disposition::Sent, true),
             (400, Disposition::Drop, true),
             (413, Disposition::Drop, true),
+            // Any other status classify_status drops is NOT "invalid for
+            // good": stop for this launch, never mark it done.
+            (405, Disposition::Block, false),
+            (409, Disposition::Block, false),
+            (422, Disposition::Block, false),
+            (300, Disposition::Block, false),
             (429, Disposition::Retry, false),
             (500, Disposition::Retry, false),
             (503, Disposition::Retry, false),
@@ -2886,6 +2946,66 @@ mod tests {
             install_due(tmp.path(), &slots, &meta, None),
             "done: no request, no platform needed"
         );
+    }
+
+    #[test]
+    fn a_whole_flush_sends_helmcode_regardless_and_nan_only_after_the_install() {
+        let tmp = TempDir::new().unwrap();
+        let mut queue = Queue::open(tmp.path(), unix_now());
+        for _ in 0..2 {
+            queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
+        }
+        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
+        let queue = Mutex::new(queue);
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        // Flush 1: Helmcode batch, install 429 (NaN waits). Flush 2: install
+        // 204, then the NaN batch.
+        let (base, server) = mock_server(vec![202, 429, 204, 202]);
+        let realm = |id: &str| match id {
+            "nan" => Some("realm-a".to_string()),
+            "helmcode" => Some("realm-h".to_string()),
+            _ => None,
+        };
+        let platform = |_: &str| Some(base.clone());
+        let token = |id: &str| Some(format!("jwt-{id}"));
+        let flush = || {
+            tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+                dir: tmp.path(),
+                queue: &queue,
+                blocked: &slots.0,
+                backoff: &slots.1,
+                client: &client(),
+                meta: &meta,
+                active: Some("nan"),
+                install_base: Some(base.clone()),
+                realm: &realm,
+                platform: &platform,
+                token: &token,
+            }))
+        };
+        flush();
+        assert_eq!(queue.lock().unwrap().len(), 2, "NaN kept, Helmcode sent");
+        slots.1.lock().unwrap().reset(INSTALL_KEY);
+        flush();
+        assert_eq!(queue.lock().unwrap().len(), 0);
+        let requests = server.join().unwrap();
+        let paths: Vec<&str> = requests
+            .iter()
+            .map(|r| r.split(' ').nth(1).unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/api/desktop/telemetry",
+                "/api/desktop/install",
+                "/api/desktop/install",
+                "/api/desktop/telemetry",
+            ]
+        );
+        assert!(requests[0].contains("jwt-helmcode"), "Helmcode first");
+        assert!(requests[3].contains("jwt-nan"), "NaN only after the 204");
+        assert!(install_reported(tmp.path(), &meta.install_id));
     }
 
     #[test]
