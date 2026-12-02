@@ -138,6 +138,9 @@ describe("Settings > Browser: where the assistant browses", () => {
     await mount({ backend: "extension" });
     const install = screen.getByRole("link", { name: "Instalar desde la Chrome Web Store" });
     expect(install.getAttribute("href")).toBe(EXTENSION_STORE_URL);
+    // The extension's own listing (the id the native host allows), not the
+    // store's home page where the user would have to search for it.
+    expect(EXTENSION_STORE_URL).toBe("https://chromewebstore.google.com/detail/hlekhjngblhcickdlaafkmmjjnljehde");
     await act(async () => {
       fireEvent.click(install);
     });

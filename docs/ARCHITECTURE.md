@@ -1210,8 +1210,8 @@ Settings > Browser (`src/Settings.tsx`, F5) holds the backend choice, the
 browser permission (`New websites`) and, with `extension` chosen, the
 extension's state: the core sends no change event, so the open section
 polls `extension_status` every `EXTENSION_STATUS_POLL_MS` (2 s) and stops
-when it closes or the built-in browser is chosen. It links to the Web
-Store (`EXTENSION_STORE_URL`) when there is no extension or the extension
+when it closes or the built-in browser is chosen. It links to the extension's
+Web Store listing (`EXTENSION_STORE_URL`, the `STORE_EXTENSION_ID` listing) when there is no extension or the extension
 must be updated, and its onboarding explains Chrome's debugging bar (D20)
 and why Chrome may refuse a tab (`debugger_unavailable`: another debugger,
 a protected page, or the bar cancelled; the copy never says to close
