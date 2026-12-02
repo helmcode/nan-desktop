@@ -2473,6 +2473,27 @@ mod tests {
         source.split(marker).next().expect("production part")
     }
 
+    /// The body of the top-level item whose source starts with `head`: up
+    /// to its closing brace at column 0. Matches `\n}` without the line
+    /// break after it, so a CRLF (Windows) checkout reads the same.
+    fn item_body<'a>(source: &'a str, head: &str) -> Option<&'a str> {
+        let rest = source.split(head).nth(1)?;
+        rest.split("\n}").next()
+    }
+
+    #[test]
+    fn item_bodies_read_the_same_with_crlf_endings() {
+        let lf = "fn a() {\n    if x {\n        y();\n    }\n}\nfn b() {}\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let body = |s| item_body(s, "fn a() {").map(|b| b.replace('\r', ""));
+        assert_eq!(
+            body(lf).as_deref(),
+            Some("\n    if x {\n        y();\n    }")
+        );
+        assert_eq!(body(&crlf), body(lf));
+        assert_eq!(item_body(lf, "fn missing() {"), None);
+    }
+
     #[test]
     fn the_bar_close_is_an_async_command() {
         // A sync command runs on the event-loop thread, inside the chat
@@ -2549,10 +2570,7 @@ mod tests {
     #[test]
     fn only_the_slow_stop_runs_on_the_blocking_worker() {
         let source = production_source();
-        let handler = source
-            .split(concat!("fn on_destroyed", "(app: &AppHandle) {"))
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
+        let handler = item_body(source, concat!("fn on_destroyed", "(app: &AppHandle) {"))
             .expect("on_destroyed");
         let (sync_part, worker) = handler
             .split_once("spawn_blocking(")
