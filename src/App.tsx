@@ -189,6 +189,8 @@ import {
   type Queues,
 } from "./chat/queue";
 import { QueuedMessages } from "./chat/QueuedMessages";
+import { FeedbackModal } from "./feedback/FeedbackModal";
+import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
 
 // The preview pane and its renderers load on first use (S21).
 const PreviewPane = lazy(() => import("./preview/PreviewPane"));
@@ -1030,6 +1032,37 @@ function ChatShell({
   // Round 6: transient notice (the outcome of "Save as…" on an image).
   const [notice, setNotice] = useState<ToastNotice | null>(null);
   const dismissNotice = useCallback((): void => setNotice(null), []);
+
+  // F3: "Send feedback" (account menu, Cmd/Ctrl+Shift+F). The draft outlives
+  // the modal (closing keeps it); a sent report clears it and the localized
+  // thank-you shows as the toast.
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const feedbackDraftRef = useRef<FeedbackDraft>(EMPTY_DRAFT);
+  const keepFeedbackDraft = useCallback((draft: FeedbackDraft): void => {
+    feedbackDraftRef.current = draft;
+  }, []);
+  const openFeedback = useCallback((): void => setFeedbackOpen(true), []);
+  const closeFeedback = useCallback((): void => setFeedbackOpen(false), []);
+  const onFeedbackSent = useCallback((): void => {
+    feedbackDraftRef.current = EMPTY_DRAFT;
+    setFeedbackOpen(false);
+    setNotice({ id: Date.now(), kind: "success", text: t.feedback.thanks });
+  }, [t]);
+  const feedbackShortcut = useMemo(() => {
+    const mac = isMacPlatform();
+    return { label: t.feedback.shortcut(mac), keys: mac ? "Meta+Shift+F" : "Control+Shift+F" };
+  }, [t]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || !isFeedbackShortcut(e)) return;
+      // Another modal dialog (a share, a confirmation) keeps the keyboard.
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
+      e.preventDefault();
+      setFeedbackOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const onImageSaved = useCallback(
     (result: SaveImageResult): void =>
       setNotice({
@@ -3110,6 +3143,8 @@ function ChatShell({
             onSignOut={onSignOut}
             signingOut={busy}
             sharedLinks={artifactsOn}
+            onFeedback={openFeedback}
+            feedbackShortcut={feedbackShortcut}
           />
         </div>
       </aside>
@@ -3755,6 +3790,15 @@ function ChatShell({
           onNotice={artifactsNotice}
           onSignIn={onSignOut}
           onDisabled={() => setArtifactsAccess({ availability: "off", admin: false })}
+        />
+      )}
+      {feedbackOpen && (
+        <FeedbackModal
+          draft={feedbackDraftRef.current}
+          onDraftChange={keepFeedbackDraft}
+          page={pageFor(view, view === "settings" ? settingsSection : null)}
+          onClose={closeFeedback}
+          onSent={onFeedbackSent}
         />
       )}
       <Toast notice={notice} onDismiss={dismissNotice} />

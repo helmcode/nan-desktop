@@ -48,6 +48,8 @@ const APP_COMMANDS: &[&str] = &[
     "image_cancel",
     "image_save_as",
     "edit_images",
+    "feedback_send",
+    "feedback_set_accepting",
     "image_edit_pick",
     "image_edit_stage",
     "image_edit_stage_annotation",

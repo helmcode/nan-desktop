@@ -59,6 +59,10 @@ very welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md).
   you first and shows the link with Copy and Open.
 - **Skills**: save reusable instructions as skills; Helmcode organizations
   can share approved skills with their team.
+- **Send feedback**: report a bug, an idea or a bad answer from the account
+  menu (or Cmd/Ctrl+Shift+F), with up to 5 screenshots. It goes to your
+  account's own platform and only carries what you write and the
+  screenshots you add.
 - **Per-account data privacy**: conversations, skills, folder permissions and
   settings are kept separate per signed-in account.
 - **Sandboxed previews** of documents, spreadsheets, images, code and

@@ -299,6 +299,14 @@ export const IconStar = (p: IconProps) => (
   </Icon>
 );
 
+/** Account menu: send feedback (speech bubble). */
+export const IconFeedback = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M4 5h16v11H9l-5 4z" />
+    <path d="M8 9.5h8M8 12.5h5" />
+  </Icon>
+);
+
 /** Settings > Account: report an issue (open circle with a dot). */
 export const IconIssue = (p: IconProps) => (
   <Icon {...p}>

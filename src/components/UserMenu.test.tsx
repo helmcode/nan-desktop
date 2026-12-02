@@ -209,4 +209,34 @@ describe("UserMenu update button states (round 14 QA)", () => {
     expect(screen.getByRole("menuitem", { name: "Update" }).getAttribute("aria-disabled")).toBe("false");
     expect(onUpdate).toHaveBeenCalledTimes(1);
   });
+
+  it("offers Send feedback with its shortcut only when the app wires it", () => {
+    const onFeedback = vi.fn();
+    render(
+      <I18nProvider initial="en">
+        <UserMenu
+          accountName="cristian"
+          accountDetail="Max"
+          onOpenSettings={vi.fn()}
+          onSignOut={vi.fn()}
+          signingOut={false}
+          onFeedback={onFeedback}
+          feedbackShortcut={{ label: "Cmd+Shift+F", keys: "Meta+Shift+F" }}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    const item = screen.getByRole("menuitem", { name: /Send feedback/ });
+    expect(item.getAttribute("aria-keyshortcuts")).toBe("Meta+Shift+F");
+    expect(item.textContent).toContain("Cmd+Shift+F");
+    fireEvent.click(item);
+    expect(onFeedback).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("has no Send feedback entry without a handler", () => {
+    renderMenu();
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    expect(screen.queryByRole("menuitem", { name: /Send feedback/ })).toBeNull();
+  });
 });
