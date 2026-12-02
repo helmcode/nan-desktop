@@ -266,7 +266,8 @@ Cloudflare, in front of the server, sees the connection's IP. It is retried at
 every flush (network errors, 429 and 5xx back off as described under
 Delivery) until the server answers
 2xx (also for an install it already has) or an explicit 400/413 (invalid,
-never sent again); any other answer (401/403/404, 405, 422, a redirect...)
+never sent again); any other answer (401/403/404, 405, 422, a redirect, which
+is never followed...)
 waits for the next launch. The install id it was sent for is then saved in
 `telemetry/install_reported`, so it is sent once per install id. Until then,
 telemetry for the NaN community stays queued on the device. After you

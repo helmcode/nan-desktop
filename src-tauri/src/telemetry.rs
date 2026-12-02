@@ -1250,17 +1250,26 @@ pub fn init(root: &Path, app_version: &str) {
         flushing: tokio::sync::Mutex::new(()),
         renderer_crashes: AtomicU32::new(0),
         daily: Mutex::new(daily),
-        client: reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .ok(),
+        client: build_client(),
     };
     if RUNTIME.set(runtime).is_err() {
         return;
     }
     install_panic_hook();
     record(None, app_start());
+}
+
+/// The HTTP client every telemetry request goes through. Redirects are
+/// never followed: the endpoints do not redirect, and a followed 301/302/303
+/// is replayed as a GET whose 2xx would pass for a delivered report or batch.
+/// A 3xx reaches [`classify_status`] as it is.
+fn build_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
 }
 
 /// Queue one event produced under `profile` (`None` = install-level).
@@ -2510,6 +2519,9 @@ mod tests {
     fn mock_server(statuses: Vec<u16>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
+        // Every reply carries a Location (only a 3xx makes it matter): back
+        // at this same server, so a followed redirect would be a request.
+        let location = format!("{base}/followed");
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
             for status in statuses {
@@ -2547,7 +2559,7 @@ mod tests {
                     r#"{"accepted":0,"duplicates":0,"dropped":3}"#
                 };
                 let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nretry-after: 120\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nretry-after: 120\r\nlocation: {location}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 std::io::Write::write_all(&mut stream, reply.as_bytes()).expect("write");
@@ -2781,6 +2793,30 @@ mod tests {
             } else {
                 assert_eq!(hint, None, "{status}");
             }
+        }
+    }
+
+    #[test]
+    fn a_redirected_install_report_is_not_followed_and_not_done() {
+        // The production client (never follows): a 302 must not be replayed
+        // as a GET whose 2xx would mark the report delivered. One request
+        // only (the mock serves one), blocked for this launch.
+        for status in [301, 302, 303, 307] {
+            let tmp = TempDir::new().unwrap();
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let (base, server) = mock_server(vec![status]);
+            let client = build_client().expect("client");
+            let attempt =
+                tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client, &base));
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1, "{status}");
+            assert!(requests[0].starts_with("POST /api/desktop/install "));
+            assert_eq!(
+                attempt.map(|a| a.disposition),
+                Some(Disposition::Block),
+                "{status}"
+            );
+            assert!(!install_reported(tmp.path(), &meta.install_id), "{status}");
         }
     }
 

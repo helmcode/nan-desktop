@@ -242,7 +242,9 @@ implementation map (`src-tauri/src/telemetry.rs`):
   only).
 - **Transport:** `flush_profile` posts batches (<= 100 events, body <= 256
   KiB) with the profile's session JWT to `device_flow::platform_base` +
-  `/api/desktop/telemetry`; `classify_status` maps 2xx = sent, 400/413 and
+  `/api/desktop/telemetry` (the telemetry client, `build_client`, never
+  follows redirects, so a 3xx reaches `classify_status` as it is);
+  `classify_status` maps 2xx = sent, 400/413 and
   other 4xx = drop, 401/403/404 = stop for the session, 408/429/5xx/network
   = retry with exponential back-off (any 2xx, including the per-account
   cap's `202 {"dropped": n}`, is delivered). Volume guards: `DailyCap`
@@ -264,8 +266,7 @@ implementation map (`src-tauri/src/telemetry.rs`):
   profile is signed in. Same `classify_status`, except that only 2xx or an explicit
   400/413 write the install id to `telemetry/install_reported` (done; a different id is
   reported again); 408/429/5xx/network use the shared `Backoff` under the
-  `install` slot; every other status (401/403/404, 405, 422, an unfollowed
-  3xx...) blocks it until the next launch without marking it done. Until it is
+  `install` slot; every other status (401/403/404, 405, 422, any 3xx...) blocks it until the next launch without marking it done. Until it is
   done the NaN profile is skipped (its events stay queued), so no batch
   reaches the server before the install row it links to.
 - **Crash capture:** the panic hook reads only `PanicHookInfo::location()`
