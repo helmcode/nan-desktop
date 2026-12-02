@@ -559,7 +559,12 @@ extension is asked anything, plus:
   sign-in or comment widget). The core never clicks or types into one,
   by number or by point, in any mode: the model is told to ask the user
   to do that step (`embedded_frame`). A point over a frame resolves to the
-  frame itself, never to an interactive ancestor that would hide it.
+  frame itself, never to an interactive ancestor or open shadow host that
+  would hide it, and a click aimed at an element is refused the same way
+  when what the page shows at that spot is a frame inside it or inside an
+  open shadow root. Limit: a closed shadow root cannot be looked into, so
+  a frame inside one is seen as its host; the Chrome extension's own check
+  of the node at the click point is the planned answer.
 - **Batches** (D22): up to 10 actions in one call; every action passes its
   own gates and the batch stops at the first step that fails: a refusal,
   an error, or an answer with `ok: false` (a timeout, a declined site
