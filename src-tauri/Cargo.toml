@@ -37,7 +37,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13.5", features = ["json", "stream", "multipart"] }
 # `sync`: oneshot channels for the inline approval broker (S14).
-tokio = { version = "1", features = ["time", "sync"] }
+# Native host transport (browser extension, F1): `net` for the local IPC
+# (Unix socket / Windows named pipe), `io-util` for the framing, `rt` +
+# `io-std` for the relay process's own runtime over Chrome's stdio. All are
+# features of the tokio already in the tree (no new crate).
+tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "io-std"] }
 # Native audio playback (T6, S5): rodio with only the wav decoder enabled —
 # kokoro is requested as `response_format: "wav"` so no mp3/ogg/flac decoder
 # dependency is pulled in. `playback` is the cpal output stream itself.
@@ -70,6 +74,11 @@ crc32fast = "1"
 # to the long-side cap and re-encode as JPEG before an image is sent to the
 # model. Pure Rust codecs only; no default features (no TIFF/AVIF/EXR...).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Native host relay (browser extension, F1): Chrome launches the relay
+# before Tauri exists, so it resolves the app data dir (the same
+# `dirs::data_dir()/<identifier>` Tauri uses) itself. Already in the tree
+# (tauri depends on dirs 7.0.0); pinned to that exact version.
+dirs = "=7.0.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -112,7 +121,10 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell"] }
+# Native host IPC (browser extension, F1): owner-only DACLs on the named
+# pipe and connection.json (`native_host/owner_acl.rs`). Features of the
+# `windows` crate already here; no new crate.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "2.0"

@@ -291,6 +291,8 @@ export const en = {
       browser_local_site: "Open an address on your local network (router, NAS…)",
       browser_login: "Sign in to your account",
       browser_payment: "Pay or buy on this website",
+      browser_irreversible: "Send, publish or delete on this website",
+      browser_devtools: "Read this website's console and network activity",
       unknown: "Use your files",
     } as Record<string, string>,
     details: {
@@ -298,8 +300,18 @@ export const en = {
       browser_local_site: "You will see what it does and can stop it.",
       browser_login: "Check the browser window before allowing it.",
       browser_payment: "Check the browser window before allowing it.",
+      browser_irreversible: "Check the browser window before allowing it.",
+      browser_devtools: "Messages and addresses only, with tokens hidden; never form data.",
+    } as Record<string, string>,
+    // The same cards on a Chrome reply: there is no app browser window.
+    chromeDetails: {
+      browser_login: "Check the tab in your Chrome before allowing it.",
+      browser_payment: "Check the tab in your Chrome before allowing it.",
+      browser_irreversible: "Check the tab in your Chrome before allowing it.",
     } as Record<string, string>,
     afterBrowsing: "Asked because the assistant visited web pages in this task.",
+    // D23: the assistant's own sentence, quoted (model text, not a fact).
+    actionSummary: (text: string) => `The assistant says: “${text}”`,
     to: "to",
     inFolder: "in",
     changes: "See the changes",
@@ -323,6 +335,10 @@ export const en = {
     downloadBlocked:
       "A download was blocked: this browser does not download files. If you need it, download it from your usual browser.",
     failed: "That did not work. Try again.",
+    // The assistant drives the user's Chrome (browser extension).
+    chromeRegion: "Assistant in your Chrome",
+    chromeLabel: "Your Chrome",
+    chromeActive: "The assistant is using a tab group in your Chrome. You can watch it there or stop it here.",
   },
   settings: {
     surfaceCrashed: "This section stopped working. Your work is saved; try again.",
@@ -355,13 +371,42 @@ export const en = {
       modeAllowHint: "Covered actions run without asking, including deletes.",
       newFolderMode: "New folders",
     },
+    // Settings > Browser (F5): where it browses, the extension, onboarding.
+    browser: {
+      title: "Browser",
+      lede: "Choose where the assistant browses when it needs a website, and how often it asks you.",
+      where: "Where the assistant browses",
+      inAppTitle: "Built-in browser",
+      inAppBody: "A window inside the app, without your accounts. The simplest choice.",
+      extensionTitle: "Your Chrome (extension)",
+      extensionBody: "Your own Chrome, with the accounts you already use, in a tab group of its own.",
+      status: {
+        notInstalled: "We can't find the NaN extension in your Chrome.",
+        disconnected: "The extension is installed but not connected. Open Chrome and it connects on its own.",
+        checking: "Checking the extension…",
+        checkFailed: "Couldn't check the extension. Try again in a moment.",
+        connected: (version: string) => (version ? `Connected · version ${version}` : "Connected"),
+        updateApp: "The extension is newer than this app. Update the NaN app.",
+        updateExtension: "The extension needs an update. Chrome usually updates it on its own.",
+      },
+      install: "Install from the Chrome Web Store",
+      update: "Update in the Chrome Web Store",
+      stepsTitle: "How it works",
+      steps: {
+        install: "Install the NaN extension in Chrome.",
+        connect: "Keep the NaN app open: the extension connects on its own and this page shows Connected.",
+        debugBar:
+          "When the assistant uses a tab, Chrome shows a bar at the top saying the NaN extension is debugging this browser. That is expected: it is how Chrome tells you an extension drives that tab. If you press Cancel on that bar, the assistant can no longer use the tab.",
+        busy: "If Chrome won't let the assistant use a tab, another debugging tool may already be attached to it, it may be a protected Chrome page, or you cancelled the bar. Try again on a normal tab.",
+      },
+    },
     // In-app browser permission mode (one selector like "New folders").
     browserMode: {
-      label: "Browser",
+      label: "New websites",
       askHint:
-        "Asks before using each new website in a conversation and, after browsing, before running commands or changing files.",
+        "Asks before using each new website in a conversation and before sending, publishing or deleting on it; after browsing, before running commands or changing files.",
       allowHint:
-        "The assistant uses websites without asking and, after browsing, acts without asking in folders set to Allow without asking. Signing in, paying and your local network still ask.",
+        "The assistant uses websites without asking, including sending, publishing or deleting on them, and, after browsing, acts without asking in folders set to Allow without asking. Signing in, paying and your local network still ask.",
       session: "Allowed without asking for this session, until you quit the app.",
       askAgain: "Ask again",
     },

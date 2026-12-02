@@ -97,6 +97,8 @@
     "allow-attachment-read",
     "allow-attachment-discard",
     "allow-attachments-set-accepting",
-    "allow-attachments-internal-drag"
+    "allow-attachments-internal-drag",
+    "allow-extension-status",
+    "allow-tools-set-browser-backend"
   ]
 }

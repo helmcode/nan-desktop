@@ -208,7 +208,7 @@ pub trait MasterKeyProvider: Send + Sync {
     }
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], CredError> {
+pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], CredError> {
     let mut buf = [0u8; N];
     getrandom::fill(&mut buf).map_err(|err| CredError::Io(format!("os rng: {err}")))?;
     Ok(buf)

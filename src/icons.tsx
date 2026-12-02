@@ -169,6 +169,15 @@ export const IconGlobe = (p: IconProps) => (
   </Icon>
 );
 
+/// Settings > Browser (F5): a browser window, so the section does not share
+/// Language's globe.
+export const IconBrowser = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M3 9h18M6.5 6.5h.01M9 6.5h.01" />
+  </Icon>
+);
+
 export const IconCopy = (p: IconProps) => (
   <Icon {...p}>
     <rect x="9" y="9" width="12" height="12" rx="2" />

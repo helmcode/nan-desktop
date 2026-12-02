@@ -90,6 +90,7 @@ use crate::skills;
 use crate::skills_team;
 use crate::sse::{flush_sse_buffer, parse_sse_buffer};
 use crate::tool_markup::{self, MarkupFilter};
+use crate::tools::grants::BrowserBackendKind;
 use crate::turn::{self, RoundEnd, TurnEndReason, TurnTracker};
 use crate::{images, tools, web_search};
 
@@ -428,15 +429,16 @@ pub fn send_starts_new_task(continuation: Option<bool>) -> bool {
 }
 
 /// Every tool offered for one reply with `model`: [`tool_definitions`]
-/// plus the in-app browser tools (`browser_screenshot` only for a model
-/// that can see images).
+/// plus the browser tools (`browser_screenshot` only for a model that can
+/// see images; the extension-only tools only with the Chrome extension).
 pub fn offered_tool_definitions(
     workspace: Option<&tools::Workspace>,
     model: &str,
+    browser: BrowserBackendKind,
 ) -> Vec<serde_json::Value> {
     let mut defs = tool_definitions(workspace);
     defs.extend(crate::browser::tools::tool_definitions(
-        crate::browser::tools::model_sees_images(model),
+        crate::browser::tools::Offer::new(model, browser),
     ));
     defs
 }
@@ -499,10 +501,32 @@ pub fn compose_messages(
 /// when the plan lacks shared links, nothing otherwise (never mention a
 /// tool the model cannot call).
 pub fn with_share_guidance(
-    mut messages: Vec<serde_json::Value>,
+    messages: Vec<serde_json::Value>,
     offer: tools::share_artifact::ShareOffer,
 ) -> Vec<serde_json::Value> {
-    if let Some(extra) = offer.guidance()
+    append_system(messages, offer.guidance())
+}
+
+/// Append the Chrome-extension browser rules to the system message when
+/// the extension is this reply's browser (nothing for the in-app one).
+pub fn with_browser_guidance(
+    messages: Vec<serde_json::Value>,
+    browser: BrowserBackendKind,
+) -> Vec<serde_json::Value> {
+    append_system(
+        messages,
+        (browser == BrowserBackendKind::Extension)
+            .then_some(crate::browser::tools::EXTENSION_GUIDANCE),
+    )
+}
+
+/// Append `extra` to the leading system message (nothing when there is no
+/// extra text or the conversation does not start with a system message).
+fn append_system(
+    mut messages: Vec<serde_json::Value>,
+    extra: Option<&str>,
+) -> Vec<serde_json::Value> {
+    if let Some(extra) = extra
         && let Some(first) = messages.first_mut()
         && first["role"] == "system"
         && let Some(text) = first["content"].as_str()
@@ -1378,10 +1402,9 @@ async fn run_chat_stream(
     // An aborted task (Stop, a new send, a realm switch) ends the command
     // its tool call was running instead of leaving it to its timeout.
     let commands = crate::process::StopCommandsOnDrop::new(conversation_id);
-    // Once this reply uses the in-app browser, the bar shows it driving
+    // Once this reply uses the browser, the bar shows it driving
     // until the reply ends, however it ends.
     let _browser_reply = crate::browser::ReplyGuard::new(&app, conversation_id);
-
     let emit_error = |kind: ErrorKind| {
         crate::telemetry::record(
             Some(&profile_id),
@@ -1415,6 +1438,13 @@ async fn run_chat_stream(
         Ok(conn) => conn,
         Err(_) => return fail_early(tracker, ErrorKind::Protocol),
     };
+    // Names the conversation's tab group when the browser is the Chrome
+    // extension (read once: a rename mid-reply keeps the group's name).
+    let browser_title = chat_store::conversation_get(&conn, conversation_id)
+        .ok()
+        .flatten()
+        .map(|conversation| conversation.title)
+        .unwrap_or_default();
     // Older replies may hold leaked tool markup (pre-S16): never feed it
     // back, the model would imitate it (sanitized in `history_messages`).
     // The most recent turns replay their tool exchange (device-local); the
@@ -1485,12 +1515,18 @@ async fn run_chat_stream(
     // platform cannot serve it). File tools only exist when the user picked
     // a workspace; the system message tells the model where it may work.
     let workspace = tools::workspace_for(&app, &profile_id, conversation_id);
+    // Read once per reply: the offered tools and the browser guidance
+    // follow the backend chosen when the reply started.
+    let browser_backend = crate::tools::browser_backend(&app);
     // Every rebuild of the request prefix goes through here, so the share
-    // guidance rides along whenever `share_artifact` is offered.
+    // and browser guidance ride along with their tools.
     let compose = |history: Vec<serde_json::Value>| {
-        let mut messages = with_share_guidance(
-            compose_messages(workspace.as_ref(), skill.as_ref(), history),
-            share_offer,
+        let mut messages = with_browser_guidance(
+            with_share_guidance(
+                compose_messages(workspace.as_ref(), skill.as_ref(), history),
+                share_offer,
+            ),
+            browser_backend,
         );
         if let Some(note) = &video_note {
             crate::video::context::insert_note(&mut messages, note);
@@ -1500,7 +1536,7 @@ async fn run_chat_stream(
     let mut messages = compose(traced_history);
     // Where the history ends and this reply's own tool rounds begin.
     let mut prefix_len = messages.len();
-    let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model);
+    let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model, browser_backend);
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
@@ -1712,7 +1748,8 @@ async fn run_chat_stream(
                         &app,
                         &profile_id,
                         conversation_id,
-                        &model,
+                        crate::browser::tools::Offer::new(&model, browser_backend),
+                        &browser_title,
                         &call.name,
                         &call.arguments,
                     )
@@ -3338,7 +3375,7 @@ mod tests {
     #[test]
     fn browser_tools_are_always_offered_and_screenshots_only_to_vision_models() {
         let names = |model: &str| -> Vec<String> {
-            offered_tool_definitions(None, model)
+            offered_tool_definitions(None, model, BrowserBackendKind::InApp)
                 .iter()
                 .map(|d| d["function"]["name"].as_str().unwrap().to_string())
                 .collect()
@@ -3735,6 +3772,25 @@ mod tests {
     // ---- Round 3: act-don't-narrate, produced files, images ----------------
 
     #[test]
+    fn the_extension_guidance_rides_only_with_the_extension_browser() {
+        let base = compose_messages(None, None, vec![]);
+        let in_app = with_browser_guidance(base.clone(), BrowserBackendKind::InApp);
+        assert_eq!(in_app, base);
+        let extension = with_browser_guidance(base, BrowserBackendKind::Extension);
+        let text = extension[0]["content"].as_str().unwrap_or_default();
+        assert!(
+            text.starts_with(ASSISTANT_RULES),
+            "appended, nothing replaced"
+        );
+        assert!(text.ends_with(crate::browser::tools::EXTENSION_GUIDANCE));
+        let user_only = vec![serde_json::json!({ "role": "user", "content": "hola" })];
+        assert_eq!(
+            with_browser_guidance(user_only.clone(), BrowserBackendKind::Extension),
+            user_only
+        );
+    }
+
+    #[test]
     fn the_share_guidance_rides_only_with_the_share_tool() {
         use tools::share_artifact::ShareOffer;
         let base = compose_messages(None, None, vec![]);
@@ -3787,15 +3843,16 @@ mod tests {
 
     #[test]
     fn the_share_tool_is_never_in_the_default_set() {
-        let names: Vec<String> = offered_tool_definitions(None, "glm5.3")
-            .iter()
-            .map(|d| {
-                d["function"]["name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
+        let names: Vec<String> =
+            offered_tool_definitions(None, "glm5.3", BrowserBackendKind::InApp)
+                .iter()
+                .map(|d| {
+                    d["function"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
         assert!(!names.contains(&tools::share_artifact::TOOL_NAME.to_string()));
     }
 

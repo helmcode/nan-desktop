@@ -2704,6 +2704,7 @@ dependencies = [
  "block2",
  "cairo-rs",
  "crc32fast",
+ "dirs",
  "futures-util",
  "getrandom 0.4.3",
  "icu_normalizer",

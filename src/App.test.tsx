@@ -297,6 +297,7 @@ describe("Settings as a surface (round 14, S2)", () => {
     expect(within(nav).getAllByRole("button").map((item) => item.textContent)).toEqual([
       "Account",
       "Working folders",
+      "Browser",
       "Memory",
       "Language",
       "Skills",
@@ -324,6 +325,11 @@ describe("Settings as a surface (round 14, S2)", () => {
     expect(folders.getAttribute("aria-current")).toBe("page");
     // The keyboard lands in the section list, on the open section.
     await waitFor(() => expect(document.activeElement).toBe(folders));
+
+    // F5: the browser choice has a section of its own.
+    fireEvent.click(within(nav).getByRole("button", { name: "Browser" }));
+    expect(current()).toBe("browser");
+    expect(screen.getByRole("heading", { level: 1, name: "Browser" })).toBeTruthy();
 
     const memory = within(nav).getByRole("button", { name: "Memory" });
     fireEvent.click(memory);

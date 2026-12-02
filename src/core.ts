@@ -12,7 +12,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AttachmentKind, GrantView } from "./types";
+import type { AttachmentKind, BrowserBackend, GrantView } from "./types";
 
 // ---------------------------------------------------------------------------
 // Inline approvals (S14) - src-tauri/src/tools/approvals.rs
@@ -62,6 +62,12 @@ export interface ApprovalRequest {
   expires_in_secs: number;
   /// `share_artifact` only: what the share does (built by the core).
   share?: ShareAsk;
+  /// Browser cards with the Chrome extension: the assistant's one-sentence
+  /// description of the action (D23). Model text, shown as its claim.
+  action_summary?: string;
+  /// Browser cards: the request comes from the user's Chrome (the core
+  /// knows the backend), so the card points at a Chrome tab.
+  in_chrome?: boolean;
 }
 
 /// The share a `share_artifact` card asks about (`ShareAsk` in the core).
@@ -255,6 +261,52 @@ export async function setBrowserMode(mode: GrantMode): Promise<GrantMode> {
   return normalizeGrantMode(await invoke<unknown>("tools_set_browser_mode", { mode }));
 }
 
+export type { BrowserBackend };
+
+export function normalizeBrowserBackend(value: unknown): BrowserBackend {
+  return value === "extension" ? "extension" : "in_app";
+}
+
+/// Choose the browser backend. Switching to the extension shows a native
+/// confirmation in the core and rejects (`declined`) when the user cancels.
+/// Resolves to the stored backend.
+export async function setBrowserBackend(backend: BrowserBackend): Promise<BrowserBackend> {
+  return normalizeBrowserBackend(await invoke<unknown>("tools_set_browser_backend", { backend }));
+}
+
+/// What the app knows about the Chrome extension (`extension_status` in the
+/// core). The core sends no change event: the Browser section polls.
+export type ExtensionStatus =
+  | { state: "not_installed" }
+  | { state: "disconnected" }
+  | { state: "connected"; ext_version: string }
+  | { state: "incompatible"; ext_version: string; update: "app" | "extension" };
+
+/// How often the open Browser section asks for the extension's state, so a
+/// fresh install shows up without a reload.
+export const EXTENSION_STATUS_POLL_MS = 2000;
+
+export function normalizeExtensionStatus(value: unknown): ExtensionStatus {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  const ext_version = typeof raw.ext_version === "string" ? raw.ext_version : "";
+  switch (raw.state) {
+    case "disconnected":
+      return { state: "disconnected" };
+    case "connected":
+      return { state: "connected", ext_version };
+    case "incompatible":
+      // An unknown side reads as the extension: updating it is the advice
+      // that never asks for an app the user may already have up to date.
+      return { state: "incompatible", ext_version, update: raw.update === "app" ? "app" : "extension" };
+    default:
+      return { state: "not_installed" };
+  }
+}
+
+export async function getExtensionStatus(): Promise<ExtensionStatus> {
+  return normalizeExtensionStatus(await invoke<unknown>("extension_status"));
+}
+
 /// Let the in-app browser work without asking until the app quits (the
 /// core confirms natively and rejects when the user cancels).
 export function allowBrowserForSession(): Promise<void> {
@@ -416,6 +468,15 @@ export function rejectionKind(err: unknown): string | null {
   return null;
 }
 
+/// True when a native confirmation was cancelled by the user (`declined`):
+/// nothing changed and nothing failed. Commands reject with the plain string
+/// (`tools_set_browser_backend`, `tools_set_browser_mode`) or a typed kind.
+export function isDeclined(err: unknown): boolean {
+  if (err === "declined") return true;
+  if (rejectionKind(err) === "declined") return true;
+  return err instanceof Error && err.message === "declined";
+}
+
 export async function readFileForPreview(profileId: string, path: string): Promise<Uint8Array> {
   return (await readFileWithSiteForPreview(profileId, path)).bytes;
 }
@@ -525,6 +586,10 @@ export interface BrowserView {
   loading: boolean;
   /// The conversation whose reply is using the browser right now.
   agent_conversation: number | null;
+  /// That reply drives the user's Chrome through the extension.
+  in_chrome: boolean;
+  /// With Chrome: the site of the page the assistant last read, or null.
+  agent_host: string | null;
 }
 
 export type BrowserControl = "back" | "forward" | "reload" | "show" | "close";
@@ -535,6 +600,8 @@ export const CLOSED_BROWSER: BrowserView = {
   title: null,
   loading: false,
   agent_conversation: null,
+  in_chrome: false,
+  agent_host: null,
 };
 
 /// A well-formed view from whatever the core sent (anything else reads as
@@ -548,6 +615,8 @@ export function normalizeBrowserView(raw: unknown): BrowserView {
     title: typeof v.title === "string" ? v.title : null,
     loading: v.loading === true,
     agent_conversation: typeof v.agent_conversation === "number" ? v.agent_conversation : null,
+    in_chrome: v.in_chrome === true,
+    agent_host: typeof v.agent_host === "string" ? v.agent_host : null,
   };
 }
 
@@ -591,6 +660,13 @@ export function browserHost(url: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+/// The host for "Using the browser on <host>…". A Chrome reply names the
+/// tab the assistant last read, or null; an in-app window left open from
+/// before the switch must not be named. Otherwise the in-app window's page.
+export function browsingHostOf(view: BrowserView): string | null {
+  return view.in_chrome ? view.agent_host : browserHost(view.url);
 }
 
 export function onBrowserDownloadBlocked(handler: () => void): Promise<UnlistenFn> {

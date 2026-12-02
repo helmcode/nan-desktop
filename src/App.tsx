@@ -69,7 +69,7 @@ import {
   discardAttachment,
   onApprovalRequest,
   onBrowserSiteUsed,
-  browserHost,
+  browsingHostOf,
   onApprovalResolved,
   onNativeDecision,
   allowBrowserForSession,
@@ -102,6 +102,7 @@ import {
   IconFile,
   IconFilm,
   IconFolder,
+  IconBrowser,
   IconGlobe,
   IconMemory,
   IconMic,
@@ -262,7 +263,15 @@ const RENAME_MAX_CHARS = 100;
 // reading order of the owner's reference; Account comes first because it is
 // where "about" and sign out live.
 // "links" (Shared links) only shows while shared artifacts are available.
-const SETTINGS_SECTIONS: readonly SettingsPane[] = ["account", "folders", "memory", "language", "skills", "links"];
+const SETTINGS_SECTIONS: readonly SettingsPane[] = [
+  "account",
+  "folders",
+  "browser",
+  "memory",
+  "language",
+  "skills",
+  "links",
+];
 
 /// The sidebar text of a Settings section (existing keys, no new copy).
 function settingsSectionLabel(t: Strings, section: SettingsPane): string {
@@ -271,6 +280,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
       return t.userMenu.account;
     case "folders":
       return t.settings.folders.title;
+    case "browser":
+      return t.settings.browser.title;
     case "memory":
       return t.settings.memory.title;
     case "language":
@@ -289,6 +300,8 @@ function SettingsSectionIcon({ section }: { section: SettingsPane }) {
       return <IconUser size={16} />;
     case "folders":
       return <IconFolder size={16} />;
+    case "browser":
+      return <IconBrowser size={16} />;
     case "memory":
       return <IconMemory size={16} />;
     case "language":
@@ -1885,7 +1898,7 @@ function ChatShell({
   const visibleDraft = activeDraft !== undefined ? stripToolMarkup(activeDraft, { streaming: true }) : undefined;
   const activeActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
   const browser = useBrowserView();
-  const browsingHost = browserHost(browser.view.url);
+  const browsingHost = browsingHostOf(browser.view);
   const imageGeneratingActive = activeConvId !== null && imageGeneratingIds.has(activeConvId);
   const composerBusy = streamingActive || imageGeneratingActive;
 

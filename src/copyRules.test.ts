@@ -22,6 +22,14 @@ describe("copy rules across src/", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("never tells the user to close DevTools (F5: Chrome refuses for other reasons too)", () => {
+    const offenders = Object.entries(sources)
+      .filter(([file]) => file.includes("/i18n/"))
+      .filter(([, text]) => /\b(close|closing|cierra|cerrar|cierre)\b[^.]{0,20}\bDevTools\b/i.test(text))
+      .map(([file]) => file);
+    expect(offenders).toEqual([]);
+  });
+
   it("keeps the internal repo name out of components and strings", () => {
     const offenders = Object.entries(sources)
       .filter(([file]) => file.endsWith(".tsx") || file.includes("/i18n/"))

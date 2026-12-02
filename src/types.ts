@@ -113,12 +113,18 @@ export interface GrantView {
   mode: "ask" | "allow";
 }
 
+/// Where the assistant browses (F5, SPEC §4.6): the built-in browser
+/// window, or the user's Chrome through the NaN extension.
+export type BrowserBackend = "in_app" | "extension";
+
 export interface ToolsSettingsView {
   tools_allow_run_command: boolean;
   /// In-app browser permission mode (`ask` by default; older cores omit it).
   browser_mode?: "ask" | "allow";
   /// The browser is allowed without asking until the app quits.
   browser_session_allow?: boolean;
+  /// Where the assistant browses (F5; older cores omit it: `in_app`).
+  browser_backend?: BrowserBackend;
 }
 
 export type MemoryMode = "remote" | "local";

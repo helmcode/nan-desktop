@@ -865,6 +865,8 @@ fn approval_request(
         expires_in_secs: super::PROPOSAL_TTL.as_secs(),
         after_browsing: false,
         share: Some(ask),
+        action_summary: None,
+        in_chrome: false,
     }
 }
 

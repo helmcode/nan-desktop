@@ -100,6 +100,8 @@ const APP_COMMANDS: &[&str] = &[
     "browser_state",
     "browser_control",
     "browser_set_language",
+    "extension_status",
+    "tools_set_browser_backend",
 ];
 
 /// R-V1: embed every file under `video-templates/` (the bundled template

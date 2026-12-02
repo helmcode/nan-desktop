@@ -10,10 +10,16 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 
 import {
   addGrant,
+  browsingHostOf,
+  CLOSED_BROWSER,
   fetchWebPreview,
+  getExtensionStatus,
   getGrantMode,
+  isDeclined,
+  normalizeExtensionStatus,
   readFileForPreview,
   respondToApproval,
+  setBrowserBackend,
   setGrantMode,
 } from "./core";
 import { foldersStillAsking, loadGrants, useWorkspace } from "./workspace";
@@ -62,6 +68,35 @@ describe("core IPC contract", () => {
     expect(invokedWith("web_preview_fetch")).toEqual([{ profileId: "nan", url: "https://example.com/" }]);
     expect(Array.from(await readFileForPreview("nan", "/Users/ana/Proyecto/a.bin"))).toEqual([0, 255, 65, 66]);
     expect(invokedWith("preview_read_file")).toEqual([{ profileId: "nan", path: "/Users/ana/Proyecto/a.bin" }]);
+  });
+
+  it("sets the browser backend and reads the extension status (F5)", async () => {
+    resetTauri({
+      tools_set_browser_backend: (args) => args?.backend,
+      extension_status: () => ({ state: "connected", ext_version: "0.1.0" }),
+    });
+    expect(await setBrowserBackend("extension")).toBe("extension");
+    expect(invokedWith("tools_set_browser_backend")).toEqual([{ backend: "extension" }]);
+    expect(await getExtensionStatus()).toEqual({ state: "connected", ext_version: "0.1.0" });
+    expect(invokedWith("extension_status")).toEqual([undefined]);
+  });
+
+  it("reads an unknown or malformed extension status as not installed", () => {
+    expect(normalizeExtensionStatus({ state: "disconnected" })).toEqual({ state: "disconnected" });
+    expect(normalizeExtensionStatus({ state: "incompatible", ext_version: "9.0.0", update: "app" })).toEqual({
+      state: "incompatible",
+      ext_version: "9.0.0",
+      update: "app",
+    });
+    // An unknown side to update means the extension (the safer advice).
+    expect(normalizeExtensionStatus({ state: "incompatible", ext_version: 3, update: "x" })).toEqual({
+      state: "incompatible",
+      ext_version: "",
+      update: "extension",
+    });
+    expect(normalizeExtensionStatus({ state: "connected" })).toEqual({ state: "connected", ext_version: "" });
+    expect(normalizeExtensionStatus({ state: "debugging" })).toEqual({ state: "not_installed" });
+    expect(normalizeExtensionStatus(null)).toEqual({ state: "not_installed" });
   });
 });
 
@@ -170,5 +205,36 @@ describe("workspace modes", () => {
       { profileId: "nan", mode: "allow" },
       { profileId: "nan", mode: "ask" },
     ]);
+  });
+});
+
+describe("browsingHostOf", () => {
+  it("names the in-app page when the reply does not drive Chrome", () => {
+    const view = { ...CLOSED_BROWSER, open: true, url: "https://old.example/a", agent_host: "ignored.example" };
+    expect(browsingHostOf(view)).toBe("old.example");
+  });
+
+  it("ignores a stale in-app window while the reply drives Chrome", () => {
+    const stale = { ...CLOSED_BROWSER, open: true, url: "https://old.example/a", in_chrome: true };
+    expect(browsingHostOf({ ...stale, agent_host: "shop.example" })).toBe("shop.example");
+    expect(browsingHostOf({ ...stale, agent_host: null })).toBeNull();
+  });
+});
+
+describe("isDeclined", () => {
+  it("recognises the core's declined native confirmation", () => {
+    // tools_set_browser_backend rejects with the plain string "declined".
+    expect(isDeclined("declined")).toBe(true);
+    // Typed rejections ({kind, message}) carry it as the kind.
+    expect(isDeclined({ kind: "declined", message: "no" })).toBe(true);
+    expect(isDeclined(new Error("declined"))).toBe(true);
+  });
+
+  it("treats every other failure as a real failure", () => {
+    expect(isDeclined("store_failed")).toBe(false);
+    expect(isDeclined({ kind: "scope", message: "declined" })).toBe(false);
+    expect(isDeclined(new Error("boom"))).toBe(false);
+    expect(isDeclined(null)).toBe(false);
+    expect(isDeclined(undefined)).toBe(false);
   });
 });

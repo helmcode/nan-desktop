@@ -133,6 +133,18 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
     expect(screen.getByRole("group").className).toContain("danger");
     cleanup();
+    renderCard({ action: "browser_irreversible", target: "mail.example" });
+    expect(screen.getByText("Send, publish or delete on this website")).toBeTruthy();
+    expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
+    expect(screen.getByRole("group").className).toContain("danger");
+    cleanup();
+    renderCard({ action: "browser_devtools", target: "shop.example" });
+    expect(screen.getByText("Read this website's console and network activity")).toBeTruthy();
+    expect(
+      screen.getByText("Messages and addresses only, with tokens hidden; never form data."),
+    ).toBeTruthy();
+    expect(screen.getByRole("group").className).not.toContain("danger");
+    cleanup();
     renderCard({ action: "browser_login", target: "mail.example" });
     expect(screen.getByText("Sign in to your account")).toBeTruthy();
     expect(screen.getByRole("group").className).not.toContain("danger");
@@ -145,6 +157,55 @@ describe("ApprovalCard (S14)", () => {
     // File actions get no detail line.
     renderCard();
     expect(document.querySelector(".approval-detail")).toBeNull();
+  });
+
+  it("shows the assistant's own words next to the host, as its claim (D23)", () => {
+    renderCard({ action: "browser_payment", target: "shop.example", actionSummary: "Pay for the order" });
+    const group = screen.getByRole("group", { name: "Permission request" });
+    // The core's localized action and the host stay first; the sentence is
+    // quoted and attributed to the assistant, never presented as fact.
+    expect(group.textContent).toMatch(/Pay or buy on this website.*shop\.example.*The assistant says: “Pay for the order”/);
+    expect(screen.getByText("The assistant says: “Pay for the order”").className).toContain("approval-action-summary");
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard
+          card={{ ...base, action: "browser_site", target: "example.com", actionSummary: "Abrir la web" }}
+          onRespond={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("El asistente dice: «Abrir la web»")).toBeTruthy();
+    cleanup();
+    // Page or model text is never markup.
+    renderCard({ action: "browser_site", target: "a.example", actionSummary: "<b>Abrir</b>" });
+    expect(document.querySelector(".approval-card b")).toBeNull();
+    cleanup();
+    // Resolved: the one-line outcome stays as it was.
+    renderCard({ action: "browser_site", target: "a.example", actionSummary: "Abrir", status: "granted" });
+    expect(screen.queryByText(/The assistant says/)).toBeNull();
+  });
+
+  it("points sensitive Chrome cards at the Chrome tab, in-app ones at the browser window", () => {
+    for (const action of ["browser_login", "browser_payment", "browser_irreversible"]) {
+      renderCard({ action, target: "shop.example", inChrome: true });
+      expect(screen.getByText("Check the tab in your Chrome before allowing it.")).toBeTruthy();
+      expect(screen.queryByText(/browser window/)).toBeNull();
+      cleanup();
+      renderCard({ action, target: "shop.example" });
+      expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
+      cleanup();
+    }
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("Revisa la pestaña en tu Chrome antes de permitirlo.")).toBeTruthy();
+    cleanup();
+    // Cards whose detail never mentions a window keep it on Chrome.
+    renderCard({ action: "browser_site", target: "a.example", inChrome: true });
+    expect(screen.getByText("You will see what it does and can stop it.")).toBeTruthy();
   });
 
   it("renders an allow-mode notice as a plain line with no buttons", () => {

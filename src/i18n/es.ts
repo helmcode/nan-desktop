@@ -294,6 +294,8 @@ export const es: Strings = {
       browser_local_site: "Abrir una dirección de tu red local (router, NAS…)",
       browser_login: "Entrar en tu cuenta",
       browser_payment: "Pagar o comprar en esta web",
+      browser_irreversible: "Enviar, publicar o borrar en esta web",
+      browser_devtools: "Leer la consola y la actividad de red de esta web",
       unknown: "Usar tus archivos",
     },
     details: {
@@ -301,8 +303,17 @@ export const es: Strings = {
       browser_local_site: "Verás lo que hace y puedes pararlo.",
       browser_login: "Revisa la ventana del navegador antes de permitirlo.",
       browser_payment: "Revisa la ventana del navegador antes de permitirlo.",
+      browser_irreversible: "Revisa la ventana del navegador antes de permitirlo.",
+      browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
+    } as Record<string, string>,
+    // The same cards on a Chrome reply: there is no app browser window.
+    chromeDetails: {
+      browser_login: "Revisa la pestaña en tu Chrome antes de permitirlo.",
+      browser_payment: "Revisa la pestaña en tu Chrome antes de permitirlo.",
+      browser_irreversible: "Revisa la pestaña en tu Chrome antes de permitirlo.",
     } as Record<string, string>,
     afterBrowsing: "Se pregunta porque el asistente ha visitado páginas web en esta tarea.",
+    actionSummary: (text: string) => `El asistente dice: «${text}»`,
     to: "a",
     inFolder: "en",
     changes: "Ver los cambios",
@@ -326,6 +337,9 @@ export const es: Strings = {
     downloadBlocked:
       "Se ha bloqueado una descarga: este navegador no descarga archivos. Si lo necesitas, descárgalo desde tu navegador habitual.",
     failed: "No se ha podido hacer. Vuelve a intentarlo.",
+    chromeRegion: "El asistente en tu Chrome",
+    chromeLabel: "Tu Chrome",
+    chromeActive: "El asistente está usando un grupo de pestañas de tu Chrome. Puedes mirarlo allí o pararlo aquí.",
   },
   settings: {
     surfaceCrashed: "Esta sección ha dejado de funcionar. Lo que tenías sigue guardado; vuelve a intentarlo.",
@@ -358,13 +372,42 @@ export const es: Strings = {
       modeAllowHint: "Las acciones cubiertas se hacen sin preguntar, también los borrados.",
       newFolderMode: "Carpetas nuevas",
     },
+    // Settings > Browser (F5): where it browses, the extension, onboarding.
+    browser: {
+      title: "Navegador",
+      lede: "Elige dónde navega el asistente cuando necesita una web y cuánto te pregunta.",
+      where: "Dónde navega el asistente",
+      inAppTitle: "Navegador integrado",
+      inAppBody: "Una ventana de la app, sin tus cuentas. Lo más sencillo.",
+      extensionTitle: "Tu Chrome (extensión)",
+      extensionBody: "Tu propio Chrome, con las cuentas que ya usas, en un grupo de pestañas propio.",
+      status: {
+        notInstalled: "No encontramos la extensión NaN en tu Chrome.",
+        disconnected: "La extensión está instalada pero no conectada. Abre Chrome y se conectará sola.",
+        checking: "Comprobando la extensión…",
+        checkFailed: "No se ha podido comprobar la extensión. Vuelve a intentarlo en un momento.",
+        connected: (version: string) => (version ? `Conectada · versión ${version}` : "Conectada"),
+        updateApp: "La extensión es más nueva que esta app. Actualiza la app NaN.",
+        updateExtension: "La extensión necesita actualizarse. Chrome suele actualizarla solo.",
+      },
+      install: "Instalar desde la Chrome Web Store",
+      update: "Actualizar en la Chrome Web Store",
+      stepsTitle: "Cómo se usa",
+      steps: {
+        install: "Instala la extensión NaN en Chrome.",
+        connect: "Ten la app NaN abierta: la extensión se conecta sola y aquí verás Conectada.",
+        debugBar:
+          "Cuando el asistente use una pestaña, Chrome mostrará arriba un aviso de que la extensión NaN está depurando este navegador. Es normal: así te avisa Chrome de que una extensión maneja esa pestaña. Si pulsas Cancelar en ese aviso, el asistente deja de poder usarla.",
+        busy: "Si Chrome no deja al asistente usar una pestaña, puede que otra herramienta de depuración ya esté conectada a ella, que sea una página protegida de Chrome o que hayas cancelado el aviso. Vuelve a probar en una pestaña normal.",
+      },
+    },
     // In-app browser permission mode (one selector like "Carpetas nuevas").
     browserMode: {
-      label: "Navegador",
+      label: "Webs nuevas",
       askHint:
-        "Pregunta antes de usar cada web nueva en una conversación y, después de navegar, antes de ejecutar órdenes o cambiar archivos.",
+        "Pregunta antes de usar cada web nueva en una conversación y antes de enviar, publicar o borrar en ella; después de navegar, antes de ejecutar órdenes o cambiar archivos.",
       allowHint:
-        "El asistente usa webs sin preguntar y, después de navegar, actúa sin preguntar en las carpetas con Permitir sin preguntar. Entrar en cuentas, pagar y tu red local siguen preguntando.",
+        "El asistente usa webs sin preguntar, también para enviar, publicar o borrar en ellas, y, después de navegar, actúa sin preguntar en las carpetas con Permitir sin preguntar. Entrar en cuentas, pagar y tu red local siguen preguntando.",
       session: "Permitido sin preguntar en esta sesión, hasta que cierres la aplicación.",
       askAgain: "Volver a preguntar",
     },

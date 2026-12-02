@@ -2564,6 +2564,7 @@ button:disabled {
 
 .settings-surface[data-section="account"] .settings-section:not([aria-labelledby="about-title"]),
 .settings-surface[data-section="folders"] .settings-section:not([aria-labelledby="ws-title"]),
+.settings-surface[data-section="browser"] .settings-section:not([aria-labelledby="browser-title"]),
 .settings-surface[data-section="memory"] .settings-section:not([aria-labelledby="mem-title"]),
 .settings-surface[data-section="language"] .settings-section:not([aria-labelledby="lang-title"]) {
   /* Round 14 (D2): these rules hide every section the open one is not. If Voice
@@ -4178,6 +4179,20 @@ button:disabled {
 .browser-bar-notice {
   color: var(--warn);
 }
+/* The assistant in the user's Chrome (extension): where it works + Stop. */
+.browser-bar-where {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+.browser-bar-host {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
 .approval-detail {
   color: var(--text-2);
   font-size: 0.82rem;
@@ -4191,6 +4206,55 @@ button:disabled {
     clip: rect(0 0 0 0);
     white-space: nowrap;
   }
+}
+/* Settings > Browser (F5): the extension's state, store link and steps. */
+.settings-subtitle {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.extension-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.extension-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.875rem;
+}
+.extension-status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.extension-status-connected .extension-status-dot {
+  background: var(--ok);
+}
+.extension-status-incompatible .extension-status-dot {
+  background: var(--warn);
+}
+/* The check itself failed (the poll keeps trying). */
+.extension-status-failed .extension-status-dot {
+  background: var(--warn);
+}
+.extension-store {
+  display: flex;
+}
+.extension-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.85rem;
+  color: var(--text-2);
 }
 /* In-app browser permission mode (same selector as "Carpetas nuevas"). */
 .browser-mode {

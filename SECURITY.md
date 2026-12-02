@@ -312,7 +312,8 @@ report `continued: true`.
 ## In-app browser
 
 Implementation: `src-tauri/src/browser/` (design: `mod.rs`; addresses:
-`url_policy.rs`; approvals: `policy.rs`; page scripts: `page.rs`), the
+`url_policy.rs`; approvals: `policy.rs`; page scripts: `page_scripts.js`
+and `page.rs`; the browser behind the gates: `backend.rs`), the
 command ACL in `src-tauri/build.rs` and `capabilities/default.json`. Phase 2
 (whole-computer control) is only a design so far: [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md).
 
@@ -379,13 +380,22 @@ can stop the assistant from the browser bar in the chat window.
 native script-evaluation callback (never through IPC), are parameterized
 with JSON literals, and return JSON. A read returns the title, address,
 visible text from the current scroll position (at most 12,000 characters)
-and up to 120 numbered interactive elements. Element numbers are tied to
-that read: after a navigation or another read they are refused as stale.
-Field values are only shown for fields the assistant typed itself (never
-what the user or the page filled in). Each script has an 8 s timeout and a
+and up to 120 numbered interactive elements. An element keeps its number
+while it stays on the page; a number whose element is gone or hidden, or
+any number after a navigation, is refused as stale before anything is
+dispatched. Field values are only shown for fields the assistant typed
+itself (never what the user or the page filled in), and never for
+passwords, hidden fields, one-time codes, card fields or fields masked with
+`-webkit-text-security`. Each script has an 8 s timeout and a
 navigation 20 s; one action runs at a time, and a conversation never
 waits behind another conversation's pending card (it is told the browser
 is busy).
+
+**Gates above the backend.** Every rule here runs in the Rust core before
+it asks the browser backend for anything; the backend only carries out one
+primitive and reports the address the browser shows. The core's gates are
+tested against a mock backend through the `BrowserBackend` trait, and
+the Chrome extension backend runs behind the same gates (below).
 
 **Final address check.** Page content reaches the model only after the
 site rule ran on the page's FINAL address: after a redirect, a link or a
@@ -440,9 +450,11 @@ meanwhile.
   that shows a password field.
 - **Time of check vs time of use.** The policy checks an element, then a
   second script acts on it; a hostile page can swap the element in
-  between (the element registry lives in the page). The click script
-  re-reads the element's label and refuses the click as stale when it
-  changed, which closes the honest-page cases; a hostile page can still
+  between (the element registry lives in the page). The core refuses a
+  click or typing when the element's label differs from the one on the
+  last page the model was sent, and the click and type scripts re-read
+  the label and refuse as stale when it changed since the check, which
+  closes the honest-page cases; a hostile page can still
   defeat it, which is why the policy is friction, not isolation.
 - Every answer to a browser card is written to the tools audit log with
   the host only.
@@ -486,6 +498,140 @@ unknown).
 sites that only accept real input may ignore them (the user can do that
 step). Cross-origin iframes are not read. Same-OS-account malware is out of
 scope, as everywhere else.
+
+## Browser extension
+
+Implementation: `src-tauri/src/native_host/` (transport: `relay.rs`,
+`ipc.rs`, `protocol.rs`, `host_manifest.rs`), the extension backend
+`src-tauri/src/browser/extension_backend.rs`, console/network filtering
+`src-tauri/src/browser/capture.rs`; the extension itself lives in
+`nan-browser-extension` (protocol: its `docs/PROTOCOL.md`).
+
+With the backend set to "Chrome" (`browser_backend = extension`), the
+`browser_*` tools act in the user's own Chrome through the NaN extension,
+inside one tab group per conversation. Unlike the in-app browser this is
+NOT an isolated, incognito store: the agent acts with the user's real
+cookies and signed-in sessions. Every gate of the in-app browser above
+(site approvals, local network, secrets, sign-ins and payments, final
+address check, untrusted-content markers) runs in the core before the
+extension is asked anything, plus:
+
+- **Irreversible actions ask** (D11): in `ask` mode a click that reads like
+  send, publish or delete asks first, and so does typing with `submit`
+  into a form whose submit control (its default submit button's text,
+  value or aria-label, else the form's name, id or action path) reads like
+  that; sign-ins and payments ask in every mode. Some domains always ask
+  (D09) whatever the mode.
+- **`action_summary` on every acting tool** (D23): one sentence saying
+  what the action does (shown on the approval card from F5); it is not
+  kept, logged or audited.
+- **Tabs only in the conversation's group** (D24): `browser_tabs` lists and
+  switches the group's tabs, `browser_open` with `new_tab` opens one there;
+  a tab the user drags into the group needs the site approval before the
+  agent reads it.
+- **Console and network** (D13, `browser_console`, `browser_network`) ask
+  once per site; only allowlisted fields come back (no headers, cookies or
+  bodies), token-like values and secret-named parameters are redacted
+  (names and values are also checked after percent-decoding, and a value
+  after `token:` or `Bearer` is redacted whatever whitespace separates
+  them), everything is size-capped and console text is wrapped as
+  untrusted content. Approval covers the current page's site only: every
+  entry carries the top-level origin it was recorded on, the extension
+  clears a tab's buffers when its main frame moves to another origin and
+  when the tab is released (owner change, realm switch, cancel_all), and
+  the core still drops any entry whose origin is not the approved page's
+  origin (counted as `other_pages`), so approving site B never returns what
+  site A logged.
+- **Pointing** (D21): `x`/`y` on a click or typing refers to the last
+  screenshot; the extension resolves the point to an element and the same
+  element gates apply. The click or typing then lands on that pointed
+  spot (mapped to CSS pixels), not on the element's centre; if the point
+  is off screen the page scrolls just enough and the point is resolved
+  again, and if another element is there by then nothing is done. If the
+  page moved (another address or scroll position) since that screenshot,
+  or the conversation selected another tab (switch, `new_tab`, `open`),
+  nothing is done either: the screenshot is bound to the tab it was taken
+  in and dropped on any change of tab, so a point is never aimed at
+  another tab showing the same address.
+- **Embedded frames**: the page scripts run only in the top frame, so an
+  `<iframe>`, `<frame>`, `<object>` or `<embed>` is one opaque element
+  whose label says nothing about the button drawn inside it (a payment,
+  sign-in or comment widget). The core never clicks or types into one,
+  by number or by point, in any mode: the model is told to ask the user
+  to do that step (`embedded_frame`). A point over a frame resolves to the
+  frame itself, never to an interactive ancestor or open shadow host that
+  would hide it, and a click aimed at an element is refused the same way
+  when what the page shows at that spot is a frame inside it or inside an
+  open shadow root. Limit: a closed shadow root cannot be looked into, so
+  a frame inside one is seen as its host; the Chrome extension's own check
+  of the node at the click point is the planned answer.
+- **Batches** (D22): up to 10 actions in one call; every action passes its
+  own gates and the batch stops at the first step that fails: a refusal,
+  an error, or an answer with `ok: false` (a timeout, a declined site
+  card, a page that moved). `done` counts the steps that succeeded; the
+  step that failed may still have acted (a click whose new page was then
+  declined).
+- **The user can stop or take over** (D26): "Parar" in Chrome or
+  closing the group ends the reply; taking over a tab pauses the browser
+  tools for the rest of the answer. At the end of every answer the app tells
+  the extension to end it if that answer used the browser, and a
+  sign-in/sign-out (realm switch) cancels everything, forgets every site
+  approval and ungroups the tabs. Dialog notes not delivered by the end of
+  an answer are dropped, never shown to a later one.
+- **Audit**: hosts and decisions only, never page content or summaries.
+
+**Threat model.**
+
+- **A hostile page** (the main threat, as in the in-app browser). It can
+  carry prompt injection in its text, titles, dialogs, console output or
+  network URLs; all of it reaches the model only as marked untrusted data,
+  and the core never treats it as instructions. Here the page also sits
+  next to the user's real sessions, so the stakes are higher: the site
+  gate, the irreversible-action and always-ask cards, the post-browsing
+  guard on commands and the system-prompt rules ("you are in the user's
+  real browser, with their sessions"; never change account settings,
+  send, publish, buy or delete unless asked) are what stand between an
+  injection and the user's accounts. The page cannot reach the app: it
+  talks only to the extension's content script, which answers the
+  extension and never the native host. A hostile page can still swap
+  elements between check and use, as above, so the policy is friction,
+  not isolation.
+- **A malicious extension.** Chrome launches the native host only for the
+  origins in the host manifest's `allowed_origins` (the store id, plus the
+  development id in debug builds), and the relay checks the calling origin
+  again. Another extension cannot connect to the host. It can still read
+  and change pages itself if the user granted it access (Chrome's own
+  model, out of our control); what it cannot do is drive NaN or receive
+  the model's actions. If the NaN extension itself were compromised (a
+  store account takeover), it could forge tool results and events: the
+  core still applies every gate to what it asks, ignores unknown events,
+  and never runs anything the extension sends as a command; such an
+  extension could already read the user's pages directly.
+- **Another local process using the IPC.** The IPC endpoint is a Unix
+  socket in a `0700` directory (socket `0600`, peer uid checked) or a
+  Windows named pipe with an unguessable name, remote clients refused and
+  an owner-only DACL. A client must present the per-launch token from
+  `connection.json` (`0600` / owner-only DACL, rewritten on every launch)
+  in `hello`, or it is disconnected without an answer; the extension never
+  sees the token (the relay injects it). Frames are size-capped. Only one
+  authenticated session is active (the newest wins) and only its events
+  reach the app. A process running as the same OS user can read the token
+  and impersonate the extension, as it could read the user's Chrome
+  profile anyway: same-OS-account malware is out of scope, as everywhere
+  else. Other users and remote hosts cannot connect.
+
+**Known limitations.** A download that a group tab verifiably starts
+during an answer is cancelled and reported (`download_blocked`); one the
+extension cannot tie to a group tab (a page script in a tab it is not
+debugging clicking an `<a download>` itself) is not, and Chrome keeps the
+file. Clicks and typing go through Chrome's debugger (real input
+events), so Chrome shows its "is debugging this browser" bar while the
+agent works. The D11 card for typing with `submit` reads the form's
+submit control: pressing Enter in a field that has no form (a page
+script handling the key itself) or a form whose control says nothing
+telling ("Go", an icon without a label) is not recognised as a send,
+publish or delete, so it does not ask in `ask` mode; the site gate, the
+always-ask domains (D09) and the system-prompt rules still apply.
 
 ## Chat attachments
 
