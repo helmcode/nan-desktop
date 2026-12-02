@@ -137,37 +137,6 @@ pub enum Update {
     Extension,
 }
 
-impl Body {
-    /// The conversation this message belongs to; `None` for the connection
-    /// messages, which no conversation owns.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "F2 routes messages by conversation")
-    )]
-    pub fn conversation_id(&self) -> Option<&str> {
-        match self {
-            Body::ToolRequest {
-                conversation_id, ..
-            }
-            | Body::ToolResult {
-                conversation_id, ..
-            }
-            | Body::Cancel {
-                conversation_id, ..
-            }
-            | Body::Event {
-                conversation_id, ..
-            } => Some(conversation_id),
-            Body::Hello { .. }
-            | Body::Welcome { .. }
-            | Body::Ping { .. }
-            | Body::Pong { .. }
-            | Body::CancelAll {}
-            | Body::Chunk { .. } => None,
-        }
-    }
-}
-
 impl Message {
     /// A message of the current protocol version.
     pub fn new(body: Body) -> Self {
@@ -231,6 +200,8 @@ pub enum ChunkError {
     BadData,
     /// The message would exceed [`super::framing::MAX_FRAME`].
     TooLarge,
+    /// The stream has no next `seq` left (`u32` exhausted).
+    TooManyChunks,
 }
 
 /// Reassembles `chunk` messages: one message at a time, pieces in order.
@@ -283,7 +254,7 @@ impl Reassembler {
             return Ok(Some(std::mem::take(&mut self.buffer)));
         }
         self.id = Some(id.to_string());
-        self.next_seq = seq + 1;
+        self.next_seq = seq.checked_add(1).ok_or(ChunkError::TooManyChunks)?;
         Ok(None)
     }
 }
@@ -373,7 +344,8 @@ mod tests {
         // v2 can run one driver per conversation without a protocol change.
         for value in conversation_messages() {
             let message = round_trip(value.clone());
-            assert_eq!(message.body.conversation_id(), Some("42"), "{value}");
+            let wire = serde_json::to_value(&message).unwrap();
+            assert_eq!(wire["conversation_id"], "42", "{value}");
             let mut missing = value.clone();
             missing.as_object_mut().unwrap().remove("conversation_id");
             assert!(
@@ -397,7 +369,8 @@ mod tests {
             json!({"v": 1, "type": "chunk", "id": "c", "seq": 0, "last": true, "data": ""}),
         ] {
             let message = round_trip(value.clone());
-            assert_eq!(message.body.conversation_id(), None, "{value}");
+            let wire = serde_json::to_value(&message).unwrap();
+            assert!(wire.get("conversation_id").is_none(), "{value}");
         }
         // Stopping everything is its own message: a `cancel` that names no
         // conversation is not a global cancel, it does not parse.
@@ -472,5 +445,46 @@ mod tests {
             Ok(Some(b"hel".to_vec()))
         );
         assert_eq!(r.push("c4", 0, true, "%%%"), Err(ChunkError::BadData));
+    }
+
+    #[test]
+    fn chunks_past_the_frame_cap_are_refused_and_the_stream_reset() {
+        use super::super::framing::MAX_FRAME;
+        let encoded = |len: usize| BASE64_STANDARD.encode(vec![0u8; len]);
+        let mut r = Reassembler::default();
+        // Exactly the cap is still one message...
+        assert_eq!(r.push("c1", 0, false, &encoded(MAX_FRAME - 1)), Ok(None));
+        assert_eq!(
+            r.push("c1", 1, true, &encoded(1))
+                .map(|whole| whole.map(|w| w.len())),
+            Ok(Some(MAX_FRAME))
+        );
+        // ...one byte past it is refused, even before `last`.
+        assert_eq!(r.push("c2", 0, false, &encoded(MAX_FRAME - 1)), Ok(None));
+        assert_eq!(
+            r.push("c2", 1, false, &encoded(2)),
+            Err(ChunkError::TooLarge)
+        );
+        // The error dropped what was collected: a new message starts at 0.
+        assert_eq!(
+            r.push("c2", 2, true, &encoded(1)),
+            Err(ChunkError::OutOfOrder)
+        );
+        assert_eq!(r.push("c3", 0, true, "AA=="), Ok(Some(vec![0])));
+    }
+
+    #[test]
+    fn a_stream_without_a_next_seq_is_refused_instead_of_overflowing() {
+        let mut r = Reassembler {
+            id: Some("c1".into()),
+            next_seq: u32::MAX,
+            buffer: Vec::new(),
+        };
+        assert_eq!(
+            r.push("c1", u32::MAX, false, "AA=="),
+            Err(ChunkError::TooManyChunks)
+        );
+        // Reset like every other error.
+        assert_eq!(r.push("c2", 0, true, "AA=="), Ok(Some(vec![0])));
     }
 }

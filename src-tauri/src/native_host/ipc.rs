@@ -53,6 +53,21 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// every 20 s).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a connection may stay silent: before `hello`, then between
+/// session messages. A seam so tests can run the timeouts with short
+/// durations (tokio's paused clock is not in this build).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Timeouts {
+    hello: Duration,
+    idle: Duration,
+}
+
+/// The timeouts every real connection gets.
+const TIMEOUTS: Timeouts = Timeouts {
+    hello: HELLO_TIMEOUT,
+    idle: IDLE_TIMEOUT,
+};
+
 /// What `connection.json` holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionInfo {
@@ -523,14 +538,25 @@ async fn send<W: AsyncWrite + Unpin>(writer: &mut W, message: &Message) -> std::
 
 /// Serve one connection until it closes, idles out or is superseded.
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(hub: Arc<Hub>, stream: S) {
+    serve_with(hub, stream, TIMEOUTS).await;
+}
+
+/// [`serve`] with explicit `timeouts`.
+async fn serve_with<S: AsyncRead + AsyncWrite + Unpin>(
+    hub: Arc<Hub>,
+    stream: S,
+    timeouts: Timeouts,
+) {
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let hello =
-        match tokio::time::timeout(HELLO_TIMEOUT, framing::read_payload(&mut reader, MAX_FRAME))
-            .await
-        {
-            Ok(Ok(Some(payload))) => payload,
-            _ => return,
-        };
+    let hello = match tokio::time::timeout(
+        timeouts.hello,
+        framing::read_payload(&mut reader, MAX_FRAME),
+    )
+    .await
+    {
+        Ok(Ok(Some(payload))) => payload,
+        _ => return,
+    };
     let ext_version = match check_hello(&hub.token, &hello) {
         HelloCheck::Reject => return,
         HelloCheck::Incompatible {
@@ -573,7 +599,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(hub: Arc<Hub>, stream: S) 
             }
         }
     };
-    let reading = read_session(&hub, conn, &mut reader, &mut stopped, &outbox);
+    let reading = read_session(
+        &hub,
+        conn,
+        &mut reader,
+        &mut stopped,
+        &outbox,
+        timeouts.idle,
+    );
     // Whichever side ends first ends the session.
     select(std::pin::pin!(writing), std::pin::pin!(reading)).await;
     hub.deactivate(conn);
@@ -586,11 +619,12 @@ async fn read_session<R: AsyncRead + Unpin>(
     reader: &mut R,
     stopped: &mut oneshot::Receiver<()>,
     outbox: &mpsc::UnboundedSender<Message>,
+    idle: Duration,
 ) {
     let mut chunks = protocol::Reassembler::default();
     loop {
         let read = Box::pin(tokio::time::timeout(
-            IDLE_TIMEOUT,
+            idle,
             framing::read_payload(reader, MAX_FRAME),
         ));
         let payload = match select(read, &mut *stopped).await {
@@ -854,6 +888,21 @@ mod tests {
         client
     }
 
+    /// Short timeouts, so the tests can wait them out.
+    const SHORT: Timeouts = Timeouts {
+        hello: Duration::from_millis(100),
+        idle: Duration::from_millis(150),
+    };
+    /// Upper bound on waiting for a [`SHORT`] timeout (a hang fails).
+    const BOUND: Duration = Duration::from_secs(5);
+
+    /// [`connect`] with `timeouts` instead of the real ones.
+    fn connect_with(hub: &Arc<Hub>, timeouts: Timeouts) -> DuplexStream {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        tauri::async_runtime::spawn(serve_with(Arc::clone(hub), server, timeouts));
+        client
+    }
+
     async fn send_raw(client: &mut DuplexStream, payload: &[u8]) {
         framing::write_payload(client, payload, MAX_FRAME)
             .await
@@ -910,6 +959,31 @@ mod tests {
         assert_eq!(check_hello(TOKEN, b"garbage"), HelloCheck::Reject);
         let ping = serde_json::to_vec(&json!({"v": 1, "type": "ping", "token": TOKEN})).unwrap();
         assert_eq!(check_hello(TOKEN, &ping), HelloCheck::Reject);
+    }
+
+    #[test]
+    fn hello_with_the_token_but_no_usable_version_is_rejected() {
+        let too_big = u64::from(u32::MAX) + 1;
+        for v in [
+            None,
+            Some(json!("1")),
+            Some(json!(too_big)),
+            Some(json!(-1)),
+            Some(json!(1.5)),
+        ] {
+            let mut value = test_support::hello(1, Some(TOKEN));
+            match v {
+                Some(v) => value["v"] = v,
+                None => {
+                    value.as_object_mut().unwrap().remove("v");
+                }
+            }
+            assert_eq!(
+                check_hello(TOKEN, &serde_json::to_vec(&value).unwrap()),
+                HelloCheck::Reject,
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -1098,9 +1172,106 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_chunk_that_is_not_base64_closes_the_session() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session(&hub).await;
+            let bad = json!({"v": 1, "type": "chunk", "id": "c1", "seq": 0, "last": true,
+                             "data": "%%%"});
+            reply(&mut client, bad).await;
+            assert_eq!(recv(&mut client).await, None);
+            let status = wait_for(&hub, |s| *s == ExtensionStatus::Disconnected).await;
+            assert_eq!(status, ExtensionStatus::Disconnected);
+        });
+    }
+
+    #[test]
+    fn a_chunk_inside_a_chunk_is_ignored_and_the_session_goes_on() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session(&hub).await;
+            let nested = protocol::chunk_payload(
+                "inner",
+                0,
+                true,
+                br#"{"v":1,"type":"ping","id":"nested"}"#,
+            );
+            send_raw(
+                &mut client,
+                &protocol::chunk_payload("outer", 0, true, &nested),
+            )
+            .await;
+            // Only the later ping is answered: the nested one was dropped.
+            reply(&mut client, json!({"v": 1, "type": "ping", "id": "after"})).await;
+            assert_eq!(
+                recv(&mut client).await,
+                Some(json!({"v": 1, "type": "pong", "id": "after"}))
+            );
+            assert!(matches!(hub.status(), ExtensionStatus::Connected { .. }));
+        });
+    }
+
+    #[test]
+    fn real_connections_get_the_spec_timeouts() {
+        assert_eq!(
+            TIMEOUTS,
+            Timeouts {
+                hello: Duration::from_secs(5),
+                idle: Duration::from_secs(60),
+            }
+        );
+    }
+
+    #[test]
+    fn a_connection_that_never_says_hello_is_closed_without_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(SEEN_FILE);
+        std::fs::write(&marker, b"1\n").unwrap();
+        let hub = hub(Some(marker));
+        block_on(async {
+            let started = tokio::time::Instant::now();
+            let mut client = connect_with(&hub, SHORT);
+            let closed = tokio::time::timeout(BOUND, recv(&mut client))
+                .await
+                .expect("closed by the hello timeout");
+            assert_eq!(closed, None, "no answer");
+            assert!(started.elapsed() >= SHORT.hello, "not before the timeout");
+        });
+        assert_eq!(hub.status(), ExtensionStatus::Disconnected);
+    }
+
+    #[test]
+    fn a_silent_session_idles_out_and_fails_its_pending_request() {
+        let hub = hub(None);
+        block_on(async {
+            let mut client = session_with(&hub, SHORT).await;
+            let started = tokio::time::Instant::now();
+            let asking = hub.request("7", "read", json!({}), WITHIN);
+            let extension = async {
+                // The request arrives; the extension never says anything.
+                assert_eq!(recv(&mut client).await.unwrap()["type"], "tool_request");
+            };
+            let (result, ()) =
+                tokio::time::timeout(BOUND, futures_util::future::join(asking, extension))
+                    .await
+                    .expect("ended by the idle timeout");
+            assert_eq!(result, Err(RequestError::Disconnected));
+            assert!(started.elapsed() >= SHORT.idle, "not before the timeout");
+            assert_eq!(hub.status(), ExtensionStatus::Disconnected);
+            assert_eq!(recv(&mut client).await, None, "closed");
+        });
+        assert!(hub.lock().pending.is_empty());
+    }
+
     /// A connected extension (handshake done, welcome read).
     async fn session(hub: &Arc<Hub>) -> DuplexStream {
-        let mut client = connect(hub);
+        session_with(hub, TIMEOUTS).await
+    }
+
+    /// [`session`] with `timeouts` instead of the real ones.
+    async fn session_with(hub: &Arc<Hub>, timeouts: Timeouts) -> DuplexStream {
+        let mut client = connect_with(hub, timeouts);
         send_raw(&mut client, &hello(1, Some(TOKEN))).await;
         assert_eq!(recv(&mut client).await.unwrap()["type"], "welcome");
         wait_for(hub, |s| matches!(s, ExtensionStatus::Connected { .. })).await;
@@ -1172,6 +1343,19 @@ mod tests {
             };
             let (result, ()) = futures_util::future::join(asking, extension).await;
             assert_eq!(result, Err(RequestError::Tool("no_tab".into())));
+            // A failure without a code is an internal error, not a success.
+            let asking = hub.request("7", "read", json!({}), WITHIN);
+            let extension = async {
+                assert_eq!(recv(&mut client).await.unwrap()["id"], "app-3");
+                reply(
+                    &mut client,
+                    json!({"v": 1, "type": "tool_result", "id": "app-3",
+                    "conversation_id": "7", "ok": false}),
+                )
+                .await;
+            };
+            let (result, ()) = futures_util::future::join(asking, extension).await;
+            assert_eq!(result, Err(RequestError::Tool("internal".into())));
         });
         assert!(hub.lock().pending.is_empty());
     }
