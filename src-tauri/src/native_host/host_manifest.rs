@@ -18,9 +18,8 @@
 //! Where things go is a pure function of the OS and injected roots
 //! ([`target_for`], [`host_executable_from`]), and the Windows registry
 //! sits behind [`Registry`], so every platform's paths and the full
-//! install/uninstall cycle are tested on any OS. [`uninstall`] is the
-//! exact inverse of the install (registry key, then file), idempotent; the
-//! F6 uninstall path calls it, F1 ships it tested but uncalled.
+//! install/uninstall cycle are tested on any OS. [`uninstall_with`] is
+//! the exact inverse of the install (registry key, then file), idempotent.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -137,6 +136,7 @@ pub trait Registry {
     /// Create `key` (if needed) with `value` as its default value.
     fn set_default(&mut self, key: &str, value: &Path) -> std::io::Result<()>;
     /// Delete `key`; `false` when there was none.
+    #[cfg(test)]
     fn delete(&mut self, key: &str) -> std::io::Result<bool>;
 }
 
@@ -154,6 +154,7 @@ pub enum Installed {
 }
 
 /// What an uninstall removed (`false`: it was already gone).
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Uninstalled {
     pub manifest: bool,
@@ -209,7 +210,10 @@ pub fn install_with(
 }
 
 /// The exact inverse of [`install_with`]: the registry key first (Chrome
-/// stops looking for the host), then the file. Idempotent.
+/// stops looking for the host), then the file. Idempotent. Test-only until
+/// an uninstall path calls it: no dead code ships, and the inverse stays
+/// specified next to the install.
+#[cfg(test)]
 pub fn uninstall_with(
     target: &Target,
     registry: &mut dyn Registry,
@@ -246,13 +250,13 @@ fn reg_add_args(key: &str, value: &Path) -> Vec<OsString> {
 }
 
 /// `reg query` arguments: succeeds only when `key` exists.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn reg_query_args(key: &str) -> Vec<OsString> {
     vec!["query".into(), key.into()]
 }
 
 /// `reg delete` arguments: the key and its values, without a prompt.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn reg_delete_args(key: &str) -> Vec<OsString> {
     vec!["delete".into(), key.into(), "/f".into()]
 }
@@ -282,6 +286,7 @@ impl Registry for SystemRegistry {
         }
     }
 
+    #[cfg(test)]
     fn delete(&mut self, key: &str) -> std::io::Result<bool> {
         // `reg delete` fails the same way for "absent" and "denied":
         // query first so a missing key is success, not an error.
@@ -302,6 +307,7 @@ impl Registry for SystemRegistry {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    #[cfg(test)]
     fn delete(&mut self, _key: &str) -> std::io::Result<bool> {
         Ok(false)
     }
@@ -338,19 +344,6 @@ fn install_resolved(
             install_with(&target, &exe, super::allowed_origins(), registry)
         }
         _ => Ok(Installed::NotApplicable),
-    }
-}
-
-/// Remove everything [`install_in_background`] created on this machine.
-// Not even tests call it: it would remove the developer's real manifest.
-#[expect(dead_code, reason = "called by the F6 uninstall path")]
-pub fn uninstall(paths: &Paths) -> std::io::Result<Uninstalled> {
-    match current(paths) {
-        Some((_, target)) => uninstall_with(&target, &mut SystemRegistry),
-        None => Ok(Uninstalled {
-            manifest: false,
-            registry_key: false,
-        }),
     }
 }
 
