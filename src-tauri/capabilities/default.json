@@ -46,6 +46,8 @@
     "allow-image-cancel",
     "allow-image-save-as",
     "allow-edit-images",
+    "allow-feedback-send",
+    "allow-feedback-set-accepting",
     "allow-image-edit-pick",
     "allow-image-edit-stage",
     "allow-image-edit-stage-annotation",

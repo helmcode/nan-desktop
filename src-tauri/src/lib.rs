@@ -27,6 +27,8 @@ mod conn_test;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;
+// "Send feedback" to the active profile's `/v1/feedback` (FEEDBACK.md F3).
+mod feedback;
 // Image editing (`/v1/images/edits`, desktop sessions only).
 mod image_edit;
 mod image_edit_fit;
@@ -254,17 +256,23 @@ enum DropRoute {
     Attachments,
     /// The chat's image edit mode (its image tray).
     ImageEdit,
+    /// The feedback modal (its screenshot tray).
+    Feedback,
     /// Nowhere: a drag that started inside the page.
     Ignore,
 }
 
-/// The edit mode, while open, takes the drop; an in-page drag (WebKitGTK
-/// may surface one as a native drop) is never staged by it.
-fn route_drop(edit_accepting: bool, in_page_drag: bool) -> DropRoute {
-    match (edit_accepting, in_page_drag) {
-        (true, true) => DropRoute::Ignore,
-        (true, false) => DropRoute::ImageEdit,
-        (false, _) => DropRoute::Attachments,
+/// The feedback modal, while open, takes the drop (it sits above
+/// everything); otherwise the edit mode, while open; otherwise the
+/// composer. An in-page drag (WebKitGTK may surface one as a native drop)
+/// is never staged by the modal or the edit mode.
+fn route_drop(feedback_accepting: bool, edit_accepting: bool, in_page_drag: bool) -> DropRoute {
+    match (feedback_accepting, edit_accepting, in_page_drag) {
+        (true, _, true) => DropRoute::Ignore,
+        (true, _, false) => DropRoute::Feedback,
+        (false, true, true) => DropRoute::Ignore,
+        (false, true, false) => DropRoute::ImageEdit,
+        (false, false, _) => DropRoute::Attachments,
     }
 }
 
@@ -278,6 +286,7 @@ pub fn run() {
         .manage(chat::ChatState::default())
         .manage(attachments::AttachmentsState::default())
         .manage(image_edit::EditDropState::default())
+        .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
         .manage(images::ImagesState::default())
         .manage(tools::ToolsState::default())
@@ -355,10 +364,10 @@ pub fn run() {
             if accepts_file_drops(webview.label())
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
-                webview
-                    .app_handle()
-                    .state::<image_edit::EditDropState>()
-                    .reset();
+                let app = webview.app_handle();
+                app.state::<image_edit::EditDropState>().reset();
+                app.state::<feedback::FeedbackDropState>()
+                    .set_accepting(false);
             }
         })
         // Files dropped on the MAIN window are read by the core from the
@@ -373,11 +382,13 @@ pub fn run() {
             {
                 let app = window.app_handle();
                 let route = route_drop(
+                    app.state::<feedback::FeedbackDropState>().accepts_drop(),
                     app.state::<image_edit::EditDropState>().accepts_drop(),
                     app.state::<attachments::AttachmentsState>().in_page_drag(),
                 );
                 match route {
                     DropRoute::ImageEdit => image_edit::stage_dropped(app, paths.clone()),
+                    DropRoute::Feedback => feedback::stage_dropped(app, paths.clone()),
                     DropRoute::Attachments => attachments::stage_dropped(app, paths.clone()),
                     DropRoute::Ignore => {}
                 }
@@ -428,6 +439,8 @@ pub fn run() {
             images::image_cancel,
             images::image_save_as,
             image_edit::edit_images,
+            feedback::feedback_send,
+            feedback::feedback_set_accepting,
             image_edit::image_edit_pick,
             image_edit::image_edit_stage,
             image_edit::image_edit_stage_annotation,
@@ -596,11 +609,19 @@ mod tests {
 
     #[test]
     fn a_drop_goes_to_the_edit_mode_only_while_it_is_open() {
-        assert_eq!(route_drop(false, false), DropRoute::Attachments);
+        assert_eq!(route_drop(false, false, false), DropRoute::Attachments);
         // The attachment tray applies its own in-page-drag check.
-        assert_eq!(route_drop(false, true), DropRoute::Attachments);
-        assert_eq!(route_drop(true, false), DropRoute::ImageEdit);
-        assert_eq!(route_drop(true, true), DropRoute::Ignore);
+        assert_eq!(route_drop(false, false, true), DropRoute::Attachments);
+        assert_eq!(route_drop(false, true, false), DropRoute::ImageEdit);
+        assert_eq!(route_drop(false, true, true), DropRoute::Ignore);
+    }
+
+    #[test]
+    fn the_open_feedback_modal_takes_the_drop_over_everything() {
+        assert_eq!(route_drop(true, false, false), DropRoute::Feedback);
+        assert_eq!(route_drop(true, true, false), DropRoute::Feedback);
+        assert_eq!(route_drop(true, false, true), DropRoute::Ignore);
+        assert_eq!(route_drop(true, true, true), DropRoute::Ignore);
     }
 
     #[test]
