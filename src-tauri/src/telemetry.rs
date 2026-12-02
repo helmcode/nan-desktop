@@ -895,15 +895,11 @@ pub struct Attempt {
     pub retry_after: Option<Duration>,
 }
 
-/// POST one batch. The body is never logged.
-pub async fn post_batch(
-    client: &reqwest::Client,
-    base: &str,
-    token: &str,
-    body: &Value,
-) -> Attempt {
-    let url = format!("{}{API_PATH}", base.trim_end_matches('/'));
-    match client.post(url).bearer_auth(token).json(body).send().await {
+/// The outcome of one POST: its disposition and, on a retryable reply, the
+/// server's bounded `Retry-After`. A request that never got a reply
+/// (network, timeout) is retried.
+fn attempt_from(sent: Result<reqwest::Response, reqwest::Error>) -> Attempt {
+    match sent {
         Ok(response) => {
             let disposition = classify_status(response.status().as_u16());
             let retry_after = (disposition == Disposition::Retry)
@@ -921,6 +917,17 @@ pub async fn post_batch(
             retry_after: None,
         },
     }
+}
+
+/// POST one batch. The body is never logged.
+pub async fn post_batch(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    body: &Value,
+) -> Attempt {
+    let url = format!("{}{API_PATH}", base.trim_end_matches('/'));
+    attempt_from(client.post(url).bearer_auth(token).json(body).send().await)
 }
 
 /// The largest prefix of `events` whose body fits [`MAX_BODY_BYTES`].
