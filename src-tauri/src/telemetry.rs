@@ -2531,10 +2531,23 @@ mod tests {
         // Every reply carries a Location (only a 3xx makes it matter): back
         // at this same server, so a followed redirect would be a request.
         let location = format!("{base}/followed");
+        listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
             for status in statuses {
-                let (mut stream, _) = listener.accept().expect("accept");
+                // A missing request fails the test (join) instead of hanging it.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "no request arrived");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).expect("blocking stream");
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 8192];
                 loop {
