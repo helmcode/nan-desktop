@@ -924,7 +924,7 @@ async fn settle(app: &AppHandle, seq_before: u64) -> bool {
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone, PartialEq))]
-enum BrowserError {
+pub(crate) enum BrowserError {
     Closed,
     Timeout,
     Script(ScriptError),
