@@ -309,6 +309,39 @@ per 24 h and answer `202` with `dropped`; the app treats any `202` as
 delivered and never retries it. Automatic and "Continue" turns both
 report `continued: true`.
 
+## Feedback (what "Send feedback" sends)
+
+Implementation: `src-tauri/src/feedback.rs`, `src/feedback/`.
+
+**Only on request, only what the user adds.** Nothing is sent until the user
+presses Send in the feedback modal (account menu or Cmd/Ctrl+Shift+F). The
+report is `POST {inference}/feedback` (`api.nan.builders/v1/feedback` or
+`api.helmcode.com/v1/feedback`) on the ACTIVE account's own platform, with
+that account's vault key as the Bearer, sent by the core (the key and the
+URL never reach the renderer). The JSON body holds exactly: `type` (closed
+set), `message` (what the user typed, 1..4000 characters), `channel:
+"desktop"`, `client: {name, version}`, `page` (the coarse app view such as
+`/chat` or `/settings/folders`; the core drops anything that is not a short
+lowercase path, so no file path, conversation id or query can ride along)
+and up to 5 screenshots as base64. No `reporter` (a person reports), no
+conversation content, no telemetry, no request ids.
+
+**Screenshots.** PNG, JPEG or WebP only (sniffed from the bytes, never the
+extension or the renderer's MIME), at most 5 MB each and 5 per report;
+checked in the renderer and again in the core. Pasted or picked images stay
+in memory; files dropped on the window while the modal is open are read by
+the core from the native drop event with the attachment tray's guards (no
+app data folder, no sensitive paths, no symlink following, regular files
+only) and handed to the modal as bytes, never as paths. Thumbnails are
+drawn on a canvas, so the CSP is unchanged. The servers re-encode every
+image (EXIF/GPS stripped).
+
+**Replies.** A `201` shows the server's thank-you as the toast (the app's
+own thank-you if the reply has none). A `429` shows the server's own
+sentence (control characters dropped, at most 300 characters) and no retry
+button. Every other failure maps to the app's own copy; server text is
+never shown for it.
+
 ## In-app browser
 
 Implementation: `src-tauri/src/browser/` (design: `mod.rs`; addresses:
