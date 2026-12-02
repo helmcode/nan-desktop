@@ -34,12 +34,15 @@ type Status = Record<string, unknown>;
 async function mount({
   backend = "in_app",
   statuses = [{ state: "not_installed" }],
+  extensionStatus,
   setBackend = (args) => args?.backend,
   locale = "es",
   focusSection = "browser",
 }: {
   backend?: string;
   statuses?: Status[];
+  /// Overrides `statuses`: the n-th poll's answer (throw to fail it).
+  extensionStatus?: (n: number) => unknown;
   setBackend?: (args: Record<string, unknown> | undefined) => unknown;
   locale?: Locale;
   focusSection?: SettingsSection;
@@ -49,7 +52,8 @@ async function mount({
   resetTauri({
     tools_settings_get: () => ({ tools_allow_run_command: true, browser_mode: "ask", browser_backend: backend }),
     tools_set_browser_backend: setBackend,
-    extension_status: () => statuses[Math.min(read++, statuses.length - 1)],
+    extension_status: () =>
+      extensionStatus ? extensionStatus(read++) : statuses[Math.min(read++, statuses.length - 1)],
     memory_settings_get: () => ({ mode: "remote" }),
     app_info: () => ({ version: "0.2.14" }),
     open_external: () => undefined,
@@ -77,6 +81,7 @@ const where = (locale: Locale = "es") =>
   screen.getByRole("radiogroup", { name: locale === "es" ? "Dónde navega el asistente" : "Where the assistant browses" });
 const option = (name: string) => within(where()).getByRole("radio", { name: new RegExp(name) }) as HTMLButtonElement;
 const statusLine = () => document.querySelector(".extension-status");
+const alertLine = () => screen.queryByRole("alert");
 const tick = async (ms = EXTENSION_STATUS_POLL_MS) => {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -111,7 +116,8 @@ describe("Settings > Browser: where the assistant browses", () => {
   it("stays on the built-in browser when the user declines the native confirmation", async () => {
     await mount({
       setBackend: () => {
-        throw new Error("declined");
+        // tools_set_browser_backend rejects with the plain string.
+        throw "declined";
       },
     });
     await act(async () => {
@@ -120,6 +126,8 @@ describe("Settings > Browser: where the assistant browses", () => {
     expect(invokedWith("tools_set_browser_backend")).toEqual([{ backend: "extension" }]);
     expect(option("Navegador integrado").getAttribute("aria-checked")).toBe("true");
     expect(statusLine()).toBeNull();
+    // Cancelling is the user's choice, not a failure: nothing to say.
+    expect(alertLine()).toBeNull();
   });
 
   it("goes back to the built-in browser without a confirmation and stops polling", async () => {
@@ -218,5 +226,105 @@ describe("Settings > Browser: where the assistant browses", () => {
     const steps = within(screen.getByRole("list", { name: "How it works" })).getAllByRole("listitem");
     expect(steps[2].textContent).toMatch(/is debugging this browser/);
     expect(steps[3].textContent).toMatch(/another debugging tool/);
+  });
+});
+
+describe("Settings > Browser: loading, failures and edge states (PR #90 UX)", () => {
+  it("says it is checking while the first status has not arrived", async () => {
+    await mount({ backend: "extension", extensionStatus: () => new Promise(() => {}) });
+    // Always mounted while Chrome is chosen, so the first state is announced.
+    expect(statusLine()?.getAttribute("role")).toBe("status");
+    expect(statusLine()?.textContent).toBe("Comprobando la extensión…");
+  });
+
+  it("says it is checking in English too", async () => {
+    await mount({ backend: "extension", locale: "en", extensionStatus: () => new Promise(() => {}) });
+    expect(statusLine()?.textContent).toBe("Checking the extension…");
+  });
+
+  it("keeps the status region mounted when switching to Chrome before the first answer", async () => {
+    await mount({ extensionStatus: () => new Promise(() => {}) });
+    await act(async () => {
+      fireEvent.click(option("Tu Chrome"));
+    });
+    expect(statusLine()?.getAttribute("role")).toBe("status");
+    expect(statusLine()?.textContent).toBe("Comprobando la extensión…");
+  });
+
+  it("says the check failed, keeps polling, and a later answer replaces the message", async () => {
+    await mount({
+      backend: "extension",
+      extensionStatus: (n) => {
+        if (n === 0) throw new Error("ipc");
+        return { state: "connected", ext_version: "0.1.0" };
+      },
+    });
+    expect(statusLine()?.getAttribute("role")).toBe("status");
+    expect(statusLine()?.textContent).toBe(
+      "No se ha podido comprobar la extensión. Vuelve a intentarlo en un momento.",
+    );
+    // No Web Store link: we do not know whether it is installed.
+    expect(screen.queryByRole("link", { name: /Chrome Web Store/ })).toBeNull();
+    await tick();
+    expect(invokedWith("extension_status")).toHaveLength(2);
+    expect(statusLine()?.textContent).toMatch(/Conectada · versión 0\.1\.0/);
+    expect(statusLine()?.textContent).not.toMatch(/No se ha podido comprobar/);
+  });
+
+  it("has the English copy for a failed check", async () => {
+    await mount({
+      backend: "extension",
+      locale: "en",
+      extensionStatus: () => {
+        throw new Error("ipc");
+      },
+    });
+    expect(statusLine()?.textContent).toBe("Couldn't check the extension. Try again in a moment.");
+  });
+
+  it("shows just Connected when the extension reports no version", async () => {
+    await mount({ backend: "extension", statuses: [{ state: "connected", ext_version: "" }] });
+    expect(statusLine()?.textContent).toBe("Conectada");
+    cleanup();
+    await mount({ backend: "extension", locale: "en", statuses: [{ state: "connected", ext_version: "" }] });
+    expect(statusLine()?.textContent).toBe("Connected");
+  });
+
+  it("says so when the switch fails for a reason other than declining, and clears it on the next success", async () => {
+    let calls = 0;
+    await mount({
+      setBackend: (args) => {
+        calls += 1;
+        if (calls === 1) throw "store_failed";
+        return args?.backend;
+      },
+    });
+    await act(async () => {
+      fireEvent.click(option("Tu Chrome"));
+    });
+    // Nothing changed, and the user is told.
+    expect(option("Navegador integrado").getAttribute("aria-checked")).toBe("true");
+    expect(alertLine()?.textContent).toBe("No se ha podido hacer. Vuelve a intentarlo.");
+    // Under the radio group.
+    const group = where();
+    expect(group.nextElementSibling).toBe(alertLine());
+    await act(async () => {
+      fireEvent.click(option("Tu Chrome"));
+    });
+    expect(option("Tu Chrome").getAttribute("aria-checked")).toBe("true");
+    expect(alertLine()).toBeNull();
+  });
+
+  it("has the English copy for a failed switch", async () => {
+    await mount({
+      locale: "en",
+      setBackend: () => {
+        throw new Error("boom");
+      },
+    });
+    await act(async () => {
+      fireEvent.click(within(where("en")).getByRole("radio", { name: /Your Chrome/ }));
+    });
+    expect(alertLine()?.textContent).toBe("That did not work. Try again.");
   });
 });

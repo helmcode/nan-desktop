@@ -15,6 +15,7 @@ import {
   fetchWebPreview,
   getExtensionStatus,
   getGrantMode,
+  isDeclined,
   normalizeExtensionStatus,
   readFileForPreview,
   respondToApproval,
@@ -217,5 +218,23 @@ describe("browsingHostOf", () => {
     const stale = { ...CLOSED_BROWSER, open: true, url: "https://old.example/a", in_chrome: true };
     expect(browsingHostOf({ ...stale, agent_host: "shop.example" })).toBe("shop.example");
     expect(browsingHostOf({ ...stale, agent_host: null })).toBeNull();
+  });
+});
+
+describe("isDeclined", () => {
+  it("recognises the core's declined native confirmation", () => {
+    // tools_set_browser_backend rejects with the plain string "declined".
+    expect(isDeclined("declined")).toBe(true);
+    // Typed rejections ({kind, message}) carry it as the kind.
+    expect(isDeclined({ kind: "declined", message: "no" })).toBe(true);
+    expect(isDeclined(new Error("declined"))).toBe(true);
+  });
+
+  it("treats every other failure as a real failure", () => {
+    expect(isDeclined("store_failed")).toBe(false);
+    expect(isDeclined({ kind: "scope", message: "declined" })).toBe(false);
+    expect(isDeclined(new Error("boom"))).toBe(false);
+    expect(isDeclined(null)).toBe(false);
+    expect(isDeclined(undefined)).toBe(false);
   });
 });

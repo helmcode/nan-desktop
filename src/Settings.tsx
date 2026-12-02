@@ -14,6 +14,7 @@ import {
   EXTENSION_STATUS_POLL_MS,
   NEW_FOLDER_MODE,
   getExtensionStatus,
+  isDeclined,
   normalizeBrowserBackend,
   normalizeGrantMode,
   setBrowserBackend,
@@ -80,6 +81,10 @@ export function Settings({
   const [browserBackend, setBrowserBackendState] = useState<BrowserBackend>("in_app");
   const [backendBusy, setBackendBusy] = useState(false);
   const [extension, setExtension] = useState<ExtensionStatus | null>(null);
+  // The last extension_status read failed; the poll keeps trying.
+  const [extensionCheckFailed, setExtensionCheckFailed] = useState(false);
+  // A switch failed for a reason other than the user declining.
+  const [backendFailed, setBackendFailed] = useState(false);
   const [memoryMode, setMemoryMode] = useState<MemoryMode>("remote");
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [newFolderMode, setNewFolderMode] = useState<GrantMode>(NEW_FOLDER_MODE);
@@ -130,9 +135,13 @@ export function Settings({
     const read = () => {
       getExtensionStatus()
         .then((status) => {
-          if (alive) setExtension(status);
+          if (!alive) return;
+          setExtension(status);
+          setExtensionCheckFailed(false);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (alive) setExtensionCheckFailed(true);
+        });
     };
     read();
     const timer = window.setInterval(read, EXTENSION_STATUS_POLL_MS);
@@ -182,9 +191,13 @@ export function Settings({
     try {
       const stored = await setBrowserBackend(backend);
       setExtension(null);
+      setExtensionCheckFailed(false);
       setBrowserBackendState(stored);
-    } catch {
-      // Declined or failed: nothing changed.
+      setBackendFailed(false);
+    } catch (err) {
+      // Nothing changed. Declining the native confirmation is the user's
+      // choice, so it says nothing; any other failure is told inline.
+      if (!isDeclined(err)) setBackendFailed(true);
     } finally {
       setBackendBusy(false);
     }
@@ -211,7 +224,10 @@ export function Settings({
 
   const f = t.settings.folders;
   const b = t.settings.browser;
-  const storeLabel = extension ? storeLinkLabel(b, extension) : null;
+  // A failed check hides the last known state: it may be stale.
+  const shownExtension = extensionCheckFailed ? null : extension;
+  const storeLabel = shownExtension ? storeLinkLabel(b, shownExtension) : null;
+  const extensionStatusKind = extensionCheckFailed ? "failed" : (extension?.state ?? "checking");
   const errorText = grantErrorLabel(t, workspace.error);
   const wideId = workspace.computerWide?.id ?? null;
   const wideMode = wideId ? (workspace.modes[wideId] ?? DEFAULT_GRANT_MODE) : DEFAULT_GRANT_MODE;
@@ -411,15 +427,25 @@ export function Settings({
               description={b.extensionBody}
             />
           </div>
+          {backendFailed && (
+            <p className="inline-error" role="alert">
+              {t.browser.failed}
+            </p>
+          )}
 
           {browserBackend === "extension" && (
             <div className="extension-panel">
-              {extension && (
-                <p className={`extension-status extension-status-${extension.state}`} role="status">
-                  <span className="extension-status-dot" aria-hidden="true" />
-                  <span>{extensionStatusText(b, extension)}</span>
-                </p>
-              )}
+              {/* Always mounted while Chrome is chosen, so the first state is announced. */}
+              <p className={`extension-status extension-status-${extensionStatusKind}`} role="status">
+                <span className="extension-status-dot" aria-hidden="true" />
+                <span>
+                  {extensionCheckFailed
+                    ? b.status.checkFailed
+                    : extension
+                      ? extensionStatusText(b, extension)
+                      : b.status.checking}
+                </span>
+              </p>
               {storeLabel && (
                 <div className="extension-store">
                   <CommunityLink href={EXTENSION_STORE_URL} icon={<IconExternal />} label={storeLabel} />

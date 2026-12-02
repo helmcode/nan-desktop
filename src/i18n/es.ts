@@ -384,7 +384,9 @@ export const es: Strings = {
       status: {
         notInstalled: "No encontramos la extensión NaN en tu Chrome.",
         disconnected: "La extensión está instalada pero no conectada. Abre Chrome y se conectará sola.",
-        connected: (version: string) => `Conectada · versión ${version}`,
+        checking: "Comprobando la extensión…",
+        checkFailed: "No se ha podido comprobar la extensión. Vuelve a intentarlo en un momento.",
+        connected: (version: string) => (version ? `Conectada · versión ${version}` : "Conectada"),
         updateApp: "La extensión es más nueva que esta app. Actualiza la app NaN.",
         updateExtension: "La extensión necesita actualizarse. Chrome suele actualizarla solo.",
       },

@@ -4240,6 +4240,10 @@ button:disabled {
 .extension-status-incompatible .extension-status-dot {
   background: var(--warn);
 }
+/* The check itself failed (the poll keeps trying). */
+.extension-status-failed .extension-status-dot {
+  background: var(--warn);
+}
 .extension-store {
   display: flex;
 }

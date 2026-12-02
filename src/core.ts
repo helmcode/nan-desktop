@@ -468,6 +468,15 @@ export function rejectionKind(err: unknown): string | null {
   return null;
 }
 
+/// True when a native confirmation was cancelled by the user (`declined`):
+/// nothing changed and nothing failed. Commands reject with the plain string
+/// (`tools_set_browser_backend`, `tools_set_browser_mode`) or a typed kind.
+export function isDeclined(err: unknown): boolean {
+  if (err === "declined") return true;
+  if (rejectionKind(err) === "declined") return true;
+  return err instanceof Error && err.message === "declined";
+}
+
 export async function readFileForPreview(profileId: string, path: string): Promise<Uint8Array> {
   return (await readFileWithSiteForPreview(profileId, path)).bytes;
 }
