@@ -1422,8 +1422,7 @@ async fn flush_all() {
         client,
         meta: &meta,
         active: active.as_deref(),
-        // The install report's host: the NaN platform, whatever is signed in.
-        install_base: crate::device_flow::platform_base(profile::NAN_ID),
+        install_base: install_base(),
         realm: &|id| {
             store
                 .as_ref()
@@ -1434,6 +1433,12 @@ async fn flush_all() {
         token: &crate::chat::read_session_token,
     })
     .await;
+}
+
+/// The install report's host: always the NaN platform, whichever profile is
+/// active or signed in (it takes no profile on purpose).
+fn install_base() -> Option<String> {
+    crate::device_flow::platform_base(profile::NAN_ID)
 }
 
 /// Everything one flush needs, injected so the flush can be run against a
@@ -2881,6 +2886,20 @@ mod tests {
             meta,
             base,
         ))
+    }
+
+    #[test]
+    fn the_install_report_always_goes_to_the_nan_platform() {
+        let nan = crate::device_flow::platform_base(crate::profile::NAN_ID);
+        assert!(nan.is_some());
+        assert_eq!(install_base(), nan);
+        // Never the Helmcode platform (a debug mock override serves both).
+        if std::env::var("NAN_DESKTOP_MOCK_PLATFORM").is_err() {
+            assert_ne!(
+                install_base(),
+                crate::device_flow::platform_base(crate::profile::HELMCODE_ID)
+            );
+        }
     }
 
     #[test]
