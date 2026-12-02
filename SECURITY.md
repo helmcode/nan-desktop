@@ -332,15 +332,16 @@ checked in the renderer and again in the core. Pasted or picked images stay
 in memory; files dropped on the window while the modal is open are read by
 the core from the native drop event with the attachment tray's guards (no
 app data folder, no sensitive paths, no symlink following, regular files
-only) and handed to the modal as bytes, never as paths. Thumbnails are
+only, checked before opening so a FIFO cannot block) and handed to the
+modal as bytes, never as paths. Thumbnails are
 drawn on a canvas, so the CSP is unchanged. The servers re-encode every
 image (EXIF/GPS stripped).
 
-**Replies.** A `201` shows the server's thank-you as the toast (the app's
-own thank-you if the reply has none). A `429` shows the server's own
-sentence (control characters dropped, at most 300 characters) and no retry
-button. Every other failure maps to the app's own copy; server text is
-never shown for it.
+**Replies.** The core passes on only a kind (`{"kind": ...}`), never
+server text: a `201` shows the app's localized thank-you as the toast, a
+`429` the app's localized "try again later" with no retry button, and every
+other failure the app's own copy. Redirects are not followed and the reply
+is read with a 16 KiB cap.
 
 ## In-app browser
 

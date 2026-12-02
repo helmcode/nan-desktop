@@ -5,6 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { fileToBase64 } from "../chat/attachments";
 import type { Strings } from "../i18n";
 
 export const FEEDBACK_TYPES = ["bug", "feature", "model_quality", "docs", "billing", "other"] as const;
@@ -44,10 +45,10 @@ export type FeedbackErrorKind =
   | "network"
   | "protocol";
 
+/// The core never passes server text on: the modal shows its own,
+/// localized copy for every kind.
 export interface FeedbackError {
   kind: FeedbackErrorKind;
-  /// The server's own sentence (429 only).
-  message?: string;
 }
 
 /// The draft the app keeps while the modal is closed (only a sent report
@@ -100,32 +101,12 @@ export function addShots(
 
 let nextShotId = 1;
 
-function blobBytes(file: Blob): Promise<ArrayBuffer> {
-  if (typeof file.arrayBuffer === "function") return file.arrayBuffer();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsArrayBuffer(file);
-  });
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
 /// A pasted or picked file as a tray item, or why it cannot be one.
 export async function shotFromFile(file: File): Promise<Shot | ShotProblem> {
   if (!(SHOT_TYPES as readonly string[]).includes(file.type)) return "unsupported";
   if (file.size > MAX_SHOT_BYTES) return "too_large";
   try {
-    const bytes = new Uint8Array(await blobBytes(file));
-    return { id: nextShotId++, mime: file.type, base64: toBase64(bytes), bytes: bytes.length };
+    return { id: nextShotId++, mime: file.type, base64: await fileToBase64(file), bytes: file.size };
   } catch {
     return "unreadable";
   }
@@ -176,15 +157,15 @@ export function isMacPlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
 }
 
-/// Send the report. Resolves with the server's thank-you (or null when the
-/// reply had none), rejects with a [`FeedbackError`].
+/// Send the report. Resolves when the server accepted it, rejects with a
+/// [`FeedbackError`].
 export async function sendFeedback(args: {
   type: FeedbackType;
   message: string;
   page: string;
   shots: readonly Shot[];
-}): Promise<string | null> {
-  const sent = await invoke<{ message?: string | null }>("feedback_send", {
+}): Promise<void> {
+  await invoke("feedback_send", {
     draft: {
       type: args.type,
       message: args.message.trim(),
@@ -192,7 +173,6 @@ export async function sendFeedback(args: {
       attachments: args.shots.map((shot) => shot.base64),
     },
   });
-  return sent?.message ?? null;
 }
 
 /// Tell the core the modal takes window drops (true) or not.
@@ -217,16 +197,14 @@ export function dropProblem(reject: DropOutcome["rejected"][number]): ShotProble
 /// Normalize whatever the IPC rejected with.
 export function asFeedbackError(err: unknown): FeedbackError {
   if (err && typeof err === "object" && "kind" in err && typeof (err as FeedbackError).kind === "string") {
-    const { kind, message } = err as FeedbackError;
-    return { kind, message: typeof message === "string" && message.trim() ? message : undefined };
+    return { kind: (err as FeedbackError).kind };
   }
   return { kind: "protocol" };
 }
 
-/// The text shown for a failed send. 429 shows the server's own sentence.
+/// The text shown for a failed send: always the app's own, localized copy.
 export function feedbackErrorText(t: Strings, error: FeedbackError): string {
   const e = t.feedback.errors;
-  if (error.kind === "rate_limited") return error.message ?? e.rate_limited;
   return e[error.kind] ?? e.protocol;
 }
 

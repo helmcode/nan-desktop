@@ -132,7 +132,7 @@ export const en = {
     shortcut: (mac: boolean): string => (mac ? "Cmd+Shift+F" : "Ctrl+Shift+F"),
     title: "Send feedback",
     close: "Close",
-    lede: "Tell us what went wrong or what you would like. We only send what you write here and the screenshots you add.",
+    lede: "Tell us what went wrong or what you would like.",
     typeLabel: "Type",
     typePlaceholder: "Choose a type",
     types: {
@@ -160,7 +160,7 @@ export const en = {
     },
     typeRequired: "Choose a type.",
     messageRequired: "Write a message.",
-    messageTooLong: (max: number) => `Keep the message under ${max} characters.`,
+    messageTooLong: (max: number) => `${max} characters or fewer.`,
     send: "Send",
     sending: "Sending…",
     thanks: "Thanks for your feedback! Our team reviews every report.",

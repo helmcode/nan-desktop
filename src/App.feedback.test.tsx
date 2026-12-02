@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // F3 "Send feedback": the account menu entry and Cmd/Ctrl+Shift+F open the
-// modal; a sent report closes it and the server's thank-you is the toast;
+// modal; a sent report closes it and the localized thank-you is the toast
+// (never the server's text);
 // the page sent is the coarse view, never a conversation id or a path.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -28,7 +29,7 @@ beforeEach(() => {
     tools_grant_list: () => [],
     tts_stop: () => undefined,
     feedback_set_accepting: () => undefined,
-    feedback_send: () => ({ message: THANKS }),
+    feedback_send: () => null,
   });
 });
 
@@ -43,7 +44,7 @@ function renderApp() {
 }
 
 describe("Send feedback in the app", () => {
-  it("opens from the account menu and shows the server thank-you as a toast", async () => {
+  it("opens from the account menu and shows the localized thank-you as a toast", async () => {
     renderApp();
     fireEvent.click(await screen.findByRole("button", { name: /Account menu/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Send feedback/ }));
@@ -70,5 +71,35 @@ describe("Send feedback in the app", () => {
     fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true });
     const again = screen.getByRole("dialog", { name: "Send feedback" });
     expect((within(again).getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement).value).toBe("Half written");
+  });
+
+  it("reopens empty after a sent report", async () => {
+    renderApp();
+    await screen.findByRole("button", { name: /Account menu/ });
+    fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true });
+    const dialog = screen.getByRole("dialog", { name: "Send feedback" });
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Type" }), { target: { value: "docs" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Message/ }), { target: { value: "Typo." } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Send feedback" })).toBeNull());
+    fireEvent.keyDown(window, { key: "f", metaKey: true, shiftKey: true });
+    const again = screen.getByRole("dialog", { name: "Send feedback" });
+    expect((within(again).getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement).value).toBe("");
+    expect((within(again).getByRole("combobox", { name: "Type" }) as HTMLSelectElement).value).toBe("");
+  });
+
+  it("the shortcut does nothing while another modal dialog is open", async () => {
+    renderApp();
+    await screen.findByRole("button", { name: /Account menu/ });
+    const other = document.createElement("div");
+    other.setAttribute("role", "dialog");
+    other.setAttribute("aria-modal", "true");
+    document.body.appendChild(other);
+    try {
+      fireEvent.keyDown(window, { key: "f", ctrlKey: true, shiftKey: true });
+      expect(screen.queryByRole("dialog", { name: "Send feedback" })).toBeNull();
+    } finally {
+      other.remove();
+    }
   });
 });

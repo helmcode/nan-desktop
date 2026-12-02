@@ -1034,7 +1034,7 @@ function ChatShell({
   const dismissNotice = useCallback((): void => setNotice(null), []);
 
   // F3: "Send feedback" (account menu, Cmd/Ctrl+Shift+F). The draft outlives
-  // the modal (closing keeps it); a sent report clears it and the server's
+  // the modal (closing keeps it); a sent report clears it and the localized
   // thank-you shows as the toast.
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const feedbackDraftRef = useRef<FeedbackDraft>(EMPTY_DRAFT);
@@ -1043,11 +1043,11 @@ function ChatShell({
   }, []);
   const openFeedback = useCallback((): void => setFeedbackOpen(true), []);
   const closeFeedback = useCallback((): void => setFeedbackOpen(false), []);
-  const onFeedbackSent = useCallback((message: string): void => {
+  const onFeedbackSent = useCallback((): void => {
     feedbackDraftRef.current = EMPTY_DRAFT;
     setFeedbackOpen(false);
-    setNotice({ id: Date.now(), kind: "success", text: message });
-  }, []);
+    setNotice({ id: Date.now(), kind: "success", text: t.feedback.thanks });
+  }, [t]);
   const feedbackShortcut = useMemo(() => {
     const mac = isMacPlatform();
     return { label: t.feedback.shortcut(mac), keys: mac ? "Meta+Shift+F" : "Control+Shift+F" };
@@ -1055,6 +1055,8 @@ function ChatShell({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || !isFeedbackShortcut(e)) return;
+      // Another modal dialog (a share, a confirmation) keeps the keyboard.
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
       e.preventDefault();
       setFeedbackOpen(true);
     };

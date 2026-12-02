@@ -24,7 +24,7 @@ function pasteFiles(target: Element, files: File[]): void {
 let sendImpl: (args: Record<string, unknown> | undefined) => unknown;
 
 beforeEach(() => {
-  sendImpl = () => ({ message: "Thanks for your feedback! Our team reviews every report." });
+  sendImpl = () => null;
   resetTauri({
     feedback_send: (args) => sendImpl(args),
     feedback_set_accepting: () => undefined,
@@ -79,17 +79,18 @@ describe("FeedbackModal", () => {
     fill("bug", "a".repeat(4001));
     expect(screen.getByText("4001 / 4000")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByText("Keep the message under 4000 characters.")).toBeTruthy();
+    expect(await screen.findByText("4000 characters or fewer.")).toBeTruthy();
     expect(invokedWith("feedback_send")).toEqual([]);
   });
 
-  it("sends type, message, page and screenshots and shows the server thank-you", async () => {
+  it("sends type, message, page and screenshots and reports success", async () => {
     const { onSent, dialog } = renderModal();
     fill();
     pasteFiles(dialog, [png()]);
     expect(await screen.findByRole("img", { name: "Screenshot 1" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(onSent).toHaveBeenCalledWith("Thanks for your feedback! Our team reviews every report."));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(onSent).toHaveBeenCalledWith();
     const [args] = invokedWith("feedback_send");
     const draft = (args as { draft: Record<string, unknown> }).draft;
     expect(draft.type).toBe("bug");
@@ -98,14 +99,6 @@ describe("FeedbackModal", () => {
     expect(draft.attachments).toEqual([btoa(String.fromCharCode(...PNG_BYTES))]);
     // Only the user's own input crosses: no reporter, key, URL or content.
     expect(Object.keys(draft).sort()).toEqual(["attachments", "message", "page", "type"]);
-  });
-
-  it("falls back to the app's own thank-you when the reply has none", async () => {
-    sendImpl = () => ({ message: null });
-    const { onSent } = renderModal();
-    fill();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(onSent).toHaveBeenCalledWith("Thanks for your feedback! Our team reviews every report."));
   });
 
   it("blocks the 6th screenshot with an inline message", async () => {
@@ -162,15 +155,16 @@ describe("FeedbackModal", () => {
     expect(screen.getByTestId("feedback-shot-problem").textContent).toBe("Only PNG, JPEG or WebP images can be added.");
   });
 
-  it("on 429 shows the server's message and offers no retry button", async () => {
+  it("on 429 shows the localized limit message and offers no retry button", async () => {
     sendImpl = () => {
-      throw { kind: "rate_limited", message: "You have reached the feedback limit. Try again in an hour." };
+      throw { kind: "rate_limited" };
     };
     const { onSent, onClose } = renderModal();
     fill();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const error = await screen.findByTestId("feedback-error");
-    expect(error.textContent).toBe("You have reached the feedback limit. Try again in an hour.");
+    expect(error.textContent).toBe("You have sent a lot of feedback recently. Try again later.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Send" }));
     expect(screen.queryByRole("button", { name: /retry|try again/i })).toBeNull();
     expect(onSent).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
@@ -190,7 +184,7 @@ describe("FeedbackModal", () => {
     expect((screen.getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement).value).toBe(
       "The export button does nothing.",
     );
-    // A server error never shows the server's own text.
+    // Server text is never shown, even if something passed it along.
     sendImpl = () => {
       throw { kind: "server", message: "internal stack trace" };
     };
@@ -210,6 +204,35 @@ describe("FeedbackModal", () => {
     renderModal({ type: "docs", message: "Typo in the setup guide.", shots: [] });
     expect((screen.getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement).value).toBe("Typo in the setup guide.");
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: /Message/ }));
+  });
+
+  it("removing a screenshot by keyboard moves focus to the next remove button, then to Add screenshot", async () => {
+    const { dialog } = renderModal();
+    pasteFiles(dialog, [png("a.png"), png("b.png"), png("c.png")]);
+    await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(3));
+    // Remove the middle one: focus goes to the one that took its place.
+    fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 2" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 2" }));
+    // Remove the last: focus goes to the previous one.
+    fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 2" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 1" }));
+    // Remove the only one left: focus goes to Add screenshot.
+    fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 1" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Add screenshot/ }));
+  });
+
+  it("Escape and a click on the backdrop do not close it while sending", async () => {
+    let release: () => void = () => undefined;
+    sendImpl = () => new Promise<void>((resolve) => (release = resolve));
+    const { onClose, onSent, dialog } = renderModal();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.mouseDown(dialog.parentElement as HTMLElement);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => release());
+    expect(onSent).toHaveBeenCalledTimes(1);
   });
 
   it("Escape and Cancel close the modal", () => {

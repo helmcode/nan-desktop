@@ -275,15 +275,16 @@ implementation map (`src-tauri/src/telemetry.rs`):
   counter, screenshot tray: paste, picker, window drop; thumbnails on a
   canvas) and `src/feedback/feedback.ts` (limits, tray rules, page mapping,
   shortcut, IPC). `App.tsx` owns the open state, the draft (closing keeps
-  it, a sent report clears it), the Cmd/Ctrl+Shift+F listener and the
-  toast; `UserMenu` shows the entry.
+  it, a sent report clears it), the Cmd/Ctrl+Shift+F listener (ignored
+  while another modal dialog is open) and the toast; `UserMenu` shows the entry.
 - **Core:** `src-tauri/src/feedback.rs`. `feedback_send` reads the active
   profile, builds the body (`build_body`: closed type set, trimmed message,
   `channel: "desktop"`, `client.name: "nan-desktop"` + the package version,
   `sanitize_page`, sniffed attachments) and POSTs it with the vault key to
   `chat::inference_base(active) + "/feedback"` (`build_request`), no
   redirects, 120 s timeout, reply capped at 16 KiB. `classify_reply` maps
-  the status; only `429` (and `201`) carry the server's sentence.
+  the status to a kind; no server text reaches the renderer, which shows
+  its own localized copy (thank-you toast included).
 - **Drops:** `FeedbackDropState` (set by `feedback_set_accepting` while the
   modal is mounted, reset on page load). `route_drop` in `lib.rs` gives the
   open modal priority over the image edit mode and the composer;

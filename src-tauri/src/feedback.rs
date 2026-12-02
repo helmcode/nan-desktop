@@ -20,8 +20,8 @@
 //! - `reporter` is never sent (a person reports; the server defaults to
 //!   `human`).
 //! - The key and the URL never cross to the renderer (S4): the renderer gets
-//!   the server's thank-you text, or an error kind plus, for 429, the
-//!   server's own (bounded, control-free) sentence.
+//!   success or an error kind, never server text (it shows its own,
+//!   localized copy, thank-you included).
 //! - Screenshots dropped on the window are read by the core from the native
 //!   drop event ([`read_dropped_image`]); the renderer never names a path.
 
@@ -57,8 +57,6 @@ pub const CHANNEL: &str = "desktop";
 pub const CLIENT_NAME: &str = "nan-desktop";
 /// Longest `page` kept (a coarse view path such as `/settings/folders`).
 pub const MAX_PAGE_CHARS: usize = 64;
-/// Longest server sentence passed on to the renderer.
-pub const MAX_SERVER_MESSAGE_CHARS: usize = 300;
 /// Largest reply body read (the replies are a few hundred bytes).
 const MAX_REPLY_BYTES: usize = 16 * 1024;
 /// Whole-request timeout (up to ~26 MB of JSON on a slow uplink).
@@ -68,8 +66,8 @@ const REQUEST_TIMEOUT_SECS: u64 = 120;
 /// feedback modal is open.
 pub const DROPPED_EVENT: &str = "feedback://dropped";
 
-/// Why a report was not sent. The renderer maps each kind to its own copy;
-/// only `RateLimited` (and an accepted report) carries the server's text.
+/// Why a report was not sent. The renderer maps each kind to its own
+/// localized copy; server text is never passed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedbackErrorKind {
@@ -97,20 +95,15 @@ pub enum FeedbackErrorKind {
     Protocol,
 }
 
-/// A failed send: the kind, plus the server's sentence for `RateLimited`.
+/// A failed send, as the renderer receives it (`{"kind": ...}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FeedbackError {
     pub kind: FeedbackErrorKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
 }
 
 impl From<FeedbackErrorKind> for FeedbackError {
     fn from(kind: FeedbackErrorKind) -> Self {
-        Self {
-            kind,
-            message: None,
-        }
+        Self { kind }
     }
 }
 
@@ -125,13 +118,6 @@ pub struct FeedbackDraft {
     pub page: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
-}
-
-/// An accepted report: the server's thank-you (never empty: falls back to
-/// `None` and the renderer's own thank-you when the reply has none).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FeedbackSent {
-    pub message: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -254,32 +240,11 @@ pub fn build_request(
         .map_err(|_| FeedbackErrorKind::Protocol)
 }
 
-/// The server's human sentence from either envelope: `{"message": ...}`
-/// (also the 201 reply) or the OpenAI `{"error": {"message": ...}}`.
-/// Control characters are dropped and the text is bounded.
-pub fn server_message(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let raw = value.get("message").and_then(|m| m.as_str()).or_else(|| {
-        value
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-    })?;
-    let clean: String = raw
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_SERVER_MESSAGE_CHARS)
-        .collect();
-    let clean = clean.trim().to_string();
-    (!clean.is_empty()).then_some(clean)
-}
-
-/// Map the reply status (and body) to the outcome.
-pub fn classify_reply(status: u16, body: &str) -> Result<FeedbackSent, FeedbackError> {
+/// Map the reply status (and body, only to spot `too_many_attachments`)
+/// to the outcome. Redirects are not followed, so a 3xx is a `Server` error.
+pub fn classify_reply(status: u16, body: &str) -> Result<(), FeedbackError> {
     if (200..300).contains(&status) {
-        return Ok(FeedbackSent {
-            message: server_message(body),
-        });
+        return Ok(());
     }
     let kind = match status {
         401 | 403 => FeedbackErrorKind::Unauthorized,
@@ -291,11 +256,7 @@ pub fn classify_reply(status: u16, body: &str) -> Result<FeedbackSent, FeedbackE
         503 => FeedbackErrorKind::Unavailable,
         _ => FeedbackErrorKind::Server,
     };
-    let message = match kind {
-        FeedbackErrorKind::RateLimited => server_message(body),
-        _ => None,
-    };
-    Err(FeedbackError { kind, message })
+    Err(kind.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +315,14 @@ pub fn read_dropped_image(
     path: &Path,
 ) -> Result<DroppedImage, DropReject> {
     let canonical = std::fs::canonicalize(path).map_err(|_| DropReject::Unreadable)?;
+    // A FIFO or device would block the open (and the thread) forever:
+    // refuse anything but a regular file before opening it.
+    if !std::fs::metadata(&canonical)
+        .map_err(|_| DropReject::Unreadable)?
+        .is_file()
+    {
+        return Err(DropReject::UnsupportedImage);
+    }
     let app_root = std::fs::canonicalize(crate::realm::root_of(app_data))
         .unwrap_or_else(|_| crate::realm::root_of(app_data).to_path_buf());
     if crate::tools::grants::is_protected(&app_root, &canonical)
@@ -427,10 +396,7 @@ pub fn feedback_set_accepting(app: AppHandle, accepting: bool) {
 
 /// Send the report to the active profile's backend.
 #[tauri::command]
-pub async fn feedback_send(
-    app: AppHandle,
-    draft: FeedbackDraft,
-) -> Result<FeedbackSent, FeedbackError> {
+pub async fn feedback_send(app: AppHandle, draft: FeedbackDraft) -> Result<(), FeedbackError> {
     let dir = app
         .path()
         .app_data_dir()
@@ -453,11 +419,7 @@ pub async fn feedback_send(
 }
 
 /// POST `body` and classify the reply (body read with a small cap).
-pub async fn send(
-    base: &str,
-    key: &str,
-    body: &serde_json::Value,
-) -> Result<FeedbackSent, FeedbackError> {
+pub async fn send(base: &str, key: &str, body: &serde_json::Value) -> Result<(), FeedbackError> {
     use futures_util::StreamExt as _;
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(chat::CONNECT_TIMEOUT_SECS))
@@ -657,39 +619,19 @@ mod tests {
     }
 
     #[test]
-    fn success_returns_the_server_thank_you() {
-        let reply = r#"{"id":"fb_01","message":"Thanks for your feedback! Our team reviews every report."}"#;
+    fn success_and_rate_limit_carry_no_server_text() {
+        let reply = r#"{"id":"fb_01","message":"Thanks for your feedback!"}"#;
+        assert_eq!(classify_reply(201, reply), Ok(()));
+        assert_eq!(classify_reply(201, "not json"), Ok(()));
+        let openai = r#"{"error":{"message":"Try\u0007 again\u001b[31m","type":"rate_limit_exceeded","code":"rate_limited"}}"#;
         assert_eq!(
-            classify_reply(201, reply),
-            Ok(FeedbackSent {
-                message: Some("Thanks for your feedback! Our team reviews every report.".into())
-            })
-        );
-        assert_eq!(
-            classify_reply(201, "not json"),
-            Ok(FeedbackSent { message: None })
+            classify_reply(429, openai),
+            Err(FeedbackErrorKind::RateLimited.into())
         );
     }
 
     #[test]
-    fn rate_limit_carries_the_server_message_in_both_envelopes() {
-        let openai = r#"{"error":{"message":"Too many reports. Try again in an hour.","type":"rate_limit_exceeded","code":"rate_limited"}}"#;
-        let flat =
-            r#"{"error":"rate_limited","message":"Too many reports. Try again in an hour."}"#;
-        for body in [openai, flat] {
-            assert_eq!(
-                classify_reply(429, body),
-                Err(FeedbackError {
-                    kind: FeedbackErrorKind::RateLimited,
-                    message: Some("Too many reports. Try again in an hour.".into())
-                })
-            );
-        }
-        assert_eq!(classify_reply(429, "").unwrap_err().message, None);
-    }
-
-    #[test]
-    fn other_errors_map_to_kinds_without_server_text() {
+    fn other_errors_map_to_kinds() {
         let cases = [
             (
                 400,
@@ -702,6 +644,7 @@ mod tests {
                 FeedbackErrorKind::TooManyAttachments,
             ),
             (401, "", FeedbackErrorKind::Unauthorized),
+            (302, "", FeedbackErrorKind::Server),
             (413, "", FeedbackErrorKind::TooLarge),
             (415, "", FeedbackErrorKind::UnsupportedImage),
             (503, "", FeedbackErrorKind::Unavailable),
@@ -709,39 +652,162 @@ mod tests {
             (404, "", FeedbackErrorKind::Server),
         ];
         for (status, body, kind) in cases {
-            assert_eq!(
-                classify_reply(status, body),
-                Err(FeedbackError {
-                    kind,
-                    message: None
-                }),
-                "{status}"
-            );
+            assert_eq!(classify_reply(status, body), Err(kind.into()), "{status}");
         }
     }
 
     #[test]
-    fn server_message_is_bounded_and_control_free() {
-        let long = format!(r#"{{"message":"{}\u0007"}}"#, "a".repeat(1000));
-        let msg = server_message(&long).unwrap();
-        assert_eq!(msg.chars().count(), MAX_SERVER_MESSAGE_CHARS);
-        assert!(!msg.chars().any(char::is_control));
-        assert_eq!(server_message(r#"{"message":"   "}"#), None);
+    fn errors_serialize_as_a_bare_kind() {
+        assert_eq!(
+            serde_json::to_value(FeedbackError::from(FeedbackErrorKind::RateLimited)).unwrap(),
+            serde_json::json!({"kind": "rate_limited"})
+        );
+    }
+
+    // ---- send() against a local one-shot HTTP server ----------------------
+
+    /// Serve ONE request with `reply` (raw HTTP bytes) and hand back what
+    /// the client sent. The body is read to its Content-Length first.
+    fn one_shot(reply: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            let head_end = loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    return raw;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..head_end]).to_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while raw.len() < head_end + length {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let _ = stream.write_all(&reply);
+            let _ = stream.flush();
+            raw
+        });
+        (base, handle)
+    }
+
+    fn http(status: &str, extra: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tauri::async_runtime::block_on(future)
     }
 
     #[test]
-    fn errors_serialize_for_the_renderer() {
-        let err = FeedbackError {
-            kind: FeedbackErrorKind::RateLimited,
-            message: Some("later".into()),
-        };
-        assert_eq!(
-            serde_json::to_value(&err).unwrap(),
-            serde_json::json!({"kind": "rate_limited", "message": "later"})
+    fn send_posts_the_body_with_the_bearer_and_accepts_201() {
+        let (base, server) = one_shot(http(
+            "201 Created",
+            "",
+            br#"{"id":"fb_01","message":"Thanks for your feedback!"}"#,
+        ));
+        let body = build_body(&draft(), "0.2.24").unwrap();
+        assert_eq!(block_on(send(&base, "sk-test", &body)), Ok(()));
+        let raw = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(raw.starts_with("POST /v1/feedback HTTP/1.1\r\n"), "{raw}");
+        assert!(
+            raw.to_lowercase()
+                .contains("authorization: bearer sk-test\r\n")
         );
+        let json_start = raw.find("\r\n\r\n").unwrap() + 4;
+        let sent: serde_json::Value = serde_json::from_str(&raw[json_start..]).unwrap();
+        assert_eq!(sent, body);
+    }
+
+    #[test]
+    fn send_does_not_follow_a_redirect() {
+        let (base, server) = one_shot(http(
+            "302 Found",
+            "Location: http://127.0.0.1:9/elsewhere\r\n",
+            b"",
+        ));
+        let body = build_body(&draft(), "1").unwrap();
         assert_eq!(
-            serde_json::to_value(FeedbackError::from(FeedbackErrorKind::MissingKey)).unwrap(),
-            serde_json::json!({"kind": "missing_key"})
+            block_on(send(&base, "sk-test", &body)),
+            Err(FeedbackErrorKind::Server.into())
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn send_caps_a_huge_reply_without_hanging() {
+        let huge = vec![b'x'; MAX_REPLY_BYTES * 8];
+        let (base, server) = one_shot(http("429 Too Many Requests", "", &huge));
+        let body = build_body(&draft(), "1").unwrap();
+        assert_eq!(
+            block_on(send(&base, "sk-test", &body)),
+            Err(FeedbackErrorKind::RateLimited.into())
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn send_to_a_closed_port_is_a_network_error() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let body = build_body(&draft(), "1").unwrap();
+        assert_eq!(
+            block_on(send(&format!("http://127.0.0.1:{port}/v1"), "sk", &body)),
+            Err(FeedbackErrorKind::Network.into())
+        );
+    }
+
+    #[test]
+    fn drops_from_the_sensitive_deny_list_are_not_read() {
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        let key = ssh.join("id_rsa.png");
+        std::fs::write(&key, PNG).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_dropped_image(&data.path().join("app"), Some(home.path()), &key),
+            Err(DropReject::NotAllowed)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_fifo_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe.png");
+        let status = crate::process::hidden_command("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_dropped_image(&data.path().join("app"), None, &fifo),
+            Err(DropReject::UnsupportedImage)
         );
     }
 

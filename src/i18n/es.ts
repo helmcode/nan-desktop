@@ -133,7 +133,7 @@ export const es: Strings = {
     shortcut: (mac: boolean) => (mac ? "Cmd+Mayús+F" : "Ctrl+Mayús+F"),
     title: "Enviar comentarios",
     close: "Cerrar",
-    lede: "Cuéntanos qué ha fallado o qué te gustaría. Solo enviamos lo que escribas aquí y las capturas que añadas.",
+    lede: "Cuéntanos qué ha fallado o qué te gustaría.",
     typeLabel: "Tipo",
     typePlaceholder: "Elige un tipo",
     types: {
@@ -161,7 +161,7 @@ export const es: Strings = {
     },
     typeRequired: "Elige un tipo.",
     messageRequired: "Escribe un mensaje.",
-    messageTooLong: (max: number) => `El mensaje debe tener menos de ${max} caracteres.`,
+    messageTooLong: (max: number) => `${max} caracteres como máximo.`,
     send: "Enviar",
     sending: "Enviando…",
     thanks: "¡Gracias por tus comentarios! Nuestro equipo revisa cada uno.",

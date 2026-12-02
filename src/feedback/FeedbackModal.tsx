@@ -2,7 +2,7 @@
 // 5 screenshots (pasted, dropped on the window or picked). Nothing else is
 // sent: no conversation, no file path, no telemetry. The core sends it to
 // the active account's backend; a sent report closes the modal and the app
-// shows the server's thank-you as a toast. The draft lives in the app, so
+// shows its own, localized thank-you as a toast (server text is never shown). The draft lives in the app, so
 // closing the modal keeps it; only a sent report clears it.
 //
 // Thumbnails are drawn on a canvas from the bytes (createImageBitmap): the
@@ -80,8 +80,8 @@ export function FeedbackModal({
   /** The coarse app view the modal was opened from ("/chat", "/settings/memory"...). */
   page: string;
   onClose: () => void;
-  /** The report was accepted: the server's thank-you (or the app's own). */
-  onSent: (message: string) => void;
+  /** The report was accepted (the app shows its localized thank-you). */
+  onSent: () => void;
 }) {
   const t = useT();
   const f = t.feedback;
@@ -89,6 +89,12 @@ export function FeedbackModal({
   const typeRef = useRef<HTMLSelectElement | null>(null);
   const messageRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const addRef = useRef<HTMLButtonElement | null>(null);
+  const sendRef = useRef<HTMLButtonElement | null>(null);
+  const shotsListRef = useRef<HTMLUListElement | null>(null);
+  // Index whose remove button takes focus after a keyboard removal (-1: the
+  // tray is empty, focus "Add screenshot").
+  const focusAfterRemove = useRef<number | null>(null);
   const [type, setType] = useState<FeedbackType | "">(draft.type);
   const [message, setMessage] = useState(draft.message);
   const [shots, setShots] = useState<Shot[]>(draft.shots);
@@ -164,11 +170,26 @@ export function FeedbackModal({
   };
 
   const removeShot = (id: number): void => {
+    const index = shotsRef.current.findIndex((shot) => shot.id === id);
     const next = shotsRef.current.filter((shot) => shot.id !== id);
     shotsRef.current = next;
+    // The next thumbnail's remove button (or the previous one at the end),
+    // or "Add screenshot" once the tray is empty: focus never drops to body.
+    focusAfterRemove.current = next.length === 0 ? -1 : Math.min(index, next.length - 1);
     setShots(next);
     setShotProblem(null);
   };
+
+  useEffect(() => {
+    const target = focusAfterRemove.current;
+    if (target === null) return;
+    focusAfterRemove.current = null;
+    if (target < 0) {
+      addRef.current?.focus();
+      return;
+    }
+    shotsListRef.current?.querySelectorAll<HTMLButtonElement>(".feedback-shot-remove")[target]?.focus();
+  }, [shots]);
 
   const pickFiles = (): void => {
     if (shotsRef.current.length >= MAX_SHOTS) {
@@ -198,13 +219,19 @@ export function FeedbackModal({
     }
     setSending(true);
     try {
-      const thanks = await sendFeedback({ type: type as FeedbackType, message, page, shots: shotsRef.current });
-      onSent(thanks ?? f.thanks);
+      await sendFeedback({ type: type as FeedbackType, message, page, shots: shotsRef.current });
+      onSent();
     } catch (err) {
       setSendError(asFeedbackError(err));
       setSending(false);
     }
   };
+
+  // A failed send puts the keyboard back on Send (the button was disabled
+  // while sending, so focus had nowhere to stay).
+  useEffect(() => {
+    if (sendError && !sending) sendRef.current?.focus();
+  }, [sendError, sending]);
 
   const used = messageLength(message);
   const full = shots.length >= MAX_SHOTS;
@@ -298,7 +325,7 @@ export function FeedbackModal({
             <span className="artifact-label">{f.shotsLabel}</span>
             <span className="skill-hint">{f.shotsHint(MAX_SHOTS)}</span>
             {shots.length > 0 && (
-              <ul className="feedback-shots" aria-label={f.shotsLabel}>
+              <ul ref={shotsListRef} className="feedback-shots" aria-label={f.shotsLabel}>
                 {shots.map((shot, index) => (
                   <li key={shot.id} className="feedback-shot">
                     <ShotThumb shot={shot} label={f.shotAlt(index + 1)} />
@@ -309,7 +336,7 @@ export function FeedbackModal({
                       onClick={() => removeShot(shot.id)}
                       disabled={sending}
                     >
-                      <IconX size={11} />
+                      <IconX size={12} />
                     </button>
                   </li>
                 ))}
@@ -317,6 +344,7 @@ export function FeedbackModal({
             )}
             <div>
               <button
+                ref={addRef}
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={pickFiles}
@@ -358,7 +386,7 @@ export function FeedbackModal({
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={sending}>
               {t.app.cancel}
             </button>
-            <button type="submit" className="btn btn-primary" disabled={sending}>
+            <button ref={sendRef} type="submit" className="btn btn-primary" disabled={sending}>
               {sending ? f.sending : f.send}
             </button>
           </div>

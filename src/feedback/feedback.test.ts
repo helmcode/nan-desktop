@@ -54,17 +54,23 @@ describe("feedback helpers", () => {
     expect(isFeedbackShortcut(key({ metaKey: true, key: "g" }))).toBe(false);
   });
 
-  it("shows the server's text only for 429", () => {
-    const t = STRINGS.en;
-    expect(feedbackErrorText(t, { kind: "rate_limited", message: "Slow down." })).toBe("Slow down.");
-    expect(feedbackErrorText(t, { kind: "rate_limited" })).toBe(t.feedback.errors.rate_limited);
-    expect(feedbackErrorText(t, { kind: "server", message: "boom" })).toBe(t.feedback.errors.server);
+  it("always shows the app's own localized copy", () => {
+    for (const locale of ["en", "es"] as const) {
+      const t = STRINGS[locale];
+      expect(feedbackErrorText(t, { kind: "rate_limited" })).toBe(t.feedback.errors.rate_limited);
+      expect(feedbackErrorText(t, { kind: "server" })).toBe(t.feedback.errors.server);
+    }
   });
 
-  it("normalizes unknown IPC failures", () => {
+  it("normalizes IPC failures and drops any server text", () => {
     expect(asFeedbackError("oops")).toEqual({ kind: "protocol" });
-    expect(asFeedbackError({ kind: "network" })).toEqual({ kind: "network", message: undefined });
-    expect(asFeedbackError({ kind: "rate_limited", message: "  " })).toEqual({ kind: "rate_limited", message: undefined });
+    expect(asFeedbackError({ kind: "network" })).toEqual({ kind: "network" });
+    expect(asFeedbackError({ kind: "rate_limited", message: "Slow down." })).toEqual({ kind: "rate_limited" });
+  });
+
+  it("keeps the intro free of claims about what is sent", () => {
+    expect(STRINGS.en.feedback.lede).toBe("Tell us what went wrong or what you would like.");
+    expect(STRINGS.es.feedback.lede).toBe("Cuéntanos qué ha fallado o qué te gustaría.");
   });
 
   it("has every type and error in both languages", () => {
