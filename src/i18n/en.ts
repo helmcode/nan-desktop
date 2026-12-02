@@ -402,9 +402,9 @@ export const en = {
     browserMode: {
       label: "New websites",
       askHint:
-        "Asks before using each new website in a conversation and, after browsing, before running commands or changing files.",
+        "Asks before using each new website in a conversation and before sending, publishing or deleting on it; after browsing, before running commands or changing files.",
       allowHint:
-        "The assistant uses websites without asking and, after browsing, acts without asking in folders set to Allow without asking. Signing in, paying and your local network still ask.",
+        "The assistant uses websites without asking, including sending, publishing or deleting on them, and, after browsing, acts without asking in folders set to Allow without asking. Signing in, paying and your local network still ask.",
       session: "Allowed without asking for this session, until you quit the app.",
       askAgain: "Ask again",
     },

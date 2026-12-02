@@ -79,6 +79,8 @@ describe("browser permission mode setting", () => {
     const hint = document.querySelector(".browser-mode-hint");
     expect(hint?.classList.contains("warn")).toBe(true);
     expect(hint?.textContent).toMatch(/Entrar en cuentas, pagar y tu red local siguen preguntando/);
+    // It also says what stops asking (with Chrome, in the user's accounts).
+    expect(hint?.textContent).toMatch(/también para enviar, publicar o borrar/);
   });
 
   it("stays on ask when the user declines the native confirmation", async () => {
@@ -118,6 +120,9 @@ describe("browser permission mode setting", () => {
     expect(radio(group, "Allow without asking").getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector(".browser-mode-hint")?.textContent).toMatch(
       /Signing in, paying and your local network still ask/,
+    );
+    expect(document.querySelector(".browser-mode-hint")?.textContent).toMatch(
+      /including sending, publishing or deleting/,
     );
   });
 });

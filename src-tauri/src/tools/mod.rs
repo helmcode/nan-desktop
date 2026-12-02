@@ -2821,10 +2821,11 @@ fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
             "Navegador sin preguntar"
         },
         format!(
-            "El asistente usará páginas web sin pedirte permiso para cada sitio y, después de \
-             navegar, hará órdenes y cambios sin preguntar en las carpetas con \"Permitir sin \
-             preguntar\"{until}.\n\n{BROWSER_RISK_TEXT} Entrar en cuentas, pagar y abrir \
-             direcciones de tu red local seguirán preguntando."
+            "El asistente usará páginas web sin pedirte permiso para cada sitio, también para \
+             enviar, publicar o borrar en ellas, y, después de navegar, hará órdenes y \
+             cambios sin preguntar en las carpetas con \"Permitir sin preguntar\"{until}.\n\n\
+             {BROWSER_RISK_TEXT} Entrar en cuentas, pagar y abrir direcciones de tu red \
+             local seguirán preguntando."
         ),
         if session {
             "Permitir en esta sesión"
@@ -2904,8 +2905,8 @@ fn browser_backend_dialog() -> (&'static str, String, &'static str) {
             "El asistente navegará en tu Chrome, con las sesiones que tengas abiertas, \
              en un grupo de pestañas propio que puedes parar en cualquier momento.\n\n\
              {BROWSER_RISK_TEXT} Si eliges \"Preguntar siempre\", te preguntará antes de \
-             usar cada web nueva; entrar en cuentas, pagar y abrir direcciones de tu red \
-             local preguntan siempre."
+             usar cada web nueva y antes de enviar, publicar o borrar; entrar en cuentas, \
+             pagar y abrir direcciones de tu red local preguntan siempre."
         ),
         "Usar mi Chrome",
     )
@@ -5710,6 +5711,9 @@ mod tests {
             let (title, text, accept) = browser_allow_dialog(session);
             assert!(text.contains("Entrar en cuentas, pagar"));
             assert!(text.contains("red local"));
+            // And what stops asking: in the user's own Chrome that means
+            // their real accounts.
+            assert!(text.contains("enviar, publicar o borrar"));
             assert!(!title.is_empty() && !accept.is_empty());
             assert_eq!(text.contains("hasta que cierres"), session);
         }
@@ -5752,6 +5756,8 @@ mod tests {
         let (_, text, _) = browser_backend_dialog();
         // Never the DevTools advice (spike NOTES §6: it does not block).
         assert!(!text.contains("DevTools"));
+        // Says what "Preguntar siempre" still guards in the user's accounts.
+        assert!(text.contains("antes de enviar, publicar o borrar"));
     }
 
     #[test]

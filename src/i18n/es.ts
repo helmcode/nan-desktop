@@ -403,9 +403,9 @@ export const es: Strings = {
     browserMode: {
       label: "Webs nuevas",
       askHint:
-        "Pregunta antes de usar cada web nueva en una conversación y, después de navegar, antes de ejecutar órdenes o cambiar archivos.",
+        "Pregunta antes de usar cada web nueva en una conversación y antes de enviar, publicar o borrar en ella; después de navegar, antes de ejecutar órdenes o cambiar archivos.",
       allowHint:
-        "El asistente usa webs sin preguntar y, después de navegar, actúa sin preguntar en las carpetas con Permitir sin preguntar. Entrar en cuentas, pagar y tu red local siguen preguntando.",
+        "El asistente usa webs sin preguntar, también para enviar, publicar o borrar en ellas, y, después de navegar, actúa sin preguntar en las carpetas con Permitir sin preguntar. Entrar en cuentas, pagar y tu red local siguen preguntando.",
       session: "Permitido sin preguntar en esta sesión, hasta que cierres la aplicación.",
       askAgain: "Volver a preguntar",
     },
