@@ -2447,8 +2447,9 @@ mod tests {
     fn production_source() -> &'static str {
         let source = include_str!("mod.rs");
         // The test module, not the first `cfg(test)` item (e.g. the mock
-        // backend module near the top).
-        let marker = concat!("#[cfg", "(test)]\nmod ", "tests {");
+        // backend module near the top). No line break in the needle: the
+        // Windows checkout has CRLF endings.
+        let marker = concat!("mod ", "tests {");
         source.split(marker).next().expect("production part")
     }
 
