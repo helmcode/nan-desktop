@@ -260,7 +260,9 @@ exactly `install_id`, `app_version`, `os` and `arch` (the same values every
 telemetry batch carries, described below), so `install_id` is the same one
 telemetry sends for either account. It always goes to the NaN platform,
 whichever account (NaN or Helmcode) is used later, or none. It carries no events, no OS
-version and no user data, and the server does not store your IP. It is retried at
+version and no user data. The install record keeps no IP address and the
+server's request log leaves the IP out for this route; as with any request,
+Cloudflare, in front of the server, sees the connection's IP. It is retried at
 every flush (network errors, 429 and 5xx back off as described under
 Delivery) until the server answers
 2xx (also for an install it already has) or an explicit 400/413 (invalid,
