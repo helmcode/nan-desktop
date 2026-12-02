@@ -31,10 +31,9 @@ pub const APP_IDENTIFIER: &str = "com.helmcode.nan.desktop";
 /// Subdirectory of the app data dir for everything in this module.
 pub const DIR_NAME: &str = "native-host";
 
-/// PLACEHOLDER (F6): the Chrome Web Store id of the published extension.
-/// Replace with the real id when the listing exists; this is the ONLY
+/// The Chrome Web Store id of the published extension. This is the ONLY
 /// place the store id lives (relay origin check + host manifest).
-pub const STORE_EXTENSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const STORE_EXTENSION_ID: &str = "hlekhjngblhcickdlaafkmmjjnljehde";
 /// The id of the unpacked development extension: Chrome derives it from
 /// the public key in nan-browser-extension's `keys/dev-public.pem`, which
 /// its dev/test builds put in `manifest.json` as `key`. Allowed in debug
