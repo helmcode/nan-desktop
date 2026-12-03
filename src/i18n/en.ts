@@ -129,7 +129,7 @@ export const en = {
   },
   notify: {
     bell: "Updates",
-    bellUnseen: "unseen updates",
+    bellUnseen: "some unseen",
     heading: "Updates",
     headingCritical: "Important notice",
     close: "Close",

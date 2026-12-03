@@ -354,7 +354,7 @@
   padding-top: 0.75rem;
 }
 
-/* The bell next to the account chip (nan-desktop#54): the chip takes the
+/* The bell next to the account chip (issue #54): the chip takes the
    row (.sidebar-bottom is a flex row), the bell keeps its size; the unseen
    dot sits on the bell's corner, ringed with the sidebar's background so it
    reads on the icon. */
@@ -372,4 +372,8 @@
   border-radius: 50%;
   background-color: var(--accent-text);
   box-shadow: 0 0 0 2px var(--surface);
+}
+
+.notify-bell:hover .notify-bell-dot {
+  box-shadow: 0 0 0 2px var(--surface-2);
 }

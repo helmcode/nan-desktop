@@ -1,8 +1,8 @@
-// The unseen state behind the user menu entry: whether the entry may show
+// The unseen state behind the notify bell: whether the bell may show
 // (the module answered, or failed for a reason other than being off) and
 // whether anything is unseen (its dot). One `unseen` read on mount, again
 // whenever a notification is marked seen. Disabled (Helmcode) it calls
-// nothing and reports the entry unavailable.
+// nothing and reports the bell unavailable.
 
 import { useCallback, useEffect, useState } from "react";
 import { getUnseen, isNotifyUnavailable, onNotifySeen } from "./api";
@@ -10,7 +10,7 @@ import { getUnseen, isNotifyUnavailable, onNotifySeen } from "./api";
 export interface NotifyUnseenState {
   available: boolean;
   unseen: boolean;
-  /** The history said the module is off: hide the entry. */
+  /** The history said the module is off: hide the bell. */
   markUnavailable: () => void;
 }
 
@@ -34,7 +34,7 @@ export function useNotifyUnseen(enabled: boolean): NotifyUnseenState {
         },
         (err: unknown) => {
           if (!alive) return;
-          // A transient failure keeps the entry (the history may load).
+          // A transient failure keeps the bell (the history may load).
           setState({ available: !isNotifyUnavailable(err), unseen: false });
         },
       );

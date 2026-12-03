@@ -1,4 +1,4 @@
-// The "Updates" bell next to the account chip (nan-desktop#54), the same
+// The "Updates" bell next to the account chip (issue #54), the same
 // entry the web shows next to the dashboard's referral pill: an icon-only
 // button that opens the notify history, with a dot while something is
 // unseen. NaN only; the shell renders it while the module is available.

@@ -120,7 +120,7 @@ export function recordClick(id: string, item: number): Promise<void> {
 }
 
 // A notification was marked seen (by the session cycle or the history):
-// whoever shows the unseen state (the user menu dot) refreshes it.
+// whoever shows the unseen state (the bell dot) refreshes it.
 export const NOTIFY_SEEN_EVENT = "nan:notify-seen";
 
 export function announceNotifySeen(): void {
