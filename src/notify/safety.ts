@@ -8,12 +8,11 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NotifyCta, NotifyImage } from "./api";
 
 /** The app views a route CTA can open in place. */
-export type NotifyView = "chat" | "settings" | "studio";
+export type NotifyView = "chat" | "settings";
 
 const APP_VIEWS: Record<string, NotifyView> = {
   "/chat": "chat",
   "/settings": "settings",
-  "/studio": "studio",
 };
 
 /** Where routes the app has no view for open: the NaN web portal. */
@@ -42,7 +41,7 @@ function safeHttpsUrl(raw: string): string | null {
 
 /**
  * What activating a CTA does, or null to drop it.
- * - route: an app view the desktop has (/chat, /settings, /studio) opens in
+ * - route: an app view the desktop has (/chat, /settings) opens in
  *   place; any other in-site path opens https://nan.builders<route> in the
  *   system browser.
  * - url: an https URL without credentials opens in the system browser.

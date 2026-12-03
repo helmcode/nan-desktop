@@ -57,7 +57,13 @@ describe("CTA safety", () => {
   it("opens the app's own views in place", () => {
     expect(resolveCta({ label: "x", kind: "route", route: "/chat" })).toEqual({ kind: "view", view: "chat" });
     expect(resolveCta({ label: "x", kind: "route", route: "/settings" })).toEqual({ kind: "view", view: "settings" });
-    expect(resolveCta({ label: "x", kind: "route", route: "/studio" })).toEqual({ kind: "view", view: "studio" });
+  });
+
+  it("sends /studio to the web: the desktop has no Image Studio any more", () => {
+    expect(resolveCta({ label: "x", kind: "route", route: "/studio" })).toEqual({
+      kind: "external",
+      url: "https://nan.builders/studio",
+    });
   });
 
   it("sends routes the app has no view for to nan.builders in the browser", () => {
@@ -223,7 +229,7 @@ describe("NotifyModal", () => {
         notification={notification({
           layout: "featured",
           items: [
-            item({ title: "Principal", image, cta: { label: "Ir", kind: "route", route: "/studio" } }),
+            item({ title: "Principal", image, cta: { label: "Ir", kind: "route", route: "/settings" } }),
             item({ title: "Secundaria", cta: { label: "Más", kind: "url", url: "https://luma.com/nan" } }),
           ],
         })}
@@ -810,14 +816,14 @@ describe("NotifyHistory", () => {
         notification({
           id: ID2,
           seen_at: "2026-11-19T11:00:00Z",
-          items: [item({ title: "Detalle", cta: { label: "Abrir Studio", kind: "route", route: "/studio" } })],
+          items: [item({ title: "Detalle", cta: { label: "Abrir ajustes", kind: "route", route: "/settings" } })],
         }),
       notify_click: () => undefined,
     });
     wrap(<NotifyHistory onClose={onClose} onUnavailable={vi.fn()} onOpenView={onOpenView} />);
     fireEvent.click(await screen.findByRole("button", { name: /Vista/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /Abrir Studio/ }));
-    expect(onOpenView).toHaveBeenCalledWith("studio");
+    fireEvent.click(await screen.findByRole("button", { name: /Abrir ajustes/ }));
+    expect(onOpenView).toHaveBeenCalledWith("settings");
     expect(onClose).toHaveBeenCalled();
   });
 });
