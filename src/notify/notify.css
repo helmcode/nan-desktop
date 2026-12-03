@@ -354,11 +354,22 @@
   padding-top: 0.75rem;
 }
 
-/* User menu entry: the unseen dot next to "Updates". */
-.notify-menu-dot {
-  width: 6px;
-  height: 6px;
-  margin-left: auto;
+/* The bell next to the account chip (nan-desktop#54): the chip takes the
+   row (.sidebar-bottom is a flex row), the bell keeps its size; the unseen
+   dot sits on the bell's corner, ringed with the sidebar's background so it
+   reads on the icon. */
+.notify-bell {
+  position: relative;
+  flex: none;
+}
+
+.notify-bell-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background-color: var(--accent-text);
+  box-shadow: 0 0 0 2px var(--surface);
 }

@@ -11,7 +11,6 @@ import { accountInitial } from "../copy";
 import { useEscape } from "../escapeLayers";
 import { LOCALES, useI18n } from "../i18n";
 import {
-  IconBell,
   IconCheck,
   IconChevronDown,
   IconFeedback,
@@ -44,13 +43,6 @@ export type UserMenuUpdate = {
   busy: boolean;
 };
 
-/** The "Updates" entry (NaN notifications); absent for Helmcode. */
-export type UserMenuNotify = {
-  /** Something is unseen: a dot on the entry and on the chip. */
-  unseen: boolean;
-  onOpen: () => void;
-};
-
 export function UserMenu({
   accountName,
   accountDetail,
@@ -59,7 +51,6 @@ export function UserMenu({
   onSignOut,
   signingOut,
   sharedLinks = false,
-  notify = null,
   onFeedback,
   feedbackShortcut,
 }: {
@@ -68,7 +59,6 @@ export function UserMenu({
   update?: UserMenuUpdate | null;
   /** Shared artifacts are available: offer the "Shared links" entry. */
   sharedLinks?: boolean;
-  notify?: UserMenuNotify | null;
   onOpenSettings: (section: SettingsTarget) => void;
   onSignOut: () => void;
   signingOut: boolean;
@@ -137,28 +127,6 @@ export function UserMenu({
             </div>
           )}
           <div className="ws-menu-sep" role="separator" />
-          {notify && (
-            <button
-              type="button"
-              role="menuitem"
-              className="ws-menu-item"
-              onClick={() => {
-                setOpen(false);
-                // Focus the chip first, so closing the history returns here.
-                triggerRef.current?.focus();
-                notify.onOpen();
-              }}
-            >
-              <IconBell size={15} />
-              <span className="ws-menu-text">{t.userMenu.notifications}</span>
-              {notify.unseen && (
-                <>
-                  <span className="notify-menu-dot" aria-hidden="true" data-unseen-dot="" />
-                  <span className="visually-hidden"> ({t.userMenu.notificationsUnseen})</span>
-                </>
-              )}
-            </button>
-          )}
           <button type="button" role="menuitem" className="ws-menu-item" onClick={() => go("folders")}>
             <IconFolder size={15} />
             <span className="ws-menu-text">{t.userMenu.workingFolders}</span>
@@ -239,7 +207,6 @@ export function UserMenu({
           {accountInitial(accountName)}
         </span>
         <span className="user-chip-name">{accountName}</span>
-        {notify?.unseen && <span className="notify-menu-dot" aria-hidden="true" />}
         <IconChevronDown size={14} />
       </button>
     </div>

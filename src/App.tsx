@@ -191,6 +191,7 @@ import {
 import { QueuedMessages } from "./chat/QueuedMessages";
 import { NOTIFY_PROFILE } from "./notify/api";
 import { clearNotifyCycle } from "./notify/cycle";
+import { NotifyBell } from "./notify/NotifyBell";
 import { NotifyHistory } from "./notify/NotifyHistory";
 import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
@@ -3168,14 +3169,12 @@ function ChatShell({
             onSignOut={onSignOut}
             signingOut={busy}
             sharedLinks={artifactsOn}
-            notify={
-              notifyOn && notifyUnseen.available
-                ? { unseen: notifyUnseen.unseen, onOpen: () => setNotifyHistoryOpen(true) }
-                : null
-            }
             onFeedback={openFeedback}
             feedbackShortcut={feedbackShortcut}
           />
+          {notifyOn && notifyUnseen.available && (
+            <NotifyBell unseen={notifyUnseen.unseen} onOpen={() => setNotifyHistoryOpen(true)} />
+          )}
         </div>
       </aside>
 

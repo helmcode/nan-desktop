@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Centralized notifications in the shell (helmcode/nan-desktop#54): NaN
 // only. Helmcode mounts nothing and never calls a notify command; NaN runs
-// the session cycle, offers "Novedades" in the account menu, and a route
+// the session cycle, offers the "Novedades" bell next to the account chip
+// (nan-desktop#54, consistent with the web's bell), and a route
 // CTA to an app view opens that view in place.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -55,7 +56,7 @@ describe("notifications in the shell", () => {
     const notifyCalls = invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("notify_"));
     expect(notifyCalls).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    expect(screen.queryByRole("menuitem", { name: /Novedades/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "Novedades" })).toBeNull();
   });
 
@@ -99,7 +100,7 @@ describe("notifications in the shell", () => {
     expect(screen.queryByText("Ajustes nuevos")).toBeNull();
   });
 
-  it("NaN offers 'Novedades' in the account menu, with a dot while unseen, opening the history", async () => {
+  it("NaN offers the 'Novedades' bell, with a dot while unseen, opening the history", async () => {
     setup("nan", {
       notify_unseen: () => ({ notification: null, pending: 2 }),
       notify_history: () => ({
@@ -118,19 +119,24 @@ describe("notifications in the shell", () => {
       }),
     });
     await screen.findByRole("textbox", { name: "Mensaje" });
+    const bell = await screen.findByRole("button", { name: "Novedades (novedades sin ver)" });
+    expect(bell.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(bell.querySelector("[data-unseen-dot]")).toBeTruthy();
+    // The account menu no longer carries the entry: the bell replaces it.
     fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    const entry = await screen.findByRole("menuitem", { name: /Novedades/ });
-    expect(entry.textContent).toContain("novedades sin ver");
-    fireEvent.click(entry);
+    await screen.findByRole("menuitem", { name: "Cerrar sesión" });
+    expect(screen.queryByRole("menuitem", { name: /Novedades/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    fireEvent.click(bell);
     expect(await screen.findByRole("dialog", { name: "Historial de novedades" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: /Meetup/ })).toBeTruthy();
-    // Closing the history returns focus to the account chip it came from.
+    // Closing the history returns focus to the bell it came from.
     fireEvent.click(screen.getByRole("button", { name: "Cerrar novedades" }));
     expect(screen.queryByRole("dialog", { name: "Historial de novedades" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    expect(document.activeElement).toBe(bell);
   });
 
-  it("NaN with the module off shows no modal and no menu entry", async () => {
+  it("NaN with the module off shows no modal and no bell", async () => {
     setup("nan", {
       notify_unseen: () => {
         throw { code: "unavailable" };
@@ -139,8 +145,7 @@ describe("notifications in the shell", () => {
     await screen.findByRole("textbox", { name: "Mensaje" });
     await waitFor(() => expect(invokedWith("notify_unseen").length).toBeGreaterThan(0));
     await act(async () => {});
-    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    expect(screen.queryByRole("menuitem", { name: /Novedades/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -210,7 +215,7 @@ describe("notifications in the shell", () => {
     expect(await screen.findByText("Aviso 2")).toBeTruthy();
   });
 
-  it("the menu dot goes away once the cycle marks the only unseen notification seen", async () => {
+  it("the bell dot goes away once the cycle marks the only unseen notification seen", async () => {
     let unseen = true;
     setup("nan", {
       notify_unseen: () =>
@@ -233,17 +238,15 @@ describe("notifications in the shell", () => {
       },
     });
     await screen.findByText("Solo una");
-    const chip = screen.getByRole("button", { name: /Menú de la cuenta/ });
-    expect(document.querySelector(".notify-menu-dot")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Novedades (novedades sin ver)" })).toBeTruthy();
+    expect(document.querySelector("[data-unseen-dot]")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
     await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
-    await waitFor(() => expect(document.querySelector(".notify-menu-dot")).toBeNull());
-    fireEvent.click(chip);
-    const entry = await screen.findByRole("menuitem", { name: /Novedades/ });
-    expect(entry.textContent).not.toContain("novedades sin ver");
+    await waitFor(() => expect(document.querySelector("[data-unseen-dot]")).toBeNull());
+    expect(screen.getByRole("button", { name: "Novedades" })).toBeTruthy();
   });
 
-  it("a transient unseen failure still offers 'Novedades', without a dot", async () => {
+  it("a transient unseen failure still offers the bell, without a dot", async () => {
     setup("nan", {
       notify_unseen: () => {
         throw { code: "offline" };
@@ -251,14 +254,12 @@ describe("notifications in the shell", () => {
     });
     await screen.findByRole("textbox", { name: "Mensaje" });
     await waitFor(() => expect(invokedWith("notify_unseen").length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    const entry = await screen.findByRole("menuitem", { name: /Novedades/ });
-    expect(entry.textContent).not.toContain("novedades sin ver");
-    expect(document.querySelector(".notify-menu-dot")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Novedades" })).toBeTruthy();
+    expect(document.querySelector("[data-unseen-dot]")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("a history answering unavailable closes and the menu entry goes away", async () => {
+  it("a history answering unavailable closes and the bell goes away", async () => {
     setup("nan", {
       notify_unseen: () => ({ notification: null, pending: 0 }),
       notify_history: () => {
@@ -266,12 +267,9 @@ describe("notifications in the shell", () => {
       },
     });
     await screen.findByRole("textbox", { name: "Mensaje" });
-    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Novedades/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Novedades" }));
     await waitFor(() => expect(invokedWith("notify_history")).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Historial de novedades" })).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    await screen.findByRole("menuitem", { name: "Cerrar sesión" });
-    expect(screen.queryByRole("menuitem", { name: /Novedades/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
   });
 });

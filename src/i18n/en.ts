@@ -126,10 +126,10 @@ export const en = {
     language: "Language",
     settings: "Settings",
     signOut: "Sign out",
-    notifications: "Updates",
-    notificationsUnseen: "unseen updates",
   },
   notify: {
+    bell: "Updates",
+    bellUnseen: "unseen updates",
     heading: "Updates",
     headingCritical: "Important notice",
     close: "Close",

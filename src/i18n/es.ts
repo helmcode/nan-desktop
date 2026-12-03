@@ -127,10 +127,10 @@ export const es: Strings = {
     language: "Idioma",
     settings: "Ajustes",
     signOut: "Cerrar sesión",
-    notifications: "Novedades",
-    notificationsUnseen: "novedades sin ver",
   },
   notify: {
+    bell: "Novedades",
+    bellUnseen: "novedades sin ver",
     heading: "Novedades",
     headingCritical: "Aviso importante",
     close: "Cerrar",
