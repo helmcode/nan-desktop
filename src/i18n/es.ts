@@ -130,7 +130,7 @@ export const es: Strings = {
   },
   notify: {
     bell: "Novedades",
-    bellUnseen: "hay sin ver",
+    bellUnseen: "sin ver",
     heading: "Novedades",
     headingCritical: "Aviso importante",
     close: "Cerrar",

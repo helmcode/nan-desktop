@@ -18,7 +18,7 @@ export function NotifyBell({ unseen, onOpen }: { unseen: boolean; onOpen: () => 
       className="icon-btn notify-bell"
       aria-haspopup="dialog"
       aria-label={label}
-      title={t.notify.bell}
+      title={label}
       onClick={() => {
         // WebKit does not focus a clicked button: focus it first, so closing
         // the history (which restores the previously focused element) comes

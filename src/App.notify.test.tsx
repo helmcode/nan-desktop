@@ -119,7 +119,7 @@ describe("notifications in the shell", () => {
       }),
     });
     await screen.findByRole("textbox", { name: "Mensaje" });
-    const bell = await screen.findByRole("button", { name: "Novedades (hay sin ver)" });
+    const bell = await screen.findByRole("button", { name: "Novedades (sin ver)" });
     expect(bell.getAttribute("aria-haspopup")).toBe("dialog");
     expect(bell.querySelector("[data-unseen-dot]")).toBeTruthy();
     // The account menu no longer carries the entry: the bell replaces it.
@@ -238,7 +238,7 @@ describe("notifications in the shell", () => {
       },
     });
     await screen.findByText("Solo una");
-    expect(screen.getByRole("button", { name: "Novedades (hay sin ver)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Novedades (sin ver)" })).toBeTruthy();
     expect(document.querySelector("[data-unseen-dot]")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
     await waitFor(() => expect(invokedWith("notify_seen")).toHaveLength(1));
