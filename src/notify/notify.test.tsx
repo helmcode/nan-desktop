@@ -174,6 +174,11 @@ describe("NotifyModal", () => {
     );
     const dialog = screen.getByRole("alertdialog");
     expect(within(dialog).getByText("Aviso importante")).toBeTruthy();
+    // A screen reader announces the message itself, not only the heading:
+    // focus lands on "Entendido", so the body must be the description.
+    const described = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toContain("Nuevo modelo");
+    expect(described?.textContent).toContain("Ya disponible.");
     expect(screen.queryByRole("button", { name: "Cerrar" })).toBeNull();
     expect(screen.queryByText(/Ver todas/)).toBeNull();
     const ack = screen.getByRole("button", { name: "Entendido" });

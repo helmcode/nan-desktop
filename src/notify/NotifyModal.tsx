@@ -43,6 +43,7 @@ export function NotifyModal({
 }) {
   const { t, locale } = useI18n();
   const titleId = useId();
+  const bodyId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const ackRef = useRef<HTMLButtonElement | null>(null);
   const critical = n.priority === "critical";
@@ -203,6 +204,7 @@ export function NotifyModal({
         role={critical ? "alertdialog" : "dialog"}
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={bodyId}
         tabIndex={-1}
         className={critical ? "notify-card notify-card-critical" : "notify-card"}
       >
@@ -222,7 +224,11 @@ export function NotifyModal({
           </p>
         </header>
 
-        {content}
+        {/* The description: a screen reader announces the message, not only
+            the heading, even with focus moved straight to a button. */}
+        <div id={bodyId}>
+          {content}
+        </div>
 
         {onShowAll && pending > 0 && !critical && (
           <div className="notify-footer">
