@@ -407,11 +407,39 @@ pub fn verify_generated_image(app_data: &Path, raw: &Path) -> Result<PathBuf, &'
     Ok(canonical)
 }
 
+/// What the user's own "Save as…" in the chat accepts: an image this app
+/// generated ([`verify_generated_image`]) or an image the user attached to a
+/// sent message (`<images>/attachments/<uuid>.jpg`, the attachments core's
+/// prepared copy). Only the native save dialog's destination receives it.
+/// Agent tools keep using [`verify_generated_image`] alone.
+pub fn verify_user_saveable_image(app_data: &Path, raw: &Path) -> Result<PathBuf, &'static str> {
+    if let Ok(path) = verify_generated_image(app_data, raw) {
+        return Ok(path);
+    }
+    let meta = std::fs::symlink_metadata(raw).map_err(|_| "the image no longer exists")?;
+    if !meta.file_type().is_file() {
+        return Err("the image is not a regular file");
+    }
+    let canonical = std::fs::canonicalize(raw).map_err(|_| "the image does not resolve")?;
+    let dir = std::fs::canonicalize(crate::attachments::images_dir(app_data))
+        .map_err(|_| "the attachments folder does not resolve")?;
+    let is_attachment = canonical.parent() == Some(dir.as_path())
+        && canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".jpg"))
+            .is_some_and(|stem| uuid::Uuid::parse_str(stem).is_ok());
+    if !is_attachment {
+        return Err("only images of this chat can be saved");
+    }
+    Ok(canonical)
+}
+
 /// Copy a generated image (see [`verify_generated_image`]) to `dest`, a path
 /// the user picked in the native save dialog. Refuses to copy an image onto
 /// itself. Returns the bytes written.
 pub fn copy_generated_image(app_data: &Path, source: &Path, dest: &Path) -> Result<u64, String> {
-    let source = verify_generated_image(app_data, source).map_err(str::to_string)?;
+    let source = verify_user_saveable_image(app_data, source).map_err(str::to_string)?;
     if std::fs::canonicalize(dest).is_ok_and(|dest| dest == source) {
         return Err("the destination is the generated image itself".into());
     }
@@ -450,7 +478,7 @@ pub async fn image_save_as(app: AppHandle, source_path: String) -> Result<Option
     use tauri_plugin_dialog::DialogExt;
     let app_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
     let source =
-        verify_generated_image(&app_data, Path::new(&source_path)).map_err(str::to_string)?;
+        verify_user_saveable_image(&app_data, Path::new(&source_path)).map_err(str::to_string)?;
     let file_name = source
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -2225,6 +2253,40 @@ mod tests {
         // Never onto itself.
         assert!(copy_generated_image(app_data.path(), &saved, &saved).is_err());
         assert_eq!(std::fs::read(&saved).expect("intact"), b"png-bytes");
+    }
+
+    #[test]
+    fn save_as_also_copies_a_sent_attachment_but_agent_tools_do_not_see_it() {
+        let app_data = TempDir::new().expect("app data");
+        let dir = crate::attachments::images_dir(app_data.path());
+        std::fs::create_dir_all(&dir).expect("dir");
+        let attached = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
+        std::fs::write(&attached, b"jpeg-bytes").expect("write");
+        let out = TempDir::new().expect("out");
+        let dest = out.path().join("photo.jpg");
+        assert_eq!(
+            copy_generated_image(app_data.path(), &attached, &dest),
+            Ok(10)
+        );
+        assert_eq!(std::fs::read(&dest).expect("copy"), b"jpeg-bytes");
+        // Agent tools (generate_image save_path, sharing, videos) keep the
+        // generated-only rule.
+        assert!(verify_generated_image(app_data.path(), &attached).is_err());
+        // Only `<uuid>.jpg` directly in the attachments folder.
+        let named = dir.join("notes.jpg");
+        std::fs::write(&named, b"x").expect("write");
+        assert!(verify_user_saveable_image(app_data.path(), &named).is_err());
+        let png = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&png, b"x").expect("write");
+        assert!(verify_user_saveable_image(app_data.path(), &png).is_err());
+        #[cfg(unix)]
+        {
+            let secret = out.path().join("secret.jpg");
+            std::fs::write(&secret, "secret").expect("secret");
+            let link = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
+            std::os::unix::fs::symlink(&secret, &link).expect("symlink");
+            assert!(verify_user_saveable_image(app_data.path(), &link).is_err());
+        }
     }
 
     #[cfg(unix)]

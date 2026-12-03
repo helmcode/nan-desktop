@@ -706,6 +706,8 @@ pub struct ToolsSettingsView {
     /// The browser is allowed without asking until the app quits (set from
     /// the chat suggestion; not persisted).
     pub browser_session_allow: bool,
+    /// Which browser the assistant drives (`in_app` by default).
+    pub browser_backend: grants::BrowserBackendKind,
 }
 
 // -------------------------------------------------------- output roles --
@@ -2769,6 +2771,7 @@ pub fn tools_settings_get(app: AppHandle) -> Result<ToolsSettingsView, String> {
         tools_allow_run_command: store.tools_allow_run_command,
         browser_mode: store.browser_mode,
         browser_session_allow: state.browser_session_allowed(),
+        browser_backend: store.browser_backend,
     })
 }
 
@@ -2778,16 +2781,30 @@ pub fn browser_allows(mode: ApprovalMode, session_allow: bool) -> bool {
     mode == ApprovalMode::Allow || session_allow
 }
 
+/// The stored grants of the running app, if they can be read.
+fn stored_grants(app: &AppHandle) -> Result<grants::GrantsStore, String> {
+    data_dir(app).and_then(|dir| grants::load_or_seed(&dir))
+}
+
 /// [`browser_allows`] for the running app. Any failure to read the store
 /// reads as "ask" (fail closed).
 pub(crate) fn browser_allows_without_asking(app: &AppHandle) -> bool {
     let state = app.state::<ToolsState>();
-    let stored = data_dir(app)
-        .and_then(|dir| grants::load_or_seed(&dir))
-        .map(|store| store.browser_mode)
-        .unwrap_or(ApprovalMode::Ask);
+    let stored = stored_grants(app).map_or(ApprovalMode::Ask, |store| store.browser_mode);
     browser_allows(stored, state.browser_session_allowed())
 }
+
+/// The browser the assistant drives for the running app. Any failure to
+/// read the store reads as the in-app browser.
+pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
+    stored_grants(app)
+        .map(|store| store.browser_backend)
+        .unwrap_or_default()
+}
+
+/// The warning both browser dialogs open with.
+const BROWSER_RISK_TEXT: &str =
+    "Las páginas web pueden contener texto pensado para engañar al asistente.";
 
 /// The native confirmation for letting the browser work without asking
 /// (`session`: only until the app quits). Spanish like every core dialog.
@@ -2804,11 +2821,11 @@ fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
             "Navegador sin preguntar"
         },
         format!(
-            "El asistente usará páginas web sin pedirte permiso para cada sitio y, después de \
-             navegar, hará órdenes y cambios sin preguntar en las carpetas con \"Permitir sin \
-             preguntar\"{until}.\n\nLas páginas web pueden contener texto pensado para engañar \
-             al asistente. Entrar en cuentas, pagar y abrir direcciones de tu red local seguirán \
-             preguntando."
+            "El asistente usará páginas web sin pedirte permiso para cada sitio, también para \
+             enviar, publicar o borrar en ellas, y, después de navegar, hará órdenes y \
+             cambios sin preguntar en las carpetas con \"Permitir sin preguntar\"{until}.\n\n\
+             {BROWSER_RISK_TEXT} Entrar en cuentas, pagar y abrir direcciones de tu red \
+             local seguirán preguntando."
         ),
         if session {
             "Permitir en esta sesión"
@@ -2818,14 +2835,20 @@ fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
     )
 }
 
-async fn confirm_browser_allow(app: &AppHandle, session: bool) -> bool {
+/// Show a native (title, text, accept) confirmation off the main thread;
+/// anything but a yes is a no.
+async fn confirm_dialog(app: &AppHandle, dialog: (&'static str, String, &'static str)) -> bool {
     let dialog_app = app.clone();
     off_main_thread(move || {
-        let (title, text, accept) = browser_allow_dialog(session);
+        let (title, text, accept) = dialog;
         native_confirm(&dialog_app, title, text, accept, "Cancelar")
     })
     .await
     .unwrap_or(false)
+}
+
+async fn confirm_browser_allow(app: &AppHandle, session: bool) -> bool {
+    confirm_dialog(app, browser_allow_dialog(session)).await
 }
 
 /// Store the browser permission mode and audit it. Choosing `ask` also
@@ -2859,6 +2882,60 @@ pub(crate) fn apply_browser_mode(
                 }
                 .to_string(),
             ),
+        },
+    )
+}
+
+/// `"in_app"` or `"extension"`; anything else is refused (never read as
+/// a default). Pure.
+pub(crate) fn parse_browser_backend(raw: &str) -> Result<grants::BrowserBackendKind, String> {
+    match raw {
+        "in_app" => Ok(grants::BrowserBackendKind::InApp),
+        "extension" => Ok(grants::BrowserBackendKind::Extension),
+        _ => Err(format!("unknown browser backend {raw:?}")),
+    }
+}
+
+/// The native confirmation for letting the assistant drive the user's own
+/// Chrome (with their open sessions). Spanish like every core dialog.
+fn browser_backend_dialog() -> (&'static str, String, &'static str) {
+    (
+        "Usar tu Chrome",
+        format!(
+            "El asistente navegará en tu Chrome, con las sesiones que tengas abiertas, \
+             en un grupo de pestañas propio que puedes parar en cualquier momento.\n\n\
+             {BROWSER_RISK_TEXT} Si eliges \"Preguntar siempre\", te preguntará antes de \
+             usar cada web nueva y antes de enviar, publicar o borrar; entrar en cuentas, \
+             pagar y abrir direcciones de tu red local preguntan siempre."
+        ),
+        "Usar mi Chrome",
+    )
+}
+
+async fn confirm_browser_backend(app: &AppHandle) -> bool {
+    confirm_dialog(app, browser_backend_dialog()).await
+}
+
+/// Store which browser the assistant drives and audit it. The
+/// confirmation for `extension` happens before (in the command). A reply
+/// that is already running keeps the browser it was offered.
+pub(crate) fn apply_browser_backend(
+    dir: &Path,
+    backend: grants::BrowserBackendKind,
+) -> Result<(), String> {
+    let mut store = grants::load_or_seed(dir)?;
+    store.browser_backend = backend;
+    grants::save(dir, &store)?;
+    audit::append(
+        dir,
+        &AuditEntry {
+            ts: audit::timestamp_now_rfc3339(),
+            event: "settings".into(),
+            action: "browser_backend".into(),
+            outcome: "ok".into(),
+            grant_id: None,
+            profile_id: None,
+            detail: Some(backend.as_str().to_string()),
         },
     )
 }
@@ -2897,6 +2974,29 @@ pub async fn tools_set_browser_mode(app: AppHandle, mode: String) -> Result<Appr
     }
     apply_browser_mode(&dir, &app.state::<ToolsState>(), mode)?;
     Ok(mode)
+}
+
+/// Choose which browser the assistant drives (`"in_app"` /
+/// `"extension"`). Moving to the user's own Chrome is confirmed by a
+/// NATIVE dialog the renderer cannot fake (not asked again when already
+/// stored); back to the in-app browser needs nothing. Returns the stored
+/// backend.
+#[tauri::command]
+pub async fn tools_set_browser_backend(
+    app: AppHandle,
+    backend: String,
+) -> Result<grants::BrowserBackendKind, String> {
+    let backend = parse_browser_backend(&backend)?;
+    let dir = data_dir(&app)?;
+    let stored = grants::load_or_seed(&dir)?.browser_backend;
+    if backend == grants::BrowserBackendKind::Extension
+        && stored != backend
+        && !confirm_browser_backend(&app).await
+    {
+        return Err("declined".into());
+    }
+    apply_browser_backend(&dir, backend)?;
+    Ok(backend)
 }
 
 /// Let the in-app browser work without asking until the app quits (the
@@ -3272,6 +3372,8 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
         expires_in_secs: PROPOSAL_TTL.as_secs(),
         after_browsing: false,
         share: None,
+        action_summary: None,
+        in_chrome: false,
     }
 }
 
@@ -5609,9 +5711,53 @@ mod tests {
             let (title, text, accept) = browser_allow_dialog(session);
             assert!(text.contains("Entrar en cuentas, pagar"));
             assert!(text.contains("red local"));
+            // And what stops asking: in the user's own Chrome that means
+            // their real accounts.
+            assert!(text.contains("enviar, publicar o borrar"));
             assert!(!title.is_empty() && !accept.is_empty());
             assert_eq!(text.contains("hasta que cierres"), session);
         }
+    }
+
+    #[test]
+    fn the_browser_backend_parses_only_its_two_values() {
+        use grants::BrowserBackendKind::{Extension, InApp};
+        assert_eq!(parse_browser_backend("in_app"), Ok(InApp));
+        assert_eq!(parse_browser_backend("extension"), Ok(Extension));
+        for bad in ["", "chrome", "Extension", "in-app"] {
+            assert!(parse_browser_backend(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn choosing_the_browser_backend_is_stored_and_audited_per_account() {
+        use grants::BrowserBackendKind::{Extension, InApp};
+        let (folder, _guard) = tempdir();
+        let (dir, _guard2) = granted_dir(&folder);
+        assert_eq!(grants::load_or_seed(&dir).unwrap().browser_backend, InApp);
+        apply_browser_backend(&dir, Extension).expect("stored");
+        let store = grants::load_or_seed(&dir).unwrap();
+        assert_eq!(store.browser_backend, Extension);
+        // Nothing else of the store changes (grants, browser mode).
+        assert_eq!(store.grants.len(), 1);
+        apply_browser_backend(&dir, InApp).expect("stored");
+        assert_eq!(grants::load_or_seed(&dir).unwrap().browser_backend, InApp);
+        let audited: Vec<_> = audit::tail(&dir, 50)
+            .expect("audit")
+            .into_iter()
+            .filter(|e| e.event == "settings" && e.action == "browser_backend")
+            .filter_map(|e| e.detail)
+            .collect();
+        assert_eq!(audited, ["extension", "in_app"]);
+    }
+
+    #[test]
+    fn the_extension_dialog_never_gives_devtools_advice() {
+        let (_, text, _) = browser_backend_dialog();
+        // Never the DevTools advice (spike NOTES §6: it does not block).
+        assert!(!text.contains("DevTools"));
+        // Says what "Preguntar siempre" still guards in the user's accounts.
+        assert!(text.contains("antes de enviar, publicar o borrar"));
     }
 
     #[test]

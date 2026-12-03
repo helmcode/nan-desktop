@@ -20,6 +20,23 @@ const req = (approval_id: string, conversation_id: number | null = 1): ApprovalR
 });
 
 describe("cardFromRequest (real core payload)", () => {
+  it("carries the assistant's action_summary of a Chrome browser card (D23)", () => {
+    const browser = { ...req("b"), action: "browser_payment", path: "shop.example" };
+    const card = cardFromRequest({ ...browser, action_summary: "Pagar el pedido de 3 libros" }, 1);
+    expect(card).toMatchObject({ target: "shop.example", actionSummary: "Pagar el pedido de 3 libros" });
+    // The in-app browser and every file action send none.
+    expect(cardFromRequest(browser, 1)).not.toHaveProperty("actionSummary");
+    expect(cardFromRequest({ ...browser, action_summary: "   " }, 1)).not.toHaveProperty("actionSummary");
+  });
+
+  it("marks a card from the user's Chrome by the core's explicit flag, not by its summary", () => {
+    const browser = { ...req("b"), action: "browser_login", path: "shop.example" };
+    expect(cardFromRequest({ ...browser, in_chrome: true }, 1)).toMatchObject({ inChrome: true });
+    expect(cardFromRequest({ ...browser, in_chrome: true, action_summary: "Entrar" }, 1)).toMatchObject({ inChrome: true });
+    expect(cardFromRequest({ ...browser, action_summary: "Entrar" }, 1)).not.toHaveProperty("inChrome");
+    expect(cardFromRequest({ ...browser, in_chrome: false }, 1)).not.toHaveProperty("inChrome");
+  });
+
   it("carries a share_artifact request's details and names the file", () => {
     const share = {
       file_name: "website-calculadora.html",

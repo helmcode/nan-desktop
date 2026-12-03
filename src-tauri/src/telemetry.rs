@@ -188,6 +188,10 @@ pub const TOOL_NAMES: &[&str] = &[
     crate::browser::tools::BACK,
     crate::browser::tools::SCREENSHOT,
     crate::browser::tools::WAIT,
+    crate::browser::tools::TABS,
+    crate::browser::tools::CONSOLE,
+    crate::browser::tools::BATCH,
+    crate::browser::tools::NETWORK,
 ];
 
 /// The registry name for `name`, or `unknown`.
@@ -1639,6 +1643,13 @@ mod tests {
 
     fn expected_keys(name: &str) -> &'static [&'static str] {
         catalogue_keys(name).unwrap_or_else(|| panic!("event {name} is not in the catalogue"))
+    }
+
+    #[test]
+    fn every_browser_tool_is_a_known_tool_name() {
+        for name in crate::browser::tools::TOOL_NAMES {
+            assert_eq!(tool_name(name), *name);
+        }
     }
 
     #[test]

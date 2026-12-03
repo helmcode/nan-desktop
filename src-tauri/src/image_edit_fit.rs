@@ -1,4 +1,4 @@
-//! Fits Image Studio edit sources to the IMAGE BRIDGE's limits right before
+//! Fits image edit sources to the IMAGE BRIDGE's limits right before
 //! the upload.
 //!
 //! Both platforms (cloud-api `/v1/images/edits`, enterprise-api
@@ -35,21 +35,35 @@ pub const BRIDGE_MAX_EDIT_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 /// Bridge `MAX_EDIT_BODY_BYTES`: the raw JSON request body.
 pub const BRIDGE_MAX_EDIT_BODY_BYTES: u64 = 18 * 1024 * 1024;
 
+/// Bridge `MAX_EDIT_TOTAL_IMAGE_BYTES`: decoded bytes summed across ALL the
+/// images of one request (the marked copy included).
+pub const BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+
 /// Per-image budget: 3.5 MiB, half a MiB of margin under the bridge's cap.
 pub const IMAGE_BUDGET_BYTES: u64 = 7 * 1024 * 1024 / 2;
 
 /// Budget for the base64 of all sources together: 15 MiB. The rest of the
 /// bridge's 18 MiB body is the instruction (2000 UTF-16 units, at most
 /// ~6 KB of UTF-8, JSON-escaped), the `data:image/...;base64,` prefixes and
-/// the JSON framing, all far below the 3 MiB left. With three images at the
-/// per-image budget the base64 is 14 MiB, so this only bites in theory, but
-/// it keeps the guarantee explicit.
+/// the JSON framing, all far below the 3 MiB left. An edit carries up to six
+/// images (five of the user's plus the marked copy,
+/// [`crate::image_edit::MAX_EDIT_REQUEST_IMAGES`]); when their base64 is over
+/// this budget, the largest ones go down another long-side step until it
+/// fits, so six phone photos still make one valid request. The budget
+/// counts EVERY source sent, the region tools' marked copy included. 15 MiB
+/// of base64 is at most 11.25 MiB decoded, under the bridge's 12 MiB total
+/// ([`BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES`]).
 pub const BODY_BUDGET_BASE64_BYTES: u64 = 15 * 1024 * 1024;
+
+/// The most decoded bytes the body budget lets through: base64 carries 3
+/// bytes per 4 characters (padding only lowers it).
+pub const BODY_BUDGET_DECODED_BYTES: u64 = BODY_BUDGET_BASE64_BYTES / 4 * 3;
 
 // The budgets stay under the bridge's limits (checked at compile time).
 const _: () = assert!(IMAGE_BUDGET_BYTES < BRIDGE_MAX_EDIT_IMAGE_BYTES);
 const _: () = assert!(3 * IMAGE_BUDGET_BYTES.div_ceil(3) * 4 <= BODY_BUDGET_BASE64_BYTES);
 const _: () = assert!(BODY_BUDGET_BASE64_BYTES + 1024 * 1024 < BRIDGE_MAX_EDIT_BODY_BYTES);
+const _: () = assert!(BODY_BUDGET_DECODED_BYTES <= BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES);
 
 /// Long-side steps (px) a source is scaled down to, in order.
 pub const LONG_SIDES: [u32; 3] = [2048, 1536, 1024];
@@ -360,6 +374,21 @@ pub(crate) mod tests {
         assert_eq!(BRIDGE_MAX_EDIT_IMAGE_BYTES, 4 * MIB);
         assert_eq!(BRIDGE_MAX_EDIT_BODY_BYTES, 18 * MIB);
         assert_eq!(IMAGE_BUDGET_BYTES, 3 * MIB + MIB / 2);
+        // Pinned on purpose: the 6-image deploy keeps the bridge's 18 MiB
+        // body cap and adds a 12 MiB cap on the decoded bytes of all images
+        // together. 15 MiB of base64 (11.25 MiB decoded) fits both, before
+        // and after that deploy, so a desktop release does not depend on the
+        // deploy order; six photos still fit by shrinking
+        // (six_large_photos_fit_the_body_budget).
+        assert_eq!(BODY_BUDGET_BASE64_BYTES, 15 * MIB);
+        assert_eq!(BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES, 12 * MIB);
+        assert_eq!(BODY_BUDGET_DECODED_BYTES, 11 * MIB + MIB / 4);
+        const { assert!(BODY_BUDGET_DECODED_BYTES <= BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES) };
+        // Any sources whose summed base64 fits the budget decode to at
+        // most that (per-source padding only adds characters).
+        for len in [0u64, 1, 2, 3, 4, 5, 4 * MIB - 1] {
+            assert!(len <= base64_len(len) / 4 * 3);
+        }
         // Three images at the per-image budget fit the body budget...
         assert!(3 * base64_len(IMAGE_BUDGET_BYTES) <= BODY_BUDGET_BASE64_BYTES);
         // ...and the body budget leaves room for the instruction, the data:
@@ -394,6 +423,56 @@ pub(crate) mod tests {
         let sources = vec![phone_photo(1), phone_photo(2), phone_photo(3)];
         let fitted = fit_for_bridge(sources, None).expect("fits");
         assert_eq!(fitted.len(), 3);
+        let total: u64 = fitted
+            .iter()
+            .map(|source| {
+                assert!(source.bytes.len() as u64 <= IMAGE_BUDGET_BYTES);
+                base64_len(source.bytes.len() as u64)
+            })
+            .sum();
+        assert!(total <= BODY_BUDGET_BASE64_BYTES, "{total}");
+        assert!(total < BRIDGE_MAX_EDIT_BODY_BYTES);
+        // The bridge's total cap counts decoded bytes of every image, the
+        // marked copy (index 1) included.
+        let decoded: u64 = fitted.iter().map(|source| source.bytes.len() as u64).sum();
+        assert!(decoded <= BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES, "{decoded}");
+        assert!(fitted[1].bytes.len() as u64 <= BRIDGE_MAX_EDIT_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn the_marked_copy_counts_inside_the_total_budget() {
+        // Five photos within the per-image budget plus a large marked copy:
+        // the copy is shrunk like any source, and the total (copy included)
+        // stays under the body budget and the bridge's decoded total.
+        let mut sources: Vec<EditSource> = (0..5u64)
+            .map(|seed| jpeg_of(&photo(1800, 1350, 64, seed + 41), 95, None))
+            .collect();
+        let marked = jpeg_of(&photo(4000, 3000, 64, 47), 95, None);
+        sources.insert(1, marked.clone());
+        let fitted = fit_for_bridge(sources, Some(1)).expect("fits");
+        let base64: u64 = fitted
+            .iter()
+            .map(|s| base64_len(s.bytes.len() as u64))
+            .sum();
+        let decoded: u64 = fitted.iter().map(|s| s.bytes.len() as u64).sum();
+        assert!(base64 <= BODY_BUDGET_BASE64_BYTES, "{base64}");
+        assert!(decoded <= BRIDGE_MAX_EDIT_TOTAL_IMAGE_BYTES, "{decoded}");
+        assert!(
+            fitted[1].bytes.len() < marked.bytes.len(),
+            "the marked copy was shrunk too"
+        );
+    }
+
+    #[test]
+    fn six_large_photos_fit_the_body_budget() {
+        // Five user images plus a marked copy: the most one edit carries.
+        let count = crate::image_edit::MAX_EDIT_REQUEST_IMAGES;
+        assert_eq!(count, 6);
+        let sources: Vec<EditSource> = (0..count as u64)
+            .map(|seed| phone_photo(seed + 21))
+            .collect();
+        let fitted = fit_for_bridge(sources, Some(1)).expect("fits");
+        assert_eq!(fitted.len(), count);
         let total: u64 = fitted
             .iter()
             .map(|source| {

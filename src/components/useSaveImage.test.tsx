@@ -7,8 +7,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { I18nProvider } from "../i18n";
-import type { Locale } from "../i18n/locale";
-import { SaveImageButton } from "./SaveImageButton";
+import { useSaveImage, type SaveImageResult } from "./useSaveImage";
 import { Toast, type ToastNotice } from "./Toast";
 
 const IMAGE = "/Users/ana/Library/Application Support/app/images/0b8f.png";
@@ -16,26 +15,28 @@ const IMAGE = "/Users/ana/Library/Application Support/app/images/0b8f.png";
 afterEach(cleanup);
 beforeEach(() => resetTauri());
 
-function renderButton(onResult = vi.fn(), locale: Locale = "en") {
+/// A minimal user of the hook: one button that runs `save`.
+function Harness({ onResult }: { onResult: (result: SaveImageResult) => void }) {
+  const { busy, save } = useSaveImage(IMAGE, onResult);
+  return (
+    <button type="button" disabled={busy} onClick={() => void save()}>
+      save
+    </button>
+  );
+}
+
+function renderButton(onResult = vi.fn()) {
   render(
-    <I18nProvider initial={locale}>
-      <SaveImageButton path={IMAGE} onResult={onResult} />
+    <I18nProvider initial="en">
+      <Harness onResult={onResult} />
     </I18nProvider>,
   );
   return onResult;
 }
 
-describe("SaveImageButton (round 6)", () => {
-  it("names the action in both languages", () => {
-    renderButton();
-    expect(screen.getByRole("button", { name: "Save as…" })).toBeTruthy();
-    cleanup();
-    renderButton(vi.fn(), "es");
-    expect(screen.getByRole("button", { name: "Guardar como…" })).toBeTruthy();
-  });
-
+describe("useSaveImage (round 6, the image menu's Save)", () => {
   function button(): HTMLButtonElement {
-    return screen.getByRole("button", { name: "Save as…" }) as HTMLButtonElement;
+    return screen.getByRole("button", { name: "save" }) as HTMLButtonElement;
   }
 
   it("asks the core to save exactly this image and reports the saved path", async () => {

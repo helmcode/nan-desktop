@@ -1,8 +1,12 @@
-// Image Studio region tools: the brush and the rectangle mark WHERE an edit
-// applies. The marks live on an overlay layer above the base image (never
-// baked into it); on submit they are composited onto a COPY of the base,
-// which is sent as a second image next to the untouched base, with a fixed
-// instruction suffix that points the model at the magenta area.
+// Region tools of the chat's image edit mode: the brush and the rectangle
+// mark WHERE an edit applies. The marks live on an overlay layer above the
+// base image (never baked into it); on submit they are composited onto a
+// COPY of the base, which is sent as a second image next to the untouched
+// base, with a fixed instruction suffix that points the model at the
+// magenta area.
+//
+// Every brush stroke and every rectangle is one MARK, kept in the order it
+// was drawn, so "Undo" (and Cmd/Ctrl+Z) removes only the last one.
 //
 // Everything here is pure (or takes its canvas context as an argument) so
 // the tool state machine and the compositing are unit-tested apart from the
@@ -18,7 +22,7 @@ export const BRUSH_ALPHA = 0.4;
 export const BRUSH_SCREEN_PX = 24;
 export const RECT_SCREEN_PX = 3;
 /// A rectangle smaller than this (image pixels, either side) is a click,
-/// not a drag: it never replaces the current rectangle.
+/// not a drag: it adds no mark.
 export const MIN_RECT_PX = 2;
 
 export type Tool = "brush" | "rect";
@@ -29,12 +33,14 @@ export interface Point {
 }
 
 export interface Stroke {
+  kind: "stroke";
   points: Point[];
   /// Line width in image pixels.
   width: number;
 }
 
 export interface Rect {
+  kind: "rect";
   x: number;
   y: number;
   w: number;
@@ -43,18 +49,22 @@ export interface Rect {
   width: number;
 }
 
-export interface Marks {
-  strokes: Stroke[];
-  rect: Rect | null;
-}
+export type Mark = Stroke | Rect;
 
-type Drag = { kind: "brush" } | { kind: "rect"; origin: Point; width: number };
+/// The marks in the order they were drawn (the last one is what Undo
+/// removes).
+export type Marks = readonly Mark[];
+
+type Drag = { kind: "brush" } | { kind: "rect"; origin: Point; width: number; added: boolean };
 
 export interface ToolState {
-  /// The one active tool, or none (the canvas is view-only).
+  /// The one active tool, or none (the image is view-only).
   tool: Tool | null;
   marks: Marks;
   drag: Drag | null;
+  /// The marks "Clear marks" (or Esc) removed, so one Undo brings them all
+  /// back; forgotten as soon as a new mark is drawn.
+  cleared: Marks | null;
 }
 
 export type ToolAction =
@@ -65,41 +75,61 @@ export type ToolAction =
   | { type: "down"; point: Point; scale: number }
   | { type: "move"; point: Point }
   | { type: "up" }
-  /// "Clear marks": the marks go, the tool stays.
+  /// "Undo" / Cmd+Z / Ctrl+Z: only the last mark goes (or, right after a
+  /// clear, every cleared mark comes back).
+  | { type: "undo" }
+  /// "Clear marks": every mark goes (undoable), the tool stays.
   | { type: "clear" }
   /// The base image changed: everything goes, no tool active.
   | { type: "reset" };
 
-export const EMPTY_MARKS: Marks = { strokes: [], rect: null };
-export const INITIAL_TOOL_STATE: ToolState = { tool: null, marks: EMPTY_MARKS, drag: null };
+export const EMPTY_MARKS: Marks = [];
+export const INITIAL_TOOL_STATE: ToolState = { tool: null, marks: EMPTY_MARKS, drag: null, cleared: null };
+
+/// Whether Undo has anything to do.
+export function canUndo(state: ToolState): boolean {
+  return state.marks.length > 0 || (state.cleared?.length ?? 0) > 0;
+}
 
 export function hasMarks(marks: Marks): boolean {
-  return marks.rect !== null || marks.strokes.length > 0;
+  return marks.length > 0;
 }
 
 /// The rectangle spanned by two corners, in any drag direction.
 export function rectFrom(a: Point, b: Point, width: number): Rect {
-  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y), width };
+  return { kind: "rect", x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y), width };
+}
+
+/// Whether a key event is the platform's undo shortcut (Cmd+Z on macOS,
+/// Ctrl+Z elsewhere; either is accepted, never with Shift: that is redo).
+export function isUndoKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }): boolean {
+  return e.key.toLowerCase() === "z" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
 }
 
 export function toolReducer(state: ToolState, action: ToolAction): ToolState {
   switch (action.type) {
     case "select":
       return { ...state, tool: state.tool === action.tool ? null : action.tool, drag: null };
+    case "undo":
+      if (state.marks.length === 0) {
+        return state.cleared && state.cleared.length > 0 ? { ...state, marks: state.cleared, cleared: null, drag: null } : state;
+      }
+      return { ...state, marks: state.marks.slice(0, -1), drag: null };
     case "clear":
-      return { ...state, marks: EMPTY_MARKS, drag: null };
+      if (state.marks.length === 0) return state;
+      return { ...state, marks: EMPTY_MARKS, drag: null, cleared: state.marks };
     case "reset":
       return INITIAL_TOOL_STATE;
     case "up":
       return state.drag ? { ...state, drag: null } : state;
     case "down": {
       if (state.tool === "brush") {
-        const stroke: Stroke = { points: [action.point], width: BRUSH_SCREEN_PX * action.scale };
-        return { ...state, marks: { ...state.marks, strokes: [...state.marks.strokes, stroke] }, drag: { kind: "brush" } };
+        const stroke: Stroke = { kind: "stroke", points: [action.point], width: BRUSH_SCREEN_PX * action.scale };
+        return { ...state, marks: [...state.marks, stroke], drag: { kind: "brush" }, cleared: null };
       }
       if (state.tool === "rect") {
-        // The current rectangle stays until the drag has a real size.
-        return { ...state, drag: { kind: "rect", origin: action.point, width: RECT_SCREEN_PX * action.scale } };
+        // The rectangle becomes a mark once the drag has a real size.
+        return { ...state, drag: { kind: "rect", origin: action.point, width: RECT_SCREEN_PX * action.scale, added: false } };
       }
       return state;
     }
@@ -107,18 +137,18 @@ export function toolReducer(state: ToolState, action: ToolAction): ToolState {
       const drag = state.drag;
       if (!drag) return state;
       if (drag.kind === "brush") {
-        const strokes = state.marks.strokes;
-        const last = strokes[strokes.length - 1];
-        if (!last) return state;
+        const last = state.marks[state.marks.length - 1];
+        if (!last || last.kind !== "stroke") return state;
         const tail = last.points[last.points.length - 1];
         if (tail && tail.x === action.point.x && tail.y === action.point.y) return state;
         const grown: Stroke = { ...last, points: [...last.points, action.point] };
-        return { ...state, marks: { ...state.marks, strokes: [...strokes.slice(0, -1), grown] } };
+        return { ...state, marks: [...state.marks.slice(0, -1), grown] };
       }
       const rect = rectFrom(drag.origin, action.point, drag.width);
       if (rect.w < MIN_RECT_PX || rect.h < MIN_RECT_PX) return state;
-      // One rectangle at a time: a new drag replaces the previous one.
-      return { ...state, marks: { ...state.marks, rect } };
+      // The first real size adds the mark; later moves resize it.
+      const kept = drag.added ? state.marks.slice(0, -1) : state.marks;
+      return { ...state, marks: [...kept, rect], drag: { ...drag, added: true }, cleared: null };
     }
   }
 }
@@ -163,18 +193,20 @@ export interface PaintContext {
 
 /// Paint the marks: brush strokes as ONE path per line width (a single
 /// stroke() call fills overlaps once, so the tint stays even), then the
-/// rectangle outline at full strength.
+/// rectangle outlines at full strength.
 export function paintMarks(ctx: PaintContext, marks: Marks): void {
-  if (marks.strokes.length > 0) {
+  const strokes = marks.filter((mark): mark is Stroke => mark.kind === "stroke");
+  const rects = marks.filter((mark): mark is Rect => mark.kind === "rect");
+  if (strokes.length > 0) {
     ctx.save();
     ctx.globalAlpha = BRUSH_ALPHA;
     ctx.strokeStyle = MARK_COLOR;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    const widths = [...new Set(marks.strokes.map((stroke) => stroke.width))];
+    const widths = [...new Set(strokes.map((stroke) => stroke.width))];
     for (const width of widths) {
       ctx.beginPath();
-      for (const stroke of marks.strokes) {
+      for (const stroke of strokes) {
         if (stroke.width !== width || stroke.points.length === 0) continue;
         const [first, ...rest] = stroke.points;
         ctx.moveTo(first.x, first.y);
@@ -187,8 +219,7 @@ export function paintMarks(ctx: PaintContext, marks: Marks): void {
     }
     ctx.restore();
   }
-  if (marks.rect) {
-    const { x, y, w, h, width } = marks.rect;
+  for (const { x, y, w, h, width } of rects) {
     ctx.save();
     ctx.globalAlpha = 1;
     ctx.strokeStyle = MARK_COLOR;

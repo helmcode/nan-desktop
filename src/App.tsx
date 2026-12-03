@@ -1,6 +1,6 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 import { BrandLogo, BrandMark } from "./brand";
@@ -44,7 +44,7 @@ import { ChipSection } from "./components/ChipSection";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FolderPicker } from "./components/FolderPicker";
 import { LanguageScreen } from "./components/LanguageScreen";
-import { SaveImageButton, type SaveImageResult } from "./components/SaveImageButton";
+import type { SaveImageResult } from "./components/useSaveImage";
 import { Toast, type ToastNotice } from "./components/Toast";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useAppUpdates, type AppUpdates } from "./useAppUpdates";
@@ -69,7 +69,7 @@ import {
   discardAttachment,
   onApprovalRequest,
   onBrowserSiteUsed,
-  browserHost,
+  browsingHostOf,
   onApprovalResolved,
   onNativeDecision,
   allowBrowserForSession,
@@ -102,6 +102,7 @@ import {
   IconFile,
   IconFilm,
   IconFolder,
+  IconBrowser,
   IconGlobe,
   IconMemory,
   IconMic,
@@ -128,7 +129,9 @@ import type {
   ProfileView,
   WebSource,
 } from "./types";
-import type { StudioSeed } from "./studio/studio";
+import { ImageEditPanel } from "./imageEdit/ImageEditPanel";
+import { useImageEdit } from "./imageEdit/useImageEdit";
+import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
 import { SkillsView, type SkillFormDraft } from "./skills/SkillsView";
 import { fetchAccess, shareSourceFor, type ArtifactsAccess, type ShareSource } from "./artifacts/artifacts";
@@ -192,11 +195,11 @@ import { NotifyHistory } from "./notify/NotifyHistory";
 import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
 import { useNotifyUnseen } from "./notify/useNotifyUnseen";
+import { FeedbackModal } from "./feedback/FeedbackModal";
+import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
 
 // The preview pane and its renderers load on first use (S21).
 const PreviewPane = lazy(() => import("./preview/PreviewPane"));
-// So does the Image Studio (its own view).
-const ImageStudio = lazy(() => import("./studio/ImageStudio").then((m) => ({ default: m.ImageStudio })));
 const VideosSurface = lazy(() => import("./video/VideosSurface").then((m) => ({ default: m.VideosSurface })));
 
 // The renderer never sees profile URLs, API keys or session tokens (S4/S12):
@@ -268,7 +271,15 @@ const RENAME_MAX_CHARS = 100;
 // reading order of the owner's reference; Account comes first because it is
 // where "about" and sign out live.
 // "links" (Shared links) only shows while shared artifacts are available.
-const SETTINGS_SECTIONS: readonly SettingsPane[] = ["account", "folders", "memory", "language", "skills", "links"];
+const SETTINGS_SECTIONS: readonly SettingsPane[] = [
+  "account",
+  "folders",
+  "browser",
+  "memory",
+  "language",
+  "skills",
+  "links",
+];
 
 /// The sidebar text of a Settings section (existing keys, no new copy).
 function settingsSectionLabel(t: Strings, section: SettingsPane): string {
@@ -277,6 +288,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
       return t.userMenu.account;
     case "folders":
       return t.settings.folders.title;
+    case "browser":
+      return t.settings.browser.title;
     case "memory":
       return t.settings.memory.title;
     case "language":
@@ -295,6 +308,8 @@ function SettingsSectionIcon({ section }: { section: SettingsPane }) {
       return <IconUser size={16} />;
     case "folders":
       return <IconFolder size={16} />;
+    case "browser":
+      return <IconBrowser size={16} />;
     case "memory":
       return <IconMemory size={16} />;
     case "language":
@@ -580,6 +595,7 @@ function ConversationMenu({
   id: number;
   title: string;
   armed: boolean;
+  /// An image job (creation or edit) writes to this chat: deleting waits.
   deleteLocked: boolean;
   onRename: () => void;
   onDelete: () => void;
@@ -659,15 +675,20 @@ function ConversationMenu({
             className={`ws-menu-item conv-menu-delete${armed ? " armed" : ""}`}
             aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
             aria-disabled={deleteLocked ? "true" : undefined}
-            title={deleteLocked ? t.sidebar.switchBlocked : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
+            aria-describedby={deleteLocked ? `conv-delete-lock-${id}` : undefined}
+            title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
             onClick={() => {
-              if (deleteLocked) return;
-              onDelete();
+              if (!deleteLocked) onDelete();
             }}
           >
             <IconTrash size={15} />
             <span className="ws-menu-text">{armed ? t.sidebar.deleteArmed : t.sidebar.deleteTitle}</span>
           </button>
+          {deleteLocked && (
+            <span id={`conv-delete-lock-${id}`} className="visually-hidden">
+              {t.sidebar.deleteImageBusy}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -793,7 +814,7 @@ function ChatShell({
   const activeProfile: ProfileView | undefined = overview.profiles.find((p) => p.id === overview.active_profile);
   const workspace = useWorkspace(overview.active_profile);
 
-  const [view, setView] = useState<"chat" | "settings" | "studio" | "videos">("chat");
+  const [view, setView] = useState<"chat" | "settings" | "videos">("chat");
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
   // R-V1: the video context attached to the next message (shown as a chip
@@ -924,6 +945,8 @@ function ChatShell({
   const imageMode = imageModes.has(activeConvId ?? NEW_CHAT_KEY);
   const [imageSize, setImageSize] = useState(DEFAULT_IMAGE_SIZE);
   const [imageGeneratingIds, setImageGeneratingIds] = useState<Set<number>>(() => new Set());
+  const imageGeneratingIdsRef = useRef(imageGeneratingIds);
+  imageGeneratingIdsRef.current = imageGeneratingIds;
 
   // Local skills (T14/S1). `activeSkills` is the skill turned on per
   // conversation (the blank chat uses NEW_CHAT_KEY until its row exists);
@@ -976,30 +999,28 @@ function ChatShell({
     [],
   );
 
-  // Image edits happen in the Image Studio, its own view. `studio` is the
-  // current session (null until first opened); the Studio stays mounted
-  // while hidden so an edit in flight still lands in its history. A new
-  // `key` starts a fresh session. `editingIds` tracks which running image
-  // jobs are edits (chat copy and error labels); `studioJobsRef` which of
-  // them the Studio reports itself (the chat does not repeat its errors).
-  // While a Studio edit runs (`studioBusy`), switching conversations or
-  // starting another Studio session is paused so the result and any error
-  // land in the open Studio session (no lost work).
-  // Image generation, editing and the Studio are offered on BOTH profiles:
-  // each tenant's platform serves them to desktop sessions only (desktop
-  // routes server-side), and the plan is enforced there (403
-  // tier_restricted, 404 not_available when a route is not mounted).
-  const [studio, setStudio] = useState<{ key: number; seed: StudioSeed } | null>(null);
-  const studioReturnRef = useRef<"chat" | "settings">("chat");
-  const studioJobsRef = useRef<Set<number>>(new Set());
-  const [studioBusy, setStudioBusy] = useState(false);
-  /// Forget a Studio job; true when it was one. Keeps `studioBusy` in sync.
-  const endStudioJob = useCallback((conversationId: number): boolean => {
-    const had = studioJobsRef.current.delete(conversationId);
-    setStudioBusy(studioJobsRef.current.size > 0);
-    return had;
-  }, []);
+  // Image edits happen in the chat (`useImageEdit`, below): `editingIds`
+  // tracks which running image jobs are edits (chat copy and error labels).
+  // Image generation and editing are offered on BOTH profiles: each
+  // tenant's platform serves them to desktop sessions only (desktop routes
+  // server-side), and the plan is enforced there (403 tier_restricted, 404
+  // not_available when a route is not mounted).
   const [editingIds, setEditingIds] = useState<Set<number>>(() => new Set());
+  // Set once the edit mode exists (below): hands an image error to it; true
+  // when it was the edit mode's own job and its panel shows it.
+  const editTakesErrorRef = useRef<(conversationId: number, kind: string) => boolean>(() => false);
+  // Set below too: the edit mode is open on this conversation.
+  const editModeOnRef = useRef<(conversationId: number) => boolean>(() => false);
+  // The composer's attached images the edit mode holds as references (by
+  // path), to give back to the tray when it closes.
+  const lentFromTrayRef = useRef<Map<string, { item: PendingAttachment; preexisting: boolean }>>(new Map());
+  // The tray's image chips when the edit mode opened (the only ones that
+  // can go back to it).
+  const trayAtEditOpenRef = useRef<Set<string>>(new Set());
+  const attachDiscardRef = useRef<(id: string) => void>(() => undefined);
+  const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: number) => void>(
+    () => undefined,
+  );
   // The ref is updated synchronously so the image event handlers always know
   // whether the job that just ended was an edit.
   const editingIdsRef = useRef(editingIds);
@@ -1017,6 +1038,37 @@ function ChatShell({
   // Round 6: transient notice (the outcome of "Save as…" on an image).
   const [notice, setNotice] = useState<ToastNotice | null>(null);
   const dismissNotice = useCallback((): void => setNotice(null), []);
+
+  // F3: "Send feedback" (account menu, Cmd/Ctrl+Shift+F). The draft outlives
+  // the modal (closing keeps it); a sent report clears it and the localized
+  // thank-you shows as the toast.
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const feedbackDraftRef = useRef<FeedbackDraft>(EMPTY_DRAFT);
+  const keepFeedbackDraft = useCallback((draft: FeedbackDraft): void => {
+    feedbackDraftRef.current = draft;
+  }, []);
+  const openFeedback = useCallback((): void => setFeedbackOpen(true), []);
+  const closeFeedback = useCallback((): void => setFeedbackOpen(false), []);
+  const onFeedbackSent = useCallback((): void => {
+    feedbackDraftRef.current = EMPTY_DRAFT;
+    setFeedbackOpen(false);
+    setNotice({ id: Date.now(), kind: "success", text: t.feedback.thanks });
+  }, [t]);
+  const feedbackShortcut = useMemo(() => {
+    const mac = isMacPlatform();
+    return { label: t.feedback.shortcut(mac), keys: mac ? "Meta+Shift+F" : "Control+Shift+F" };
+  }, [t]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || !isFeedbackShortcut(e)) return;
+      // Another modal dialog (a share, a confirmation) keeps the keyboard.
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
+      e.preventDefault();
+      setFeedbackOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const onImageSaved = useCallback(
     (result: SaveImageResult): void =>
       setNotice({
@@ -1170,7 +1222,7 @@ function ChatShell({
   // Round 17 (S5): conversations whose reply finished while another one was
   // on screen; their sidebar title is bold until they are opened.
   const [unreadIds, setUnreadIds] = useState<Set<number>>(() => new Set());
-  const reloadAfterReply = useCallback(async (conversationId: number): Promise<void> => {
+  const reloadAfterReply = useCallback(async (conversationId: number, quietPane = false): Promise<void> => {
     if (activeConvRef.current !== conversationId) setUnreadIds((prev) => new Set(prev).add(conversationId));
     const declared = declaredOutputsRef.current.get(conversationId) ?? [];
     declaredOutputsRef.current.delete(conversationId);
@@ -1184,7 +1236,15 @@ function ChatShell({
     }
     if (activeConvRef.current === conversationId) setMessages(rows);
     const target = lastProducedTarget(rows, declared);
-    if (target) setPreviews((prev) => new Map(prev).set(conversationId, { target, open: true }));
+    if (target) {
+      setPreviews((prev) => {
+        // `quietPane` (an edit result while the chat's edit mode is open):
+        // the result already shows in the edit panel, so a closed pane
+        // stays closed; an open one switches to the result.
+        if (quietPane && !prev.get(conversationId)?.open) return prev;
+        return new Map(prev).set(conversationId, { target, open: true });
+      });
+    }
     settleSkillTurn(conversationId, rows);
   }, [settleSkillTurn]);
 
@@ -1564,7 +1624,6 @@ function ChatShell({
       });
       if (!generating) {
         markEditing(conversationId, false);
-        endStudioJob(conversationId);
       }
     };
     const unlistens: Promise<UnlistenFn>[] = [
@@ -1573,8 +1632,10 @@ function ChatShell({
       }),
       listen<ChatIdPayload>("images://done", (event) => {
         const conversationId = event.payload.conversation_id;
+        // Read before the edit mode handles the same event.
+        const editingHere = editModeOnRef.current(conversationId);
         markGenerating(conversationId, false);
-        void reloadAfterReply(conversationId);
+        void reloadAfterReply(conversationId, editingHere);
         void refreshConversations();
         void syncMemory();
       }),
@@ -1582,13 +1643,12 @@ function ChatShell({
         const { conversation_id, kind } = event.payload;
         // Read before markGenerating clears it: edits get their own copy.
         const prefix = editingIdsRef.current.has(conversation_id) ? "edit" : "image";
-        // Studio edits report their errors only in the Studio (it stays
-        // mounted, so the error is there when the user comes back).
-        const studioJob = endStudioJob(conversation_id);
+        // The edit mode takes its own job's errors (shown in its panel).
+        const inPanel = editTakesErrorRef.current(conversation_id, kind);
         markGenerating(conversation_id, false);
         if (kind === "unauthorized") {
           setSessionExpired(true);
-        } else if (!studioJob && activeConvRef.current === conversation_id) {
+        } else if (activeConvRef.current === conversation_id && !inPanel) {
           setInlineError(`${prefix}:${kind}`);
         }
         void refreshConversations();
@@ -1602,7 +1662,7 @@ function ChatShell({
         void promise.then((unlisten) => unlisten());
       });
     };
-  }, [reloadAfterReply, refreshConversations, syncMemory, markEditing, endStudioJob]);
+  }, [reloadAfterReply, refreshConversations, syncMemory, markEditing]);
 
   // Voice transport: one global playback.
   useEffect(() => {
@@ -1635,7 +1695,6 @@ function ChatShell({
 
   const selectConversation = useCallback(
     (conversationId: number): void => {
-      if (studioJobsRef.current.size > 0) return;
       setView("chat");
       setActiveConvId(conversationId);
       setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
@@ -1740,7 +1799,6 @@ function ChatShell({
   }, [recording, finishRecording, t]);
 
   const newChat = useCallback((): void => {
-    if (studioJobsRef.current.size > 0) return;
     setView("chat");
     setActiveConvId(null);
     setMessages([]);
@@ -1813,7 +1871,8 @@ function ChatShell({
   const deleteArmTimer = useRef<number | null>(null);
   const confirmDeleteConversation = useCallback(
     (conversationId: number): void => {
-      if (studioJobsRef.current.has(conversationId)) return;
+      // An image job (creation or edit) still writes to this chat.
+      if (imageGeneratingIdsRef.current.has(conversationId)) return;
       if (pendingDeleteId !== conversationId) {
         setPendingDeleteId(conversationId);
         if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
@@ -1878,7 +1937,7 @@ function ChatShell({
   const visibleDraft = activeDraft !== undefined ? stripToolMarkup(activeDraft, { streaming: true }) : undefined;
   const activeActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
   const browser = useBrowserView();
-  const browsingHost = browserHost(browser.view.url);
+  const browsingHost = browsingHostOf(browser.view);
   const imageGeneratingActive = activeConvId !== null && imageGeneratingIds.has(activeConvId);
   const composerBusy = streamingActive || imageGeneratingActive;
 
@@ -1921,79 +1980,6 @@ function ChatShell({
       return new Set(prev).add(key);
     });
   }, []);
-
-  // Image Studio: every entry point starts a fresh session, except the
-  // sidebar entry, which resumes the current one (or opens an empty Studio).
-  // While a Studio edit runs, every entry point resumes the running session
-  // instead (a new session would drop the edit's result).
-  const openStudio = useCallback((seed: StudioSeed | null): void => {
-    if (viewRef.current !== "studio") studioReturnRef.current = viewRef.current === "settings" ? "settings" : "chat";
-    if (seed && studioJobsRef.current.size === 0) setStudio((prev) => ({ key: (prev?.key ?? 0) + 1, seed }));
-    else setStudio((prev) => prev ?? { key: 1, seed: { conversationId: null, base: null, stagePath: null } });
-    setView("studio");
-  }, []);
-  const closeStudio = useCallback((): void => setView(studioReturnRef.current), []);
-
-  // "Edit image" on a chat image: the Studio opens on it; results land in
-  // the same conversation as children of that message.
-  const startEdit = useCallback(
-    (messageId: number, path: string, label: string): void => {
-      openStudio({
-        conversationId: activeConvRef.current,
-        base: { path, label, messageId, staged: false },
-        stagePath: null,
-      });
-    },
-    [openStudio],
-  );
-
-  // "Edit image" in the preview pane: an app image opens directly (linked
-  // to its chat message when it is one); a user file is staged first.
-  const editFromPreview = useCallback(
-    (target: PreviewTarget): void => {
-      if (target.kind === "media") {
-        const row = messages.find(
-          (m) => m.media_path === target.ref || (m.artifacts ?? []).some((a) => a.path === target.ref),
-        );
-        const label = row && row.media_path === target.ref ? row.content : folderName(target.ref);
-        openStudio({
-          conversationId: activeConvRef.current,
-          base: { path: target.ref, label, messageId: row?.id ?? null, staged: false },
-          stagePath: null,
-        });
-      } else if (target.kind === "file") {
-        openStudio({ conversationId: activeConvRef.current, base: null, stagePath: target.ref });
-      }
-    },
-    [messages, openStudio],
-  );
-
-  // A Studio session without a conversation gets its own on the first edit.
-  const createStudioConversation = useCallback(
-    async (title: string): Promise<number | null> => {
-      const profileId = activeProfileRef.current;
-      if (!profileId) return null;
-      const created = await invoke<number>("conversation_create", { profileId });
-      setConversations((prev) => withConversation(prev, created, titleFromFirstMessage(title)));
-      return created;
-    },
-    [],
-  );
-
-  const onStudioJob = useCallback(
-    (conversationId: number, running: boolean): void => {
-      markEditing(conversationId, running);
-      if (running) {
-        studioJobsRef.current.add(conversationId);
-        setStudioBusy(true);
-        setImageGeneratingIds((prev) => new Set(prev).add(conversationId));
-      } else {
-        endStudioJob(conversationId);
-        setImageGeneratingIds((prev) => withoutKey(prev, conversationId));
-      }
-    },
-    [markEditing, endStudioJob],
-  );
 
   const fileRoots: string[] | "any" = workspace.computerWide
     ? "any"
@@ -2071,6 +2057,135 @@ function ChatShell({
     setActiveSkills((prev) => adoptActiveSkill(prev, NEW_CHAT_KEY, created));
     return created;
   }, []);
+
+  // Image edits happen in the chat: "Edit" on any chat image (or the
+  // composer's "Edit images") opens the edit mode above the composer; the
+  // instruction is typed in the composer and the result lands in this
+  // conversation as a child of the base image's message.
+  const imageEdit = useImageEdit({
+    profileId: overview.active_profile,
+    activeConversationId: activeConvId,
+    visible: view === "chat",
+    ensureConversation,
+    onJob: useCallback(
+      (conversationId: number, running: boolean, instruction: string): void => {
+        markEditing(conversationId, running);
+        if (running) {
+          setInlineError("");
+          setImageGeneratingIds((prev) => new Set(prev).add(conversationId));
+          setConversations((prev) => withConversation(prev, conversationId, titleFromFirstMessage(instruction)));
+        } else {
+          setImageGeneratingIds((prev) => withoutKey(prev, conversationId));
+        }
+      },
+      [markEditing],
+    ),
+    onDone: useCallback((instruction: string): void => {
+      setComposer((current) => (current.trim() === instruction ? "" : current));
+    }, []),
+    annotationSuffix: t.imageEdit.annotationSuffix,
+    // Attached images the edit mode took from the composer's tray. Only the
+    // ones that were in the tray when the edit mode opened, and only when
+    // no edit ran, go back to the tray on close (still attached for the
+    // next message). Images pasted or dropped while editing, and images an
+    // edit used, belong to the edit and are dropped.
+    onRelease: useCallback(
+      (images: { path: string }[], conversationId: number | null, used: boolean): void => {
+        const back: PendingAttachment[] = [];
+        for (const image of images) {
+          const lent = lentFromTrayRef.current.get(image.path);
+          if (!lent) continue;
+          lentFromTrayRef.current.delete(image.path);
+          if (lent.preexisting && !used) back.push(lent.item);
+          // Never used by an edit: nothing needs the file any more. (A used
+          // one may still be read by an edit that just started; the 24 h
+          // sweep removes it.)
+          else if (!used) attachDiscardRef.current(lent.item.id);
+        }
+        if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
+      },
+      [],
+    ),
+    // An attached image removed from the edit (its X, or a base replaced by
+    // another "Edit") is dropped: the user took it out.
+    onDrop: useCallback((images: { path: string }[]): void => {
+      for (const image of images) {
+        const lent = lentFromTrayRef.current.get(image.path);
+        if (!lent) continue;
+        lentFromTrayRef.current.delete(image.path);
+        attachDiscardRef.current(lent.item.id);
+      }
+    }, []),
+  });
+  editTakesErrorRef.current = imageEdit.takeError;
+  editModeOnRef.current = imageEdit.isOpenOn;
+  const startImageEdit = imageEdit.startOn;
+
+  // While editing, image chips in the composer's tray (already there, or
+  // pasted) join the edit as references, up to its cap; their prepared
+  // copies are app images, so nothing is copied again. Documents stay in
+  // the tray for the next message.
+  const takeTrayImages = attach.takeImages;
+  const attachItemsRef = useRef(attach.items);
+  attachItemsRef.current = attach.items;
+  attachRestoreRef.current = attach.restore;
+  attachDiscardRef.current = attach.remove;
+  // Declared before the effect that takes the chips, so the snapshot is
+  // taken first in the commit that opens the edit mode.
+  const editOpen = imageEdit.editing;
+  useEffect(() => {
+    trayAtEditOpenRef.current = editOpen
+      ? new Set(attachItemsRef.current.filter((item) => item.kind === "image").map((item) => item.id))
+      : new Set();
+  }, [editOpen]);
+  const addEditImages = imageEdit.addImages;
+  const editRoom = imageEdit.editing && !imageEdit.preparing ? imageEdit.max - imageEdit.images.length : 0;
+  // What stays in the tray while editing (documents, or images once the
+  // edit is full), known only once the base is ready: no flicker of image
+  // chips that are about to move into the edit.
+  const trayKeptWhileEditing =
+    imageEdit.editing &&
+    !imageEdit.preparing &&
+    attach.items.some(
+      (item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0,
+    );
+  useEffect(() => {
+    if (editRoom <= 0) return;
+    const taken = takeTrayImages(editRoom);
+    if (taken.length === 0) return;
+    for (const item of taken) {
+      if (item.previewPath) {
+        lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.has(item.id) });
+      }
+    }
+    addEditImages(
+      taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
+    );
+  }, [editRoom, attach.items, takeTrayImages, addEditImages]);
+  const startEdit = useCallback(
+    (messageId: number | null, path: string, label: string): void => {
+      setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
+      void startImageEdit(path, label, messageId);
+      composerRef.current?.focus();
+    },
+    [startImageEdit],
+  );
+
+  // "Edit image" in the preview pane: the same edit mode, on the image the
+  // pane shows (linked to its chat message when it is one; a user file from
+  // a working folder is staged by the core first).
+  const editFromPreview = useCallback(
+    (target: PreviewTarget): void => {
+      if (target.kind !== "media" && target.kind !== "file") return;
+      const row = messages.find(
+        (m) => m.media_path === target.ref || (m.artifacts ?? []).some((a) => a.path === target.ref),
+      );
+      const label = row && row.media_path === target.ref ? row.content : folderName(target.ref);
+      setView("chat");
+      startEdit(row?.id ?? null, target.ref, label);
+    },
+    [messages, startEdit],
+  );
 
   // `override` sends a fixed text (round 15: "Save as skill") without
   // touching what the user is typing; the result says whether it went out.
@@ -2277,14 +2392,9 @@ function ChatShell({
     [workspace],
   );
 
-  // Settings' Back returns to where it was opened from: the Studio (its
-  // grant refusal's "Open Settings") or the chat. `null` asks for the first
-  // section (Account), which is what the menu's own "Settings" entry means.
-  const [settingsReturn, setSettingsReturn] = useState<"chat" | "studio">("chat");
+  // Settings opens on a section; `null` asks for the first section
+  // (Account), which is what the menu's own "Settings" entry means.
   const openSettings = useCallback((target: SettingsSection): void => {
-    if (viewRef.current !== "settings") setSettingsReturn(viewRef.current === "studio" ? "studio" : "chat");
-    // Never a Back loop (Studio -> Settings -> Studio -> Settings...).
-    if (viewRef.current === "studio" && studioReturnRef.current === "settings") studioReturnRef.current = "chat";
     setSettingsSection(target ?? "account");
     setView("settings");
   }, []);
@@ -2298,10 +2408,9 @@ function ChatShell({
   const openNotifyView = useCallback(
     (target: NotifyView): void => {
       if (target === "settings") openSettings(null);
-      else if (target === "studio") openStudio(null);
       else setView("chat");
     },
-    [openSettings, openStudio],
+    [openSettings],
   );
   const closeNotifyHistory = useCallback((): void => setNotifyHistoryOpen(false), []);
   const markNotifyUnavailable = notifyUnseen.markUnavailable;
@@ -2310,7 +2419,7 @@ function ChatShell({
     markNotifyUnavailable();
   }, [markNotifyUnavailable]);
 
-  // Leaving Settings returns to where it was opened from. The chat pane is
+  // Leaving Settings returns to the chat. The chat pane is
   // unmounted while Settings is open (its state lives here, so the open
   // conversation and the composer survive), hence the focus comes back in an
   // effect once it is mounted again: the entry point is the composer, the
@@ -2318,9 +2427,9 @@ function ChatShell({
   const focusChatOnReturn = useRef(false);
   const settingsNavRef = useRef<HTMLElement | null>(null);
   const leaveSettings = useCallback((): void => {
-    focusChatOnReturn.current = settingsReturn === "chat";
-    setView(settingsReturn);
-  }, [settingsReturn]);
+    focusChatOnReturn.current = true;
+    setView("chat");
+  }, []);
   // R-V1: the titles of the user's videos named in this chat (chips).
   const videoIdsKey = messages
     .flatMap((m) => (m.artifacts ?? []).filter((a) => a.kind === "video").map((a) => a.path))
@@ -2511,6 +2620,12 @@ function ChatShell({
     setComposer("");
   };
   const submit = (): void => {
+    // The edit mode sends the composer text as the edit instruction; like
+    // image mode it never queues.
+    if (imageEdit.editing) {
+      if (!composerBusy) void imageEdit.submit(composer);
+      return;
+    }
     // Image mode never queues: it waits for the running reply (its toggle
     // is disabled meanwhile).
     if (imageMode) {
@@ -2526,7 +2641,7 @@ function ChatShell({
 
   // ---- skills -------------------------------------------------------------
   // While a reply runs a leading "/" is plain text: skills wait too.
-  const slash = imageMode || slashDismissed || composerBusy ? null : slashQuery(composer);
+  const slash = imageMode || imageEdit.editing || slashDismissed || composerBusy ? null : slashQuery(composer);
   const pickerVisible = view === "chat" && !composerBusy && (skillPickerOpen || slash !== null);
   const pickerItems = pickerVisible ? filterSkills(pickerSkills, slash ?? "") : [];
   const pickerActive = Math.min(pickerIndex, Math.max(pickerItems.length - 1, 0));
@@ -2808,7 +2923,13 @@ function ChatShell({
     if (m.role !== "assistant") {
       return (
         <article className="msg msg-user">
-          {m.attachments && m.attachments.length > 0 && <MessageAttachments attachments={m.attachments} />}
+          {m.attachments && m.attachments.length > 0 && (
+            <MessageAttachments
+              attachments={m.attachments}
+              onEdit={(path, name) => startEdit(m.id, path, name)}
+              onSaved={onImageSaved}
+            />
+          )}
           {m.content.trim().length > 0 && <p className="msg-user-text">{m.content}</p>}
         </article>
       );
@@ -2824,6 +2945,7 @@ function ChatShell({
             alt={m.content}
             onResult={onImageSaved}
             onEdit={() => startEdit(m.id, mediaPath, m.content)}
+            selected={imageEdit.base?.path === mediaPath}
           />
           {parentId !== null && (
             <p className="edit-lineage">
@@ -2836,9 +2958,6 @@ function ChatShell({
             </p>
           )}
           <p className="image-caption">{m.content}</p>
-          <div className="msg-actions">
-            <SaveImageButton path={m.media_path} onResult={onImageSaved} />
-          </div>
         </article>
       );
     }
@@ -2873,10 +2992,8 @@ function ChatShell({
               alt={t.chat.generatedImage}
               onResult={onImageSaved}
               onEdit={() => startEdit(m.id, path, t.chat.generatedImage)}
+              selected={imageEdit.base?.path === path}
             />
-            <div className="msg-actions">
-              <SaveImageButton path={path} onResult={onImageSaved} />
-            </div>
           </figure>
         ))}
         {m.partial && (
@@ -2930,20 +3047,9 @@ function ChatShell({
                 type="button"
                 className="btn btn-primary new-chat-btn"
                 onClick={newChat}
-                aria-disabled={studioBusy ? "true" : undefined}
-                title={studioBusy ? t.sidebar.switchBlocked : undefined}
               >
                 <IconPlus size={16} />
                 {t.sidebar.newChat}
-              </button>
-              <button
-                type="button"
-                className={`sidebar-link${view === "studio" ? " active" : ""}`}
-                aria-current={view === "studio" ? "page" : undefined}
-                onClick={() => openStudio(null)}
-              >
-                <IconImage size={16} />
-                {t.sidebar.studio}
               </button>
               <button
                 type="button"
@@ -2988,8 +3094,6 @@ function ChatShell({
               const armed = pendingDeleteId === c.id;
               const unread = unreadIds.has(c.id) && c.id !== activeConvId;
               const live = streamingIds.has(c.id) || imageGeneratingIds.has(c.id);
-              // A Studio edit writing to this conversation also locks its delete.
-              const editLocked = studioBusy && studioJobsRef.current.has(c.id);
               return (
                 <div
                   key={c.id}
@@ -3023,8 +3127,7 @@ function ChatShell({
                       type="button"
                       className="conv-main"
                       onClick={() => selectConversation(c.id)}
-                      aria-disabled={studioBusy ? "true" : undefined}
-                      title={studioBusy ? t.sidebar.switchBlocked : c.title}
+                      title={c.title}
                       aria-current={c.id === activeConvId ? "page" : undefined}
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
@@ -3043,7 +3146,7 @@ function ChatShell({
                     id={c.id}
                     title={c.title}
                     armed={armed}
-                    deleteLocked={editLocked}
+                    deleteLocked={imageGeneratingIds.has(c.id)}
                     onRename={() => setRenaming({ id: c.id, draft: c.title })}
                     onDelete={() => confirmDeleteConversation(c.id)}
                   />
@@ -3070,38 +3173,12 @@ function ChatShell({
                 ? { unseen: notifyUnseen.unseen, onOpen: () => setNotifyHistoryOpen(true) }
                 : null
             }
+            onFeedback={openFeedback}
+            feedbackShortcut={feedbackShortcut}
           />
         </div>
       </aside>
 
-      {studio && overview.active_profile && (
-        <ErrorBoundary
-          resetKey={studio.key}
-          fallback={
-            view === "studio" ? (
-              <section className="studio">
-                <p className="inline-error" role="alert">
-                  {t.studio.crashed}
-                </p>
-              </section>
-            ) : null
-          }
-        >
-          <Suspense fallback={view === "studio" ? <section className="studio" aria-busy="true" /> : null}>
-            <ImageStudio
-              key={studio.key}
-              seed={studio.seed}
-              profileId={overview.active_profile}
-              active={view === "studio"}
-              onClose={closeStudio}
-              onCreateConversation={createStudioConversation}
-              onJob={onStudioJob}
-              onSaveResult={onImageSaved}
-              onOpenSettings={openFolderSettings}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
       {/* R19-A: always mounted across the chat <-> settings switch. "Save as
           skill" switches to Settings by itself when the turn ends, deleting
           the whole chat area (preview pane included). A throw while that
@@ -3126,14 +3203,14 @@ function ChatShell({
         <ErrorBoundary
           resetKey={`videos|${videoProject ?? ""}`}
           fallback={
-            <section className="studio">
+            <section className="surface-fallback">
               <p className="inline-error" role="alert">
                 {t.settings.surfaceCrashed}
               </p>
             </section>
           }
         >
-          <Suspense fallback={<section className="studio" aria-busy="true" />}>
+          <Suspense fallback={<section className="surface-fallback" aria-busy="true" />}>
             <VideosSurface
               profileId={overview.active_profile}
               active
@@ -3147,7 +3224,7 @@ function ChatShell({
           </Suspense>
         </ErrorBoundary>
       )}
-      {view === "studio" || view === "videos" ? null : view === "settings" ? (
+      {view === "videos" ? null : view === "settings" ? (
         // The surface shows one section at a time; the section list in the
         // sidebar picks it. `data-section` is what App.css keys the visible
         // section off (see .settings-surface there).
@@ -3157,7 +3234,6 @@ function ChatShell({
               profileId={overview.active_profile}
               admin={artifactsAccess.admin}
               onBack={leaveSettings}
-              backLabel={settingsReturn === "studio" ? t.settings.backToStudio : t.settings.back}
               onNotice={artifactsNotice}
               onSignIn={onSignOut}
             />
@@ -3171,7 +3247,6 @@ function ChatShell({
               onDeleted={onSkillDeleted}
               onUse={activateSkill}
               onBack={leaveSettings}
-              backLabel={settingsReturn === "studio" ? t.settings.backToStudio : t.settings.back}
               team={
                 teamProfile
                   ? {
@@ -3194,7 +3269,6 @@ function ChatShell({
               onVoiceChange={setVoice}
               onAskComputerWide={() => setAskComputerWide(true)}
               onBack={leaveSettings}
-              backLabel={settingsReturn === "studio" ? t.settings.backToStudio : t.settings.back}
               onSignOut={onSignOut}
               signingOut={busy}
               focusSection={settingsSection}
@@ -3407,13 +3481,42 @@ function ChatShell({
                   />
                 </div>
               )}
+              {imageEdit.editing && (
+                <ImageEditPanel edit={imageEdit} onOpenSettings={openFolderSettings} trayShown={trayKeptWhileEditing} />
+              )}
               <div
-                className={`composer-box${imageMode ? " image-mode" : ""}${attach.dragging ? " drop-target" : ""}`}
+                className={`composer-box${imageMode || imageEdit.editing ? " image-mode" : ""}${attach.dragging ? " drop-target" : ""}`}
               >
                 {attach.dragging && (
                   <p className="drop-hint" role="status">
-                    {t.attachments.dropHint}
+                    {imageEdit.editing ? t.imageEdit.dropHint : t.attachments.dropHint}
                   </p>
+                )}
+                {imageEdit.editing && (
+                  <div className="edit-chip" role="status">
+                    <IconPencil size={13} />
+                    <span className="edit-chip-text">
+                      {imageEdit.base ? t.imageEdit.chip(imageEdit.base.label) : t.imageEdit.panelLabel}
+                    </span>
+                    {imageEdit.images.length > 1 && (
+                      <span className="edit-chip-refs" title={t.imageEdit.chipRefs(imageEdit.images.length - 1)}>
+                        {imageEdit.images.slice(1).map((image) => (
+                          <img key={image.path} src={convertFileSrc(image.path)} alt="" />
+                        ))}
+                        <span className="visually-hidden">{t.imageEdit.chipRefs(imageEdit.images.length - 1)}</span>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={t.imageEdit.stopEditing}
+                      title={t.imageEdit.stopEditing}
+                      onClick={imageEdit.exit}
+                      disabled={imageEdit.running}
+                    >
+                      <IconX size={12} />
+                    </button>
+                  </div>
                 )}
                 {videoAsk && (
                   <div className="video-ask-chip" role="status">
@@ -3430,8 +3533,13 @@ function ChatShell({
                     </button>
                   </div>
                 )}
+                {trayKeptWhileEditing && (
+                  <p className="composer-hint edit-tray-note" role="note">
+                    {t.imageEdit.trayNote}
+                  </p>
+                )}
                 <AttachmentTray
-                  items={attach.items}
+                  items={imageEdit.editing && !trayKeptWhileEditing ? [] : attach.items}
                   onRemove={attach.remove}
                   onFocusComposer={() => composerRef.current?.focus()}
                   disabled={imageGeneratingActive}
@@ -3455,9 +3563,22 @@ function ChatShell({
                     }
                   }}
                   placeholder={
-                    sttBusy ? t.chat.placeholderTranscribing : imageMode ? t.chat.placeholderImage : t.chat.placeholder
+                    sttBusy
+                      ? t.chat.placeholderTranscribing
+                      : imageEdit.editing
+                        ? t.imageEdit.placeholder
+                        : imageMode
+                          ? t.chat.placeholderImage
+                          : t.chat.placeholder
                   }
-                  aria-label={imageMode ? t.chat.imagePromptLabel : t.chat.messageLabel}
+                  aria-label={
+                    imageEdit.editing
+                      ? t.imageEdit.instructionLabel
+                      : imageMode
+                        ? t.chat.imagePromptLabel
+                        : t.chat.messageLabel
+                  }
+                  maxLength={imageEdit.editing ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
                   rows={2}
                   disabled={imageGeneratingActive}
                 />
@@ -3487,7 +3608,7 @@ function ChatShell({
                         </select>
                       </label>
                     )}
-                    {!imageMode && (
+                    {!imageMode && !imageEdit.editing && (
                       <button
                         type="button"
                         className="icon-btn attach-btn"
@@ -3499,7 +3620,7 @@ function ChatShell({
                         <IconPaperclip size={18} />
                       </button>
                     )}
-                    {!imageMode && (
+                    {!imageMode && !imageEdit.editing && (
                       <button
                         type="button"
                         className={`icon-btn skill-toggle${pickerVisible ? " active" : ""}`}
@@ -3519,17 +3640,34 @@ function ChatShell({
                         <IconBolt size={18} />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className={`icon-btn image-toggle${imageMode ? " active" : ""}`}
-                      aria-pressed={imageMode}
-                      aria-label={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                      title={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                      onClick={toggleImageMode}
-                      disabled={composerBusy}
-                    >
-                      <IconSparkles size={18} />
-                    </button>
+                    {!imageEdit.editing && (
+                      <button
+                        type="button"
+                        className="icon-btn edit-images-btn"
+                        aria-label={t.imageEdit.editImagesLabel}
+                        title={t.imageEdit.editImagesLabel}
+                        onClick={() => {
+                          setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
+                          void imageEdit.pick();
+                        }}
+                        disabled={composerBusy || imageEdit.picking}
+                      >
+                        <IconImage size={18} />
+                      </button>
+                    )}
+                    {!imageEdit.editing && (
+                      <button
+                        type="button"
+                        className={`icon-btn image-toggle${imageMode ? " active" : ""}`}
+                        aria-pressed={imageMode}
+                        aria-label={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
+                        title={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
+                        onClick={toggleImageMode}
+                        disabled={composerBusy}
+                      >
+                        <IconSparkles size={18} />
+                      </button>
+                    )}
                     {VOICE_UI && (
                       <button
                         type="button"
@@ -3559,6 +3697,7 @@ function ChatShell({
                           onClick={submit}
                           disabled={
                             imageMode ||
+                            imageEdit.editing ||
                             (composer.trim().length === 0 && attach.items.length === 0) ||
                             attach.reading
                           }
@@ -3574,12 +3713,14 @@ function ChatShell({
                         className="send-btn"
                         onClick={submit}
                         disabled={
-                          imageMode
-                            ? composer.trim().length === 0
-                            : (composer.trim().length === 0 && attach.items.length === 0) || attach.reading
+                          imageEdit.editing
+                            ? !imageEdit.canSubmit(composer)
+                            : imageMode
+                              ? composer.trim().length === 0
+                              : (composer.trim().length === 0 && attach.items.length === 0) || attach.reading
                         }
-                        aria-label={imageMode ? t.chat.createImage : t.chat.send}
-                        title={imageMode ? t.chat.createImage : t.chat.send}
+                        aria-label={imageEdit.editing ? t.imageEdit.apply : imageMode ? t.chat.createImage : t.chat.send}
+                        title={imageEdit.editing ? t.imageEdit.apply : imageMode ? t.chat.createImage : t.chat.send}
                       >
                         <IconArrowUp size={18} />
                       </button>
@@ -3693,6 +3834,15 @@ function ChatShell({
           onClose={closeNotifyHistory}
           onUnavailable={notifyHistoryUnavailable}
           onOpenView={openNotifyView}
+        />
+      )}
+      {feedbackOpen && (
+        <FeedbackModal
+          draft={feedbackDraftRef.current}
+          onDraftChange={keepFeedbackDraft}
+          page={pageFor(view, view === "settings" ? settingsSection : null)}
+          onClose={closeFeedback}
+          onSent={onFeedbackSent}
         />
       )}
       <Toast notice={notice} onDismiss={dismissNotice} />

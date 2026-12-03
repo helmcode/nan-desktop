@@ -297,6 +297,7 @@ describe("Settings as a surface (round 14, S2)", () => {
     expect(within(nav).getAllByRole("button").map((item) => item.textContent)).toEqual([
       "Account",
       "Working folders",
+      "Browser",
       "Memory",
       "Language",
       "Skills",
@@ -307,7 +308,6 @@ describe("Settings as a surface (round 14, S2)", () => {
     // The conversations sidebar is replaced while Settings is open.
     expect(screen.queryByRole("navigation", { name: "History" })).toBeNull();
     expect(screen.queryByRole("button", { name: "New chat" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Image Studio" })).toBeNull();
     // Account is what About / sign out showed before the restructure.
     expect(screen.getByRole("heading", { name: "Account" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
@@ -325,6 +325,11 @@ describe("Settings as a surface (round 14, S2)", () => {
     expect(folders.getAttribute("aria-current")).toBe("page");
     // The keyboard lands in the section list, on the open section.
     await waitFor(() => expect(document.activeElement).toBe(folders));
+
+    // F5: the browser choice has a section of its own.
+    fireEvent.click(within(nav).getByRole("button", { name: "Browser" }));
+    expect(current()).toBe("browser");
+    expect(screen.getByRole("heading", { level: 1, name: "Browser" })).toBeTruthy();
 
     const memory = within(nav).getByRole("button", { name: "Memory" });
     fireEvent.click(memory);
@@ -368,7 +373,8 @@ describe("Settings as a surface (round 14, S2)", () => {
     resetTauri(chatHandlers([row(1, "user", "hi")]));
     renderApp("en");
     await screen.findByText("hi");
-    expect(screen.getByRole("button", { name: "Image Studio" })).toBeTruthy();
+    // Nor an Image Studio: images are edited in the chat.
+    expect(screen.queryByRole("button", { name: "Image Studio" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Skills" })).toBeNull();
   });
@@ -524,7 +530,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await act(async () => finish());
   });
 
-  it("C1: Skills keeps the Back label of where Settings was opened from", async () => {
+  it("C1: Settings opened from the chat's edit mode goes back to the chat, edit mode intact", async () => {
     resetTauri({
       ...chatHandlers([
         row(1, "user", "make a fox"),
@@ -534,26 +540,23 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
       preview_read_file: () => {
         throw "unavailable";
       },
-      image_edit_pick: () => {
+      image_edit_stage: () => {
         throw "source_not_allowed";
       },
-      image_edit_stage: () => ({ path: "/data/images/staged/s1.png", name: "s1.png" }),
     });
     renderApp("en");
     await screen.findByText("a red fox");
 
-    // Settings opened from the Studio: its Back returns to the Studio, and
-    // the Skills section must say the same (round 14/C1).
-    fireEvent.click(screen.getByRole("button", { name: "Edit image" }));
-    await screen.findByRole("region", { name: "Image Studio" });
-    fireEvent.click(await screen.findByRole("button", { name: "Add reference" }));
+    fireEvent.click(screen.getByRole("button", { name: "Image options: a red fox" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
     const alert = await screen.findByRole("alert");
     fireEvent.click(within(alert).getByRole("button", { name: "Open Settings to add a working folder" }));
     await screen.findByRole("navigation", { name: "Settings sections" });
 
     fireEvent.click(screen.getByRole("button", { name: "Skills" }));
     expect(await screen.findByRole("heading", { name: "Skills", level: 1 })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Back to the Image Studio" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(await screen.findByRole("region", { name: "Image editing" })).toBeTruthy();
   });
 });
 

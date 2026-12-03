@@ -51,9 +51,12 @@
     "allow-image-cancel",
     "allow-image-save-as",
     "allow-edit-images",
+    "allow-feedback-send",
+    "allow-feedback-set-accepting",
     "allow-image-edit-pick",
     "allow-image-edit-stage",
     "allow-image-edit-stage-annotation",
+    "allow-image-edit-drop-target",
     "allow-tools-grant-add",
     "allow-tools-grant-computer-wide",
     "allow-tools-grant-list",
@@ -101,6 +104,8 @@
     "allow-attachment-read",
     "allow-attachment-discard",
     "allow-attachments-set-accepting",
-    "allow-attachments-internal-drag"
+    "allow-attachments-internal-drag",
+    "allow-extension-status",
+    "allow-tools-set-browser-backend"
   ]
 }

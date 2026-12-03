@@ -81,6 +81,41 @@ impl ApprovalMode {
     }
 }
 
+/// Which browser the assistant drives: the in-app window (`in_app`, the
+/// default) or the user's Chrome through the NaN browser extension
+/// (`extension`). Per account, like the rest of this store.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserBackendKind {
+    #[default]
+    InApp,
+    Extension,
+}
+
+impl BrowserBackendKind {
+    /// The wire name (the one `Serialize` writes).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InApp => "in_app",
+            Self::Extension => "extension",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BrowserBackendKind {
+    /// Tolerant: anything but `"extension"` (say, a value a newer version
+    /// wrote) loads as `in_app`, which gives the assistant nothing the user
+    /// did not have, instead of failing the whole store closed.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        Ok(if raw.as_str() == Some("extension") {
+            Self::Extension
+        } else {
+            Self::InApp
+        })
+    }
+}
+
 /// One approved folder grant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
@@ -138,6 +173,10 @@ pub struct GrantsStore {
     /// written again.
     #[serde(default, rename = "browser_guard", skip_serializing)]
     pub legacy_browser_guard: Option<bool>,
+    /// Which browser the assistant drives. Stores written before the
+    /// setting existed have no field and load as `in_app` (no schema bump).
+    #[serde(default)]
+    pub browser_backend: BrowserBackendKind,
     #[serde(default)]
     pub grants: Vec<Grant>,
 }
@@ -150,6 +189,7 @@ pub fn default_store() -> GrantsStore {
         browser_mode: ApprovalMode::Allow,
         browser_mode_promoted: true,
         legacy_browser_guard: None,
+        browser_backend: BrowserBackendKind::InApp,
         grants: Vec::new(),
     }
 }
@@ -808,6 +848,13 @@ fn longest_covering<'a>(grants: &[&'a Grant], canonical: &Path) -> Option<&'a Gr
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_backend_wire_name_is_the_one_serialize_writes() {
+        for kind in [BrowserBackendKind::InApp, BrowserBackendKind::Extension] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+        }
+    }
+
     // ---- privacy fix: per-user realms --------------------------------------
 
     fn grant(id: &str, profile: &str, path: &str) -> Grant {
@@ -920,6 +967,44 @@ mod tests {
         );
         // An explicit ask chosen after the promotion sticks across loads.
         assert_eq!(parse_store(&json).unwrap().browser_mode, ApprovalMode::Ask);
+    }
+
+    #[test]
+    fn the_browser_backend_defaults_to_in_app_and_an_explicit_extension_persists() {
+        assert_eq!(default_store().browser_backend, BrowserBackendKind::InApp);
+        let mut store = default_store();
+        store.browser_backend = BrowserBackendKind::Extension;
+        let json = serde_json::to_string(&store).unwrap();
+        assert!(json.contains(r#""browser_backend":"extension""#));
+        assert_eq!(
+            parse_store(&json).unwrap().browser_backend,
+            BrowserBackendKind::Extension
+        );
+        let json = serde_json::to_string(&default_store()).unwrap();
+        assert!(json.contains(r#""browser_backend":"in_app""#));
+    }
+
+    #[test]
+    fn stores_without_a_known_browser_backend_load_as_in_app() {
+        let raw = |extra: &str| {
+            format!(
+                r#"{{"version":{STORE_VERSION},"tools_allow_run_command":false,"run_command_promoted":true,"browser_mode":"ask","browser_mode_promoted":true,{extra}"grants":[]}}"#
+            )
+        };
+        // Written before the setting existed, by a newer version, or
+        // hand-edited: in_app, and nothing else in the store changes.
+        for extra in [
+            "",
+            r#""browser_backend":"in_app","#,
+            r#""browser_backend":"firefox","#,
+            r#""browser_backend":null,"#,
+            r#""browser_backend":7,"#,
+        ] {
+            let store = parse_store(&raw(extra)).expect("parses");
+            assert_eq!(store.browser_backend, BrowserBackendKind::InApp, "{extra}");
+            assert!(!store.tools_allow_run_command, "{extra}");
+            assert_eq!(store.browser_mode, ApprovalMode::Ask, "{extra}");
+        }
     }
 
     #[test]

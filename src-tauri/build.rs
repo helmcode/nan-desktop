@@ -53,9 +53,12 @@ const APP_COMMANDS: &[&str] = &[
     "image_cancel",
     "image_save_as",
     "edit_images",
+    "feedback_send",
+    "feedback_set_accepting",
     "image_edit_pick",
     "image_edit_stage",
     "image_edit_stage_annotation",
+    "image_edit_drop_target",
     "tools_grant_add",
     "tools_grant_computer_wide",
     "tools_grant_list",
@@ -104,6 +107,8 @@ const APP_COMMANDS: &[&str] = &[
     "browser_state",
     "browser_control",
     "browser_set_language",
+    "extension_status",
+    "tools_set_browser_backend",
 ];
 
 /// R-V1: embed every file under `video-templates/` (the bundled template

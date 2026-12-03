@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
-// Image Studio over the mocked Tauri IPC. Editing lives in its own view:
-// - entry points: the "Edit image" action on a chat image, a VISIBLE
-//   "Edit image" button in the preview pane (app images and editable user
-//   files), and the sidebar "Image Studio" entry (start from a picked file);
-// - the Studio opens pre-loaded (canvas, locked base, history), focuses the
-//   instruction, caps the references per edit model (2 extra on the desktop
-//   image model, on both profiles), keeps Apply disabled while
-//   empty or running, records the lineage and lets a node become the base;
-// - Esc returns to the previous view; the brush and rectangle mark a region
-//   on an overlay (one tool at a time, cleared on a new base) and a marked
-//   edit sends the base plus the marked copy with the region suffix;
-// - results still land in the chat with the "Edited" badge.
+// Image editing happens IN THE CHAT, over the mocked Tauri IPC (spec):
+// - every chat image (generated, edited, or attached) opens a menu with
+//   Edit, Expand and Save; there is no Image Studio view any more;
+// - Edit opens the edit mode above the composer: the base image with the
+//   region tools, the images of the edit (base first, then references),
+//   and an "Editing <image>" chip with a cancel X in the composer, whose
+//   text is the instruction (Enter applies the edit);
+// - "Edit images" (and "Add images") open the core's multi-select picker:
+//   files from ANY folder, staged by the core; up to 5 images per edit, any
+//   of them can become the base before sending;
+// - the result lands in the same chat and becomes the next base;
+// - Undo and Cmd/Ctrl+Z remove only the last mark; Esc or the chip's X
+//   leave the edit mode; a marked edit sends the marked copy in the extra
+//   wire slot (6 per request), with the region suffix.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit, invokedWith, resetTauri } from "./test/tauriMock";
@@ -18,10 +20,10 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 // jsdom has no 2D canvas to rasterize with: the marked copy's PNG is stubbed
-// (its painting is covered by the pure tests in studio/annotate.test.ts).
+// (its painting is covered by the pure tests in imageEdit/annotate.test.ts).
 const renderAnnotatedPng = vi.hoisted(() => vi.fn(async () => "UE5HbWFya2Vk"));
-vi.mock("./studio/annotate", async (original) => ({
-  ...(await original<typeof import("./studio/annotate")>()),
+vi.mock("./imageEdit/annotate", async (original) => ({
+  ...(await original<typeof import("./imageEdit/annotate")>()),
   renderAnnotatedPng,
 }));
 
@@ -29,6 +31,9 @@ import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { Locale } from "./i18n/locale";
 import type { ChatMessageRow } from "./types";
+
+const REGION_SUFFIX_EN =
+  "Apply the change ONLY inside the area marked in magenta in the second image; do not modify anything outside it.";
 
 function signedIn(profile = "nan") {
   return {
@@ -53,7 +58,11 @@ function row(id: number, role: string, content: string, extra: Partial<ChatMessa
 }
 
 let rows: ChatMessageRow[];
-let picks: number;
+/// What the next pick returns (file names; staged under /data/images/staged).
+let nextPick: string[];
+let rejectedPick: { name: string; kind: string }[];
+
+const stagedPath = (name: string) => `/data/images/staged/${name}`;
 
 function handlers(
   extra: Record<string, (args: Record<string, unknown> | undefined) => unknown> = {},
@@ -71,15 +80,19 @@ function handlers(
     image_generate: () => undefined,
     edit_images: () => undefined,
     image_cancel: () => undefined,
-    image_edit_pick: () => {
-      picks += 1;
-      return { path: `/data/images/staged/p${picks}.jpg`, name: `photo-${picks}.jpg` };
-    },
-    image_edit_stage: (args: Record<string, unknown> | undefined) => ({
-      path: "/data/images/staged/s1.png",
-      name: String(args?.path).split("/").pop(),
+    image_edit_drop_target: () => undefined,
+    image_edit_pick: () => ({
+      staged: nextPick.map((name) => ({ path: stagedPath(name), name })),
+      rejected: rejectedPick,
     }),
+    // The app's own images come back as they are; a user file is staged.
+    image_edit_stage: (args: Record<string, unknown> | undefined) => {
+      const path = String(args?.path);
+      if (path.startsWith("/data/images/")) return { path, name: path.split("/").pop() };
+      return { path: "/data/images/staged/s1.png", name: path.split("/").pop() };
+    },
     image_edit_stage_annotation: () => ({ path: "/data/images/annotations/m1.png", name: "annotation.png" }),
+    image_save_as: () => "/Users/ana/Desktop/fox.png",
     preview_read_file: () => {
       throw "unavailable";
     },
@@ -97,639 +110,442 @@ function renderApp(locale: Locale = "en") {
   );
 }
 
-const studio = () => screen.findByRole("region", { name: "Image Studio" });
-const queryStudio = () => screen.queryByRole("region", { name: "Image Studio" });
-const canvasImage = () => within(screen.getByRole("region", { name: "Canvas" })).getByRole("img");
+const panel = () => screen.getByRole("region", { name: "Image editing" });
+const queryPanel = () => screen.queryByRole("region", { name: "Image editing" });
+const canvasImage = () => within(panel()).getByRole("img", { name: /^Image being edited: / }) as HTMLImageElement;
 const instructionBox = () => screen.getByRole("textbox", { name: "What should change?" }) as HTMLTextAreaElement;
 const applyButton = () => screen.getByRole("button", { name: "Apply edit" }) as HTMLButtonElement;
-const history = () => screen.getByRole("navigation", { name: "Edit history" });
-const addReferenceButton = () => screen.queryByRole("button", { name: "Add reference" }) as HTMLButtonElement | null;
+const tray = () => within(panel()).getByRole("list", { name: "Images in this edit" });
+const trayNames = () =>
+  within(tray())
+    .getAllByRole("button")
+    .filter((b) => !b.getAttribute("aria-label")?.startsWith("Remove") && !b.getAttribute("aria-label")?.startsWith("Add"))
+    .map((b) => b.getAttribute("aria-label"));
+const addImagesButton = () =>
+  within(panel()).queryByRole("button", { name: "Add images from your computer (PNG, JPEG or WebP)" }) as HTMLButtonElement | null;
 
-async function openStudioFromChat(): Promise<HTMLElement> {
-  await screen.findByText("a red fox");
-  fireEvent.click(screen.getByRole("button", { name: "Edit image" }));
-  const view = await studio();
-  await screen.findByRole("region", { name: "Canvas" });
-  return view;
+async function openMenu(alt: string): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: `Image options: ${alt}` }));
+  return screen.getByRole("menu", { name: `Options for the image: ${alt}` });
 }
 
-async function apply(): Promise<void> {
+async function editFromChat(alt = "a red fox"): Promise<void> {
+  const menu = await openMenu(alt);
   await act(async () => {
-    fireEvent.click(applyButton());
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit" }));
+  });
+  await screen.findByRole("region", { name: "Image editing" });
+  await waitFor(() => expect(within(panel()).queryByRole("img", { name: /^Image being edited: / })).not.toBeNull());
+}
+
+async function typeAndApply(text: string): Promise<void> {
+  fireEvent.change(instructionBox(), { target: { value: text } });
+  await act(async () => {
+    fireEvent.keyDown(instructionBox(), { key: "Enter" });
   });
 }
 
-async function addReference(n: number): Promise<void> {
+async function pickFromComposer(): Promise<void> {
   await act(async () => {
-    fireEvent.click(addReferenceButton() as HTMLButtonElement);
+    fireEvent.click(screen.getByRole("button", { name: "Choose images from your computer to edit" }));
   });
-  await screen.findByRole("img", { name: `photo-${n}.jpg` });
+  await screen.findByRole("region", { name: "Image editing" });
 }
 
 beforeEach(() => {
   window.localStorage.clear();
   renderAnnotatedPng.mockClear();
-  picks = 0;
+  nextPick = ["photo-1.jpg"];
+  rejectedPick = [];
   rows = [row(1, "user", "hola"), row(2, "assistant", "a red fox", { media_path: "/data/images/r.png" })];
 });
 afterEach(cleanup);
 
-describe("entry points", () => {
-  it("every chat image offers Edit next to Download, tool images too", async () => {
+describe("images in the chat", () => {
+  it("every chat image opens Edit, Expand and Save; there is no Image Studio", async () => {
     rows.push(row(3, "assistant", "Here it is.", { artifacts: [{ path: "/data/images/t.png", kind: "image" }] }));
     resetTauri(handlers());
     renderApp();
     await screen.findByText("Here it is.");
-    expect(screen.getAllByRole("button", { name: "Edit image" })).toHaveLength(2);
-    expect(screen.getAllByRole("button", { name: "Download image" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Image Studio" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Image options: / })).toHaveLength(2);
+    const menu = await openMenu("a red fox");
+    expect(within(menu).getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["Edit", "Expand", "Save"]);
   });
 
-  it("Edit on a chat image opens the Studio pre-loaded instead of a composer mode", async () => {
+  it("Expand shows the image large in a lightbox; Esc closes it", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
-    expect(canvasImage().getAttribute("alt")).toBe("Image being edited: a red fox");
-    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
-    // The base is pinned first in the tray, locked (it can only be removed
-    // as a whole session, never swapped for a reference).
-    expect(screen.getByRole("img", { name: "Base image (locked): a red fox" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Remove reference/ })).toBeNull();
-    expect(within(history()).getByRole("button", { name: "Original: a red fox" })).toBeTruthy();
-    // The chat (and its composer) is not on screen; focus is on the instruction.
-    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(instructionBox()));
-    expect(instructionBox().maxLength).toBe(2000);
-    // A chat image can be downloaded from the Studio.
-    expect(screen.getByRole("button", { name: "Download the current image" })).toBeTruthy();
+    const menu = await openMenu("a red fox");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Expand" }));
+    const dialog = screen.getByRole("dialog", { name: "Image: a red fox" });
+    expect(within(dialog).getByRole("img", { name: "a red fox" }).getAttribute("src")).toBe(
+      "asset://localhost//data/images/r.png",
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("the preview pane shows a visible Edit image button on an app image", async () => {
+  it("Save saves exactly this image through the native dialog", async () => {
+    resetTauri(handlers());
+    renderApp();
+    const menu = await openMenu("a red fox");
+    await act(async () => {
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Save" }));
+    });
+    expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/r.png" }]);
+    expect(await screen.findByText("Image saved to /Users/ana/Desktop/fox.png")).toBeTruthy();
+  });
+
+  it("an image the user attached gets the same menu and can be edited", async () => {
+    const attached = "/data/images/attachments/0b8f.jpg";
+    rows = [
+      row(1, "user", "make it pop", {
+        attachments: [{ id: "a1", kind: "image", name: "beach.jpg", size: 1000, path: attached, truncated: false }],
+      }),
+    ];
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat("beach.jpg");
+    expect(invokedWith("image_edit_stage")).toEqual([{ profileId: "nan", path: attached }]);
+    expect(canvasImage().getAttribute("src")).toBe(`asset://localhost/${attached}`);
+    await typeAndApply("brighter");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("edit_images")[0]).toMatchObject({ parentMessageId: 1, sourcePaths: [attached] });
+  });
+});
+
+describe("the edit mode in the chat", () => {
+  it("Edit opens the edit mode above the composer with a clear chip; the composer is the instruction", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    expect(canvasImage().getAttribute("alt")).toBe("Image being edited: a red fox");
+    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
+    expect(screen.getByText("Editing a red fox")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop editing" })).toBeTruthy();
+    expect(instructionBox().placeholder).toBe("Describe the change…");
+    expect(instructionBox().maxLength).toBe(2000);
+    // The chat stays on screen; the composer's attach and skills tools step aside.
+    expect(screen.getByText("a red fox", { selector: ".image-caption" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+    expect(applyButton().disabled).toBe(true);
+    // The image being edited is outlined in the chat.
+    expect(screen.getByRole("button", { name: "Image options: a red fox" }).className).toContain("selected");
+    // The base is first in the tray.
+    expect(trayNames()).toEqual(["Base image: a red fox"]);
+    expect(within(panel()).getByText("1 of 5 images")).toBeTruthy();
+  });
+
+  it("Enter applies the edit; the result lands in the chat and becomes the next base", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("edit_images")[0]).toEqual({
+      conversationId: 7,
+      parentMessageId: 2,
+      instruction: "make it snowy",
+      sourcePaths: ["/data/images/r.png"],
+    });
+    // Running: the composer and Apply wait, the chat says it is editing.
+    expect(instructionBox().disabled).toBe(true);
+    expect(screen.getByText("Editing the image. It usually takes about a minute.")).toBeTruthy();
+    expect(within(panel()).getByText("Editing…")).toBeTruthy();
+    await act(async () => emit("images://progress", { conversation_id: 7, stage: "uploading" }));
+    expect(within(panel()).getByText("Sending the images…")).toBeTruthy();
+
+    rows = [...rows, row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
+    await screen.findByText("Edited");
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/e.png"));
+    expect(screen.getByText("Editing make it snowy")).toBeTruthy();
+    expect(instructionBox().value).toBe("");
+    // The next edit iterates on the result, as its child.
+    await typeAndApply("add a fox");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(2));
+    expect(invokedWith("edit_images")[1]).toMatchObject({ parentMessageId: 3, sourcePaths: ["/data/images/e.png"] });
+  });
+
+  it("a platform error shows once in the chat and keeps the edit mode and the instruction", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "server" }));
+    expect(screen.getAllByText("The image editor had a problem. Try again.")).toHaveLength(1);
+    expect(queryPanel()).not.toBeNull();
+    expect(instructionBox().value).toBe("make it snowy");
+    expect(instructionBox().disabled).toBe(false);
+  });
+
+  it("a local refusal shows in the edit panel and keeps everything for a retry", async () => {
+    resetTauri(
+      handlers({
+        edit_images: () => {
+          throw "too_many_images";
+        },
+      }),
+    );
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    expect(
+      await within(panel()).findByText("Too many images for one edit (up to 5). Remove one and try again."),
+    ).toBeTruthy();
+    expect(instructionBox().value).toBe("make it snowy");
+    expect(applyButton().disabled).toBe(false);
+  });
+
+  it("Esc and the chip's X leave the edit mode; not while an edit runs", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+
+    await editFromChat();
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).not.toBeNull();
+    expect((screen.getByRole("button", { name: "Stop editing" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("opening the menu over the edit mode: Esc closes the menu first", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await openMenu("a red fox");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(queryPanel()).not.toBeNull();
+  });
+
+  it("switching to another chat leaves the edit mode", async () => {
+    resetTauri(
+      handlers({
+        conversation_list: () => [
+          { id: 7, title: "Fox", updated_at: "", last_message: null },
+          { id: 9, title: "Other", updated_at: "", last_message: null },
+        ],
+      }),
+    );
+    renderApp();
+    await editFromChat();
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await waitFor(() => expect(queryPanel()).toBeNull());
+  });
+
+  it("is offered on the enterprise profile too, with the same caps", async () => {
+    nextPick = ["a.png", "b.png", "c.png", "d.png"];
+    resetTauri(handlers({}, "helmcode"));
+    renderApp();
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(addImagesButton() as HTMLButtonElement);
+    });
+    await waitFor(() => expect(within(panel()).getByText("5 of 5 images")).toBeTruthy());
+    await typeAndApply("mix them");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("edit_images")[0]?.sourcePaths).toEqual([
+      "/data/images/r.png",
+      stagedPath("a.png"),
+      stagedPath("b.png"),
+      stagedPath("c.png"),
+      stagedPath("d.png"),
+    ]);
+  });
+
+  it("names everything in Spanish", async () => {
+    resetTauri(handlers());
+    renderApp("es");
+    const menu = await screen.findByRole("button", { name: "Opciones de imagen: a red fox" });
+    fireEvent.click(menu);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Editar" }));
+    });
+    expect(await screen.findByRole("region", { name: "Edición de imagen" })).toBeTruthy();
+    expect(screen.getByText("Editando a red fox")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dejar de editar" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "¿Qué quieres cambiar?" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Aplicar edición" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deshacer la última marca (Cmd o Ctrl + Z)" })).toBeTruthy();
+  });
+});
+
+describe("adding images from the computer", () => {
+  it("'Edit images' opens the core's picker; several files at once, the first is the base", async () => {
+    nextPick = ["beach.jpg", "sky.png", "logo.webp"];
     resetTauri(handlers());
     renderApp();
     await screen.findByText("a red fox");
-    // A finished reply auto-opens its image in the preview pane.
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Preview" });
-    const edit = within(pane).getByRole("button", { name: "Edit image" });
-    expect(edit.textContent).toBe("Edit image");
-    fireEvent.click(edit);
-    await studio();
-    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
-    // Linked to its chat message: the edit is a child of row 2.
-    fireEvent.change(instructionBox(), { target: { value: "snow" } });
-    await apply();
-    await waitFor(() => expect(invokedWith("edit_images")[0]?.parentMessageId).toBe(2));
+    await pickFromComposer();
+    // The core stages at most what the edit still takes.
+    expect(invokedWith("image_edit_pick")).toEqual([{ profileId: "nan", room: 5 }]);
+    expect(trayNames()).toEqual(["Base image: beach.jpg", "Use sky.png as the base", "Use logo.webp as the base"]);
+    expect(screen.getByText("Editing beach.jpg")).toBeTruthy();
+    expect(screen.getByText("2 references")).toBeTruthy();
   });
 
-  it("the preview pane stages an editable user file before opening it", async () => {
-    rows.push(
-      row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/cat.png", kind: "file" }] }),
+  it("any image can become the base before sending; the edit sends that order", async () => {
+    nextPick = ["beach.jpg", "sky.png", "logo.webp"];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    await pickFromComposer();
+    fireEvent.click(within(tray()).getByRole("button", { name: "Use logo.webp as the base" }));
+    expect(trayNames()).toEqual(["Base image: logo.webp", "Use sky.png as the base", "Use beach.jpg as the base"]);
+    expect(canvasImage().getAttribute("alt")).toBe("Image being edited: logo.webp");
+    await typeAndApply("put the logo on the beach");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("edit_images")[0]).toMatchObject({
+      conversationId: 7,
+      parentMessageId: null,
+      sourcePaths: [stagedPath("logo.webp"), stagedPath("sky.png"), stagedPath("beach.jpg")],
+    });
+  });
+
+  it("caps an edit at 5 images and says what was left out", async () => {
+    nextPick = ["1.png", "2.png", "3.png", "4.png", "5.png"];
+    rejectedPick = [{ name: "6.png", kind: "too_many_images" }];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    await pickFromComposer();
+    expect(trayNames()).toHaveLength(5);
+    expect(within(panel()).getByText("5 of 5 images")).toBeTruthy();
+    expect(within(panel()).getByText("Up to 5 images per edit. The rest were left out.")).toBeTruthy();
+    // Full: no Add button.
+    expect(addImagesButton()).toBeNull();
+    // Removing one makes room again.
+    fireEvent.click(within(tray()).getByRole("button", { name: "Remove 3.png from the edit" }));
+    expect(trayNames()).toHaveLength(4);
+    expect(addImagesButton()).not.toBeNull();
+  });
+
+  it("images added to a chat image's edit beyond the cap are left out too", async () => {
+    nextPick = ["1.png", "2.png", "3.png", "4.png", "5.png"];
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(addImagesButton() as HTMLButtonElement);
+    });
+    expect(trayNames()).toHaveLength(5);
+    expect(trayNames()[0]).toBe("Base image: a red fox");
+    expect(within(panel()).getByText("Up to 5 images per edit. The rest were left out.")).toBeTruthy();
+  });
+
+  it("says why a chosen file could not be used", async () => {
+    nextPick = ["ok.png"];
+    rejectedPick = [
+      { name: "id_rsa.png", kind: "source_not_allowed" },
+      { name: "scan.png", kind: "unsupported_image" },
+      { name: "huge.jpg", kind: "image_too_large" },
+    ];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    await pickFromComposer();
+    const alert = within(panel()).getByRole("alert");
+    expect(within(alert).getByText("id_rsa.png: it is in a protected location (passwords, keys or app data).")).toBeTruthy();
+    expect(within(alert).getByText("scan.png: Use a PNG, JPEG or WebP image.")).toBeTruthy();
+    expect(
+      within(alert).getByText("huge.jpg: That image is larger than 20 MB, the editor's limit. Use a smaller image."),
+    ).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+    expect(trayNames()).toEqual(["Base image: ok.png"]);
+  });
+
+  it("on the blank chat the first edit creates its conversation", async () => {
+    nextPick = ["beach.jpg"];
+    resetTauri(handlers({ conversation_list: () => [] }));
+    renderApp();
+    await screen.findByRole("textbox", { name: "Message" });
+    await pickFromComposer();
+    await typeAndApply("make it sunset");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("conversation_create")).toHaveLength(1);
+    expect(invokedWith("edit_images")[0]).toMatchObject({ conversationId: 8, sourcePaths: [stagedPath("beach.jpg")] });
+    // The new conversation keeps the edit mode.
+    expect(queryPanel()).not.toBeNull();
+    expect(screen.getByText("Editing beach.jpg")).toBeTruthy();
+  });
+
+  it("files dropped on the chat while editing join the edit (staged by the core)", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    expect(invokedWith("image_edit_drop_target").at(-1)).toMatchObject({ accepting: false });
+    await editFromChat();
+    // On, with the room the tray has left (5 minus the base).
+    await waitFor(() => expect(invokedWith("image_edit_drop_target").at(-1)).toEqual({ accepting: true, room: 4 }));
+    await act(async () =>
+      emit("image_edit://dropped", {
+        staged: [{ path: stagedPath("drop.png"), name: "drop.png" }],
+        rejected: [],
+      }),
     );
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("Saved.");
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Preview" });
-    fireEvent.click(within(pane).getByRole("button", { name: "Edit image" }));
-    await studio();
-    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/staged/s1.png"));
-    expect(invokedWith("image_edit_stage")).toEqual([{ profileId: "nan", path: "/Users/ana/Photos/cat.png" }]);
-    expect(canvasImage().getAttribute("alt")).toBe("Image being edited: cat.png");
-    // A staged copy of the user's own file offers no download.
-    expect(screen.queryByRole("button", { name: "Download the current image" })).toBeNull();
+    expect(trayNames()).toEqual(["Base image: a red fox", "Use drop.png as the base"]);
+    await waitFor(() => expect(invokedWith("image_edit_drop_target").at(-1)).toEqual({ accepting: true, room: 3 }));
+    // With a reference, the first Esc asks; the second one leaves.
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(invokedWith("image_edit_drop_target").at(-1)).toMatchObject({ accepting: false }));
   });
 
-  it("the preview pane offers no edit for files the editor cannot take", async () => {
-    rows.push(row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/anim.gif", kind: "file" }] }));
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("Saved.");
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Preview" });
-    expect(within(pane).queryByRole("button", { name: "Edit image" })).toBeNull();
-  });
-
-  it("a refused staging explains why and lets the user choose another image", async () => {
+  it("a user file the chat shows is staged through the folder grants; a refusal offers Settings", async () => {
     rows.push(row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/cat.png", kind: "file" }] }));
     resetTauri(
       handlers({
         image_edit_stage: () => {
           throw "source_not_allowed";
         },
+        tools_settings_get: () => ({ tools_allow_run_command: true }),
+        memory_settings_get: () => ({ mode: "remote" }),
+        app_info: () => ({ version: "0.2.0" }),
       }),
     );
     renderApp();
     await screen.findByText("Saved.");
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     const pane = await screen.findByRole("complementary", { name: "Preview" });
-    fireEvent.click(within(pane).getByRole("button", { name: "Edit image" }));
-    await studio();
-    expect(
-      await screen.findByText("Only images inside your working folders can be used. Add the folder in Settings first."),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Choose image" })).toBeTruthy();
-  });
-
-  it("the sidebar entry starts from a picked file in a conversation of its own", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("a red fox");
-    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
-    await studio();
-    expect(screen.getByText("Get started: add an image or choose a file")).toBeTruthy();
-    expect(applyButton().disabled).toBe(true);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Choose image" }));
+      fireEvent.click(within(pane).getByRole("button", { name: "Edit image" }));
     });
-    await waitFor(() => expect(canvasImage().getAttribute("alt")).toBe("Image being edited: photo-1.jpg"));
-    expect(invokedWith("image_edit_pick")).toEqual([{ profileId: "nan" }]);
-
-    fireEvent.change(instructionBox(), { target: { value: "add a hat" } });
-    await apply();
-    await waitFor(() =>
-      expect(invokedWith("edit_images")).toEqual([
-        {
-          conversationId: 8,
-          parentMessageId: null,
-          instruction: "add a hat",
-          sourcePaths: ["/data/images/staged/p1.jpg"],
-        },
-      ]),
-    );
-    expect(invokedWith("conversation_create")).toEqual([{ profileId: "nan" }]);
+    expect(invokedWith("image_edit_stage")).toEqual([{ profileId: "nan", path: "/Users/ana/Photos/cat.png" }]);
+    const alert = await within(panel()).findByRole("alert");
+    expect(
+      within(alert).getByText("Only images inside your working folders can be used. Add the folder in Settings first."),
+    ).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Open Settings to add a working folder" }));
+    expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
   });
 
-  it("is offered on both profiles (desktop-only server-side on both tenants)", async () => {
-    for (const profile of ["nan", "helmcode"]) {
-      resetTauri(handlers({}, profile));
-      renderApp();
-      await screen.findByText("a red fox");
-      expect(screen.getByRole("button", { name: "Edit image" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Image Studio" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Download image" })).toBeTruthy();
-      cleanup();
-    }
-  });
-
-  it("the enterprise preview pane offers Edit image too", async () => {
-    resetTauri(handlers({}, "helmcode"));
+  it("the preview pane's Edit image opens the edit mode on the image it shows", async () => {
+    resetTauri(handlers());
     renderApp();
     await screen.findByText("a red fox");
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     const pane = await screen.findByRole("complementary", { name: "Preview" });
-    expect(within(pane).getByRole("button", { name: "Edit image" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(within(pane).getByRole("button", { name: "Edit image" }));
+    });
+    await screen.findByRole("region", { name: "Image editing" });
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png"));
+    await typeAndApply("snow");
+    await waitFor(() => expect(invokedWith("edit_images")[0]?.parentMessageId).toBe(2));
   });
 });
-
-describe("the reference tray", () => {
-  it("adds picked files through the core, caps at 2 extra and removes them", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    expect(screen.getByText("0 of 2 references")).toBeTruthy();
-    await addReference(1);
-    await addReference(2);
-    expect(screen.getByText("2 of 2 references")).toBeTruthy();
-    expect(addReferenceButton()).toBeNull();
-    expect(invokedWith("image_edit_pick")).toHaveLength(2);
-
-    fireEvent.click(screen.getByRole("button", { name: "Remove reference photo-1.jpg" }));
-    expect(screen.queryByRole("img", { name: "photo-1.jpg" })).toBeNull();
-    expect(screen.getByRole("img", { name: "photo-2.jpg" })).toBeTruthy();
-    expect(addReferenceButton()).toBeTruthy();
-  });
-
-  it("on the enterprise profile the base takes 2 references too and the edit sends all three", async () => {
-    resetTauri(handlers({}, "helmcode"));
-    renderApp();
-    await openStudioFromChat();
-    expect(screen.getByRole("img", { name: "Base image (locked): a red fox" })).toBeTruthy();
-    expect(screen.queryByText("This editor works on the base image only.")).toBeNull();
-    expect(screen.getByText("0 of 2 references")).toBeTruthy();
-    await addReference(1);
-    await addReference(2);
-    expect(screen.getByText("2 of 2 references")).toBeTruthy();
-    expect(addReferenceButton()).toBeNull();
-    expect(invokedWith("image_edit_pick")).toEqual([{ profileId: "helmcode" }, { profileId: "helmcode" }]);
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await waitFor(() =>
-      expect(invokedWith("edit_images")).toEqual([
-        {
-          conversationId: 7,
-          parentMessageId: 2,
-          instruction: "make it snowy",
-          sourcePaths: ["/data/images/r.png", "/data/images/staged/p1.jpg", "/data/images/staged/p2.jpg"],
-        },
-      ]),
-    );
-  });
-
-  it("a pick over the 20 MB input cap says so on Helmcode too and leaves the tray as it was", async () => {
-    resetTauri(
-      handlers(
-        {
-          image_edit_pick: () => {
-            throw "image_too_large";
-          },
-        },
-        "helmcode",
-      ),
-    );
-    renderApp();
-    await openStudioFromChat();
-    await act(async () => {
-      fireEvent.click(addReferenceButton() as HTMLButtonElement);
-    });
-    expect(
-      await screen.findByText(
-        "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("0 of 2 references")).toBeTruthy();
-  });
-
-  it("a pick over 50 megapixels gets its own message", async () => {
-    resetTauri(
-      handlers({
-        image_edit_pick: () => {
-          throw "image_too_many_pixels";
-        },
-      }),
-    );
-    renderApp();
-    await openStudioFromChat();
-    await act(async () => {
-      fireEvent.click(addReferenceButton() as HTMLButtonElement);
-    });
-    expect(await screen.findByText("That image is too large to edit (over 20 MB or 50 megapixels).")).toBeTruthy();
-    expect(screen.getByText("0 of 2 references")).toBeTruthy();
-  });
-
-  it("says the 20 MB cap in Spanish", async () => {
-    resetTauri(
-      handlers(
-        {
-          image_edit_pick: () => {
-            throw "image_too_large";
-          },
-        },
-        "helmcode",
-      ),
-    );
-    renderApp("es");
-    await screen.findByText("a red fox");
-    fireEvent.click(screen.getByRole("button", { name: "Editar imagen" }));
-    await screen.findByRole("region", { name: "Estudio de imagen" });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Añadir referencia" }));
-    });
-    expect(
-      await screen.findByText(
-        "La imagen pesa más de 20 MB, el máximo para editar. Usa una imagen más pequeña.",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("a refused pick shows the grant message and leaves the tray as it was", async () => {
-    resetTauri(
-      handlers({
-        image_edit_pick: () => {
-          throw "source_not_allowed";
-        },
-      }),
-    );
-    renderApp();
-    await openStudioFromChat();
-    await act(async () => {
-      fireEvent.click(addReferenceButton() as HTMLButtonElement);
-    });
-    expect(
-      await screen.findByText("Only images inside your working folders can be used. Add the folder in Settings first."),
-    ).toBeTruthy();
-    expect(screen.getByText("0 of 2 references")).toBeTruthy();
-  });
-});
-
-describe("submitting an edit", () => {
-  it("Apply is disabled while the instruction is empty and while the edit runs", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    expect(applyButton().disabled).toBe(true);
-    fireEvent.change(instructionBox(), { target: { value: "   " } });
-    expect(applyButton().disabled).toBe(true);
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    expect(applyButton().disabled).toBe(false);
-    expect(screen.getByText("13 / 2000")).toBeTruthy();
-
-    await apply();
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-    const running = screen.getByRole("button", { name: "Editing…" }) as HTMLButtonElement;
-    expect(running.disabled).toBe(true);
-    // A second submit while running is ignored.
-    fireEvent.keyDown(instructionBox(), { key: "Enter", metaKey: true });
-    expect(invokedWith("edit_images")).toHaveLength(1);
-    await act(async () => emit("images://progress", { conversation_id: 7, stage: "uploading" }));
-    expect(screen.getAllByText("Sending the images…").length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-  });
-
-  it("Cmd/Ctrl + Enter submits; plain Enter does not", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    fireEvent.keyDown(instructionBox(), { key: "Enter" });
-    expect(invokedWith("edit_images")).toHaveLength(0);
-    await act(async () => {
-      fireEvent.keyDown(instructionBox(), { key: "Enter", ctrlKey: true });
-    });
-    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-  });
-
-  it("sends base + references, records the lineage and lets a node become the base", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    await addReference(1);
-    fireEvent.change(instructionBox(), { target: { value: "  make it snowy " } });
-    await apply();
-    await waitFor(() =>
-      expect(invokedWith("edit_images")).toEqual([
-        {
-          conversationId: 7,
-          parentMessageId: 2,
-          instruction: "make it snowy",
-          sourcePaths: ["/data/images/r.png", "/data/images/staged/p1.jpg"],
-        },
-      ]),
-    );
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-    rows = [
-      ...rows,
-      row(3, "assistant", "make it snowy", {
-        model: "qwen-image-3.0-pro",
-        media_path: "/data/images/e.png",
-        parent_message_id: 2,
-      }),
-    ];
-    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
-
-    // The result is the new base, the history shows original → edit 1.
-    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/e.png"));
-    const edit1 = within(history()).getByRole("button", { name: "Edit 1: make it snowy" });
-    expect(edit1.getAttribute("aria-current")).toBe("true");
-    expect(within(history()).getAllByRole("button")).toHaveLength(2);
-    // The instruction clears; the staged reference stays for the next edit.
-    expect(instructionBox().value).toBe("");
-    expect(screen.getByRole("img", { name: "photo-1.jpg" })).toBeTruthy();
-
-    // Chaining: the next edit is a child of the result, same reference.
-    fireEvent.change(instructionBox(), { target: { value: "add a moon" } });
-    await apply();
-    await waitFor(() => expect(invokedWith("edit_images")[1]?.parentMessageId).toBe(3));
-    expect(invokedWith("edit_images")[1]?.sourcePaths).toEqual(["/data/images/e.png", "/data/images/staged/p1.jpg"]);
-    await act(async () => emit("images://stopped", { conversation_id: 7 }));
-
-    // Clicking the original makes it the base again.
-    fireEvent.click(within(history()).getByRole("button", { name: "Original: a red fox" }));
-    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
-    fireEvent.change(instructionBox(), { target: { value: "make it night" } });
-    await apply();
-    await waitFor(() => expect(invokedWith("edit_images")[2]?.parentMessageId).toBe(2));
-  });
-
-  it("a staged original stays reusable for the whole Studio session", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("a red fox");
-    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
-    await studio();
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Choose image" }));
-    });
-    await waitFor(() => expect(canvasImage()).toBeTruthy());
-    fireEvent.change(instructionBox(), { target: { value: "add a hat" } });
-    await apply();
-    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-    rows = [...rows, row(9, "assistant", "add a hat", { conversation_id: 8, media_path: "/data/images/h.png" })];
-    await act(async () => emit("images://done", { conversation_id: 8, media_path: "/data/images/h.png" }));
-    await within(history()).findByRole("button", { name: "Edit 1: add a hat" });
-    // The download offers the (app-owned) result.
-    expect(screen.getByRole("button", { name: "Download the current image" })).toBeTruthy();
-    // The staged original is still a live node: it becomes the base again
-    // and is sent as the source of the next edit (the core keeps the copy).
-    const original = within(history()).getByRole("button", { name: "Original: photo-1.jpg" }) as HTMLButtonElement;
-    expect(original.disabled).toBe(false);
-    fireEvent.click(original);
-    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/staged/p1.jpg");
-    fireEvent.change(instructionBox(), { target: { value: "add a scarf" } });
-    await apply();
-    await waitFor(() =>
-      expect(invokedWith("edit_images")[1]).toEqual({
-        conversationId: 8,
-        parentMessageId: null,
-        instruction: "add a scarf",
-        sourcePaths: ["/data/images/staged/p1.jpg"],
-      }),
-    );
-  });
-
-  it("a platform error shows in the Studio, not twice in the chat", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-    await act(async () => emit("images://error", { conversation_id: 7, kind: "tier_restricted" }));
-    expect(await screen.findByText("Your plan does not include image editing.")).toBeTruthy();
-    expect(instructionBox().value).toBe("make it snowy");
-    expect(applyButton().disabled).toBe(false);
-    fireEvent.keyDown(window, { key: "Escape" });
-    await screen.findByRole("textbox", { name: "Message" });
-    expect(screen.queryByText("Your plan does not include image editing.")).toBeNull();
-  });
-
-  it("a local validation refusal keeps the instruction and the tray", async () => {
-    resetTauri(
-      handlers({
-        edit_images: () => {
-          throw "image_too_large";
-        },
-      }),
-    );
-    renderApp();
-    await openStudioFromChat();
-    await addReference(1);
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    expect(
-      await screen.findByText(
-        "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
-      ),
-    ).toBeTruthy();
-    expect(instructionBox().value).toBe("make it snowy");
-    expect(screen.getByRole("img", { name: "photo-1.jpg" })).toBeTruthy();
-    expect(applyButton().disabled).toBe(false);
-  });
-
-  it("the edited result still renders in the chat with its lineage", async () => {
-    rows.push(row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 }));
-    resetTauri(handlers());
-    renderApp();
-    const caption = await screen.findByText("make it snowy", { selector: ".image-caption" });
-    const article = caption.closest("article") as HTMLElement;
-    expect(within(article).getByText("Edited")).toBeTruthy();
-    const original = document.getElementById("msg-2") as HTMLElement;
-    const scroll = vi.fn();
-    original.scrollIntoView = scroll;
-    fireEvent.click(within(article).getByRole("button", { name: "View original" }));
-    expect(scroll).toHaveBeenCalledTimes(1);
-  });
-
-  it("an edited result whose original is gone keeps the badge without a link", async () => {
-    rows = [row(5, "assistant", "brighter", { media_path: "/data/images/x.png", parent_message_id: 99 })];
-    resetTauri(handlers());
-    renderApp();
-    const caption = await screen.findByText("brighter", { selector: ".image-caption" });
-    const article = caption.closest("article") as HTMLElement;
-    expect(within(article).getByText("Edited")).toBeTruthy();
-    expect(within(article).queryByRole("button", { name: "View original" })).toBeNull();
-  });
-});
-
-describe("leaving and coming back", () => {
-  it("Esc returns to the chat; the sidebar entry resumes the session", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
-    expect(queryStudio()).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
-    await studio();
-    expect(instructionBox().value).toBe("make it snowy");
-    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
-  });
-
-  it("the Back button returns too, and an edit left running shows in the chat", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByText("Editing the image. It usually takes about a minute.")).toBeTruthy();
-  });
-});
-
-describe("while a Studio edit runs", () => {
-  const twoChats = () =>
-    handlers({
-      conversation_list: () => [
-        { id: 7, title: "Fox", updated_at: "", last_message: null },
-        { id: 9, title: "Other", updated_at: "", last_message: null },
-      ],
-    });
-  const chatSwitch = (title: string) => screen.getByRole("button", { name: title });
-  const newChatButton = () => screen.getByRole("button", { name: "New chat" });
-  const blocked = "Wait for the image edit to finish before switching chats";
-
-  it("pauses chat switches with a tooltip, keeps the Studio, and re-enables them after", async () => {
-    resetTauri(twoChats());
-    renderApp();
-    await openStudioFromChat();
-    expect(chatSwitch("Other").getAttribute("aria-disabled")).toBeNull();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-
-    // The running chat's own entry reads "Fox Replying" (live indicator).
-    const fox = screen.getByRole("button", { name: /^Fox\b/ });
-    for (const button of [chatSwitch("Other"), fox, newChatButton()]) {
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      expect(button.getAttribute("title")).toBe(blocked);
-    }
-    const loads = invokedWith("messages_list").length;
-    fireEvent.click(chatSwitch("Other"));
-    fireEvent.click(newChatButton());
-    // Nothing switched: the Studio is still the view, with its edit running.
-    expect(queryStudio()).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Editing…" })).toBeTruthy();
-    expect(invokedWith("messages_list")).toHaveLength(loads);
-
-    // The error lands in the open Studio, and switching works again.
-    await act(async () => emit("images://error", { conversation_id: 7, kind: "server" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(chatSwitch("Other").getAttribute("aria-disabled")).toBeNull();
-    expect(chatSwitch("Other").getAttribute("title")).toBe("Other");
-    fireEvent.click(chatSwitch("Other"));
-    expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
-    expect(queryStudio()).toBeNull();
-  });
-
-  it("disables deleting the conversation the edit writes to, and re-enables it after", async () => {
-    resetTauri(twoChats());
-    renderApp();
-    await openStudioFromChat();
-    // Round 17 (S4): Delete lives in the row menu (three dots).
-    const deleteItem = (title: string) => {
-      const menu = screen.getByRole("button", { name: `Options for "${title}"` });
-      if (menu.getAttribute("aria-expanded") !== "true") fireEvent.click(menu);
-      return screen.getByRole("menuitem", { name: `Delete chat "${title}"` });
-    };
-    const deleteFox = () => deleteItem("Fox");
-    expect(deleteFox().getAttribute("aria-disabled")).toBeNull();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-
-    expect(deleteFox().getAttribute("aria-disabled")).toBe("true");
-    expect(deleteFox().getAttribute("title")).toBe(blocked);
-    // Clicking does nothing: it neither arms nor deletes.
-    fireEvent.click(deleteFox());
-    fireEvent.click(deleteFox());
-    expect(deleteFox()).toBeTruthy();
-    expect(invokedWith("conversation_delete")).toHaveLength(0);
-    // Another conversation stays deletable.
-    expect(deleteItem("Other").getAttribute("aria-disabled")).toBeNull();
-
-    rows = [...rows, row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 })];
-    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
-    await within(history()).findByRole("button", { name: "Edit 1: make it snowy" });
-    expect(deleteFox().getAttribute("aria-disabled")).toBeNull();
-    expect(deleteFox().getAttribute("title")).toBe("Delete");
-  });
-
-  it("an Edit action elsewhere resumes the running session instead of replacing it", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("textbox", { name: "Message" });
-    fireEvent.click(screen.getByRole("button", { name: "Edit image" }));
-    await studio();
-    // Same session: the edit is still running and its instruction is kept.
-    expect(screen.getByRole("button", { name: "Editing…" })).toBeTruthy();
-    expect(instructionBox().value).toBe("make it snowy");
-    rows = [...rows, row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 })];
-    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
-    await within(history()).findByRole("button", { name: "Edit 1: make it snowy" });
-    expect(newChatButton().getAttribute("aria-disabled")).toBeNull();
-  });
-});
-
-const REGION_SUFFIX_EN =
-  "Apply the change ONLY inside the area marked in magenta in the second image; do not modify anything outside it.";
 
 describe("region tools", () => {
   // The overlay's 2D context: records what was painted on it.
@@ -762,18 +578,20 @@ describe("region tools", () => {
   });
   afterEach(() => getContext.mockRestore());
 
-  const toolbar = () => screen.getByRole("toolbar", { name: "Editing tools" });
+  const toolbar = () => within(panel()).getByRole("toolbar", { name: "Editing tools" });
   const brushTool = () => within(toolbar()).getByRole("button", { name: "Brush" });
   const rectTool = () => within(toolbar()).getByRole("button", { name: "Rectangle" });
-  const clearButton = () => screen.queryByRole("button", { name: "Clear marks" });
+  const undoButton = () =>
+    within(toolbar()).getByRole("button", { name: "Undo the last mark (Cmd or Ctrl + Z)" }) as HTMLButtonElement;
+  const clearButton = () => within(panel()).queryByRole("button", { name: "Clear marks" });
 
   /// The base loads at 1000x500 and shows at 200x100 (5 image px per screen px).
   async function loadImage(): Promise<HTMLElement> {
-    const img = canvasImage() as HTMLImageElement;
+    const img = canvasImage();
     Object.defineProperty(img, "naturalWidth", { configurable: true, value: 1000 });
     Object.defineProperty(img, "naturalHeight", { configurable: true, value: 500 });
     fireEvent.load(img);
-    const overlay = await screen.findByTestId("studio-overlay");
+    const overlay = await screen.findByTestId("edit-overlay");
     overlay.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 }) as DOMRect;
     return overlay;
   }
@@ -784,106 +602,133 @@ describe("region tools", () => {
     fireEvent.pointerUp(overlay, { clientX: to[0], clientY: to[1], pointerId: 1 });
   }
 
-  it("brush and rectangle are real tools, one active at a time, no 'soon' chip", async () => {
+  it("brush and rectangle: one active at a time, with a hint", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
-    expect(within(toolbar()).queryByText("Soon")).toBeNull();
+    await editFromChat();
     expect(brushTool().getAttribute("aria-pressed")).toBe("false");
-    expect(rectTool().getAttribute("aria-pressed")).toBe("false");
-    // The zoom stays a view-only control next to them.
-    expect(within(toolbar()).getByRole("button", { name: "Fit to view" })).toBeTruthy();
-
     fireEvent.click(brushTool());
     expect(brushTool().getAttribute("aria-pressed")).toBe("true");
     expect(within(toolbar()).getByText("Paint over the area to change.")).toBeTruthy();
     fireEvent.click(rectTool());
     expect(brushTool().getAttribute("aria-pressed")).toBe("false");
     expect(rectTool().getAttribute("aria-pressed")).toBe("true");
-    expect(within(toolbar()).getByText("Drag a box around the area to change.")).toBeTruthy();
     fireEvent.click(rectTool());
     expect(rectTool().getAttribute("aria-pressed")).toBe("false");
-    // No marks, no "Clear marks".
+    // Nothing marked: Undo is off and there is no "Clear marks".
+    expect(undoButton().disabled).toBe(true);
     expect(clearButton()).toBeNull();
   });
 
-  it("the brush paints on the overlay, never on the image; Clear marks removes it", async () => {
+  it("the brush paints on the overlay, never on the image", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
+    await editFromChat();
     const overlay = await loadImage();
     const src = canvasImage().getAttribute("src");
     // Without a tool the overlay draws nothing.
     drag(overlay, [10, 10], [40, 30]);
-    expect(clearButton()).toBeNull();
-
+    expect(undoButton().disabled).toBe(true);
     fireEvent.click(brushTool());
     painted = [];
     drag(overlay, [10, 10], [40, 30]);
     expect(painted).toContain("stroke");
     expect(overlay.getAttribute("width")).toBe("1000");
-    expect(overlay.getAttribute("height")).toBe("500");
     expect(canvasImage().getAttribute("src")).toBe(src);
-    expect(screen.getByText("Only the marked area will change.")).toBeTruthy();
+    expect(within(panel()).getByText("Only the marked area will change.")).toBeTruthy();
     // The instruction cap makes room for the region suffix.
-    expect(screen.getByText(`0 / ${2000 - (REGION_SUFFIX_EN.length + 2)}`)).toBeTruthy();
-
-    fireEvent.click(clearButton() as HTMLElement);
-    expect(clearButton()).toBeNull();
-    expect(screen.queryByText("Only the marked area will change.")).toBeNull();
-    expect(screen.getByText("0 / 2000")).toBeTruthy();
-    // The tool stays active after clearing.
-    expect(brushTool().getAttribute("aria-pressed")).toBe("true");
+    expect(instructionBox().maxLength).toBe(2000 - (REGION_SUFFIX_EN.length + 2));
   });
 
-  it("a marked edit sends the base plus the marked copy and the region suffix; the copy never joins the history", async () => {
+  it("Undo and Cmd/Ctrl+Z remove ONLY the last mark; Clear marks removes them all", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
+    await editFromChat();
+    const overlay = await loadImage();
+    fireEvent.click(brushTool());
+    drag(overlay, [10, 10], [40, 30]);
+    drag(overlay, [50, 50], [60, 60]);
+    fireEvent.click(rectTool());
+    drag(overlay, [20, 20], [60, 50]);
+    renderAnnotatedPng.mockClear();
+
+    // Cmd+Z (macOS): the rectangle goes, both strokes stay.
+    painted = [];
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(painted).toContain("stroke");
+    expect(painted).not.toContain("strokeRect");
+    // Ctrl+Z (Windows/Linux): one more stroke goes; one mark is left.
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(undoButton().disabled).toBe(false);
+    expect(clearButton()).not.toBeNull();
+    // Inside the composer Cmd+Z stays the text field's own undo.
+    fireEvent.keyDown(instructionBox(), { key: "z", metaKey: true });
+    expect(undoButton().disabled).toBe(false);
+    // The Undo button removes the last one.
+    fireEvent.click(undoButton());
+    expect(undoButton().disabled).toBe(true);
+    expect(clearButton()).toBeNull();
+    expect(within(panel()).queryByText("Only the marked area will change.")).toBeNull();
+
+    drag(overlay, [20, 20], [60, 50]);
+    drag(overlay, [30, 30], [70, 60]);
+    fireEvent.click(clearButton() as HTMLElement);
+    expect(clearButton()).toBeNull();
+    // The tool stays active after clearing.
+    expect(rectTool().getAttribute("aria-pressed")).toBe("true");
+    // One Undo brings every cleared mark back.
+    expect(undoButton().disabled).toBe(false);
+    fireEvent.click(undoButton());
+    expect(clearButton()).not.toBeNull();
+    fireEvent.click(undoButton());
+    fireEvent.click(undoButton());
+    expect(undoButton().disabled).toBe(true);
+  });
+
+  it("a marked edit sends the base, the marked copy and up to 4 references, with the region suffix", async () => {
+    nextPick = ["a.png", "b.png", "c.png", "d.png"];
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(addImagesButton() as HTMLButtonElement);
+    });
     const overlay = await loadImage();
     fireEvent.click(rectTool());
-    drag(overlay, [10, 10], [50, 40]);
-    // A second drag replaces the first rectangle.
     drag(overlay, [20, 20], [60, 50]);
-    fireEvent.change(instructionBox(), { target: { value: "make the door red" } });
-    await apply();
+    await typeAndApply("make the door red");
 
     await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-    expect(renderAnnotatedPng).toHaveBeenCalledTimes(1);
-    expect(renderAnnotatedPng).toHaveBeenCalledWith("asset://localhost//data/images/r.png", { width: 1000, height: 500 }, {
-      strokes: [],
-      rect: { x: 100, y: 100, w: 200, h: 150, width: 15 },
-    });
+    expect(renderAnnotatedPng).toHaveBeenCalledWith("asset://localhost//data/images/r.png", { width: 1000, height: 500 }, [
+      { kind: "rect", x: 100, y: 100, w: 200, h: 150, width: 15 },
+    ]);
     expect(invokedWith("image_edit_stage_annotation")).toEqual([{ profileId: "nan", pngBase64: "UE5HbWFya2Vk" }]);
     expect(invokedWith("edit_images")).toEqual([
       {
         conversationId: 7,
         parentMessageId: 2,
         instruction: `make the door red\n\n${REGION_SUFFIX_EN}`,
-        sourcePaths: ["/data/images/r.png"],
+        // All five user images: the marked copy rides in the sixth slot.
+        sourcePaths: ["/data/images/r.png", stagedPath("a.png"), stagedPath("b.png"), stagedPath("c.png"), stagedPath("d.png")],
         annotationPath: "/data/images/annotations/m1.png",
       },
     ]);
 
     rows = [...rows, row(3, "assistant", "make the door red", { media_path: "/data/images/e.png", parent_message_id: 2 })];
     await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
-    await within(history()).findByRole("button", { name: "Edit 1: make the door red" });
-    // Original + the result: the marked copy is not a history image.
-    expect(within(history()).getAllByRole("button")).toHaveLength(2);
-    expect(within(history()).queryByRole("img", { name: /annotation/ })).toBeNull();
-    // A new base starts unmarked, with no tool active.
-    expect(clearButton()).toBeNull();
-    expect(rectTool().getAttribute("aria-pressed")).toBe("false");
+    // A new base starts unmarked; the references stay for the next round.
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/e.png"));
+    expect(undoButton().disabled).toBe(true);
+    expect(trayNames()).toHaveLength(5);
   });
 
-  it("a tool with nothing marked edits exactly like before (one image, no suffix)", async () => {
+  it("a tool with nothing marked edits exactly like before (no marked copy, no suffix)", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
+    await editFromChat();
     await loadImage();
     fireEvent.click(brushTool());
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
+    await typeAndApply("make it snowy");
     await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
     const args = invokedWith("edit_images")[0] ?? {};
     expect(args).toEqual({
@@ -892,28 +737,7 @@ describe("region tools", () => {
       instruction: "make it snowy",
       sourcePaths: ["/data/images/r.png"],
     });
-    expect("annotationPath" in args).toBe(false);
-    expect(invokedWith("image_edit_stage_annotation")).toHaveLength(0);
     expect(renderAnnotatedPng).not.toHaveBeenCalled();
-  });
-
-  it("with marks, the marked copy takes one reference slot", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await openStudioFromChat();
-    await addReference(1);
-    await addReference(2);
-    const overlay = await loadImage();
-    fireEvent.click(brushTool());
-    drag(overlay, [10, 10], [20, 20]);
-    expect(screen.getByRole("img", { name: "photo-2.jpg" }).getAttribute("title")).toBe(
-      "photo-2.jpg: not sent while an area is marked",
-    );
-    fireEvent.change(instructionBox(), { target: { value: "blend" } });
-    await apply();
-    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-    expect(invokedWith("edit_images")[0]?.sourcePaths).toEqual(["/data/images/r.png", "/data/images/staged/p1.jpg"]);
-    expect(invokedWith("edit_images")[0]?.annotationPath).toBe("/data/images/annotations/m1.png");
   });
 
   it("a refused marked copy keeps the marks and the instruction for a retry", async () => {
@@ -925,359 +749,692 @@ describe("region tools", () => {
       }),
     );
     renderApp();
-    await openStudioFromChat();
+    await editFromChat();
     const overlay = await loadImage();
     fireEvent.click(brushTool());
-    drag(overlay, [10, 10], [20, 20]);
-    fireEvent.change(instructionBox(), { target: { value: "make it red" } });
-    await apply();
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    drag(overlay, [10, 10], [40, 30]);
+    await typeAndApply("make it red");
+    expect(
+      await within(panel()).findByText("That image is larger than 20 MB, the editor's limit. Use a smaller image."),
+    ).toBeTruthy();
     expect(invokedWith("edit_images")).toHaveLength(0);
-    expect(clearButton()).toBeTruthy();
+    expect(undoButton().disabled).toBe(false);
     expect(instructionBox().value).toBe("make it red");
-    expect(applyButton().disabled).toBe(false);
   });
 
-  it("picking another history node clears the marks", async () => {
+  it("making another image the base clears the marks", async () => {
+    nextPick = ["a.png"];
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    rows = [...rows, row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 })];
-    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
-    await within(history()).findByRole("button", { name: "Edit 1: make it snowy" });
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(addImagesButton() as HTMLButtonElement);
+    });
     const overlay = await loadImage();
     fireEvent.click(brushTool());
-    drag(overlay, [10, 10], [20, 20]);
-    expect(clearButton()).toBeTruthy();
-    fireEvent.click(within(history()).getByRole("button", { name: "Original: a red fox" }));
-    await waitFor(() => expect(clearButton()).toBeNull());
-    expect(brushTool().getAttribute("aria-pressed")).toBe("false");
+    drag(overlay, [10, 10], [40, 30]);
+    fireEvent.click(within(tray()).getByRole("button", { name: "Use a.png as the base" }));
+    expect(undoButton().disabled).toBe(true);
+  });
+});
+
+describe("errors, races and running edits (review round)", () => {
+  const twoChats = {
+    conversation_list: () => [
+      { id: 7, title: "Fox", updated_at: "", last_message: null },
+      { id: 9, title: "Other", updated_at: "", last_message: null },
+    ],
+  };
+
+  it("a 400 on more than 3 images says to use fewer, in the panel, and keeps the edit", async () => {
+    nextPick = ["a.png", "b.png", "c.png"];
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(addImagesButton() as HTMLButtonElement);
+    });
+    await typeAndApply("mix them");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect((invokedWith("edit_images")[0]?.sourcePaths as string[]).length).toBe(4);
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "invalid_request" }));
+    const text =
+      "The image service accepts up to 3 images right now (the marks count as one). Remove some and try again.";
+    expect(within(panel()).getByRole("alert").textContent).toContain(text);
+    // Shown once: not repeated as the chat's generic message.
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.queryByText("The image could not be edited. Try another instruction or image.")).toBeNull();
+    // Everything stays for the retry with fewer images.
+    expect(trayNames()).toHaveLength(4);
+    expect(instructionBox().value).toBe("mix them");
+    fireEvent.click(within(tray()).getByRole("button", { name: "Remove c.png from the edit" }));
+    fireEvent.click(within(tray()).getByRole("button", { name: "Remove b.png from the edit" }));
+    await act(async () => {
+      fireEvent.click(applyButton());
+    });
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(2));
+    expect(invokedWith("edit_images")[1]?.sourcePaths).toEqual(["/data/images/r.png", stagedPath("a.png")]);
   });
 
-  it("on the enterprise profile the region tools work and a marked edit sends the marked copy", async () => {
-    resetTauri(handlers({}, "helmcode"));
+  it("a 400 on 3 images or fewer keeps the usual message, in the panel", async () => {
+    resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
-    expect(within(toolbar()).queryByRole("button", { name: /not available with this image model/ })).toBeNull();
-    for (const tool of [brushTool(), rectTool()]) {
-      expect((tool as HTMLButtonElement).disabled).toBe(false);
-      expect(tool.getAttribute("aria-pressed")).toBe("false");
-    }
-    await addReference(1);
-    const overlay = await loadImage();
-    fireEvent.click(rectTool());
-    expect(rectTool().getAttribute("aria-pressed")).toBe("true");
-    drag(overlay, [10, 10], [50, 40]);
-    fireEvent.change(instructionBox(), { target: { value: "make the door red" } });
-    await apply();
+    await editFromChat();
+    await typeAndApply("snow");
     await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-    expect(invokedWith("image_edit_stage_annotation")).toEqual([{ profileId: "helmcode", pngBase64: "UE5HbWFya2Vk" }]);
-    expect(invokedWith("edit_images")).toEqual([
-      {
-        conversationId: 7,
-        parentMessageId: 2,
-        instruction: `make the door red\n\n${REGION_SUFFIX_EN}`,
-        sourcePaths: ["/data/images/r.png", "/data/images/staged/p1.jpg"],
-        annotationPath: "/data/images/annotations/m1.png",
-      },
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "invalid_request" }));
+    expect(within(panel()).getByRole("alert").textContent).toBe(
+      "The image could not be edited. Try another instruction or image.",
+    );
+    expect(screen.getAllByText("The image could not be edited. Try another instruction or image.")).toHaveLength(1);
+  });
+
+  it("switching chat while the edit is still starting never starts it, and the next chat can edit", async () => {
+    let stageMarked: (value: { path: string; name: string }) => void = () => {};
+    resetTauri(
+      handlers({
+        ...twoChats,
+        image_edit_stage_annotation: () =>
+          new Promise<{ path: string; name: string }>((resolve) => (stageMarked = resolve)),
+      }),
+    );
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockImplementation((() => ({
+        save: () => undefined,
+        restore: () => undefined,
+        clearRect: () => undefined,
+        beginPath: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        stroke: () => undefined,
+        strokeRect: () => undefined,
+      })) as unknown as HTMLCanvasElement["getContext"]);
+    try {
+      renderApp();
+      await editFromChat();
+      const img = canvasImage();
+      Object.defineProperty(img, "naturalWidth", { configurable: true, value: 1000 });
+      Object.defineProperty(img, "naturalHeight", { configurable: true, value: 500 });
+      fireEvent.load(img);
+      const overlay = await screen.findByTestId("edit-overlay");
+      overlay.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 }) as DOMRect;
+      fireEvent.click(within(panel()).getByRole("button", { name: "Brush" }));
+      fireEvent.pointerDown(overlay, { clientX: 10, clientY: 10, button: 0, pointerId: 1 });
+      fireEvent.pointerUp(overlay, { pointerId: 1 });
+      await typeAndApply("make it red");
+      await waitFor(() => expect(invokedWith("image_edit_stage_annotation")).toHaveLength(1));
+      // The user leaves for chat B while the marked copy is being stored.
+      fireEvent.click(screen.getByRole("button", { name: "Other" }));
+      await waitFor(() => expect(queryPanel()).toBeNull());
+      await act(async () => stageMarked({ path: "/data/images/annotations/m1.png", name: "annotation.png" }));
+      // A's edit never starts...
+      expect(invokedWith("edit_images")).toHaveLength(0);
+      // ...and B edits right away.
+      await editFromChat();
+      await typeAndApply("snow");
+      await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+      expect(invokedWith("edit_images")[0]).toMatchObject({ conversationId: 9, instruction: "snow" });
+    } finally {
+      getContext.mockRestore();
+    }
+  });
+
+  it("switching chat while an edit runs: the result lands in A, B stays clean and can edit at the same time", async () => {
+    resetTauri(handlers(twoChats));
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await waitFor(() => expect(queryPanel()).toBeNull());
+    // B shows no running edit and its composer works.
+    expect(screen.queryByText("Editing the image. It usually takes about a minute.")).toBeNull();
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).disabled).toBe(false);
+    // A second edit, in B, while A's runs.
+    await editFromChat();
+    await typeAndApply("add a hat");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(2));
+    expect(invokedWith("edit_images")[1]).toMatchObject({ conversationId: 9 });
+    // A finishes: B's edit mode is untouched (same base, still running).
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/a-result.png" }));
+    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
+    expect(within(panel()).getByText("Editing…")).toBeTruthy();
+    expect(instructionBox().value).toBe("add a hat");
+    // B finishes: its own result becomes its base.
+    await act(async () => emit("images://done", { conversation_id: 9, media_path: "/data/images/b-result.png" }));
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/b-result.png"));
+  });
+
+  it("Stop during an edit unlocks the panel; Esc and the X work again", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect((screen.getByRole("button", { name: "Stop editing" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(invokedWith("image_cancel")).toEqual([{ conversationId: 7 }]);
+    await act(async () => emit("images://stopped", { conversation_id: 7 }));
+    expect(within(panel()).queryByText("Editing…")).toBeNull();
+    expect(instructionBox().disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Stop editing" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).toBeNull();
+  });
+
+  it("a chat whose edit runs cannot be deleted until it ends", async () => {
+    resetTauri(handlers({ conversation_delete: () => undefined }));
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: 'Options for "Fox"' }));
+    const del = screen.getByRole("menuitem", { name: 'Delete chat "Fox"' });
+    expect(del.getAttribute("aria-disabled")).toBe("true");
+    expect(del.getAttribute("title")).toBe("Wait for the image to finish before deleting this chat");
+    fireEvent.click(del);
+    fireEvent.click(del);
+    expect(invokedWith("conversation_delete")).toEqual([]);
+    // Once it ends, the usual two-step delete works.
+    rows = [...rows, row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
+    // (The menu is still open: the locked item did nothing.)
+    await waitFor(() =>
+      expect(screen.getByRole("menuitem", { name: 'Delete chat "Fox"' }).getAttribute("aria-disabled")).toBeNull(),
+    );
+  });
+
+  it("files dropped while an edit runs join the next one", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await act(async () =>
+      emit("image_edit://dropped", { staged: [{ path: stagedPath("late.png"), name: "late.png" }], rejected: [] }),
+    );
+    expect(trayNames()).toEqual(["Base image: a red fox", "Use late.png as the base"]);
+    // The running edit sent only what was there at Apply.
+    expect(invokedWith("edit_images")[0]?.sourcePaths).toEqual(["/data/images/r.png"]);
+  });
+});
+
+describe("the composer's attachments in edit mode (review round)", () => {
+  const attachHandlers = {
+    attachments_pick: () => ({
+      staged: [
+        { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+        { id: "d1", kind: "text", name: "notes.txt", size: 10, preview_path: null },
+      ],
+      rejected: [],
+    }),
+    attachment_read: () => new Uint8Array([104, 105]),
+    attachments_stage_bytes: () => ({
+      id: "p1",
+      kind: "image",
+      name: "Pasted image.png",
+      size: 500,
+      preview_path: "/data/images/attachments/p1.jpg",
+    }),
+    attachment_discard: () => undefined,
+  };
+
+  it("image chips in the tray join the edit as references; documents stay with a note", async () => {
+    resetTauri(handlers(attachHandlers));
+    renderApp();
+    await screen.findByText("a red fox");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    });
+    await screen.findByText("beach.jpg");
+    await editFromChat();
+    await waitFor(() =>
+      expect(trayNames()).toEqual(["Base image: a red fox", "Use beach.jpg as the base"]),
+    );
+    expect(screen.getByText("1 reference")).toBeTruthy();
+    // The image left the attachment tray without its file being deleted.
+    expect(invokedWith("attachment_discard")).toEqual([]);
+    expect(screen.getByText("notes.txt")).toBeTruthy();
+    expect(
+      screen.getByText("These files are not part of the edit. They stay attached for your next message."),
+    ).toBeTruthy();
+    await typeAndApply("put the fox on the beach");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    expect(invokedWith("edit_images")[0]?.sourcePaths).toEqual([
+      "/data/images/r.png",
+      "/data/images/attachments/i1.jpg",
     ]);
   });
 
-  it("a refused marked copy on Helmcode names the limit and keeps the marks", async () => {
-    resetTauri(
-      handlers(
-        {
-          image_edit_stage_annotation: () => {
-            throw "image_too_large";
-          },
-        },
-        "helmcode",
-      ),
-    );
+  it("an image pasted while editing joins the edit, not the next message", async () => {
+    resetTauri(handlers(attachHandlers));
     renderApp();
-    await openStudioFromChat();
-    const overlay = await loadImage();
-    fireEvent.click(brushTool());
-    drag(overlay, [10, 10], [20, 20]);
-    fireEvent.change(instructionBox(), { target: { value: "make it red" } });
-    await apply();
+    await editFromChat();
+    const file = new File([new Uint8Array([1, 2, 3])], "clip.png", { type: "image/png" });
+    await act(async () => {
+      fireEvent.paste(instructionBox(), {
+        clipboardData: { files: [file], getData: () => "" },
+      });
+    });
+    await waitFor(() =>
+      expect(trayNames()).toEqual(["Base image: a red fox", "Use Pasted image.png as the base"]),
+    );
+    expect(screen.queryByText("These files are not part of the edit. They stay attached for your next message.")).toBeNull();
+  });
+});
+
+describe("Esc and Cmd+Z never throw work away by surprise (review round)", () => {
+  let getContext: { mockRestore: () => void };
+  beforeEach(() => {
+    getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockImplementation((() => ({
+        save: () => undefined,
+        restore: () => undefined,
+        clearRect: () => undefined,
+        beginPath: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        stroke: () => undefined,
+        strokeRect: () => undefined,
+      })) as unknown as HTMLCanvasElement["getContext"]);
+  });
+  afterEach(() => getContext.mockRestore());
+
+  const undoButton = () =>
+    within(panel()).getByRole("button", { name: "Undo the last mark (Cmd or Ctrl + Z)" }) as HTMLButtonElement;
+
+  async function markOnce(): Promise<void> {
+    const img = canvasImage();
+    Object.defineProperty(img, "naturalWidth", { configurable: true, value: 1000 });
+    Object.defineProperty(img, "naturalHeight", { configurable: true, value: 500 });
+    fireEvent.load(img);
+    const overlay = await screen.findByTestId("edit-overlay");
+    overlay.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 }) as DOMRect;
+    fireEvent.click(within(panel()).getByRole("button", { name: "Brush" }));
+    fireEvent.pointerDown(overlay, { clientX: 10, clientY: 10, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(overlay, { pointerId: 1 });
+  }
+
+  it("Esc with marks clears the marks first; the next Esc leaves", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await markOnce();
+    expect(undoButton().disabled).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).not.toBeNull();
+    expect(within(panel()).queryByRole("button", { name: "Clear marks" })).toBeNull();
+    // A stray Esc is undoable: Cmd+Z brings the marks back.
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(within(panel()).getByRole("button", { name: "Clear marks" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).toBeNull();
+  });
+
+  it("Esc with references asks for a second Esc", async () => {
+    nextPick = ["a.png"];
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(addImagesButton() as HTMLButtonElement);
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).not.toBeNull();
     expect(
-      await screen.findByText(
-        "That image is larger than 20 MB, the editor's limit. Use a smaller image.",
+      within(panel()).getByText(
+        "Press Esc again to stop editing. Marks and references will be cleared; images you had attached go back to your message if you did not use them.",
       ),
     ).toBeTruthy();
-    expect(invokedWith("edit_images")).toHaveLength(0);
-    expect(clearButton()).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryPanel()).toBeNull();
   });
-});
 
-describe("toolbar", () => {
-
-  it("zoom switches between fit and actual size", async () => {
+  it("Cmd+Z does not reach the marks under an open lightbox; Esc closes the lightbox only", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
-    const fit = screen.getByRole("button", { name: "Fit to view" });
-    const actual = screen.getByRole("button", { name: "Actual size" });
-    expect(fit.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(actual);
-    expect(actual.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("region", { name: "Canvas" }).classList.contains("actual")).toBe(true);
+    await editFromChat();
+    await markOnce();
+    const menu = await openMenu("a red fox");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Expand" }));
+    expect(screen.getByRole("dialog", { name: "Image: a red fox" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(undoButton().disabled).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(undoButton().disabled).toBe(false);
+    // Focus is back on the image, not lost.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Image options: a red fox" }));
   });
 });
 
-describe("Spanish", () => {
-  it("names the Studio in Spanish", async () => {
-    resetTauri(handlers());
-    renderApp("es");
-    await screen.findByText("a red fox");
-    expect(screen.getByRole("button", { name: "Estudio de imagen" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Editar imagen" }));
-    await screen.findByRole("region", { name: "Estudio de imagen" });
-    expect(screen.getByRole("textbox", { name: "¿Qué quieres cambiar?" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Aplicar edición" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Añadir referencia" })).toBeTruthy();
-    expect(screen.getByRole("navigation", { name: "Historial de ediciones" })).toBeTruthy();
-    const toolbar = screen.getByRole("toolbar", { name: "Herramientas de edición" });
-    expect(within(toolbar).queryByText("Próximamente")).toBeNull();
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Pincel" }));
-    expect(within(toolbar).getByRole("button", { name: "Pincel" }).getAttribute("aria-pressed")).toBe("true");
-    expect(within(toolbar).getByText("Pinta sobre la zona que quieres cambiar.")).toBeTruthy();
-    expect(within(toolbar).getByRole("button", { name: "Rectángulo" })).toBeTruthy();
-  });
-});
+describe("review round 2", () => {
+  const twoChats = {
+    conversation_list: () => [
+      { id: 7, title: "Fox", updated_at: "", last_message: null },
+      { id: 9, title: "Other", updated_at: "", last_message: null },
+    ],
+  };
 
-describe("removing the base image", () => {
-  const removeBaseButton = (label: string) =>
-    screen.getByRole("button", { name: `Remove base image ${label} and start over` }) as HTMLButtonElement;
-  const canvas = () => screen.getByRole("region", { name: "Canvas" });
-
-  it("the X on the base starts a fresh session: empty canvas, tray and history; the chat stays as it was", async () => {
-    resetTauri(handlers());
+  it("an edit left running, then reopened, still reports its error (in the chat)", async () => {
+    resetTauri(handlers(twoChats));
     renderApp();
-    await openStudioFromChat();
-    await addReference(1);
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
+    await editFromChat();
+    await typeAndApply("make it snowy");
     await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
-    rows = [...rows, row(3, "assistant", "make it snowy", { media_path: "/data/images/e.png", parent_message_id: 2 })];
-    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
-    await within(history()).findByRole("button", { name: "Edit 1: make it snowy" });
-    // A mark on the result, so the tool state has something to reset.
-    fireEvent.click(screen.getByRole("button", { name: "Brush" }));
-    expect(screen.getByRole("button", { name: "Brush" }).getAttribute("aria-pressed")).toBe("true");
+    // Leave A, come back while it runs, open the edit mode again.
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await waitFor(() => expect(queryPanel()).toBeNull());
+    // (A still runs: its row reads "Fox Replying".)
+    fireEvent.click(screen.getByRole("button", { name: /^Fox/ }));
+    await editFromChat();
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "server" }));
+    // Not the edit mode's job: the chat says it, once.
+    expect(screen.getAllByText("The image editor had a problem. Try again.")).toHaveLength(1);
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+  });
 
-    fireEvent.click(removeBaseButton("make it snowy"));
-
-    // The canvas shows the empty state with the file picker, focused.
-    expect(within(canvas()).queryByRole("img")).toBeNull();
-    expect(within(canvas()).getByText("Get started: add an image or choose a file")).toBeTruthy();
-    expect(within(canvas()).getByText(/pick a chat in the sidebar and use Edit image/)).toBeTruthy();
-    const choose = within(canvas()).getByRole("button", { name: "Choose image" });
-    await waitFor(() => expect(document.activeElement).toBe(choose));
-    // Tray and history are empty; the tools are off and disabled.
-    expect(screen.queryByRole("img", { name: /Base image \(locked\)/ })).toBeNull();
-    expect(screen.queryByRole("img", { name: "photo-1.jpg" })).toBeNull();
-    expect(screen.getByText("0 of 2 references")).toBeTruthy();
-    expect(screen.queryByRole("navigation", { name: "Edit history" })).toBeNull();
-    const brush = screen.getByRole("button", { name: "Brush" }) as HTMLButtonElement;
-    expect(brush.disabled).toBe(true);
-    expect(brush.getAttribute("aria-pressed")).toBe("false");
-    expect(applyButton().disabled).toBe(true);
-    // Nothing in the chat is touched (no delete, no message change).
-    expect(invokedWith("conversation_delete")).toEqual([]);
-
-    // The next base opens a new session: its edit creates its own conversation.
+  it("an image being created while the edit mode opens reports its own error in the chat", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Image description" }), { target: { value: "a cat" } });
     await act(async () => {
-      fireEvent.click(choose);
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Image description" }), { key: "Enter" });
     });
-    await waitFor(() => expect(canvasImage().getAttribute("alt")).toBe("Image being edited: photo-2.jpg"));
-    expect(within(history()).getAllByRole("button")).toHaveLength(1);
-    fireEvent.change(instructionBox(), { target: { value: "add a hat" } });
-    await apply();
-    await waitFor(() =>
-      expect(invokedWith("edit_images")[1]).toEqual({
-        conversationId: 8,
-        parentMessageId: null,
-        instruction: "add a hat",
-        sourcePaths: ["/data/images/staged/p2.jpg"],
+    await waitFor(() => expect(invokedWith("image_generate")).toHaveLength(1));
+    await editFromChat();
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "rate_limited" }));
+    expect(screen.getByText("You reached this month's image limit. It renews next month.")).toBeTruthy();
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+  });
+
+  it("the panel's error sits above the canvas, so it shows even when the panel scrolls", async () => {
+    resetTauri(
+      handlers({
+        edit_images: () => {
+          throw "image_too_large";
+        },
       }),
     );
-    expect(invokedWith("conversation_create")).toEqual([{ profileId: "nan" }]);
+    renderApp();
+    await editFromChat();
+    await typeAndApply("snow");
+    const alert = await within(panel()).findByRole("alert");
+    const toolbar = within(panel()).getByRole("toolbar", { name: "Editing tools" });
+    expect(alert.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("the X is disabled while an edit runs (the result must land in this session)", async () => {
+  it("the delete lock's reason is announced, not only shown on hover", async () => {
     resetTauri(handlers());
     renderApp();
-    await openStudioFromChat();
-    expect(removeBaseButton("a red fox").disabled).toBe(false);
-    fireEvent.change(instructionBox(), { target: { value: "make it snowy" } });
-    await apply();
-    await act(async () => emit("images://started", { conversation_id: 7 }));
-    expect(removeBaseButton("a red fox").disabled).toBe(true);
-    fireEvent.click(removeBaseButton("a red fox"));
-    expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png");
-  });
-
-  it("is labelled in Spanish", async () => {
-    resetTauri(handlers());
-    renderApp("es");
-    await screen.findByText("a red fox");
-    fireEvent.click(screen.getByRole("button", { name: "Editar imagen" }));
-    await screen.findByRole("region", { name: "Estudio de imagen" });
-    fireEvent.click(screen.getByRole("button", { name: "Quitar la imagen base a red fox y empezar de nuevo" }));
-    expect(screen.getByText("Empieza: añade una imagen o elige un fichero")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Elegir imagen" })).toBeTruthy();
+    await editFromChat();
+    await typeAndApply("snow");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: 'Options for "Fox"' }));
+    const del = screen.getByRole("menuitem", { name: 'Delete chat "Fox"' });
+    const reason = document.getElementById(del.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toBe("Wait for the image to finish before deleting this chat");
   });
 });
 
-describe("removing an image from the preview pane", () => {
-  it("the X on an app image takes it out of the preview, never deleting anything", async () => {
+describe("images lent by the composer's tray (review round 2)", () => {
+  const attachHandlers = {
+    attachments_pick: () => ({
+      staged: [
+        { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+      ],
+      rejected: [],
+    }),
+    attachment_discard: () => undefined,
+  };
+
+  async function attachBeach(): Promise<void> {
+    await screen.findByText("a red fox");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    });
+    await screen.findByText("beach.jpg");
+  }
+
+  it("go back to the tray when the edit mode closes with the X", async () => {
+    resetTauri(handlers(attachHandlers));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("go back to their chat's tray when the user switches chat", async () => {
+    resetTauri(
+      handlers({
+        ...attachHandlers,
+        conversation_list: () => [
+          { id: 7, title: "Fox", updated_at: "", last_message: null },
+          { id: 9, title: "Other", updated_at: "", last_message: null },
+        ],
+      }),
+    );
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await waitFor(() => expect(queryPanel()).toBeNull());
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Fox" }));
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+  });
+
+  it("no tray note or chip flickers while the base is still loading", async () => {
+    let ready: (value: { path: string; name: string }) => void = () => {};
+    resetTauri(
+      handlers({
+        ...attachHandlers,
+        image_edit_stage: () => new Promise<{ path: string; name: string }>((resolve) => (ready = resolve)),
+      }),
+    );
+    renderApp();
+    await attachBeach();
+    const menu = await openMenu("a red fox");
+    await act(async () => {
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit" }));
+    });
+    expect(within(panel()).getByText("Preparing the image…")).toBeTruthy();
+    expect(screen.queryByText("These files are not part of the edit. They stay attached for your next message.")).toBeNull();
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeNull();
+    await act(async () => ready({ path: "/data/images/r.png", name: "r.png" }));
+    await waitFor(() => expect(trayNames()).toEqual(["Base image: a red fox", "Use beach.jpg as the base"]));
+  });
+});
+
+describe("which attached images go back to the message (review round 3)", () => {
+  const handlersWithAttach = {
+    attachments_pick: () => ({
+      staged: [
+        { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+      ],
+      rejected: [],
+    }),
+    attachments_stage_bytes: () => ({
+      id: "p1",
+      kind: "image",
+      name: "Pasted image.png",
+      size: 500,
+      preview_path: "/data/images/attachments/p1.jpg",
+    }),
+    attachment_discard: () => undefined,
+  };
+  const chip = (name: string) => screen.queryByText(name, { selector: ".attach-name" });
+
+  async function attachBeach(): Promise<void> {
+    await screen.findByText("a red fox");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    });
+    await screen.findByText("beach.jpg");
+  }
+
+  async function finishEdit(id: number, path: string): Promise<void> {
+    rows = [...rows, row(id, "assistant", "done", { media_path: path, parent_message_id: 2 })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: path }));
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe(`asset://localhost/${path}`));
+  }
+
+  it("an image pasted during the edit, then used, never comes back to the message", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await editFromChat();
+    const file = new File([new Uint8Array([1, 2, 3])], "clip.png", { type: "image/png" });
+    await act(async () => {
+      fireEvent.paste(instructionBox(), { clipboardData: { files: [file], getData: () => "" } });
+    });
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("use the clip");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await finishEdit(3, "/data/images/e1.png");
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+    expect(chip("Pasted image.png")).toBeNull();
+  });
+
+  it("an image pasted during the edit and never used does not come back either (its file is discarded)", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await editFromChat();
+    const file = new File([new Uint8Array([1, 2, 3])], "clip.png", { type: "image/png" });
+    await act(async () => {
+      fireEvent.paste(instructionBox(), { clipboardData: { files: [file], getData: () => "" } });
+    });
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(chip("Pasted image.png")).toBeNull();
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "p1" }]);
+  });
+
+  it("a chip attached before the edit comes back when no edit ran", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("a chip attached before the edit does not come back once an edit used it", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("put the fox on the beach");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await finishEdit(3, "/data/images/e1.png");
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(queryPanel()).toBeNull();
+    expect(chip("beach.jpg")).toBeNull();
+    // Its file is kept (an edit used it); the 24 h sweep removes it.
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("an attached image removed from the edit with its X is dropped, not returned", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.click(within(tray()).getByRole("button", { name: "Remove beach.jpg from the edit" }));
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "i1" }]);
+    // It does not come back into the edit, nor to the message on close.
+    expect(trayNames()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(chip("beach.jpg")).toBeNull();
+  });
+});
+
+describe("final polish (review round 4)", () => {
+  const pane = () => screen.queryByRole("complementary", { name: "Preview" });
+
+  it("an edit result does not pop the preview pane open while the edit mode shows it", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await typeAndApply("snow");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    rows = [...rows, row(3, "assistant", "snow", { media_path: "/data/images/e.png", parent_message_id: 2 })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
+    await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/e.png"));
+    await screen.findByText("Edited");
+    expect(pane()).toBeNull();
+  });
+
+  it("an already open preview pane switches to the edit result", async () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("a red fox");
+    // The finished reply opens r.png in the pane.
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Preview" });
-    const remove = within(pane).getByRole("button", { name: "Remove from preview" });
-    expect(remove.getAttribute("title")).toBe("Remove from preview");
-    const calls = invokedWith("conversation_delete").length;
-    fireEvent.click(remove);
-    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Preview" })).toBeNull());
-    // Forgotten, not just hidden: no reopen toggle for the removed image.
-    expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
-    expect(invokedWith("conversation_delete")).toHaveLength(calls);
-    // The chat image is still there, and another image can be opened.
-    expect(screen.getByRole("button", { name: "Edit image" })).toBeTruthy();
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    await screen.findByRole("complementary", { name: "Preview" });
+    await editFromChat();
+    await typeAndApply("snow");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    rows = [...rows, row(3, "assistant", "snow", { media_path: "/data/images/e.png", parent_message_id: 2 })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/e.png" }));
+    await waitFor(() =>
+      expect(
+        within(pane() as HTMLElement)
+          .getAllByRole("img")
+          .some((img) => img.getAttribute("src") === "asset://localhost//data/images/e.png"),
+      ).toBe(true),
+    );
+  });
+
+  it("without the edit mode, a finished image still opens the pane as before", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    rows = [...rows, row(3, "assistant", "a cat", { media_path: "/data/images/c.png" })];
+    await act(async () => emit("images://done", { conversation_id: 7, media_path: "/data/images/c.png" }));
     expect(await screen.findByRole("complementary", { name: "Preview" })).toBeTruthy();
   });
 
-  it("a user image file gets the X too; other previews keep only the pane close", async () => {
-    rows.push(row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/cat.png", kind: "file" }] }));
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("Saved.");
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Preview" });
-    expect(within(pane).getByRole("button", { name: "Remove from preview" })).toBeTruthy();
-    cleanup();
-
-    rows = [row(1, "user", "hola"), row(4, "assistant", "Done.", { artifacts: [{ path: "/Users/ana/data.csv", kind: "file" }] })];
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("Done.");
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const csvPane = await screen.findByRole("complementary", { name: "Preview" });
-    expect(within(csvPane).queryByRole("button", { name: "Remove from preview" })).toBeNull();
-    expect(within(csvPane).getByRole("button", { name: "Close preview" })).toBeTruthy();
-  });
-
-  it("is labelled in Spanish", async () => {
-    resetTauri(handlers());
-    renderApp("es");
-    await screen.findByText("a red fox");
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
-    expect(within(pane).getByRole("button", { name: "Quitar de la vista previa" })).toBeTruthy();
-  });
-});
-
-describe("the folder-grant refusal opens Settings", () => {
-  const settingsHandlers = {
-    tools_settings_get: () => ({ tools_allow_run_command: true }),
-    memory_settings_get: () => ({ mode: "remote" }),
-    app_info: () => ({ version: "0.2.0" }),
-  };
-  const refused = () => {
-    throw "source_not_allowed";
-  };
-
-  it("keeps the message and adds Open Settings on the folders section; Back returns to the Studio", async () => {
-    const scrolled: Element[] = [];
-    const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolled.push(this);
-    };
-    try {
-      resetTauri(handlers({ ...settingsHandlers, image_edit_pick: refused }));
-      renderApp();
-      await openStudioFromChat();
-      await act(async () => {
-        fireEvent.click(addReferenceButton() as HTMLButtonElement);
-      });
-      const alert = await screen.findByRole("alert");
-      expect(
-        within(alert).getByText(
-          "Only images inside your working folders can be used. Add the folder in Settings first.",
-        ),
-      ).toBeTruthy();
-      const open = within(alert).getByRole("button", { name: "Open Settings to add a working folder" });
-      expect(open.textContent).toBe("Open Settings");
-
-      fireEvent.click(open);
-      expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
-      expect(queryStudio()).toBeNull();
-      await waitFor(() =>
-        expect(scrolled.some((el) => el.getAttribute("aria-labelledby") === "ws-title")).toBe(true),
-      );
-
-      // Back returns to the same Studio session (base and tray intact).
-      fireEvent.click(screen.getByRole("button", { name: "Back to the Image Studio" }));
-      await studio();
-      expect(canvasImage().getAttribute("alt")).toBe("Image being edited: a red fox");
-      expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
-    } finally {
-      Element.prototype.scrollIntoView = original;
-    }
-  });
-
-  it("works from the empty Studio when staging a preview file is refused", async () => {
-    rows.push(row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/cat.png", kind: "file" }] }));
-    resetTauri(handlers({ ...settingsHandlers, image_edit_stage: refused }));
-    renderApp();
-    await screen.findByText("Saved.");
-    await act(async () => emit("chat://done", { conversation_id: 7 }));
-    const pane = await screen.findByRole("complementary", { name: "Preview" });
-    fireEvent.click(within(pane).getByRole("button", { name: "Edit image" }));
-    await studio();
-    fireEvent.click(await screen.findByRole("button", { name: "Open Settings to add a working folder" }));
-    expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
-  });
-
-  it("other errors stay a plain message with no Settings action", async () => {
+  it("a failed edit does not count as using the attached images: they still go back", async () => {
     resetTauri(
       handlers({
-        image_edit_pick: () => {
-          throw "unsupported_image";
-        },
+        attachments_pick: () => ({
+          staged: [
+            { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+          ],
+          rejected: [],
+        }),
+        attachment_discard: () => undefined,
       }),
     );
     renderApp();
-    await openStudioFromChat();
-    await act(async () => {
-      fireEvent.click(addReferenceButton() as HTMLButtonElement);
-    });
-    expect(await screen.findByText("Use a PNG, JPEG or WebP image.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Open Settings/ })).toBeNull();
-  });
-
-  it("reads Abrir Ajustes in Spanish, with the same message", async () => {
-    resetTauri(handlers({ ...settingsHandlers, image_edit_pick: refused }));
-    renderApp("es");
     await screen.findByText("a red fox");
-    fireEvent.click(screen.getByRole("button", { name: "Editar imagen" }));
-    await screen.findByRole("region", { name: "Estudio de imagen" });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Añadir referencia" }));
+      fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     });
-    expect(
-      await screen.findByText(
-        "Solo puedes usar imágenes de tus carpetas de trabajo. Añade la carpeta en Ajustes primero.",
-      ),
-    ).toBeTruthy();
-    const open = screen.getByRole("button", { name: "Abrir Ajustes para añadir una carpeta de trabajo" });
-    expect(open.textContent).toBe("Abrir Ajustes");
+    await screen.findByText("beach.jpg");
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("put the fox on the beach");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "server" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
   });
 });

@@ -27,6 +27,8 @@ mod conn_test;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;
+// "Send feedback" to the active profile's `/v1/feedback` (FEEDBACK.md F3).
+mod feedback;
 // Image editing (`/v1/images/edits`, desktop sessions only).
 mod image_edit;
 mod image_edit_fit;
@@ -38,6 +40,9 @@ mod links;
 mod memory;
 // Centralized notifications (NaN only): in-app channel + local images.
 mod notifications;
+// Native host transport to the browser extension (F1): framing, protocol,
+// the app's IPC server and the relay Chrome launches.
+mod native_host;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
 // Issue #57: shared artifact links shown with their content in the pane.
@@ -239,6 +244,40 @@ fn accepts_file_drops(window_label: &str) -> bool {
     window_label == "main"
 }
 
+/// Native host relay mode: the exit code when Chrome launched this
+/// executable for the extension, `None` for a normal launch (see
+/// `native_host::relay`).
+pub fn native_host_relay(first_arg: Option<std::ffi::OsString>) -> Option<i32> {
+    native_host::relay::main(first_arg.as_deref())
+}
+
+/// Where a native file drop on the chat window goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropRoute {
+    /// The composer's attachment tray (it applies its own checks).
+    Attachments,
+    /// The chat's image edit mode (its image tray).
+    ImageEdit,
+    /// The feedback modal (its screenshot tray).
+    Feedback,
+    /// Nowhere: a drag that started inside the page.
+    Ignore,
+}
+
+/// The feedback modal, while open, takes the drop (it sits above
+/// everything); otherwise the edit mode, while open; otherwise the
+/// composer. An in-page drag (WebKitGTK may surface one as a native drop)
+/// is never staged by the modal or the edit mode.
+fn route_drop(feedback_accepting: bool, edit_accepting: bool, in_page_drag: bool) -> DropRoute {
+    match (feedback_accepting, edit_accepting, in_page_drag) {
+        (true, _, true) => DropRoute::Ignore,
+        (true, _, false) => DropRoute::Feedback,
+        (false, true, true) => DropRoute::Ignore,
+        (false, true, false) => DropRoute::ImageEdit,
+        (false, false, _) => DropRoute::Attachments,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Debug and release builds expose exactly the same IPC surface: the
@@ -248,6 +287,8 @@ pub fn run() {
         .manage(device_flow::DeviceLoginState::default())
         .manage(chat::ChatState::default())
         .manage(attachments::AttachmentsState::default())
+        .manage(image_edit::EditDropState::default())
+        .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
         .manage(images::ImagesState::default())
         .manage(tools::ToolsState::default())
@@ -303,6 +344,9 @@ pub fn run() {
                 // startup).
                 images::sweep_orphans_in_background(dir);
             }
+            // Browser extension (F1): the local IPC server the native host
+            // relay connects to. Background; never fails startup.
+            native_host::init(app);
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
@@ -315,16 +359,41 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
-        // Chat attachments: files dropped on the MAIN window are read by the
-        // core from the native drop event (the renderer never names a
-        // path) and announced as `attachments://dropped`.
+        // A (re)loaded chat page starts with the edit mode closed: a reload
+        // or a renderer crash never leaves drops routed to an edit tray
+        // nobody shows.
+        .on_page_load(|webview, payload| {
+            if accepts_file_drops(webview.label())
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                let app = webview.app_handle();
+                app.state::<image_edit::EditDropState>().reset();
+                app.state::<feedback::FeedbackDropState>()
+                    .set_accepting(false);
+            }
+        })
+        // Files dropped on the MAIN window are read by the core from the
+        // native drop event (the renderer never names a path) and announced
+        // as `attachments://dropped`, or `image_edit://dropped` while the
+        // chat's image edit mode is open.
         .on_window_event(|window, event| {
             if accepts_file_drops(window.label())
                 && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
                     event
                 && !paths.is_empty()
             {
-                attachments::stage_dropped(window.app_handle(), paths.clone());
+                let app = window.app_handle();
+                let route = route_drop(
+                    app.state::<feedback::FeedbackDropState>().accepts_drop(),
+                    app.state::<image_edit::EditDropState>().accepts_drop(),
+                    app.state::<attachments::AttachmentsState>().in_page_drag(),
+                );
+                match route {
+                    DropRoute::ImageEdit => image_edit::stage_dropped(app, paths.clone()),
+                    DropRoute::Feedback => feedback::stage_dropped(app, paths.clone()),
+                    DropRoute::Attachments => attachments::stage_dropped(app, paths.clone()),
+                    DropRoute::Ignore => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -377,9 +446,12 @@ pub fn run() {
             images::image_cancel,
             images::image_save_as,
             image_edit::edit_images,
+            feedback::feedback_send,
+            feedback::feedback_set_accepting,
             image_edit::image_edit_pick,
             image_edit::image_edit_stage,
             image_edit::image_edit_stage_annotation,
+            image_edit::image_edit_drop_target,
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
@@ -421,7 +493,11 @@ pub fn run() {
             updater::update_install,
             browser::browser_state,
             browser::browser_control,
-            browser::browser_set_language
+            browser::browser_set_language,
+            // Browser extension (F1).
+            native_host::extension_status,
+            // Browser extension UX (F5).
+            tools::tools_set_browser_backend
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -536,6 +612,23 @@ mod tests {
             assert!(!text.contains(&format!("\"{}\"", browser::LABEL)));
             assert!(!text.contains("\"remote\""));
         }
+    }
+
+    #[test]
+    fn a_drop_goes_to_the_edit_mode_only_while_it_is_open() {
+        assert_eq!(route_drop(false, false, false), DropRoute::Attachments);
+        // The attachment tray applies its own in-page-drag check.
+        assert_eq!(route_drop(false, false, true), DropRoute::Attachments);
+        assert_eq!(route_drop(false, true, false), DropRoute::ImageEdit);
+        assert_eq!(route_drop(false, true, true), DropRoute::Ignore);
+    }
+
+    #[test]
+    fn the_open_feedback_modal_takes_the_drop_over_everything() {
+        assert_eq!(route_drop(true, false, false), DropRoute::Feedback);
+        assert_eq!(route_drop(true, true, false), DropRoute::Feedback);
+        assert_eq!(route_drop(true, false, true), DropRoute::Ignore);
+        assert_eq!(route_drop(true, true, true), DropRoute::Ignore);
     }
 
     #[test]

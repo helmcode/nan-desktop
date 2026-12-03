@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.24 - 2026-12-01 - Editar imagenes desde el chat y compartir skills con personas concretas
+
+### Changed
+- Las imagenes se editan en el propio chat: el Estudio de imagen desaparece. Pulsa cualquier imagen del chat (creada, editada o adjuntada) y elige Editar, Ampliar o Guardar. Al editar aparecen encima del cuadro de texto la imagen, el pincel y el rectangulo; escribe el cambio en el chat y pulsa Intro. El resultado sale en la misma conversacion y queda como base para seguir cambiandolo. La X de "Editando..." sale del modo edicion; Esc primero borra las marcas y, si hay referencias, te pide pulsarlo otra vez. El boton "Guardar como..." bajo cada imagen pasa al menu (Guardar).
+- Hasta 5 imagenes por edicion: una base (la que cambia) y hasta 4 de referencia. Pulsa cualquiera para hacerla la base antes de enviar. Las imagenes que ya tenias adjuntas o que pegas mientras editas entran en la edicion como referencias.
+- Mientras se crea o se edita una imagen, la conversacion no se puede borrar hasta que termine.
+
+### New
+- Ampliar una imagen: se ve en grande, ajustada a la ventana o con zoom (del 50 % al 400 %).
+- Anade imagenes de cualquier carpeta de tu ordenador con el boton de imagen del cuadro de texto (puedes elegir varias a la vez) o arrastrandolas al chat mientras editas. La app solo copia las que eliges y no da acceso a esas carpetas al asistente.
+- Deshacer en el pincel y el rectangulo: el boton Deshacer o Cmd+Z (Ctrl+Z en Windows y Linux) quita solo la ultima marca. "Borrar marcas" sigue quitandolas todas.
+- Guardar tambien funciona con las imagenes que adjuntas a un mensaje.
+- Compartir una skill con personas concretas del equipo: al compartir eliges "Todo el equipo" (como hasta ahora, con aprobacion de un administrador) o "Personas concretas", buscas por nombre o correo y marcas a quien quieras (hasta 50). Esas personas la tienen al momento, sin revision, y nadie mas la ve. En tus skills se ve con quien esta compartida y puedes cambiar las personas cuando quieras. En la biblioteca del equipo, las que te comparten a ti dicen "Compartida contigo por" y su autor. Con un servidor que aun no lo admite, compartir sigue funcionando igual que antes.
+
+### Fixed
+- Tus propias skills del equipo se pueden editar: en la pestana Equipo, las que compartiste tu tienen "Editar" (en lugar de "Duplicar"). Se abren con sus archivos adjuntos para cambiarlos, anadir o quitar, y "Recompartir" actualiza la misma skill del equipo. Antes solo se podian duplicar, y la copia no se podia volver a compartir porque el nombre ya existia.
+- Las skills del equipo vuelven a decir quien las compartio (su correo); antes salia "Compartida por  (equipo)" sin nombre. En el chat, una skill que te compartieron a ti dice "Compartida contigo por" su autor en lugar de "(equipo)".
+- Una skill del equipo que su autor vuelve a enviar a revision (por ejemplo, de personas concretas a todo el equipo) sigue disponible con su version aprobada hasta que un administrador decide; antes desaparecia de la biblioteca mientras tanto.
+- Nota: si vuelves a la version 0.2.23 despues de usar esta, la app olvida que skills tuyas estaban compartidas con el equipo (las skills y la biblioteca del equipo no se pierden; solo tendrias que volver a compartirlas).
+- Para actualizar un archivo adjunto de una skill basta con adjuntar la nueva version con el mismo nombre: sustituye a la anterior en lugar de dar el error "ya hay un archivo adjunto".
+
 ## 0.2.23 - 2026-11-29 - Editar imagenes en Helmcode y fotos del movil
 
 ### Fixed

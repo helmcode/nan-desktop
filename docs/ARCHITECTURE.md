@@ -269,6 +269,27 @@ implementation map (`src-tauri/src/telemetry.rs`):
   platform-independent parsers (`parse_windows_ver`: first
   `d+.d+.d+(.d+)?` in `ver` output in any language; `parse_os_release`).
 
+## Send feedback (FEEDBACK.md F3)
+
+- **Renderer:** `src/feedback/FeedbackModal.tsx` (type, message with
+  counter, screenshot tray: paste, picker, window drop; thumbnails on a
+  canvas) and `src/feedback/feedback.ts` (limits, tray rules, page mapping,
+  shortcut, IPC). `App.tsx` owns the open state, the draft (closing keeps
+  it, a sent report clears it), the Cmd/Ctrl+Shift+F listener (ignored
+  while another modal dialog is open) and the toast; `UserMenu` shows the entry.
+- **Core:** `src-tauri/src/feedback.rs`. `feedback_send` reads the active
+  profile, builds the body (`build_body`: closed type set, trimmed message,
+  `channel: "desktop"`, `client.name: "nan-desktop"` + the package version,
+  `sanitize_page`, sniffed attachments) and POSTs it with the vault key to
+  `chat::inference_base(active) + "/feedback"` (`build_request`), no
+  redirects, 120 s timeout, reply capped at 16 KiB. `classify_reply` maps
+  the status to a kind; no server text reaches the renderer, which shows
+  its own localized copy (thank-you toast included).
+- **Drops:** `FeedbackDropState` (set by `feedback_set_accepting` while the
+  modal is mounted, reset on page load). `route_drop` in `lib.rs` gives the
+  open modal priority over the image edit mode and the composer;
+  `read_dropped` emits `feedback://dropped` with bytes and reject kinds.
+
 ## T4 chat MVP (S3)
 
 After sign-in the app is a full chat client: streaming SSE replies, markdown
@@ -650,14 +671,24 @@ under the assistant bubble, with the prompt as its caption.
 > `POST {platform_base}/v1/desktop/images/generations` on BOTH tenants: the
 > desktop session JWT as bearer (not the inference key), multipart
 > `prompt`, `size`, `n=1` (never `model`; the server forces it). Editing
-> (the Image Studio) is offered on both profiles too, with the same model,
-> on a per-profile route: community `/v1/images/edits`, enterprise
-> `/v1/desktop/images/edits`. Both take the base plus up to 2 references
-> (3 images; the region tools' marked copy takes one of those slots), so
-> the brush and rectangle work on both. Size: the core accepts sources up
+> happens in the chat (no separate view: a chat image's menu offers Edit,
+> Expand and Save; the composer offers "Edit images") and is offered on both
+> profiles too, with the same model, on a per-profile route: community
+> `/v1/images/edits`, enterprise `/v1/desktop/images/edits`. The user picks
+> the base plus up to 4 references (5 images,
+> `image_edit::MAX_USER_EDIT_IMAGES`); the region tools' marked copy rides
+> in one extra wire slot, so a request carries at most 6 images
+> (`MAX_EDIT_REQUEST_IMAGES`, the bridge's `MAX_EDIT_IMAGES`), and the
+> brush and rectangle work on both. Images come from the chat (generated,
+> edited, attached), from the core's native multi-select dialog or from a
+> drop on the chat window while editing: any folder, because the path comes
+> from the OS, never from the web view; the core stages only those files
+> (deny-list, app data folder, size, magic bytes and 50 MP still enforced)
+> and never widens a folder grant. A user file the web view NAMES (shown in
+> the chat or the preview pane) still needs its folder grant. Size: the core accepts sources up
 > to 20 MiB (both tenants; refused when picked, staged and again at edit
 > time with `image_too_large`; over 50 MP, the shrink's decode cap, is
-> `image_too_many_pixels`, checked by header at pick). The Studio renders
+> `image_too_many_pixels`, checked by header at pick). The renderer draws
 > the marked copy at a long side of at most 2048 px (`annotationCanvasSize`)
 > so a 24 MP photo's copy stays a few MB. The binding limits are the image bridge's
 > (`platform/devops` `cloudflare/nan-images-bridge/src/index.js`:
@@ -667,7 +698,7 @@ under the assistant bubble, with the prompt as its caption.
 > EXIF orientation applied, long side 2048 px (then 1536, 1024), JPEG q88
 > for photos, the marked copy PNG when it fits else JPEG q92, never
 > upscaled, and the largest goes down a step while the sources' base64
-> exceeds 15 MiB. An image that already fits is sent byte for byte; the
+> exceeds 15 MiB (six phone photos still fit, tested). An image that already fits is sent byte for byte; the
 > files on disk are never changed. A phone photo therefore just works
 > instead of getting the bridge's
 > generic 400. The model may answer JPEG or PNG: images are saved as
@@ -680,7 +711,7 @@ under the assistant bubble, with the prompt as its caption.
 > they differ, this note wins.
 
 **v1 scope (L13 product review): generation ONLY** (superseded: image
-editing now ships in the Image Studio, see the note above).
+editing now ships in the chat, see the note above).
 
 ### Architecture: bytes stay in the Rust core (S4)
 
@@ -1091,24 +1122,49 @@ dead.
 | File | Role | Tests |
 |---|---|---|
 | `mod.rs` | `BrowserState` (site approvals per conversation, last read nonce, bar view), window creation (incognito, navigation guard, popups in place, downloads refused, page-load and title hooks), the tool runner, the two UI commands | state, titles, card copy, model errors |
+| `backend.rs` | The `BrowserBackend` trait (one primitive per method: open, current address, read, describe, click, type, scroll, back, wait, screenshot, tabs, console, network) and `InAppWindow`, the in-app window behind it. Every gate stays in `mod.rs`, above the trait (D07) | through the core tests |
+| `mock_backend.rs` | Test only: a scripted backend and scripted gates (permission mode, card answers), and the tests of the core's gates against that mock through the `BrowserBackend` trait | unit |
 | `url_policy.rs` | Which addresses load (agent and navigation guard), site key, local-network detection | pure |
-| `page.rs` | Page scripts (read, describe, click, type, scroll, wait, back) as JSON-parameterized expressions, decoding of the native callback, the untrusted-content formatting | pure |
+| `page.rs` | Builds each page-script call as a JSON-parameterized expression, decodes the native callback, formats the untrusted content | pure |
+| `page_scripts.js` | The page scripts themselves (read, describe, click, type, scroll, wait, back, point), shared with the browser extension: stable ids, label check, secret-value redaction | Vitest (`src/browserPageScripts.test.ts`, jsdom) |
 | `policy.rs` | Field classification (password / code / card), sign-in and payment detection, the site / typing / submit gates | pure |
 | `tools.rs` | OpenAI tool definitions, argument parsing, vision check, results | pure |
 | `screenshot.rs` | Per-platform engine snapshot (`cfg`) | live (see below) |
+
+### Backends and gates
+
+`run_model_tool` builds a `Caller` from a backend (`InAppWindow` today; the
+browser extension later) and the app's `Gates` (`AppGates`: the browser
+permission mode, the inline approval cards with their audit line, the
+"assistant is using this site" notice). The address rules, the site,
+typing and submit gates, the final-address check and the read nonce all
+run in `mod.rs` against the trait, so a backend cannot skip them and the
+same call gets the same cards whichever backend runs it. The core's gates
+are tested against a mock backend through the `BrowserBackend` trait
+(`mock_backend.rs`); the real extension backend joins this matrix in F3.
+A backend answers only what the browser
+shows (its address comes from the browser, never from the page). What a
+backend cannot do answers `not_supported` (the in-app window has no tabs,
+console or network log and only captures the whole page).
 
 ### The observe, act, observe loop
 
 Every acting tool returns the page AFTER the action (`browser_open`,
 `browser_click`, `browser_type` with `submit`, `browser_scroll`,
 `browser_back`), so the model rarely needs a separate `browser_read`.
-One action runs at a time (a `tokio::Mutex` driver lock). The first
+One action runs at a time: `DriverLock` takes the conversation that asks
+but, in v1, is one `tokio::Mutex` for all of them (D27; a later version can
+lock per conversation without changing its callers). The first
 browser call of a reply marks its conversation as driving the browser; a
 `ReplyGuard` held by `run_chat_stream` clears it when the reply ends,
-however it ends (no per-call flicker in the bar). Element ids belong to the
-read that listed them (a random nonce stored in the page and in the core);
-a navigation start clears the core's nonce, so stale ids fail cleanly and
-the model is told to read again.
+however it ends (no per-call flicker in the bar). Element ids are stable:
+an element keeps its number across reads while it stays in the document
+(a `WeakMap` registry in the page); a number whose element is gone or
+hidden fails as stale before any event is sent. A random nonce identifies
+each read; a navigation start clears the core's nonce, so ids are refused
+until the model reads the new page. Values of secret fields (passwords,
+hidden fields, one-time codes, cards, `-webkit-text-security`) are never
+read back.
 
 Gates per call (`run_call`): parse, then the site gate (approved for the
 conversation? browser permission mode `allow`, re-evaluated every time,
@@ -1117,8 +1173,15 @@ folder modes ignored? local network?), then for clicks and typing a
 refused) and the submit gate (sign-ins and payments ask every time).
 Every page read goes through `read_checked`, which re-runs the site gate
 on the page's FINAL address (after redirects or page-initiated
-navigation) before any content reaches the model. Clicks pass the label
-`describe` saw and the click script refuses when it changed.
+navigation) before any content reaches the model. The core keeps, per
+conversation, the label of every element of the last page it sent to the
+model (cleared on navigation and realm switch; a read dropped by the
+final-address check stores nothing). Before a click or typing, the
+`describe` label must match it: an unknown number is `stale_element`, and
+an element that reads differently now is `stale_element` with the new
+label in a separate `new_label` field (page content: clipped, markers
+neutralized). Clicks and typing then pass the `describe` label to the
+script, which refuses when it changed in between.
 `browser_wait` waits a number of milliseconds (capped at 10,000) or polls a
 CSS selector every 250 ms for up to 10 s. Only the newest screenshot is
 kept in the live request (`attach_screenshots`).
@@ -1144,8 +1207,79 @@ returns `browser_mode` and `browser_session_allow`. The renderer's
 allow-mode suggestion (`chat/allowNudge.ts`, `browser` target) counts
 granted `browser_site` cards and `after_browsing` approvals and offers both.
 Approvals reuse the inline approval broker (`tools::AppApprover`), with
-the actions `browser_site`, `browser_local_site`, `browser_login` and
-`browser_payment`.
+the actions `browser_site`, `browser_local_site`, `browser_login`,
+`browser_payment` and `browser_irreversible` (a send/publish/delete click,
+or typing with `submit` into a form whose submit control reads like one:
+`page::Description::submit_label`, from the default submit button or the
+form's name/id/action; D11: asks in `ask` mode only; sign-in and payment
+ask in both modes).
+
+**Browser backend**: `GrantsStore::browser_backend` (`in_app` default,
+`extension`), per account in `tools.json`. Stores written before the
+setting, and any value but `extension`, load as `in_app` without failing
+the store. With `extension` the browser tools go to
+`browser::extension_backend` over the native host (`native_host::ipc::Hub`);
+with no extension connected they answer `browser_unavailable` (never a
+silent fallback to the in-app window). `tools_set_browser_backend`
+(`in_app` | `extension`) sets it from Settings > Browser: switching to
+`extension` asks natively (it browses with the user's own Chrome
+sessions) and rejects with `declined` on a cancel; both directions are
+audited (`settings`, `browser_backend`). `tools_settings_get` returns
+`browser_backend`.
+
+Settings > Browser (`src/Settings.tsx`, F5) holds the backend choice, the
+browser permission (`New websites`) and, with `extension` chosen, the
+extension's state: the core sends no change event, so the open section
+polls `extension_status` every `EXTENSION_STATUS_POLL_MS` (2 s) and stops
+when it closes or the built-in browser is chosen. It links to the extension's
+Web Store listing (`EXTENSION_STORE_URL`, the `STORE_EXTENSION_ID` listing) when there is no extension or the extension
+must be updated, and its onboarding explains Chrome's debugging bar (D20)
+and why Chrome may refuse a tab (`debugger_unavailable`: another debugger,
+a protected page, or the bar cancelled; the copy never says to close
+DevTools, `src/copyRules.test.ts`).
+
+The browser bar follows the extension too: `BrowserView.in_chrome` is set
+while a reply drives the extension backend (`drive(.., in_chrome, ..)`),
+and `BrowserView.agent_host` is the host of the last page that reply read
+in Chrome (`read_checked`, after `still_on`), cleared when the agent's tab
+navigates or closes, the user stops it, or the reply ends. With
+`in_chrome` the bar shows "Your Chrome", that host and Stop, without the
+in-app navigation buttons; the tab title is never shown (page-controlled
+text).
+
+Extension-only tools and arguments (`browser/tools.rs`, `Offer`):
+`browser_tabs` and `browser_open{new_tab}` (D24), `browser_console` and
+`browser_network` (D13, filtered by `browser/capture.rs`: only entries
+whose recorded origin is the approved page's origin, the rest counted as
+`other_pages`; redaction after percent-decoding), `browser_batch`
+(D22, up to 10 steps, each through the gates, stopping at the first
+error or `ok: false` answer, with `done` of `of` steps that succeeded),
+screenshot `region` (D18) and `x`/`y` on click and type (D21, with vision
+only: the core keeps each conversation's last screenshot place, scale and
+selected tab, drops it on any change of tab, refuses a point once the
+address or scroll changed, and sends the pointed
+CSS pixel as `at` with the element number: `BrowserBackend::click_at` /
+`type_at`; the page acts there and refuses with `covered` if another
+element is at that point after any scroll). Every
+acting tool requires `action_summary` (D23), checked and then dropped:
+never logged or audited. The only place it goes is the approval card:
+`browser::tools::parse_with_summary` (extension calls only; whitespace
+collapsed, bounded by `MAX_SUMMARY_CHARS`; a `browser_batch` step carries its
+own, or the batch's) fills `ApprovalRequest.action_summary`, which the card
+shows next to the host as the assistant's own words ("The assistant says:
+..."), never as the card's title or text. The system prompt gains
+`browser::tools::EXTENSION_GUIDANCE` (`chat::with_browser_guidance`).
+
+Extension events (`native_host::ipc::Hub::on_event`, active session only)
+reach `browser::extension_event`: `user_stopped` and
+`group_changed{closed}` stop the reply and refuse the browser until the
+user's next message; `user_took_over` refuses it for the rest of the reply;
+`tab_closed` and `navigated` forget what the agent saw there;
+`dialog_opened` and `download_blocked` are reported with the next tool
+result (undelivered notes are dropped when the reply ends or the user
+sends a message). When a reply that drove the browser ends with the
+extension backend, `ReplyGuard` sends `cancel` for its conversation; a
+realm switch sends `cancel_all`.
 
 Chat integration (`chat.rs`): `offered_tool_definitions` adds the browser
 tools to every reply (`browser_screenshot` only when
@@ -1181,6 +1315,94 @@ three**, or it is refused at runtime.
 cd src-tauri && cargo test browser   # url policy, scripts, gates, tools, state
 cargo test acl                       # command ACL consistency
 pnpm test -- BrowserBar              # the bar
+```
+
+## Browser extension: native host transport (F1)
+
+The Chrome extension (computer use in the user's own browser) talks to the
+app through Chrome native messaging. F1 is the transport only: handshake,
+keepalive and `extension_status`; the browser tools that use it are F2.
+
+```
+extension ──stdio (4-byte native-endian length + JSON)──▶ relay ──IPC──▶ app
+           ◀──────────── frames ≤ 1 MiB, else chunks ───────────
+```
+
+### Pieces (`src-tauri/src/native_host/`)
+
+| File | Role |
+|---|---|
+| `framing.rs` | Length-prefixed frames; 1 MiB host → Chrome, 64 MiB otherwise; `chunk` split above 1 MiB |
+| `protocol.rs` | Protocol v1 messages, version policy, chunk reassembly |
+| `ipc.rs` | The ONE IPC server in the running app: token check, handshake, keepalive, status |
+| `owner_acl.rs` | Windows owner-only DACLs for the pipe, the dir and `connection.json` |
+| `relay.rs` | Relay mode: what runs when Chrome launches the executable |
+| `host_manifest.rs` | Chrome's host manifest `com.helmcode.nan_desktop`, rewritten at every launch |
+| `mod.rs` | Paths, allowed extension ids, `init`/`launch`, the `extension_status` command |
+
+### Messages
+
+Connection messages (`hello`, `welcome`, `ping`, `pong`, `cancel_all`,
+and the `chunk` framing) belong to no conversation. Conversation messages
+(`tool_request`, `tool_result`, `cancel`, `event`) REQUIRE
+`conversation_id`; a message without it does not parse. `cancel` with an
+`id` cancels one request, without it the whole conversation; `cancel_all`
+cancels everything on the connection.
+
+### One executable, two modes
+
+Chrome starts the host as `<exe> chrome-extension://<id>/` (plus
+`--parent-window` on Windows). `main.rs` checks the first argument before
+Tauri starts: an extension origin means relay mode (exit 1 unless the origin
+is exactly one of `allowed_origins()`); anything else is a normal launch. The
+relay opens no window and never touches the app's single instance; with no
+app running it answers `welcome{error: "app_not_running"}` and exits.
+
+### IPC and token
+
+At startup the app creates `<app data>/native-host/` (`0700`), binds the
+endpoint and writes `connection.json` (`0600`, `{v, endpoint, token}`), a new
+32-byte token on every launch:
+
+- macOS/Linux: Unix socket `native-host/ipc.sock` (`0600`), or
+  `$TMPDIR/nan-desktop-<uid>/ipc.sock` when the path does not fit in
+  `sun_path`; peer uid checked on both ends.
+- Windows: named pipe `\\.\pipe\com.helmcode.nan.desktop-<random>`,
+  `first_pipe_instance`, remote clients rejected. Every pipe instance,
+  `native-host/` and `connection.json` get a protected DACL with a single
+  entry: the current user's SID (no Everyone, no Administrators).
+
+The relay reads `connection.json` and injects the token into the
+extension's `hello`; the extension never sees it. A missing or wrong token
+closes the connection without an answer, and a token from a previous
+launch is just a wrong token. An incompatible `v` gets
+`welcome{error: "incompatible"}`. The newest connection replaces the
+previous one, where "newest" is the order in which connections passed the
+token check: a slow account lookup cannot bring back an older connection.
+
+### `extension_status`
+
+`{state: "not_installed" | "disconnected" | "connected", ext_version?}` or
+`{state: "incompatible", ext_version, update: "app" | "extension"}`.
+`disconnected` means an extension connected before (marker file
+`native-host/extension-seen`).
+
+### Host manifest
+
+Release builds rewrite it at every launch, in the background, only if
+Chrome's user dir exists (macOS `~/Library/Application Support/Google/Chrome`,
+Linux `~/.config/google-chrome`, using the AppImage path when there is one).
+On Windows the file lives in `native-host/` and `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.helmcode.nan_desktop`
+points at it. The uninstall (called by F6 packaging) is the exact
+inverse: registry key first, then the file; running it twice is a no-op.
+Debug builds write nothing unless
+`NAN_DESKTOP_INSTALL_NATIVE_HOST=1`. The store and dev extension ids are
+placeholders until F3/F6 (`native_host/mod.rs`).
+
+### Verify
+
+```sh
+cd src-tauri && cargo test native_host   # framing, protocol, IPC, relay, manifest
 ```
 
 ## T13 device-flow login (with T3b profile lockdown)

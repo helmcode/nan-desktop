@@ -175,6 +175,8 @@ describe("browser suggestion", () => {
     // Sign-in, payment and local network always ask: never counted.
     expect(isBrowserApproval("browser_login", undefined)).toBe(false);
     expect(isBrowserApproval("browser_payment", undefined)).toBe(false);
+    expect(isBrowserApproval("browser_irreversible", undefined)).toBe(false);
+    expect(isBrowserApproval("browser_devtools", undefined)).toBe(false);
     expect(isBrowserApproval("browser_local_site", undefined)).toBe(false);
     expect(isBrowserApproval("write_file", undefined)).toBe(false);
   });

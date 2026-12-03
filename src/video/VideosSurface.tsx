@@ -282,12 +282,12 @@ export function VideosSurface({
 
   return (
     <section className="videos" aria-labelledby="videos-title">
-      <header className="studio-header">
+      <header className="surface-header">
         <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
           <IconArrowLeft size={16} />
           {t.video.back}
         </button>
-        <h1 id="videos-title" className="studio-title">
+        <h1 id="videos-title" className="surface-title">
           {t.video.surfaceTitle}
         </h1>
         <div

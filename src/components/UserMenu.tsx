@@ -4,6 +4,7 @@
 // sidebar lists the sections), on the section the entry names.
 // Round 14/S1: the account section also offers "Update" whenever a newer
 // version exists, so closing the banner never hides the update.
+// F3: "Send feedback" opens the feedback modal (also Cmd/Ctrl+Shift+F).
 
 import { useEffect, useRef, useState } from "react";
 import { accountInitial } from "../copy";
@@ -13,6 +14,7 @@ import {
   IconBell,
   IconCheck,
   IconChevronDown,
+  IconFeedback,
   IconFolder,
   IconGear,
   IconGlobe,
@@ -23,7 +25,7 @@ import {
 import { UpdateAction } from "./UpdateAction";
 
 /** One of the sections the Settings surface shows (its sidebar lists them). */
-export type SettingsPane = "account" | "folders" | "memory" | "language" | "skills" | "links";
+export type SettingsPane = "account" | "folders" | "browser" | "memory" | "language" | "skills" | "links";
 
 /** A section to open: a pane, or null for the first one (Account). */
 export type SettingsSection = SettingsPane | null;
@@ -58,6 +60,8 @@ export function UserMenu({
   signingOut,
   sharedLinks = false,
   notify = null,
+  onFeedback,
+  feedbackShortcut,
 }: {
   accountName: string;
   accountDetail: string;
@@ -68,6 +72,11 @@ export function UserMenu({
   onOpenSettings: (section: SettingsTarget) => void;
   onSignOut: () => void;
   signingOut: boolean;
+  /** Opens the feedback modal; the entry is shown only when given. */
+  onFeedback?: () => void;
+  /** The entry's shortcut: shown ("Cmd+Shift+F") and announced
+   *  (aria-keyshortcuts "Meta+Shift+F"). */
+  feedbackShortcut?: { label: string; keys: string };
 }) {
   const { t, locale, setLocale } = useI18n();
   const [open, setOpen] = useState(false);
@@ -182,6 +191,22 @@ export function UserMenu({
             </button>
           ))}
           <div className="ws-menu-sep" role="separator" />
+          {onFeedback && (
+            <button
+              type="button"
+              role="menuitem"
+              className="ws-menu-item"
+              aria-keyshortcuts={feedbackShortcut?.keys}
+              onClick={() => {
+                setOpen(false);
+                onFeedback();
+              }}
+            >
+              <IconFeedback size={15} />
+              <span className="ws-menu-text">{t.feedback.menuItem}</span>
+              {feedbackShortcut && <kbd className="ws-menu-kbd">{feedbackShortcut.label}</kbd>}
+            </button>
+          )}
           <button type="button" role="menuitem" className="ws-menu-item" onClick={() => go(null)}>
             <IconGear size={15} />
             <span className="ws-menu-text">{t.userMenu.settings}</span>

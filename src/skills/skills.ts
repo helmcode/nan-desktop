@@ -313,28 +313,41 @@ export async function readReferenceFile(file: File): Promise<ReferenceFile | Fil
   return { name, content };
 }
 
-/** Add picked files to the current list (count cap, no duplicate names). */
+/**
+ * Add picked files to the current list (count cap, no duplicate names).
+ * A file named like one already attached REPLACES it in place: picking the
+ * new version of `brandbook.md` is how an attached file is edited (it never
+ * counts against the cap). The same name twice in one pick is added once.
+ */
 export async function addReferenceFiles(
   current: readonly ReferenceFile[],
   files: readonly File[],
 ): Promise<{ references: ReferenceFile[]; problem: FileProblem | null }> {
   const references = [...current];
+  const picked = new Set<string>();
   let problem: FileProblem | null = null;
   for (const file of files) {
-    if (references.length >= MAX_REFERENCES) {
-      problem = { code: "too_many_files", name: file.name };
-      break;
-    }
     const read = await readReferenceFile(file);
     if ("code" in read) {
       problem = read;
       continue;
     }
-    if (references.some((reference) => reference.name === read.name)) {
+    if (picked.has(read.name)) {
       problem = { code: "duplicate", name: read.name };
       continue;
     }
+    const existing = references.findIndex((reference) => reference.name === read.name);
+    if (existing >= 0) {
+      references[existing] = read;
+      picked.add(read.name);
+      continue;
+    }
+    if (references.length >= MAX_REFERENCES) {
+      problem = { code: "too_many_files", name: read.name };
+      break;
+    }
     references.push(read);
+    picked.add(read.name);
   }
   return { references, problem };
 }

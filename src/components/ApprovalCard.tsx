@@ -40,6 +40,8 @@ function actionIcon(action: string): ReactNode {
     case "browser_local_site":
     case "browser_login":
     case "browser_payment":
+    case "browser_irreversible":
+    case "browser_devtools":
       return <IconGlobe size={16} />;
     case "read_file":
     case "list_files":
@@ -100,8 +102,12 @@ export function ApprovalCard({
   const summary = card.share
     ? t.shareTool.ask
     : (t.approval.actions[card.action] ?? t.approval.actions.unknown);
-  const danger = card.action === "delete_path" || card.action === "run_command" || card.action === "browser_payment";
-  const detail = t.approval.details[card.action];
+  const danger =
+    card.action === "delete_path" ||
+    card.action === "run_command" ||
+    card.action === "browser_payment" ||
+    card.action === "browser_irreversible";
+  const detail = (card.inChrome ? t.approval.chromeDetails[card.action] : undefined) ?? t.approval.details[card.action];
 
   if (card.notice) {
     return (
@@ -155,6 +161,9 @@ export function ApprovalCard({
           <span className="approval-destination">
             {t.approval.inFolder} <code title={card.cwd}>{card.cwd}</code>
           </span>
+        )}
+        {card.actionSummary && (
+          <span className="approval-detail approval-action-summary">{t.approval.actionSummary(card.actionSummary)}</span>
         )}
         {detail && <span className="approval-detail">{detail}</span>}
         {card.share && <ShareDetails share={card.share} />}

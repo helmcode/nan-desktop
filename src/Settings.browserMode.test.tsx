@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// In-app browser permission mode (owner feedback: one simple selector like
-// "Carpetas nuevas"): the "Carpetas de trabajo" section shows a "Navegador"
-// row with "Preguntar siempre" / "Permitir sin preguntar", a one-line hint
+// Browser permission mode (owner feedback: one simple selector like
+// "Carpetas nuevas"): the "Navegador" section (F5; it lived in "Carpetas de
+// trabajo" before) shows a "Webs nuevas" row with "Preguntar siempre" /
+// "Permitir sin preguntar", a one-line hint
 // (warn-colored in allow), reflects the stored mode, forwards changes to
 // the core (which confirms `allow` natively and keeps the mode when
 // declined) and notes a session allow with a way back to ask.
@@ -15,26 +16,11 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import { I18nProvider } from "./i18n";
 import type { Locale } from "./i18n/locale";
 import { Settings } from "./Settings";
-import type { Workspace } from "./workspace";
+import { emptyWorkspace } from "./test/workspace";
 
 afterEach(cleanup);
 
-const workspace: Workspace = {
-  folders: [],
-  computerWide: null,
-  modes: {},
-  busy: false,
-  error: "",
-  clearError: vi.fn(),
-  refresh: vi.fn(async () => {}),
-  addFolder: vi.fn(async () => true),
-  pickFolder: vi.fn(async () => null),
-  repickFolder: vi.fn(async () => true),
-  setMode: vi.fn(async () => null),
-  enableComputerWide: vi.fn(async () => true),
-  disableComputerWide: vi.fn(async () => {}),
-  removeGrant: vi.fn(async () => {}),
-};
+const workspace = emptyWorkspace();
 
 async function mount(
   settings: Record<string, unknown>,
@@ -58,12 +44,12 @@ async function mount(
         onBack={vi.fn()}
         onSignOut={vi.fn()}
         signingOut={false}
-        focusSection="folders"
+        focusSection="browser"
       />
     </I18nProvider>,
   );
   await act(async () => {});
-  return screen.getByRole("radiogroup", { name: locale === "es" ? "Navegador" : "Browser" });
+  return screen.getByRole("radiogroup", { name: locale === "es" ? "Webs nuevas" : "New websites" });
 }
 
 const radio = (group: HTMLElement, name: string) => within(group).getByRole("radio", { name }) as HTMLButtonElement;
@@ -71,7 +57,7 @@ const radio = (group: HTMLElement, name: string) => within(group).getByRole("rad
 describe("browser permission mode setting", () => {
   it("defaults to ask (also when an older core does not report it) with a calm hint", async () => {
     const group = await mount({ tools_allow_run_command: true });
-    expect(screen.getByText("Navegador")).toBeTruthy();
+    expect(screen.getByText("Webs nuevas")).toBeTruthy();
     expect(radio(group, "Preguntar siempre").getAttribute("aria-checked")).toBe("true");
     expect(radio(group, "Permitir sin preguntar").getAttribute("aria-checked")).toBe("false");
     const hint = document.querySelector(".browser-mode-hint");
@@ -93,6 +79,8 @@ describe("browser permission mode setting", () => {
     const hint = document.querySelector(".browser-mode-hint");
     expect(hint?.classList.contains("warn")).toBe(true);
     expect(hint?.textContent).toMatch(/Entrar en cuentas, pagar y tu red local siguen preguntando/);
+    // It also says what stops asking (with Chrome, in the user's accounts).
+    expect(hint?.textContent).toMatch(/también para enviar, publicar o borrar/);
   });
 
   it("stays on ask when the user declines the native confirmation", async () => {
@@ -132,6 +120,9 @@ describe("browser permission mode setting", () => {
     expect(radio(group, "Allow without asking").getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector(".browser-mode-hint")?.textContent).toMatch(
       /Signing in, paying and your local network still ask/,
+    );
+    expect(document.querySelector(".browser-mode-hint")?.textContent).toMatch(
+      /including sending, publishing or deleting/,
     );
   });
 });
