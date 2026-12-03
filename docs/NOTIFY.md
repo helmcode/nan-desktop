@@ -12,7 +12,7 @@ nan-cloud-api under `openspec/changes/notify/`.
 | Images | `<app data>/images/notify` | Downloaded only from `https://assets.nan.builders/notify/…`, no credentials, no redirects, https only. 600 KB cap (also for streamed replies), content type and magic bytes checked (`image_edit::sniff_format`), re-checked on every cache hit. File name is `sha256(url)`. |
 | Modal | `src/notify/NotifyModal.tsx` | `single` / `featured` / `flat`. A `critical` is an `alertdialog` with no ✕, no Esc and no outside click, only «Entendido»; any non-dismissible notification gets «Entendido». Bodies are sanitized markdown, never raw HTML. |
 | Session cycle | `src/notify/NotifyHost.tsx` | Once per session, criticals first; `seen` on close. The guard is cleared on sign-out and on boot without a session. |
-| History | account menu | Paginated, unseen dot, reopens a notification; a gone one is dropped in place. |
+| History | bell next to the account chip | Paginated, unseen dot on the bell, reopens a notification; a gone one is dropped in place. |
 
 ## Deploy
 
