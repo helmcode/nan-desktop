@@ -189,6 +189,13 @@ import {
   type Queues,
 } from "./chat/queue";
 import { QueuedMessages } from "./chat/QueuedMessages";
+import { NOTIFY_PROFILE } from "./notify/api";
+import { clearNotifyCycle } from "./notify/cycle";
+import { NotifyBell } from "./notify/NotifyBell";
+import { NotifyHistory } from "./notify/NotifyHistory";
+import { NotifyHost } from "./notify/NotifyHost";
+import type { NotifyView } from "./notify/safety";
+import { useNotifyUnseen } from "./notify/useNotifyUnseen";
 import { FeedbackModal } from "./feedback/FeedbackModal";
 import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
 
@@ -2394,6 +2401,25 @@ function ChatShell({
   }, []);
   const openFolderSettings = useCallback((): void => openSettings("folders"), [openSettings]);
 
+  // Centralized notifications: NaN only. In Helmcode nothing below mounts
+  // and no notify command is ever called.
+  const notifyOn = overview.active_profile === NOTIFY_PROFILE;
+  const notifyUnseen = useNotifyUnseen(notifyOn);
+  const [notifyHistoryOpen, setNotifyHistoryOpen] = useState(false);
+  const openNotifyView = useCallback(
+    (target: NotifyView): void => {
+      if (target === "settings") openSettings(null);
+      else setView("chat");
+    },
+    [openSettings],
+  );
+  const closeNotifyHistory = useCallback((): void => setNotifyHistoryOpen(false), []);
+  const markNotifyUnavailable = notifyUnseen.markUnavailable;
+  const notifyHistoryUnavailable = useCallback((): void => {
+    setNotifyHistoryOpen(false);
+    markNotifyUnavailable();
+  }, [markNotifyUnavailable]);
+
   // Leaving Settings returns to the chat. The chat pane is
   // unmounted while Settings is open (its state lives here, so the open
   // conversation and the composer survive), hence the focus comes back in an
@@ -3146,6 +3172,9 @@ function ChatShell({
             onFeedback={openFeedback}
             feedbackShortcut={feedbackShortcut}
           />
+          {notifyOn && notifyUnseen.available && (
+            <NotifyBell unseen={notifyUnseen.unseen} onOpen={() => setNotifyHistoryOpen(true)} />
+          )}
         </div>
       </aside>
 
@@ -3792,6 +3821,20 @@ function ChatShell({
           onDisabled={() => setArtifactsAccess({ availability: "off", admin: false })}
         />
       )}
+      {notifyOn && (
+        <NotifyHost
+          userKey={overview.active_user?.realm ?? NOTIFY_PROFILE}
+          onOpenView={openNotifyView}
+          onShowAll={() => setNotifyHistoryOpen(true)}
+        />
+      )}
+      {notifyOn && notifyHistoryOpen && (
+        <NotifyHistory
+          onClose={closeNotifyHistory}
+          onUnavailable={notifyHistoryUnavailable}
+          onOpenView={openNotifyView}
+        />
+      )}
       {feedbackOpen && (
         <FeedbackModal
           draft={feedbackDraftRef.current}
@@ -3857,7 +3900,11 @@ function App() {
       const next = await refreshOverview();
       setOverview(next);
       const active = next.profiles.find((p) => p.id === next.active_profile);
-      setScreen(active && active.has_key ? "chat" : "picker");
+      const signedIn = Boolean(active && active.has_key);
+      // No session (signed out, or found gone): the next sign-in owns a
+      // new notify cycle.
+      if (!signedIn) clearNotifyCycle();
+      setScreen(signedIn ? "chat" : "picker");
     } catch {
       setScreen("error");
     }
@@ -3933,6 +3980,8 @@ function App() {
     setBusy(true);
     try {
       await invoke("device_logout", { profileId });
+      // The sign-in ended: the next one runs its notify cycle again.
+      clearNotifyCycle();
       const next = await refreshOverview();
       setOverview(next);
       setScreen("picker");

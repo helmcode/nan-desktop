@@ -38,6 +38,8 @@ mod images;
 mod links;
 // Conversation memory: account-synced (default) or this-device-only.
 mod memory;
+// Centralized notifications (NaN only): in-app channel + local images.
+mod notifications;
 // Native host transport to the browser extension (F1): framing, protocol,
 // the app's IPC server and the relay Chrome launches.
 mod native_host;
@@ -432,6 +434,11 @@ pub fn run() {
             skills_team::skills_team_link,
             artifacts::artifacts_request,
             artifacts::artifact_share,
+            notifications::notify_unseen,
+            notifications::notify_history,
+            notifications::notify_get,
+            notifications::notify_seen,
+            notifications::notify_click,
             tts::tts_speak,
             tts::tts_stop,
             stt::stt_transcribe,
