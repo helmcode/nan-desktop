@@ -268,7 +268,9 @@ describe("chat shell", () => {
     });
     renderApp("en");
     fireEvent.click(await screen.findByRole("button", { name: /Account menu: NaN Community/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Working folders" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    const sections = await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(sections).getByRole("button", { name: "Working folders" }));
     expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Approval mode for Proyecto" })).toBeTruthy();
     expect(screen.getByText("Helmcode Desktop")).toBeTruthy();
@@ -282,10 +284,14 @@ describe("Settings as a surface (round 14, S2)", () => {
     app_info: () => ({ version: "0.2.2" }),
   };
 
-  async function openSettings(menuItem = "Settings"): Promise<HTMLElement> {
+  /// Opens Settings from the account menu (the menu has no per-section
+  /// entries), then the given section from the section list.
+  async function openSettings(section?: string): Promise<HTMLElement> {
     fireEvent.click(await screen.findByRole("button", { name: /Account menu/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: menuItem }));
-    return screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Settings" }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    if (section) fireEvent.click(within(nav).getByRole("button", { name: section }));
+    return nav;
   }
 
   it("swaps the chat history for the section list and opens the Account section", async () => {
@@ -318,13 +324,14 @@ describe("Settings as a surface (round 14, S2)", () => {
     const { container } = renderApp("en");
     await screen.findByText("Keep this chat");
 
-    const nav = await openSettings("Working folders");
+    const nav = await openSettings();
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
-    expect(current()).toBe("folders");
-    const folders = within(nav).getByRole("button", { name: "Working folders" });
-    expect(folders.getAttribute("aria-current")).toBe("page");
     // The keyboard lands in the section list, on the open section.
-    await waitFor(() => expect(document.activeElement).toBe(folders));
+    await waitFor(() => expect(document.activeElement).toBe(within(nav).getByRole("button", { name: "Account" })));
+    const folders = within(nav).getByRole("button", { name: "Working folders" });
+    fireEvent.click(folders);
+    expect(current()).toBe("folders");
+    expect(folders.getAttribute("aria-current")).toBe("page");
 
     // F5: the browser choice has a section of its own.
     fireEvent.click(within(nav).getByRole("button", { name: "Browser" }));
@@ -391,10 +398,11 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     update_install: install,
   });
 
-  async function openSettings(menuItem = "Settings"): Promise<void> {
+  async function openSettings(section?: string): Promise<void> {
     fireEvent.click(await screen.findByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: menuItem }));
-    await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    if (section) fireEvent.click(within(nav).getByRole("button", { name: section }));
   }
 
   it("B1: Escape closes the account menu and stays in Settings", async () => {

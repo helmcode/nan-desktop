@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { I18nProvider } from "../i18n";
-import { LOCALE_STORAGE_KEY } from "../i18n/locale";
 import { THEME_STORAGE_KEY } from "../theme/theme";
 import { UserMenu } from "./UserMenu";
 
@@ -46,26 +45,19 @@ describe("UserMenu (S20)", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("opens the menu with folders, memory, language, settings and sign out", () => {
-    renderMenu();
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    for (const label of ["Working folders", "Memory", "Settings", "Sign out"]) {
-      expect(screen.getByRole("menuitem", { name: label })).toBeTruthy();
-    }
-    expect(screen.getByRole("menuitemradio", { name: "English" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("menuitemradio", { name: "Español" }).getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("routes entries to the right settings section", () => {
+  it("opens the menu with settings and sign out only", () => {
     const { onOpenSettings } = renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Working folders" }));
-    expect(onOpenSettings).toHaveBeenLastCalledWith("folders");
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Memory" }));
-    expect(onOpenSettings).toHaveBeenLastCalledWith("memory");
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    for (const label of ["Settings", "Sign out"]) {
+      expect(screen.getByRole("menuitem", { name: label })).toBeTruthy();
+    }
+    // The sections live in Settings only, never repeated in this menu.
+    for (const label of ["Working folders", "Memory", "Shared links"]) {
+      expect(screen.queryByRole("menuitem", { name: label })).toBeNull();
+    }
+    expect(screen.queryByRole("menuitemradio", { name: "English" })).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "Español" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     expect(onOpenSettings).toHaveBeenLastCalledWith(null);
   });
@@ -78,14 +70,6 @@ describe("UserMenu (S20)", () => {
     // is what leads to Skills from there.
     fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     expect(onOpenSettings).toHaveBeenLastCalledWith(null);
-  });
-
-  it("switches language in place and persists it", () => {
-    renderMenu();
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Español" }));
-    expect(screen.getByRole("menuitem", { name: "Cerrar sesión" })).toBeTruthy();
-    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("es");
   });
 
   it("signs out and closes on Escape", () => {

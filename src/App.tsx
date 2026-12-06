@@ -3183,7 +3183,6 @@ function ChatShell({
             onOpenSettings={openSettings}
             onSignOut={onSignOut}
             signingOut={busy}
-            sharedLinks={artifactsOn}
             onFeedback={openFeedback}
             feedbackShortcut={feedbackShortcut}
           />
