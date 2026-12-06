@@ -95,6 +95,7 @@ import { useEscape } from "./escapeLayers";
 import { VOICE_UI } from "./flags";
 import { useI18n, useT, type Strings } from "./i18n";
 import {
+  IconArrowLeft,
   IconArrowUp,
   IconUser,
   IconBolt,
@@ -3052,7 +3053,17 @@ function ChatShell({
               <span className="sidebar-name">{t.app.name}</span>
             </div>
           </div>
-          {view !== "settings" && (
+          {view === "settings" ? (
+            <button
+              type="button"
+              className="sidebar-link"
+              title={sidebar.collapsed ? t.settings.back : undefined}
+              onClick={leaveSettings}
+            >
+              <IconArrowLeft size={16} />
+              <span className="sidebar-label">{t.settings.back}</span>
+            </button>
+          ) : (
             <>
               <button
                 ref={newChatBtnRef}

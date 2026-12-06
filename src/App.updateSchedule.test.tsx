@@ -4,7 +4,7 @@
 // again and the banner shows what it found; switching surfaces (chat ->
 // Settings -> chat) never starts a check of its own.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invokedWith, resetTauri } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
@@ -84,7 +84,7 @@ describe("R20-E: the app's update schedule", () => {
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     await screen.findByRole("navigation", { name: "Settings sections" });
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
     await act(async () => {});
     expect(invokedWith("update_check")).toHaveLength(1);
   });

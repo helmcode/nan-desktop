@@ -2,7 +2,7 @@
 // The chat sidebar: a collapse toggle that leaves an icon rail, "New chat"
 // styled as a sidebar entry, and the chats under a foldable "Recents".
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { resetTauri } from "../test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
@@ -85,5 +85,21 @@ describe("chat sidebar", () => {
     expect(JSON.parse(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) ?? "{}").recentsOpen).toBe(false);
     fireEvent.click(recents);
     expect(screen.getByRole("button", { name: "Report" })).toBeTruthy();
+  });
+
+  it("in Settings, offers Back to chat right above Account", async () => {
+    setup();
+    await screen.findByRole("button", { name: "Report" });
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    const aside = screen.getByRole("complementary", { name: "Settings sections" });
+    const back = within(aside).getByRole("button", { name: "Back to chat" });
+    expect(back.classList.contains("sidebar-link")).toBe(true);
+    const account = within(nav).getByRole("button", { name: "Account" });
+    expect(back.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(back);
+    expect(await screen.findByRole("button", { name: "Report" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
   });
 });

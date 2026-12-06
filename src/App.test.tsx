@@ -365,7 +365,7 @@ describe("Settings as a surface (round 14, S2)", () => {
     fireEvent.change(box, { target: { value: "half written reply" } });
 
     await openSettings();
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
 
     expect(await screen.findByText("Notes keep")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Notes" }).getAttribute("aria-current")).toBe("page");
@@ -563,7 +563,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Skills" }));
     expect(await screen.findByRole("heading", { name: "Skills", level: 1 })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(within(screen.getByRole("complementary", { name: "Settings sections" })).getByRole("button", { name: "Back to chat" }));
     expect(await screen.findByRole("region", { name: "Image editing" })).toBeTruthy();
   });
 });
