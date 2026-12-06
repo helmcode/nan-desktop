@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+// The chat sidebar: a collapse toggle that leaves an icon rail, "New chat"
+// styled as a sidebar entry, and the chats under a foldable "Recents".
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { resetTauri } from "../test/tauriMock";
+
+vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
+vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
+
+import App from "../App";
+import { I18nProvider } from "../i18n";
+import { SIDEBAR_STORAGE_KEY } from "./sidebarPrefs";
+
+function setup() {
+  resetTauri({
+    profiles_load: () => ({
+      profiles: [{ id: "helmcode", name: "Helmcode", has_key: true, key_mask: "sk-…abcd" }],
+      active_profile: "helmcode",
+      active_user: { email: "ana@example.com", realm: "realm-ana" },
+    }),
+    conversation_list: () => [{ id: 7, title: "Report", updated_at: "", last_message: null }],
+    messages_list: () => [],
+    memory_sync: () => false,
+    models_list: () => ["deepseek-v4-flash"],
+    tools_grant_list: () => [],
+    tts_stop: () => undefined,
+    skills_list: () => [],
+    artifacts_request: () => ({ status: 404, body: {} }),
+  });
+  render(
+    <I18nProvider initial="en">
+      <App />
+    </I18nProvider>,
+  );
+}
+
+const sidebar = () => screen.getByRole("complementary", { name: "Conversations" });
+
+beforeEach(() => window.localStorage.clear());
+afterEach(() => cleanup());
+
+describe("chat sidebar", () => {
+  it("collapses to a rail and expands back, remembering the choice", async () => {
+    setup();
+    await screen.findByRole("button", { name: "Report" });
+    const collapse = screen.getByRole("button", { name: "Collapse sidebar" });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(collapse);
+    expect(sidebar().classList.contains("collapsed")).toBe(true);
+    // The rail keeps "New chat" reachable; the chat list is gone.
+    expect(screen.getByRole("button", { name: "New chat" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Report" })).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) ?? "{}").collapsed).toBe(true);
+    const expand = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expand);
+    expect(sidebar().classList.contains("collapsed")).toBe(false);
+    expect(screen.getByRole("button", { name: "Report" })).toBeTruthy();
+  });
+
+  it("starts collapsed when that was the last choice", async () => {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, JSON.stringify({ collapsed: true, recentsOpen: true }));
+    setup();
+    await screen.findByRole("button", { name: "Expand sidebar" });
+    expect(sidebar().classList.contains("collapsed")).toBe(true);
+  });
+
+  it("shows New chat as a highlighted sidebar entry, not a primary button", async () => {
+    setup();
+    const newChat = await screen.findByRole("button", { name: "New chat" });
+    expect(newChat.classList.contains("sidebar-link")).toBe(true);
+    expect(newChat.classList.contains("sidebar-link-new")).toBe(true);
+    expect(newChat.classList.contains("btn-primary")).toBe(false);
+  });
+
+  it("lists the chats under a foldable Recents heading", async () => {
+    setup();
+    await screen.findByRole("button", { name: "Report" });
+    const recents = screen.getByRole("button", { name: "Recents" });
+    expect(recents.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(recents);
+    expect(recents.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Report" })).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) ?? "{}").recentsOpen).toBe(false);
+    fireEvent.click(recents);
+    expect(screen.getByRole("button", { name: "Report" })).toBeTruthy();
+  });
+});

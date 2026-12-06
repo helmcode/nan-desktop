@@ -192,6 +192,10 @@ import { QueuedMessages } from "./chat/QueuedMessages";
 import { NOTIFY_PROFILE } from "./notify/api";
 import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
+import { RecentsSection } from "./sidebar/RecentsSection";
+import { SidebarToggle } from "./sidebar/SidebarToggle";
+import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
+import "./sidebar/sidebar.css";
 import { NotifyHistory } from "./notify/NotifyHistory";
 import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
@@ -1821,6 +1825,7 @@ function ChatShell({
   }, []);
 
   const newChatBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sidebar = useSidebarPrefs();
   const deleteConversation = useCallback(
     async (conversationId: number): Promise<void> => {
       try {
@@ -3032,34 +3037,42 @@ function ChatShell({
   };
 
   return (
-    <main className="shell">
+    <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
           instead of the chats, so the whole window becomes Settings. */}
-      <aside className="sidebar" aria-label={view === "settings" ? t.settings.sections : t.sidebar.conversations}>
+      <aside
+        className={`sidebar${sidebar.collapsed ? " collapsed" : ""}`}
+        aria-label={view === "settings" ? t.settings.sections : t.sidebar.conversations}
+      >
         <div className="sidebar-top">
-          <div className="sidebar-brand">
-            <BrandMark size="sm" />
-            <span className="sidebar-name">{t.app.name}</span>
+          <div className="sidebar-head">
+            <SidebarToggle collapsed={sidebar.collapsed} onToggle={sidebar.toggleCollapsed} />
+            <div className="sidebar-brand">
+              <BrandMark size="sm" />
+              <span className="sidebar-name">{t.app.name}</span>
+            </div>
           </div>
           {view !== "settings" && (
             <>
               <button
                 ref={newChatBtnRef}
                 type="button"
-                className="btn btn-primary new-chat-btn"
+                className="sidebar-link sidebar-link-new"
+                title={sidebar.collapsed ? t.sidebar.newChat : undefined}
                 onClick={newChat}
               >
                 <IconPlus size={16} />
-                {t.sidebar.newChat}
+                <span className="sidebar-label">{t.sidebar.newChat}</span>
               </button>
               <button
                 type="button"
                 className={`sidebar-link${view === "videos" ? " active" : ""}`}
                 aria-current={view === "videos" ? "page" : undefined}
+                title={sidebar.collapsed ? t.video.sidebar : undefined}
                 onClick={() => openVideos(view === "videos" ? null : videoProject)}
               >
                 <IconFilm size={16} />
-                {t.video.sidebar}
+                <span className="sidebar-label">{t.video.sidebar}</span>
               </button>
             </>
           )}
@@ -3072,15 +3085,17 @@ function ChatShell({
                 type="button"
                 className={`sidebar-link${settingsSection === section ? " active" : ""}`}
                 aria-current={settingsSection === section ? "page" : undefined}
+                title={sidebar.collapsed ? settingsSectionLabel(t, section) : undefined}
                 onClick={() => setSettingsSection(section)}
               >
                 <SettingsSectionIcon section={section} />
-                {settingsSectionLabel(t, section)}
+                <span className="sidebar-label">{settingsSectionLabel(t, section)}</span>
               </button>
             ))}
           </nav>
-        ) : (
+        ) : sidebar.collapsed ? null : (
           <nav className="conv-list" aria-label={t.sidebar.history}>
+            <RecentsSection open={sidebar.recentsOpen} onToggle={sidebar.toggleRecents}>
             {conversations.length === 0 && <p className="conv-empty">{t.sidebar.empty}</p>}
             {renameError && (
               <p className="inline-error conv-error" role="alert">
@@ -3154,6 +3169,7 @@ function ChatShell({
                 </div>
               );
             })}
+            </RecentsSection>
           </nav>
         )}
         <div className="sidebar-bottom">
