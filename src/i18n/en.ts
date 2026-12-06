@@ -126,6 +126,7 @@ export const en = {
     language: "Language",
     settings: "Settings",
     signOut: "Sign out",
+    theme: { label: "Theme", system: "System", light: "Light", dark: "Dark" },
   },
   notify: {
     bell: "Updates",

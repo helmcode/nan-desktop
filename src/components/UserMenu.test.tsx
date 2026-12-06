@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { I18nProvider } from "../i18n";
 import { LOCALE_STORAGE_KEY } from "../i18n/locale";
+import { THEME_STORAGE_KEY } from "../theme/theme";
 import { UserMenu } from "./UserMenu";
 
 afterEach(() => {
@@ -17,7 +18,6 @@ function renderMenu() {
     <I18nProvider initial="en">
       <UserMenu
         accountName="cristian"
-        accountDetail="Max"
         onOpenSettings={onOpenSettings}
         onSignOut={onSignOut}
         signingOut={false}
@@ -28,6 +28,15 @@ function renderMenu() {
 }
 
 describe("UserMenu (S20)", () => {
+  it("heads the menu with the account email only: no avatar, no plan text", () => {
+    renderMenu();
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    const menu = screen.getByRole("menu");
+    const first = menu.firstElementChild;
+    expect(first?.textContent).toBe("cristian");
+    expect(menu.querySelector(".avatar")).toBeNull();
+  });
+
   it("renders the chip with avatar initial, name and a closed menu", () => {
     renderMenu();
     const chip = screen.getByRole("button", { name: /Account menu/ });
@@ -100,8 +109,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={update}
+            update={update}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -116,8 +124,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={{ version: "0.2.3", onUpdate, busy: false }}
+            update={{ version: "0.2.3", onUpdate, busy: false }}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -136,8 +143,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={{ version: "0.2.3", onUpdate, busy: false }}
+            update={{ version: "0.2.3", onUpdate, busy: false }}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -185,8 +191,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={{ version: "0.2.3", onUpdate, busy: false }}
+            update={{ version: "0.2.3", onUpdate, busy: false }}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -216,8 +221,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          onOpenSettings={vi.fn()}
+            onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
           onFeedback={onFeedback}
@@ -238,5 +242,56 @@ describe("UserMenu update button states (round 14 QA)", () => {
     renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
     expect(screen.queryByRole("menuitem", { name: /Send feedback/ })).toBeNull();
+  });
+});
+
+describe("UserMenu theme switch", () => {
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-theme");
+  });
+
+  function openMenu() {
+    renderMenu();
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+  }
+
+  const option = (name: string) => screen.getByRole("menuitemradio", { name });
+
+  it("sits at the bottom of the menu, after sign out", () => {
+    openMenu();
+    const menu = screen.getByRole("menu");
+    const group = screen.getByRole("group", { name: "Theme" });
+    expect(menu.lastElementChild?.contains(group)).toBe(true);
+    const signOut = screen.getByRole("menuitem", { name: "Sign out" });
+    expect(signOut.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("offers system, light and dark, with system selected by default", () => {
+    openMenu();
+    expect(screen.getByRole("group", { name: "Theme" })).toBeTruthy();
+    expect(option("System").getAttribute("aria-checked")).toBe("true");
+    expect(option("Light").getAttribute("aria-checked")).toBe("false");
+    expect(option("Dark").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("switches in place, persists the choice and keeps the menu open", () => {
+    openMenu();
+    fireEvent.click(option("Light"));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+    expect(option("Light").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.click(option("Dark"));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+    fireEvent.click(option("System"));
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
+  });
+
+  it("starts from the stored choice", () => {
+    window.localStorage.setItem(THEME_STORAGE_KEY, "dark");
+    openMenu();
+    expect(option("Dark").getAttribute("aria-checked")).toBe("true");
+    expect(option("System").getAttribute("aria-checked")).toBe("false");
   });
 });

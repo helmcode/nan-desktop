@@ -765,12 +765,6 @@ button:disabled {
   font-weight: 500;
 }
 
-.avatar-lg {
-  width: 36px;
-  height: 36px;
-  font-size: 1rem;
-}
-
 .user-menu-pop {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -785,29 +779,13 @@ button:disabled {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
-.user-menu-account {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.5rem 0.6rem;
-}
-
-.user-menu-account-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
 /* Long emails (plus addressing, long domains) wrap inside the popover
    instead of overflowing it. */
-.user-menu-account-text strong {
-  overflow-wrap: anywhere;
-}
-
-.user-menu-account-text span {
+.user-menu-email {
+  padding: 0.35rem 0.6rem 0.25rem;
   color: var(--text-2);
-  font-size: 0.8rem;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 
 .user-menu .ws-menu-heading {

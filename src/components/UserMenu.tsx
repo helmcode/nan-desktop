@@ -1,5 +1,6 @@
 // S20: bottom-left user chip (avatar initial + account name + chevron) and
-// its menu: account info, working folders, memory, language and sign out.
+// its menu: account email, working folders, memory, language, sign out and
+// the theme switch.
 // The menu opens the Settings surface (round 14: a whole window whose own
 // sidebar lists the sections), on the section the entry names.
 // Round 14/S1: the account section also offers "Update" whenever a newer
@@ -21,6 +22,7 @@ import {
   IconMemory,
   IconShare,
 } from "../icons";
+import { ThemeSwitch } from "../theme/ThemeSwitch";
 import { UpdateAction } from "./UpdateAction";
 
 /** One of the sections the Settings surface shows (its sidebar lists them). */
@@ -45,7 +47,6 @@ export type UserMenuUpdate = {
 
 export function UserMenu({
   accountName,
-  accountDetail,
   update = null,
   onOpenSettings,
   onSignOut,
@@ -55,7 +56,6 @@ export function UserMenu({
   feedbackShortcut,
 }: {
   accountName: string;
-  accountDetail: string;
   update?: UserMenuUpdate | null;
   /** Shared artifacts are available: offer the "Shared links" entry. */
   sharedLinks?: boolean;
@@ -104,15 +104,7 @@ export function UserMenu({
     <div className="user-menu" ref={rootRef}>
       {open && (
         <div className="user-menu-pop" role="menu" aria-label={t.userMenu.open}>
-          <div className="user-menu-account">
-            <span className="avatar avatar-lg" aria-hidden="true">
-              {accountInitial(accountName)}
-            </span>
-            <span className="user-menu-account-text">
-              <strong>{accountName}</strong>
-              <span>{accountDetail}</span>
-            </span>
-          </div>
+          <p className="user-menu-email">{accountName}</p>
           {update && (
             <div className="user-menu-update">
               {/* Round 14 (C6): the same row the Settings Account section
@@ -192,6 +184,8 @@ export function UserMenu({
             <IconLogout size={15} />
             <span className="ws-menu-text">{t.userMenu.signOut}</span>
           </button>
+          <div className="ws-menu-sep" role="separator" />
+          <ThemeSwitch />
         </div>
       )}
       <button

@@ -127,6 +127,7 @@ export const es: Strings = {
     language: "Idioma",
     settings: "Ajustes",
     signOut: "Cerrar sesión",
+    theme: { label: "Tema", system: "Sistema", light: "Claro", dark: "Oscuro" },
   },
   notify: {
     bell: "Novedades",

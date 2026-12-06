@@ -3159,7 +3159,6 @@ function ChatShell({
         <div className="sidebar-bottom">
           <UserMenu
             accountName={accountName}
-            accountDetail={activeProfile ? profileDescription(t, activeProfile.id) : ""}
             update={
               availableUpdate
                 ? { version: availableUpdate.version, onUpdate: startInstall, busy: installing }
