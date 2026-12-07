@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INTELLIGENCE_ORDER, levelsFor, rankModels } from "./intelligence";
+import { INTELLIGENCE_ORDER, fractionOf, levelsFor, nearestIndex, pointerFraction, rankModels } from "./intelligence";
 
 describe("rankModels", () => {
   it("orders the known models from fastest to smartest", () => {
@@ -34,5 +34,29 @@ describe("levelsFor", () => {
     expect(levelsFor(3)).toEqual(["low", "medium", "high"]);
     expect(levelsFor(4)).toEqual(["low", "medium", "high", "max"]);
     expect(levelsFor(5)).toEqual(["low", "medium", "high", "high", "max"]);
+  });
+});
+
+describe("slider geometry", () => {
+  it("places each model evenly along the track, a lone one in the middle", () => {
+    expect(fractionOf(0, 3)).toBe(0);
+    expect(fractionOf(1, 3)).toBe(0.5);
+    expect(fractionOf(2, 3)).toBe(1);
+    expect(fractionOf(0, 1)).toBe(0.5);
+  });
+
+  it("reads the pointer as a fraction of the track, clamped to its ends", () => {
+    expect(pointerFraction(150, 100, 200)).toBe(0.25);
+    expect(pointerFraction(50, 100, 200)).toBe(0);
+    expect(pointerFraction(400, 100, 200)).toBe(1);
+    expect(pointerFraction(150, 100, 0)).toBe(0);
+  });
+
+  it("snaps a fraction to the nearest model", () => {
+    expect(nearestIndex(0.2, 3)).toBe(0);
+    expect(nearestIndex(0.3, 3)).toBe(1);
+    expect(nearestIndex(0.74, 3)).toBe(1);
+    expect(nearestIndex(0.76, 3)).toBe(2);
+    expect(nearestIndex(0.9, 1)).toBe(0);
   });
 });

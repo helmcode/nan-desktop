@@ -48,10 +48,10 @@ describe("intelligence level in the chat", () => {
   it("sends with the model the slider picks", async () => {
     setup();
     fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
-    const slider = screen.getByRole("slider", { name: "Intelligence level" }) as HTMLInputElement;
+    const slider = screen.getByRole("slider", { name: "Intelligence level" });
     // The headliner stays the default: Medium, in the middle.
     await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash"));
-    fireEvent.change(slider, { target: { value: "2" } });
+    fireEvent.keyDown(slider, { key: "End" });
     fireEvent.keyDown(slider, { key: "Escape" });
     const box = screen.getByRole("textbox", { name: "Message" });
     fireEvent.change(box, { target: { value: "hello" } });

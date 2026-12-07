@@ -36,79 +36,140 @@
   bottom: calc(100% + 10px);
   right: 0;
   z-index: 30;
-  width: 17rem;
-  padding: 0.9rem 1rem 0.75rem;
-  background-color: var(--surface-3);
+  width: 18.5rem;
+  padding: 1rem 1.1rem 0.95rem;
+  background-color: var(--surface-2);
   border: 1px solid var(--border-strong);
   border-radius: 18px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.2);
   text-align: center;
+  animation: intelligence-pop-in 0.16s ease-out;
+}
+
+@keyframes intelligence-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
 }
 
 .intelligence-level {
-  margin: 0 0 0.7rem;
-  font-size: 1.05rem;
-  font-weight: 500;
+  margin: 0 0 0.85rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text);
 }
 
-.intelligence-model {
-  margin: 0.45rem 0 0;
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  color: var(--text-2);
+/* ---- the track ---------------------------------------------------------
+   --p (0..1, set inline) is the thumb's place along the track. The thumb and
+   the fill glide to it; while dragging they follow the pointer at once. */
+
+.intelligence-track {
+  --thumb: 26px;
+  --inset: 3px;
+  --run: calc(100% - 2 * var(--inset) - var(--thumb));
+  --glide: 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  height: 32px;
+  border-radius: 999px;
+  background-color: var(--border-strong);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.intelligence-track:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 3px;
+}
+
+.intelligence-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(2 * var(--inset) + var(--thumb) + var(--run) * var(--p));
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  transition: width var(--glide);
+}
+
+/* One dot per model; the fill covers the ones behind the thumb. */
+.intelligence-stop {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--inset) + var(--thumb) / 2 + var(--run) * var(--stop));
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: var(--text-3);
+  transform: translate(-50%, -50%);
+}
+
+.intelligence-thumb {
+  position: absolute;
+  top: var(--inset);
+  left: calc(var(--inset) + var(--run) * var(--p));
+  width: var(--thumb);
+  height: var(--thumb);
+  border-radius: 50%;
+  background-color: #ffffff;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.35),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  transition:
+    left var(--glide),
+    transform 0.15s ease;
+  cursor: grab;
+}
+
+.intelligence-track.dragging .intelligence-fill,
+.intelligence-track.dragging .intelligence-thumb {
+  transition: transform 0.15s ease;
+}
+
+.intelligence-track.dragging,
+.intelligence-track.dragging .intelligence-thumb {
+  cursor: grabbing;
+}
+
+.intelligence-track.dragging .intelligence-thumb {
+  transform: scale(1.08);
 }
 
 .intelligence-ends {
   display: flex;
   justify-content: space-between;
-  margin-top: 0.35rem;
+  margin-top: 0.45rem;
+  padding: 0 0.15rem;
   font-size: 0.7rem;
   color: var(--text-3);
 }
 
-/* The track fills with the accent up to the thumb (--fill, set inline). */
-.intelligence-slider {
-  appearance: none;
-  -webkit-appearance: none;
-  display: block;
-  width: 100%;
-  height: 28px;
-  margin: 0;
-  border-radius: 999px;
+.intelligence-model {
+  display: inline-block;
+  margin: 0.55rem 0 0;
+  padding: 0.18rem 0.6rem;
   border: 1px solid var(--border);
-  background: linear-gradient(
-    to right,
-    var(--accent) 0,
-    var(--accent) var(--fill, 50%),
-    var(--border-strong) var(--fill, 50%),
-    var(--border-strong) 100%
-  );
-  cursor: pointer;
+  border-radius: 999px;
+  background-color: var(--surface);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-2);
 }
 
-.intelligence-slider:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+@media (prefers-reduced-motion: reduce) {
+  .intelligence-pop {
+    animation: none;
+  }
 
-.intelligence-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background-color: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-  cursor: grab;
-}
-
-.intelligence-slider::-moz-range-thumb {
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 50%;
-  background-color: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-  cursor: grab;
+  .intelligence-fill,
+  .intelligence-thumb {
+    transition: none;
+  }
 }

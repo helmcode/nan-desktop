@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The "Intelligence level" button in the composer and its slider: fastest
 // models on the left, smartest on the right, the level on top and the model
-// name in small print under the slider.
+// name in small print under the slider. The thumb follows the pointer while
+// dragged and settles on the nearest model when released.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
@@ -39,6 +40,13 @@ function renderPicker(lang: Lang = "en") {
 
 const button = () => screen.getByRole("button", { name: /Intelligence level/ });
 const slider = () => screen.getByRole("slider", { name: "Intelligence level" });
+const panel = () => screen.getByRole("dialog", { name: "Intelligence level" });
+const position = () => Number(slider().style.getPropertyValue("--p"));
+
+/** A 200px track starting at x = 100. */
+function sizeTrack(): void {
+  slider().getBoundingClientRect = () => ({ left: 100, top: 0, width: 200, height: 30 }) as DOMRect;
+}
 
 afterEach(() => cleanup());
 
@@ -54,36 +62,84 @@ describe("IntelligencePicker", () => {
     renderPicker();
     fireEvent.click(button());
     expect(button().getAttribute("aria-expanded")).toBe("true");
-    const s = slider() as HTMLInputElement;
+    const s = slider();
     expect(document.activeElement).toBe(s);
-    expect(s.min).toBe("0");
-    expect(s.max).toBe("2");
-    expect(s.value).toBe("1");
+    expect(s.getAttribute("aria-valuemin")).toBe("0");
+    expect(s.getAttribute("aria-valuemax")).toBe("2");
+    expect(s.getAttribute("aria-valuenow")).toBe("1");
     expect(s.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash");
-    const panel = screen.getByRole("dialog", { name: "Intelligence level" });
-    expect(panel.querySelector(".intelligence-level")?.textContent).toBe("Medium");
-    expect(panel.querySelector(".intelligence-model")?.textContent).toBe("deepseek-v4-flash");
+    expect(position()).toBe(0.5);
+    expect(panel().querySelector(".intelligence-level")?.textContent).toBe("Medium");
+    expect(panel().querySelector(".intelligence-model")?.textContent).toBe("deepseek-v4-flash");
+    // One stop mark per model.
+    expect(panel().querySelectorAll(".intelligence-stop")).toHaveLength(3);
   });
 
-  it("moving right picks a smarter model, moving left a faster one", () => {
+  it("follows the pointer while dragging and settles on the nearest model on release", () => {
     const { onChange } = renderPicker();
     fireEvent.click(button());
-    fireEvent.change(slider(), { target: { value: "2" } });
+    sizeTrack();
+    fireEvent.pointerDown(slider(), { clientX: 200, button: 0, pointerId: 1 });
+    expect(slider().classList.contains("dragging")).toBe(true);
+    fireEvent.pointerMove(slider(), { clientX: 270, pointerId: 1 });
+    // Mid-drag the thumb sits under the pointer, not on a stop.
+    expect(position()).toBeCloseTo(0.85);
+    // The labels preview the model it would settle on; nothing is picked yet.
+    expect(panel().querySelector(".intelligence-level")?.textContent).toBe("High");
+    expect(panel().querySelector(".intelligence-model")?.textContent).toBe("glm5.3");
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider(), { clientX: 270, pointerId: 1 });
+    expect(slider().classList.contains("dragging")).toBe(false);
+    expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith("glm5.3");
-    expect(screen.getByText("High")).toBeTruthy();
-    expect(screen.getByText("glm5.3")).toBeTruthy();
-    fireEvent.change(slider(), { target: { value: "0" } });
+    expect(position()).toBe(1);
+    expect(slider().getAttribute("aria-valuetext")).toBe("High, glm5.3");
+  });
+
+  it("a press on the track drags from there; releasing near the left picks the fastest", () => {
+    const { onChange } = renderPicker();
+    fireEvent.click(button());
+    sizeTrack();
+    fireEvent.pointerDown(slider(), { clientX: 130, button: 0, pointerId: 1 });
+    expect(position()).toBeCloseTo(0.15);
+    fireEvent.pointerUp(slider(), { clientX: 130, pointerId: 1 });
     expect(onChange).toHaveBeenLastCalledWith("glm5.3-flash");
-    expect(screen.getByText("Low")).toBeTruthy();
-    expect(slider().getAttribute("aria-valuetext")).toBe("Low, glm5.3-flash");
+    expect(position()).toBe(0);
+  });
+
+  it("a cancelled drag settles too", () => {
+    const { onChange } = renderPicker();
+    fireEvent.click(button());
+    sizeTrack();
+    fireEvent.pointerDown(slider(), { clientX: 200, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(slider(), { clientX: 140, pointerId: 1 });
+    fireEvent.pointerCancel(slider(), { pointerId: 1 });
+    expect(onChange).toHaveBeenLastCalledWith("glm5.3-flash");
+    expect(slider().classList.contains("dragging")).toBe(false);
+  });
+
+  it("moves one stop per arrow key, and Home/End jump to the ends", () => {
+    const { onChange } = renderPicker();
+    fireEvent.click(button());
+    fireEvent.keyDown(slider(), { key: "ArrowRight" });
+    expect(onChange).toHaveBeenLastCalledWith("glm5.3");
+    fireEvent.keyDown(slider(), { key: "ArrowRight" });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(slider(), { key: "Home" });
+    expect(onChange).toHaveBeenLastCalledWith("glm5.3-flash");
+    fireEvent.keyDown(slider(), { key: "ArrowUp" });
+    expect(onChange).toHaveBeenLastCalledWith("deepseek-v4-flash");
+    fireEvent.keyDown(slider(), { key: "End" });
+    expect(onChange).toHaveBeenLastCalledWith("glm5.3");
+    fireEvent.keyDown(slider(), { key: "ArrowLeft" });
+    expect(slider().getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash");
   });
 
   it("labels the slider's ends as faster and smarter", () => {
     renderPicker();
     fireEvent.click(button());
-    const panel = screen.getByRole("dialog", { name: "Intelligence level" });
-    expect(panel.textContent).toContain("Faster");
-    expect(panel.textContent).toContain("Smarter");
+    expect(panel().textContent).toContain("Faster");
+    expect(panel().textContent).toContain("Smarter");
   });
 
   it("Escape closes it and gives focus back to the button", () => {
@@ -108,10 +164,10 @@ describe("IntelligencePicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Nivel de inteligencia/ }));
     const s = screen.getByRole("slider", { name: "Nivel de inteligencia" });
     expect(s.getAttribute("aria-valuetext")).toBe("Media, deepseek-v4-flash");
-    fireEvent.change(s, { target: { value: "2" } });
+    fireEvent.keyDown(s, { key: "End" });
     expect(screen.getByText("Alta")).toBeTruthy();
-    const panel = screen.getByRole("dialog", { name: "Nivel de inteligencia" });
-    expect(panel.textContent).toContain("Más rápido");
-    expect(panel.textContent).toContain("Más inteligente");
+    const p = screen.getByRole("dialog", { name: "Nivel de inteligencia" });
+    expect(p.textContent).toContain("Más rápido");
+    expect(p.textContent).toContain("Más inteligente");
   });
 });
