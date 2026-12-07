@@ -102,7 +102,7 @@ async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   failure.onUnmount = throwOnTeardown;
   openAddMenu("Add files and more");
   await act(async () => {
-    fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save chat as skill" }));
   });
   await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
   await act(async () => emit("chat://done", { conversation_id: 7 }));

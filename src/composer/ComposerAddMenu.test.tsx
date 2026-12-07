@@ -125,15 +125,15 @@ describe("ComposerAddMenu", () => {
     expect(items(menu).map((i) => i.textContent)).toEqual([
       "Upload image or file",
       "Skills",
-      "Save as skill",
+      "Save chat as skill",
       "Create an image",
     ]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Save as skill" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Save chat as skill" }));
     expect(onSaveSkill).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     cleanup();
     setup({ onSaveSkill, uploadOnly: true });
-    expect(within(open()).getByRole("menuitem", { name: "Save as skill" }).hasAttribute("disabled")).toBe(true);
+    expect(within(open()).getByRole("menuitem", { name: "Save chat as skill" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("names everything in Spanish", () => {

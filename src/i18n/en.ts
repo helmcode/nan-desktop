@@ -889,7 +889,7 @@ export const en = {
     pickerCreate: "Create a skill",
     using: (title: string) => `Using: ${title}`,
     stopUsing: (title: string) => `Stop using ${title}`,
-    saveFromChat: "Save as skill",
+    saveFromChat: "Save chat as skill",
     errors: {
       titleEmpty: "Give the skill a name.",
       titleTooLong: "The name is too long (120 characters at most).",
