@@ -241,13 +241,15 @@ describe("UserMenu theme switch", () => {
 
   const option = (name: string) => screen.getByRole("menuitemradio", { name });
 
-  it("sits at the bottom of the menu, after sign out", () => {
+  it("sits at the top of the menu, right under the email and before every item", () => {
     openMenu();
     const menu = screen.getByRole("menu");
     const group = screen.getByRole("group", { name: "Theme" });
-    expect(menu.lastElementChild?.contains(group)).toBe(true);
-    const signOut = screen.getByRole("menuitem", { name: "Sign out" });
-    expect(signOut.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(menu.firstElementChild?.classList.contains("user-menu-email")).toBe(true);
+    expect(menu.children[1]?.contains(group)).toBe(true);
+    const settings = screen.getByRole("menuitem", { name: "Settings" });
+    expect(group.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(menu.lastElementChild?.contains(screen.getByRole("menuitem", { name: "Sign out" }))).toBe(true);
   });
 
   it("offers system, light and dark, with system selected by default", () => {

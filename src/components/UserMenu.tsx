@@ -1,6 +1,6 @@
 // S20: bottom-left user chip (avatar initial + account name + chevron) and
-// its menu: account email, feedback, settings, sign out and the theme
-// switch. The settings sections (folders, memory, language, shared links)
+// its menu: account email and theme switch on top, then feedback, settings
+// and sign out. The settings sections (folders, memory, language, shared links)
 // are reached through Settings only.
 // "Settings" opens the Settings surface (round 14: a whole window whose own
 // sidebar lists the sections) on its first section.
@@ -93,6 +93,7 @@ export function UserMenu({
       {open && (
         <div className="user-menu-pop" role="menu" aria-label={t.userMenu.open}>
           <p className="user-menu-email">{accountName}</p>
+          <ThemeSwitch />
           {update && (
             <div className="user-menu-update">
               {/* Round 14 (C6): the same row the Settings Account section
@@ -140,8 +141,6 @@ export function UserMenu({
             <IconLogout size={15} />
             <span className="ws-menu-text">{t.userMenu.signOut}</span>
           </button>
-          <div className="ws-menu-sep" role="separator" />
-          <ThemeSwitch />
         </div>
       )}
       <button
