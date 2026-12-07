@@ -201,6 +201,9 @@ import { NotifyHistory } from "./notify/NotifyHistory";
 import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
 import { useNotifyUnseen } from "./notify/useNotifyUnseen";
+import { ExtensionMissingCards } from "./browserExtension/ExtensionMissingCards";
+import { cardsAt as extensionCardsAt } from "./browserExtension/extensionMissing";
+import { useExtensionMissing } from "./browserExtension/useExtensionMissing";
 import { FeedbackModal } from "./feedback/FeedbackModal";
 import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
 
@@ -2396,6 +2399,10 @@ function ChatShell({
     setView("settings");
   }, []);
   const openFolderSettings = useCallback((): void => openSettings("folders"), [openSettings]);
+  // The Chrome extension cannot act: a card in the chat (browserExtension/).
+  const extensionMissing = useExtensionMissing((id) =>
+    activeConvRef.current === id ? messageCountRef.current : null,
+  );
 
   // Centralized notifications: NaN only. In Helmcode nothing below mounts
   // and no notify command is ever called.
@@ -2908,6 +2915,13 @@ function ChatShell({
           }
         />
       ));
+  const extensionCardsFor = (slot: number): ReactNode => (
+    <ExtensionMissingCards
+      cards={extensionCardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
+      onOpenSettings={() => openSettings("browser")}
+      onDismiss={extensionMissing.dismiss}
+    />
+  );
   const workspaceError = grantErrorLabel(t, workspace.error);
 
   // The lineage link of an edited image: bring its original into view.
@@ -3357,6 +3371,7 @@ function ChatShell({
                 )}
                 <ApprovalCards cards={placed.after.get(0)} onRespond={(id, g) => void respondApproval(id, g)} />
                 {messages.length > 0 && nudgeCardsAt(0)}
+                {messages.length > 0 && extensionCardsFor(0)}
                 {messages.map((m, index) => (
                   <Fragment key={m.id}>
                     <ErrorBoundary
@@ -3374,10 +3389,12 @@ function ChatShell({
                       onRespond={(id, g) => void respondApproval(id, g)}
                     />
                     {index + 1 < messages.length && nudgeCardsAt(index + 1)}
+                    {index + 1 < messages.length && extensionCardsFor(index + 1)}
                   </Fragment>
                 ))}
                 <ApprovalCards cards={placed.tail} onRespond={(id, g) => void respondApproval(id, g)} />
                 {nudgeCardsAt(messages.length)}
+                {extensionCardsFor(messages.length)}
                 {streamingActive && visibleDraft !== undefined && (
                   <article className="msg msg-assistant streaming" aria-live="polite">
                     {visibleDraft.length > 0 && <Markdown text={visibleDraft} onOpenLink={openWebPreview} />}

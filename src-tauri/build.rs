@@ -108,6 +108,7 @@ const APP_COMMANDS: &[&str] = &[
     "browser_control",
     "browser_set_language",
     "extension_status",
+    "extension_store_url",
     "tools_set_browser_backend",
 ];
 

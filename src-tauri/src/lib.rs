@@ -496,6 +496,7 @@ pub fn run() {
             browser::browser_set_language,
             // Browser extension (F1).
             native_host::extension_status,
+            native_host::extension_store_url,
             // Browser extension UX (F5).
             tools::tools_set_browser_backend
         ])

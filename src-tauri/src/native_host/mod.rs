@@ -34,6 +34,13 @@ pub const DIR_NAME: &str = "native-host";
 /// The Chrome Web Store id of the published extension. This is the ONLY
 /// place the store id lives (relay origin check + host manifest).
 pub const STORE_EXTENSION_ID: &str = "hlekhjngblhcickdlaafkmmjjnljehde";
+/// The extension's name as Chrome and its Web Store show it.
+pub const EXTENSION_NAME: &str = "NaN";
+
+/// The extension's page in the Chrome Web Store.
+pub fn store_url() -> String {
+    format!("https://chromewebstore.google.com/detail/{STORE_EXTENSION_ID}")
+}
 /// The id of the unpacked development extension: Chrome derives it from
 /// the public key in nan-browser-extension's `keys/dev-public.pem`, which
 /// its dev/test builds put in `manifest.json` as `key`. Allowed in debug
@@ -173,6 +180,12 @@ fn account_of(overview: crate::ProfileOverview) -> ipc::Account {
     }
 }
 
+/// The extension's Chrome Web Store page, for the UI's install links.
+#[tauri::command]
+pub async fn extension_store_url() -> String {
+    store_url()
+}
+
 /// The extension's state for the UI: `not_installed`, `disconnected`,
 /// `connected{ext_version}` or `incompatible{ext_version, update}`.
 #[tauri::command]
@@ -186,6 +199,14 @@ mod tests {
     use super::test_support::{handshake, published};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_store_url_points_at_the_published_extension() {
+        assert_eq!(
+            store_url(),
+            "https://chromewebstore.google.com/detail/hlekhjngblhcickdlaafkmmjjnljehde"
+        );
+    }
 
     #[test]
     fn the_identifier_matches_tauri_conf() {
