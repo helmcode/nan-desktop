@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 import App from "../App";
 import { I18nProvider } from "../i18n";
 import { SIDEBAR_STORAGE_KEY } from "./sidebarPrefs";
+import { readFileSync } from "node:fs";
 
 function setup() {
   resetTauri({
@@ -41,6 +42,18 @@ beforeEach(() => window.localStorage.clear());
 afterEach(() => cleanup());
 
 describe("chat sidebar", () => {
+  it("puts the collapse toggle at the far right of the header, after the brand", async () => {
+    setup();
+    await screen.findByRole("button", { name: "Report" });
+    const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+    const head = toggle.parentElement;
+    expect(head?.classList.contains("sidebar-head")).toBe(true);
+    expect(head?.lastElementChild).toBe(toggle);
+    expect(head?.firstElementChild?.classList.contains("sidebar-brand")).toBe(true);
+    const css = readFileSync("src/sidebar/sidebar.css", "utf8");
+    expect(css).toMatch(/\.sidebar-head \{[^}]*justify-content: space-between;/);
+  });
+
   it("collapses to a rail and expands back, remembering the choice", async () => {
     setup();
     await screen.findByRole("button", { name: "Report" });

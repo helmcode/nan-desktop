@@ -1,9 +1,11 @@
-/* Chat sidebar: the collapse toggle, the "New chat" entry, the foldable
-   "Recents" heading, and the icon rail the sidebar becomes when collapsed. */
+/* Chat sidebar: the collapse toggle at the header's right, the "New chat"
+   entry, the foldable "Recents" heading, and the icon rail the sidebar
+   becomes when collapsed. */
 
 .sidebar-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.4rem;
   margin-bottom: 0.75rem;
 }
@@ -76,6 +78,10 @@
 .sidebar.collapsed .sidebar-top {
   align-items: center;
   padding: 0.9rem 0.5rem 0.6rem;
+}
+
+.sidebar.collapsed .sidebar-head {
+  justify-content: center;
 }
 
 .sidebar.collapsed .sidebar-brand {

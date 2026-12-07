@@ -3047,11 +3047,11 @@ function ChatShell({
       >
         <div className="sidebar-top">
           <div className="sidebar-head">
-            <SidebarToggle collapsed={sidebar.collapsed} onToggle={sidebar.toggleCollapsed} />
             <div className="sidebar-brand">
               <BrandMark size="sm" />
               <span className="sidebar-name">{t.app.name}</span>
             </div>
+            <SidebarToggle collapsed={sidebar.collapsed} onToggle={sidebar.toggleCollapsed} />
           </div>
           {view === "settings" ? (
             <button
