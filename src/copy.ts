@@ -93,9 +93,3 @@ export function hostOf(url: string): string {
     return url;
   }
 }
-
-/// The avatar initial for an account name ("Comunidad NaN" -> "C").
-export function accountInitial(name: string): string {
-  const first = Array.from(name.trim())[0];
-  return first ? first.toLocaleUpperCase() : "?";
-}

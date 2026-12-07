@@ -107,7 +107,7 @@ export function FolderPicker({
         }}
         disabled={workspace.busy}
       >
-        {wide ? <IconWarning size={15} /> : noGrants ? <IconPlus size={15} /> : <IconFolder size={15} />}
+        {wide ? <IconWarning size={15} /> : <IconFolder size={15} />}
         <span className="ws-chip-label">{label}</span>
         {!noGrants && <IconChevronDown size={14} />}
       </button>

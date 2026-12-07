@@ -1,0 +1,178 @@
+/* Chat sidebar: the collapse toggle at the header's right, the "New chat"
+   entry, the foldable "Recents" heading, and the icon rail the sidebar
+   becomes when collapsed. */
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+
+.sidebar-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+}
+
+.sidebar-toggle:hover {
+  background-color: var(--surface-3);
+  color: var(--text);
+}
+
+.sidebar-toggle:focus-visible,
+.sidebar-section-heading:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* "New chat": a sidebar entry like the rest, on a slightly raised tone so
+   it stands out. */
+.sidebar-link.sidebar-link-new {
+  background-color: var(--surface-3);
+  color: var(--text);
+}
+
+.sidebar-link.sidebar-link-new:hover {
+  background-color: var(--border-strong);
+}
+
+.sidebar-section-heading {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.3rem;
+  margin: 0.4rem 0 0.25rem;
+  padding: 0.2rem 0.5rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.sidebar-section-heading:hover {
+  color: var(--text-2);
+}
+
+.sidebar-section-heading svg {
+  transition: transform 0.15s ease;
+}
+
+.sidebar-section-heading.folded svg {
+  transform: rotate(-90deg);
+}
+
+/* ---- collapsed: icon rail ---------------------------------------------- */
+
+.sidebar.collapsed .sidebar-top {
+  align-items: center;
+  padding: 0.9rem 0.5rem 0.6rem;
+}
+
+.sidebar.collapsed .sidebar-head {
+  justify-content: center;
+}
+
+.sidebar.collapsed .sidebar-brand {
+  display: none;
+}
+
+.sidebar.collapsed .sidebar-link {
+  justify-content: center;
+  width: 40px;
+  padding: 0.6rem 0;
+}
+
+.sidebar.collapsed .settings-nav {
+  align-items: center;
+  padding: 0.25rem 0.5rem 1rem;
+}
+
+/* Labels leave the rail but stay as the buttons' accessible names. */
+.sidebar.collapsed .sidebar-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.sidebar.collapsed .sidebar-bottom {
+  flex-direction: column-reverse;
+  margin-top: auto;
+  padding: 0.6rem 0.4rem;
+}
+
+.sidebar.collapsed .sidebar-bottom > .user-menu {
+  flex: none;
+}
+
+.sidebar.collapsed .user-chip {
+  justify-content: center;
+  padding: 0.4rem;
+}
+
+.sidebar.collapsed .user-chip-name {
+  display: none;
+}
+
+/* The account menu opens beside the rail, wide enough to read. */
+.sidebar.collapsed .user-menu-pop {
+  right: auto;
+  width: 16rem;
+}
+
+/* ---- delete confirmation ---------------------------------------------- */
+
+.modal.confirm-dialog {
+  max-width: 26rem;
+  gap: 0.5rem;
+  padding: 1.25rem 1.4rem 1.1rem;
+  background-color: var(--surface-3);
+}
+
+.confirm-dialog-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.confirm-dialog-body {
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.confirm-dialog .modal-actions {
+  margin-top: 0.9rem;
+}
+
+.confirm-dialog .btn {
+  min-height: 34px;
+  padding: 0 0.9rem;
+}
+
+.confirm-dialog-cancel {
+  background-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* A second translucent layer over the fill: lighter on dark, darker on light. */
+.confirm-dialog-cancel:hover {
+  box-shadow: inset 0 0 0 100px var(--border);
+}
+
+.confirm-dialog-confirm {
+  background-color: var(--error-soft);
+}

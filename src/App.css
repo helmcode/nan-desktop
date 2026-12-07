@@ -145,9 +145,8 @@ button:disabled {
   user-select: none;
 }
 
-/* The symbol tile (round 5): one radius ratio at every size, so the mark
-   gets the same rounded treatment as the avatar and the chips. Sizes are
-   the `--brand-mark-size` variants below (mirrored in brand.tsx). */
+/* The Helmcode symbol on the background. Sizes are the
+   `--brand-mark-size` variants below (mirrored in brand.tsx). */
 .brand-mark {
   --brand-mark-size: 20px;
   display: inline-flex;
@@ -156,10 +155,6 @@ button:disabled {
   justify-content: center;
   width: var(--brand-mark-size);
   height: var(--brand-mark-size);
-  border-radius: calc(var(--brand-mark-size) * 0.28);
-  overflow: hidden;
-  background-color: var(--surface-3);
-  box-shadow: inset 0 0 0 1px var(--border);
   user-select: none;
 }
 
@@ -516,6 +511,10 @@ button:disabled {
   grid-template-columns: 264px 1fr;
 }
 
+.shell.sidebar-collapsed {
+  grid-template-columns: 56px 1fr;
+}
+
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -527,19 +526,14 @@ button:disabled {
 .sidebar-top {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  padding: 1.1rem 0.9rem 0.9rem;
+  gap: 2px;
+  padding: 0.9rem 0.6rem 0.6rem;
 }
 
 .sidebar-brand {
   display: flex;
   align-items: center;
   gap: 0.55rem;
-  padding: 0.15rem 0.35rem;
-}
-
-.new-chat-btn {
-  width: 100%;
 }
 
 .conv-list {
@@ -672,14 +666,8 @@ button:disabled {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
-.conv-menu-delete:hover,
-.conv-menu-delete.armed {
+.conv-menu-delete:hover {
   color: var(--error);
-}
-
-.conv-menu-delete.armed {
-  background-color: var(--error-soft);
-  font-weight: 500;
 }
 
 .conv-menu-delete[aria-disabled="true"] {
@@ -751,26 +739,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-.avatar {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background-color: var(--accent);
-  color: #ffffff;
-  font-size: 0.85rem;
-  font-weight: 500;
-}
-
-.avatar-lg {
-  width: 36px;
-  height: 36px;
-  font-size: 1rem;
-}
-
 .user-menu-pop {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -785,29 +753,13 @@ button:disabled {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
-.user-menu-account {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.5rem 0.6rem;
-}
-
-.user-menu-account-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
 /* Long emails (plus addressing, long domains) wrap inside the popover
    instead of overflowing it. */
-.user-menu-account-text strong {
-  overflow-wrap: anywhere;
-}
-
-.user-menu-account-text span {
+.user-menu-email {
+  padding: 0.35rem 0.6rem 0.25rem;
   color: var(--text-2);
-  font-size: 0.8rem;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 
 .user-menu .ws-menu-heading {
@@ -1175,13 +1127,13 @@ button:disabled {
 .chat-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 1rem;
+  min-height: 3.4rem;
   padding: 0.7rem 1rem 0.7rem 1.25rem;
   border-bottom: 1px solid var(--border);
 }
 
-.model-picker,
 .size-picker {
   position: relative;
   display: inline-flex;
@@ -1189,7 +1141,6 @@ button:disabled {
   color: var(--text-2);
 }
 
-.model-picker select,
 .size-picker select {
   appearance: none;
   background-color: transparent;
@@ -1202,16 +1153,6 @@ button:disabled {
   cursor: pointer;
 }
 
-.model-picker select:hover {
-  background-color: var(--surface-2);
-}
-
-.model-picker svg {
-  position: absolute;
-  right: 0.55rem;
-  pointer-events: none;
-}
-
 .size-picker select {
   font-family: var(--sans);
   padding-right: 0.6rem;
@@ -1219,7 +1160,6 @@ button:disabled {
   background-color: var(--surface-2);
 }
 
-.model-picker option,
 .size-picker option {
   background-color: var(--surface-2);
   color: var(--text);
@@ -2151,19 +2091,13 @@ button:disabled {
   border-color: rgba(129, 140, 248, 0.55);
 }
 
-/* Round 7: image mode ON is unmistakable: accent icon on an accent wash. */
-.icon-btn.image-toggle.active {
-  color: var(--accent-text);
-  background-color: var(--accent-soft);
-  border-color: rgba(129, 140, 248, 0.55);
-}
-
 .composer-input {
   display: block;
-  width: 100%;
-  min-height: 3.2rem;
+  flex: 1;
+  min-width: 0;
   max-height: 14rem;
-  padding: 0.9rem 1rem 0.4rem;
+  padding: 0.4rem 0.25rem;
+  overflow-y: auto;
   background: none;
   border: none;
   resize: none;
@@ -2181,10 +2115,9 @@ button:disabled {
 
 .composer-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.4rem 0.5rem 0.5rem 0.6rem;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.45rem 0.5rem 0.45rem 0.55rem;
 }
 
 .composer-tools {
@@ -3293,9 +3226,8 @@ button:disabled {
   border-radius: 8px;
 }
 
-/* Brand mark tile (round 5): the official symbol inside a small rounded
-   tile, one corner-radius ratio at every size, matching the avatars and
-   chips. Size variants set ONLY the size via the CSS variable. */
+/* Brand mark: the official symbol on the background, no tile. Size
+   variants set ONLY the size via the CSS variable. */
 .brand-mark img {
   width: auto;
   height: 100%;
@@ -3447,10 +3379,6 @@ button:disabled {
   gap: 0.5rem;
 }
 
-.save-skill-btn {
-  margin-left: auto;
-}
-
 .skill-pill-row,
 .skill-picker-anchor {
   max-width: 46rem;
@@ -3491,11 +3419,6 @@ button:disabled {
 
 .skill-pill-x:hover {
   background-color: rgba(129, 140, 248, 0.2);
-}
-
-.icon-btn.skill-toggle.active {
-  color: var(--accent-text);
-  background-color: var(--accent-soft);
 }
 
 .skill-picker {

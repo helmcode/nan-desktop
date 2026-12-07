@@ -147,7 +147,9 @@ describe("R20-A: the first open of Shared links", () => {
       await openChipSections();
       await openPdfPreview();
       fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Enlaces compartidos" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Ajustes" }));
+      const sections = await screen.findByRole("navigation", { name: "Secciones de ajustes" });
+      fireEvent.click(within(sections).getByRole("button", { name: "Enlaces compartidos" }));
       expect(await screen.findByRole("heading", { name: "Enlaces compartidos", level: 1 })).toBeTruthy();
       await waitFor(() =>
         expect(invokedWith("artifacts_request")).toContainEqual({ profileId: "helmcode", method: "GET", path: "/api/artifacts" }),

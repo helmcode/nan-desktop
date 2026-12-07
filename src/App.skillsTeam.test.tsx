@@ -13,6 +13,7 @@ import { fakeTeamCore, localBundleOf, meta, skillRoute, wireSkill, type ApiReply
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import type { Skill, SkillInput } from "./skills/skills";
@@ -508,7 +509,7 @@ describe("The Team tab", () => {
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     await waitFor(() => expect(invokedWith("skills_team_cache_put").length).toBeGreaterThanOrEqual(2));
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    chooseFromAddMenu("View skills");
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getByText("Beta")).toBeTruthy();
     expect(within(list).getByText("Alpha")).toBeTruthy();

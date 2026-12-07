@@ -9,6 +9,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu, openAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow } from "./types";
@@ -77,10 +78,11 @@ async function startStreamingWithQueuedImage(): Promise<ReturnType<typeof render
   fireEvent.change(composer(), { target: { value: "primera" } });
   fireEvent.keyDown(composer(), { key: "Enter" });
   await screen.findByRole("button", { name: "Detener" });
-  // While the reply runs the paperclip still works.
-  const clip = screen.getByRole("button", { name: "Adjuntar archivos" }) as HTMLButtonElement;
-  expect(clip.disabled).toBe(false);
-  fireEvent.click(clip);
+  // While the reply runs the + menu still uploads files.
+  const menu = openAddMenu("Añadir archivos y más");
+  const upload = within(menu).getByRole("menuitem", { name: "Subir imagen o archivo" }) as HTMLButtonElement;
+  expect(upload.disabled).toBe(false);
+  fireEvent.click(upload);
   await screen.findByText("plano.png");
   fireEvent.change(composer(), { target: { value: "mira esto" } });
   await act(async () => {
@@ -146,7 +148,7 @@ describe("queued messages carry their attachments", () => {
     fireEvent.change(composer(), { target: { value: "primera" } });
     fireEvent.keyDown(composer(), { key: "Enter" });
     await screen.findByRole("button", { name: "Detener" });
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("plano.png");
     const queueButton = screen.getByRole("button", { name: "Enviar cuando termine" }) as HTMLButtonElement;
     expect(queueButton.disabled).toBe(false);
@@ -184,7 +186,7 @@ describe("queued messages carry their attachments", () => {
       })),
       rejected: [],
     };
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("f9.png");
     await act(async () => {
       fireEvent.click(within(queueRegion()).getByRole("button", { name: "Editar" }));
@@ -209,7 +211,7 @@ describe("queued messages carry their attachments", () => {
       staged: [{ id: "img-2", kind: "image", name: "alzado.png", size: 10, preview_path: IMAGE_PATH }],
       rejected: [],
     };
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("alzado.png");
     fireEvent.change(composer(), { target: { value: "y esto" } });
     await act(async () => {

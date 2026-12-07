@@ -1,0 +1,148 @@
+/* Light theme. The dark palette in App.css is the default; this sheet swaps
+   its tokens when <html data-theme="light">, plus the few rules that use a
+   literal color tuned for a dark canvas. Media overlays (lightbox, video,
+   image badges) and white text on the indigo accent stay as they are. */
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #ffffff;
+  --surface: #f7f7f8;
+  --surface-2: #f0f0f2;
+  --surface-3: #e7e7eb;
+  --border: rgba(0, 0, 0, 0.09);
+  --border-strong: rgba(0, 0, 0, 0.16);
+
+  --text: #0a0a0a;
+  --text-2: rgba(0, 0, 0, 0.6);
+  --text-3: rgba(0, 0, 0, 0.42);
+
+  --accent: #4934e1;
+  --accent-hover: #3b27c9;
+  --accent-text: #4934e1;
+  --accent-soft: rgba(73, 52, 225, 0.1);
+
+  --error: #d92d20;
+  --warn: #b45309;
+  --ok: #16a34a;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --error-soft: rgba(217, 45, 32, 0.08);
+}
+
+/* The white wordmark would vanish on a white canvas. */
+:root[data-theme="light"] .brand-logo {
+  filter: invert(1);
+}
+
+:root[data-theme="light"] .btn-warn-solid {
+  background-color: #f5b400;
+}
+
+:root[data-theme="light"] .btn-warn-solid:hover:not(:disabled) {
+  background-color: #e0a500;
+}
+
+:root[data-theme="light"] .md tbody tr:nth-child(even) td {
+  background-color: rgba(0, 0, 0, 0.025);
+}
+
+/* Floating surfaces: a softer shadow, since a dark one reads as a smudge
+   on a light canvas. */
+:root[data-theme="light"] .user-menu-pop,
+:root[data-theme="light"] .conv-menu-pop,
+:root[data-theme="light"] .ws-menu,
+:root[data-theme="light"] .image-menu {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+}
+
+/* highlight.js tokens: darker hues that read on a light surface. */
+:root[data-theme="light"] .hljs-comment,
+:root[data-theme="light"] .hljs-quote {
+  color: rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="light"] .hljs-keyword,
+:root[data-theme="light"] .hljs-selector-tag,
+:root[data-theme="light"] .hljs-literal,
+:root[data-theme="light"] .hljs-section,
+:root[data-theme="light"] .hljs-link {
+  color: #4338ca;
+}
+
+:root[data-theme="light"] .hljs-string,
+:root[data-theme="light"] .hljs-attr,
+:root[data-theme="light"] .hljs-template-tag,
+:root[data-theme="light"] .hljs-addition {
+  color: #15803d;
+}
+
+:root[data-theme="light"] .hljs-number,
+:root[data-theme="light"] .hljs-symbol,
+:root[data-theme="light"] .hljs-bullet,
+:root[data-theme="light"] .hljs-variable,
+:root[data-theme="light"] .hljs-template-variable {
+  color: #b45309;
+}
+
+:root[data-theme="light"] .hljs-title,
+:root[data-theme="light"] .hljs-name,
+:root[data-theme="light"] .hljs-type,
+:root[data-theme="light"] .hljs-built_in,
+:root[data-theme="light"] .hljs-class .hljs-title {
+  color: #1d4ed8;
+}
+
+:root[data-theme="light"] .hljs-meta,
+:root[data-theme="light"] .hljs-selector-id,
+:root[data-theme="light"] .hljs-selector-class {
+  color: #be185d;
+}
+
+/* ---- switch in the account menu ---------------------------------------- */
+
+.theme-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.3rem 0.4rem 0.2rem 0.6rem;
+  color: var(--text);
+}
+
+.theme-switch {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-2);
+}
+
+.theme-switch-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-2);
+}
+
+.theme-switch-option:hover {
+  color: var(--text);
+}
+
+.theme-switch-option[aria-checked="true"] {
+  color: var(--text);
+  background-color: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.theme-switch-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

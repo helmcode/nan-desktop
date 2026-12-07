@@ -95,10 +95,10 @@ import { useEscape } from "./escapeLayers";
 import { VOICE_UI } from "./flags";
 import { useI18n, useT, type Strings } from "./i18n";
 import {
+  IconArrowLeft,
   IconArrowUp,
   IconUser,
   IconBolt,
-  IconChevronDown,
   IconFile,
   IconFilm,
   IconFolder,
@@ -106,12 +106,9 @@ import {
   IconGlobe,
   IconMemory,
   IconMic,
-  IconPaperclip,
   IconPanel,
   IconPencil,
-  IconImage,
   IconPlus,
-  IconSparkles,
   IconSpeaker,
   IconStop,
   IconTrash,
@@ -192,6 +189,14 @@ import { QueuedMessages } from "./chat/QueuedMessages";
 import { NOTIFY_PROFILE } from "./notify/api";
 import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
+import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
+import { IntelligencePicker } from "./intelligence/IntelligencePicker";
+import { ComposerAddMenu } from "./composer/ComposerAddMenu";
+import { useAutoGrow } from "./composer/useAutoGrow";
+import { RecentsSection } from "./sidebar/RecentsSection";
+import { SidebarToggle } from "./sidebar/SidebarToggle";
+import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
+import "./sidebar/sidebar.css";
 import { NotifyHistory } from "./notify/NotifyHistory";
 import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
@@ -582,20 +587,18 @@ function Authorizing({
 // Conversation row menu (round 17, S4): the three dots on hover or focus
 // ---------------------------------------------------------------------------
 
-/// "Rename" and "Delete" for one conversation. Delete keeps the two-step
-/// confirmation (the first click arms it, the second deletes); Escape or a
-/// click outside closes the menu and gives focus back to its button.
+/// "Rename" and "Delete" for one conversation. Delete closes the menu and
+/// asks in a confirmation dialog; Escape or a click outside closes the menu
+/// and gives focus back to its button.
 function ConversationMenu({
   id,
   title,
-  armed,
   deleteLocked,
   onRename,
   onDelete,
 }: {
   id: number;
   title: string;
-  armed: boolean;
   /// An image job (creation or edit) writes to this chat: deleting waits.
   deleteLocked: boolean;
   onRename: () => void;
@@ -642,7 +645,7 @@ function ConversationMenu({
   };
 
   return (
-    <div className={`conv-menu${open || armed ? " open" : ""}`} ref={rootRef}>
+    <div className={`conv-menu${open ? " open" : ""}`} ref={rootRef}>
       <button
         ref={triggerRef}
         type="button"
@@ -673,17 +676,19 @@ function ConversationMenu({
           <button
             type="button"
             role="menuitem"
-            className={`ws-menu-item conv-menu-delete${armed ? " armed" : ""}`}
-            aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
+            className="ws-menu-item conv-menu-delete"
+            aria-label={t.sidebar.deleteLabel(title)}
             aria-disabled={deleteLocked ? "true" : undefined}
             aria-describedby={deleteLocked ? `conv-delete-lock-${id}` : undefined}
-            title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
+            title={deleteLocked ? t.sidebar.deleteImageBusy : t.sidebar.deleteTitle}
             onClick={() => {
-              if (!deleteLocked) onDelete();
+              if (deleteLocked) return;
+              setOpen(false);
+              onDelete();
             }}
           >
             <IconTrash size={15} />
-            <span className="ws-menu-text">{armed ? t.sidebar.deleteArmed : t.sidebar.deleteTitle}</span>
+            <span className="ws-menu-text">{t.sidebar.deleteTitle}</span>
           </button>
           {deleteLocked && (
             <span id={`conv-delete-lock-${id}`} className="visually-hidden">
@@ -1112,6 +1117,7 @@ function ChatShell({
 
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  useAutoGrow(composerRef, composer);
 
   // Composer attachments (paperclip, drop on the window, pasted images).
   // They stay usable while a reply runs: they then go with the queued
@@ -1821,6 +1827,7 @@ function ChatShell({
   }, []);
 
   const newChatBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sidebar = useSidebarPrefs();
   const deleteConversation = useCallback(
     async (conversationId: number): Promise<void> => {
       try {
@@ -1866,26 +1873,15 @@ function ChatShell({
     [refreshConversations, syncMemory],
   );
 
-  // Deletion is permanent: the first click arms an inline confirmation
-  // (auto-disarmed after 4 s); the second, explicit click deletes.
+  // Deletion is permanent: the chat a confirmation dialog is asking about.
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
-  const deleteArmTimer = useRef<number | null>(null);
-  const confirmDeleteConversation = useCallback(
-    (conversationId: number): void => {
-      // An image job (creation or edit) still writes to this chat.
-      if (imageGeneratingIdsRef.current.has(conversationId)) return;
-      if (pendingDeleteId !== conversationId) {
-        setPendingDeleteId(conversationId);
-        if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
-        deleteArmTimer.current = window.setTimeout(() => setPendingDeleteId(null), 4000);
-        return;
-      }
-      if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
-      setPendingDeleteId(null);
-      void deleteConversation(conversationId);
-    },
-    [pendingDeleteId, deleteConversation],
-  );
+  const confirmDeleteConversation = useCallback((): void => {
+    const conversationId = pendingDeleteId;
+    setPendingDeleteId(null);
+    // An image job (creation or edit) still writes to this chat.
+    if (conversationId === null || imageGeneratingIdsRef.current.has(conversationId)) return;
+    void deleteConversation(conversationId);
+  }, [pendingDeleteId, deleteConversation]);
 
   // Round 17 (S4): rename a conversation inline from its row menu. Enter
   // (or leaving the field) saves, Escape cancels; focus goes back to the
@@ -3032,34 +3028,52 @@ function ChatShell({
   };
 
   return (
-    <main className="shell">
+    <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
           instead of the chats, so the whole window becomes Settings. */}
-      <aside className="sidebar" aria-label={view === "settings" ? t.settings.sections : t.sidebar.conversations}>
+      <aside
+        className={`sidebar${sidebar.collapsed ? " collapsed" : ""}`}
+        aria-label={view === "settings" ? t.settings.sections : t.sidebar.conversations}
+      >
         <div className="sidebar-top">
-          <div className="sidebar-brand">
-            <BrandMark size="sm" />
-            <span className="sidebar-name">{t.app.name}</span>
+          <div className="sidebar-head">
+            <div className="sidebar-brand">
+              <BrandMark size="sm" />
+              <span className="sidebar-name">{t.app.name}</span>
+            </div>
+            <SidebarToggle collapsed={sidebar.collapsed} onToggle={sidebar.toggleCollapsed} />
           </div>
-          {view !== "settings" && (
+          {view === "settings" ? (
+            <button
+              type="button"
+              className="sidebar-link"
+              title={sidebar.collapsed ? t.settings.back : undefined}
+              onClick={leaveSettings}
+            >
+              <IconArrowLeft size={16} />
+              <span className="sidebar-label">{t.settings.back}</span>
+            </button>
+          ) : (
             <>
               <button
                 ref={newChatBtnRef}
                 type="button"
-                className="btn btn-primary new-chat-btn"
+                className="sidebar-link sidebar-link-new"
+                title={sidebar.collapsed ? t.sidebar.newChat : undefined}
                 onClick={newChat}
               >
                 <IconPlus size={16} />
-                {t.sidebar.newChat}
+                <span className="sidebar-label">{t.sidebar.newChat}</span>
               </button>
               <button
                 type="button"
                 className={`sidebar-link${view === "videos" ? " active" : ""}`}
                 aria-current={view === "videos" ? "page" : undefined}
+                title={sidebar.collapsed ? t.video.sidebar : undefined}
                 onClick={() => openVideos(view === "videos" ? null : videoProject)}
               >
                 <IconFilm size={16} />
-                {t.video.sidebar}
+                <span className="sidebar-label">{t.video.sidebar}</span>
               </button>
             </>
           )}
@@ -3072,15 +3086,17 @@ function ChatShell({
                 type="button"
                 className={`sidebar-link${settingsSection === section ? " active" : ""}`}
                 aria-current={settingsSection === section ? "page" : undefined}
+                title={sidebar.collapsed ? settingsSectionLabel(t, section) : undefined}
                 onClick={() => setSettingsSection(section)}
               >
                 <SettingsSectionIcon section={section} />
-                {settingsSectionLabel(t, section)}
+                <span className="sidebar-label">{settingsSectionLabel(t, section)}</span>
               </button>
             ))}
           </nav>
-        ) : (
+        ) : sidebar.collapsed ? null : (
           <nav className="conv-list" aria-label={t.sidebar.history}>
+            <RecentsSection open={sidebar.recentsOpen} onToggle={sidebar.toggleRecents}>
             {conversations.length === 0 && <p className="conv-empty">{t.sidebar.empty}</p>}
             {renameError && (
               <p className="inline-error conv-error" role="alert">
@@ -3092,7 +3108,6 @@ function ChatShell({
               {t.sidebar.unread}
             </span>
             {conversations.map((c) => {
-              const armed = pendingDeleteId === c.id;
               const unread = unreadIds.has(c.id) && c.id !== activeConvId;
               const live = streamingIds.has(c.id) || imageGeneratingIds.has(c.id);
               return (
@@ -3146,20 +3161,28 @@ function ChatShell({
                   <ConversationMenu
                     id={c.id}
                     title={c.title}
-                    armed={armed}
                     deleteLocked={imageGeneratingIds.has(c.id)}
                     onRename={() => setRenaming({ id: c.id, draft: c.title })}
-                    onDelete={() => confirmDeleteConversation(c.id)}
+                    onDelete={() => setPendingDeleteId(c.id)}
                   />
                 </div>
               );
             })}
+            </RecentsSection>
           </nav>
+        )}
+        {pendingDeleteId !== null && (
+          <DeleteConversationDialog
+            onConfirm={confirmDeleteConversation}
+            onCancel={() => {
+              setFocusMenuOf(pendingDeleteId);
+              setPendingDeleteId(null);
+            }}
+          />
         )}
         <div className="sidebar-bottom">
           <UserMenu
             accountName={accountName}
-            accountDetail={activeProfile ? profileDescription(t, activeProfile.id) : ""}
             update={
               availableUpdate
                 ? { version: availableUpdate.version, onUpdate: startInstall, busy: installing }
@@ -3168,7 +3191,6 @@ function ChatShell({
             onOpenSettings={openSettings}
             onSignOut={onSignOut}
             signingOut={busy}
-            sharedLinks={artifactsOn}
             onFeedback={openFeedback}
             feedbackShortcut={feedbackShortcut}
           />
@@ -3303,28 +3325,6 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
-              <label className="model-picker">
-                <span className="visually-hidden">{t.chat.model}</span>
-                <select value={model} onChange={(e) => setModel(e.currentTarget.value)} aria-label={t.chat.modelLabel}>
-                  {(models.length > 0 ? models : [model]).map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                </select>
-                <IconChevronDown size={14} />
-              </label>
-              {messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm save-skill-btn"
-                  disabled={streamingActive}
-                  onClick={() => void saveChatAsSkill()}
-                >
-                  <IconBolt size={14} />
-                  {t.skills.saveFromChat}
-                </button>
-              )}
               {preview && (
                 <button
                   type="button"
@@ -3353,7 +3353,6 @@ function ChatShell({
                   <div className="empty-state">
                     <BrandMark size="xl" />
                     <p className="empty-title">{t.chat.emptyTitle}</p>
-                    <p className="empty-hint">{t.chat.emptyHint}</p>
                   </div>
                 )}
                 <ApprovalCards cards={placed.after.get(0)} onRespond={(id, g) => void respondApproval(id, g)} />
@@ -3543,142 +3542,46 @@ function ChatShell({
                   onFocusComposer={() => composerRef.current?.focus()}
                   disabled={imageGeneratingActive}
                 />
-                <textarea
-                  ref={composerRef}
-                  className="composer-input"
-                  value={composer}
-                  onChange={(e) => {
-                    const value = e.currentTarget.value;
-                    setComposer(value);
-                    setPickerIndex(0);
-                    if (!value.startsWith("/")) setSlashDismissed(false);
-                  }}
-                  onPaste={attach.paste}
-                  onKeyDown={(e) => {
-                    if (pickerKey(e)) return;
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      submit();
-                    }
-                  }}
-                  placeholder={
-                    sttBusy
-                      ? t.chat.placeholderTranscribing
-                      : imageEdit.editing
-                        ? t.imageEdit.placeholder
-                        : imageMode
-                          ? t.chat.placeholderImage
-                          : t.chat.placeholder
-                  }
-                  aria-label={
-                    imageEdit.editing
-                      ? t.imageEdit.instructionLabel
-                      : imageMode
-                        ? t.chat.imagePromptLabel
-                        : t.chat.messageLabel
-                  }
-                  maxLength={imageEdit.editing ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
-                  rows={2}
-                  disabled={imageGeneratingActive}
-                />
                 <div className="composer-bar">
-                  <FolderPicker
-                    workspace={workspace}
-                    selected={selectedFolders}
-                    onChange={changeSelection}
-                    onAskComputerWide={() => setAskComputerWide(true)}
-                    onOpenSettings={() => openSettings("folders")}
-                    locked={streamingActive}
+                  <textarea
+                    ref={composerRef}
+                    className="composer-input"
+                    value={composer}
+                    onChange={(e) => {
+                      const value = e.currentTarget.value;
+                      setComposer(value);
+                      setPickerIndex(0);
+                      if (!value.startsWith("/")) setSlashDismissed(false);
+                    }}
+                    onPaste={attach.paste}
+                    onKeyDown={(e) => {
+                      if (pickerKey(e)) return;
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        submit();
+                      }
+                    }}
+                    placeholder={
+                      sttBusy
+                        ? t.chat.placeholderTranscribing
+                        : imageEdit.editing
+                          ? t.imageEdit.placeholder
+                          : imageMode
+                            ? t.chat.placeholderImage
+                            : t.chat.placeholder
+                    }
+                    aria-label={
+                      imageEdit.editing
+                        ? t.imageEdit.instructionLabel
+                        : imageMode
+                          ? t.chat.imagePromptLabel
+                          : t.chat.messageLabel
+                    }
+                    maxLength={imageEdit.editing ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
+                    rows={1}
+                    disabled={imageGeneratingActive}
                   />
                   <div className="composer-tools">
-                    {imageMode && (
-                      <label className="size-picker">
-                        <span className="visually-hidden">{t.chat.imageSizeLabel}</span>
-                        <select
-                          value={imageSize}
-                          onChange={(e) => setImageSize(e.currentTarget.value)}
-                          aria-label={t.chat.imageSizeLabel}
-                        >
-                          {IMAGE_SIZES.map((size) => (
-                            <option key={size} value={size}>
-                              {t.imageSizes[size] ?? size}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    {!imageMode && !imageEdit.editing && (
-                      <button
-                        type="button"
-                        className="icon-btn attach-btn"
-                        aria-label={t.attachments.attach}
-                        title={t.attachments.attach}
-                        onClick={() => void attach.pick()}
-                        disabled={imageGeneratingActive}
-                      >
-                        <IconPaperclip size={18} />
-                      </button>
-                    )}
-                    {!imageMode && !imageEdit.editing && (
-                      <button
-                        type="button"
-                        className={`icon-btn skill-toggle${pickerVisible ? " active" : ""}`}
-                        aria-expanded={pickerVisible}
-                        aria-label={t.skills.useSkill}
-                        title={t.skills.useSkill}
-                        onClick={() => {
-                          if (!pickerVisible) {
-                            setSkillPickerOpen(true);
-                            return;
-                          }
-                          if (slash !== null) setSlashDismissed(true);
-                          closeSkillPicker();
-                        }}
-                        disabled={composerBusy}
-                      >
-                        <IconBolt size={18} />
-                      </button>
-                    )}
-                    {!imageEdit.editing && (
-                      <button
-                        type="button"
-                        className="icon-btn edit-images-btn"
-                        aria-label={t.imageEdit.editImagesLabel}
-                        title={t.imageEdit.editImagesLabel}
-                        onClick={() => {
-                          setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
-                          void imageEdit.pick();
-                        }}
-                        disabled={composerBusy || imageEdit.picking}
-                      >
-                        <IconImage size={18} />
-                      </button>
-                    )}
-                    {!imageEdit.editing && (
-                      <button
-                        type="button"
-                        className={`icon-btn image-toggle${imageMode ? " active" : ""}`}
-                        aria-pressed={imageMode}
-                        aria-label={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                        title={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                        onClick={toggleImageMode}
-                        disabled={composerBusy}
-                      >
-                        <IconSparkles size={18} />
-                      </button>
-                    )}
-                    {VOICE_UI && (
-                      <button
-                        type="button"
-                        className={`icon-btn${recording ? " recording" : ""}`}
-                        aria-label={recording ? t.chat.stopDictation : t.chat.dictate}
-                        title={recording ? t.chat.stopDictation : t.chat.dictate}
-                        onClick={() => void toggleRecording()}
-                        disabled={sttBusy || (composerBusy && !recording)}
-                      >
-                        {recording ? <IconStop size={18} /> : <IconMic size={18} />}
-                      </button>
-                    )}
                     {imageGeneratingActive ? (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void cancelImage()}>
                         <IconStop size={14} />
@@ -3725,6 +3628,67 @@ function ChatShell({
                       </button>
                     )}
                   </div>
+                </div>
+              </div>
+              <div className="composer-under">
+                <div className="composer-under-start">
+                  {!imageEdit.editing && (
+                    <ComposerAddMenu
+                      imageMode={imageMode}
+                      skillsOpen={pickerVisible}
+                      disabled={imageGeneratingActive}
+                      uploadOnly={streamingActive}
+                      onUpload={() => void attach.pick()}
+                      onSkills={() => setSkillPickerOpen(true)}
+                      onSaveSkill={
+                        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
+                          ? () => void saveChatAsSkill()
+                          : undefined
+                      }
+                      onToggleImage={toggleImageMode}
+                    />
+                  )}
+                  <FolderPicker
+                    workspace={workspace}
+                    selected={selectedFolders}
+                    onChange={changeSelection}
+                    onAskComputerWide={() => setAskComputerWide(true)}
+                    onOpenSettings={() => openSettings("folders")}
+                    locked={streamingActive}
+                  />
+                </div>
+                <div className="composer-under-end">
+                  {!imageMode && !imageEdit.editing && (
+                    <IntelligencePicker models={models} value={model} onChange={setModel} />
+                  )}
+                  {imageMode && (
+                    <label className="size-picker">
+                      <span className="visually-hidden">{t.chat.imageSizeLabel}</span>
+                      <select
+                        value={imageSize}
+                        onChange={(e) => setImageSize(e.currentTarget.value)}
+                        aria-label={t.chat.imageSizeLabel}
+                      >
+                        {IMAGE_SIZES.map((size) => (
+                          <option key={size} value={size}>
+                            {t.imageSizes[size] ?? size}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {VOICE_UI && (
+                    <button
+                      type="button"
+                      className={`icon-btn${recording ? " recording" : ""}`}
+                      aria-label={recording ? t.chat.stopDictation : t.chat.dictate}
+                      title={recording ? t.chat.stopDictation : t.chat.dictate}
+                      onClick={() => void toggleRecording()}
+                      disabled={sttBusy || (composerBusy && !recording)}
+                    >
+                      {recording ? <IconStop size={18} /> : <IconMic size={18} />}
+                    </button>
+                  )}
                 </div>
               </div>
               {attach.problem && (

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Composer attachments over the mocked Tauri IPC: the paperclip asks the
+// Composer attachments over the mocked Tauri IPC: "Upload image or file" asks the
 // core for its native picker, documents are read back and their text
 // extracted locally, files dropped on the window arrive through the core's
 // event, and `chat_send` carries the staged ids (+ text for documents).
@@ -13,6 +13,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow } from "./types";
@@ -78,11 +79,11 @@ beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
 
 describe("composer attachments", () => {
-  it("the paperclip opens the core's picker, reads documents and sends ids plus extracted text", async () => {
+  it("Upload image or file opens the core's picker, reads documents and sends ids plus extracted text", async () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     expect(screen.getByText("notas.md")).toBeTruthy();
     expect(invokedWith("attachments_pick")).toEqual([undefined]);
@@ -109,7 +110,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     fireEvent.click(screen.getByRole("button", { name: "Quitar gato.png" }));
     fireEvent.click(screen.getByRole("button", { name: "Quitar notas.md" }));
@@ -149,7 +150,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.change(screen.getByRole("textbox", { name: "Mensaje" }), { target: { value: "mira" } });
@@ -196,7 +197,7 @@ describe("composer attachments", () => {
     resetTauri(handlers({ attachments_pick: () => many }));
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("f9.png");
     expect(screen.queryByText("f10.png")).toBeNull();
     expect(screen.getByText("Se pueden adjuntar hasta 10 archivos por mensaje.")).toBeTruthy();
@@ -246,7 +247,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     fireEvent.click(screen.getByRole("button", { name: "Quitar gato.png" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Quitar notas.md" })));
@@ -258,7 +259,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("notas.md");
     fireEvent.click(screen.getByRole("button", { name: "Quitar notas.md" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Quitar gato.png" })));
@@ -274,7 +275,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     const tray = await screen.findByRole("list", { name: "Archivos adjuntos a este mensaje" });
     expect(tray.getAttribute("aria-live")).toBe("polite");
     const reading = screen.getByText("notas.md").closest("li");
@@ -292,7 +293,7 @@ describe("composer attachments", () => {
     resetTauri(handlers({ attachment_read: () => new Uint8Array([32, 32]).buffer }));
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText(
       "No se encontró texto en «notas.md». Si es un documento escaneado, adjunta una captura como imagen.",
     );
@@ -322,7 +323,7 @@ describe("composer attachments", () => {
     resetTauri(handlers({ attachment_read: () => new TextEncoder().encode("z".repeat(60_000)).buffer }));
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("notas.md");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
@@ -346,7 +347,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("d.txt");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
@@ -368,7 +369,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     fireEvent.click(screen.getByText("Otra charla"));
     await screen.findByText("otra");
@@ -411,8 +412,8 @@ describe("composer attachments", () => {
       }),
     );
     renderApp();
-    await screen.findByRole("button", { name: "Adjuntar archivos" });
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    await screen.findByRole("button", { name: "Añadir archivos y más" });
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.change(screen.getByRole("textbox", { name: "Mensaje" }), { target: { value: "mira" } });
@@ -441,7 +442,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("notas.md");
     fireEvent.click(screen.getByText("Otra charla"));
     await screen.findByText("otra");
@@ -456,7 +457,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     const view = renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     view.unmount();
     await waitFor(() =>
