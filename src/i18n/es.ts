@@ -354,6 +354,20 @@ export const es: Strings = {
     browserAllowed: "El navegador ya no pregunta. Puedes cambiarlo en Ajustes.",
     browserSessionAllowed: "El navegador no preguntará hasta que cierres la aplicación.",
   },
+  // Chat card: the assistant's browser is Chrome but the extension cannot act.
+  extensionMissing: {
+    region: "Extensión de Chrome",
+    notInstalled:
+      "El asistente intentó usar tu Chrome, pero la extensión «NaN» no está instalada. Instálala desde la Chrome Web Store y deja la app NaN abierta: se conecta sola.",
+    disconnected:
+      "El asistente intentó usar tu Chrome, pero la extensión NaN no está conectada. Abre Chrome: con la app NaN abierta, se conecta sola.",
+    updateExtension: "La extensión NaN de tu Chrome necesita actualizarse para que el asistente pueda usarla.",
+    updateApp: "La extensión NaN de tu Chrome es más nueva que esta app. Actualiza la app NaN.",
+    install: "Instalar en Chrome",
+    update: "Actualizar en Chrome",
+    openSettings: "Abrir ajustes del navegador",
+    dismiss: "Descartar",
+  },
   computerWide: {
     title: "¿Dar acceso a todo tu equipo?",
     point1: "El asistente podrá pedirte leer, crear o cambiar cualquier archivo de tu usuario.",

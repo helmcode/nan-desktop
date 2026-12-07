@@ -26,7 +26,8 @@ import {
 import { ModeSwitch } from "./components/ModeSwitch";
 import { VOICE_UI } from "./flags";
 import { LOCALES, useI18n, type Strings } from "./i18n";
-import { EXTENSION_STORE_URL, REPORT_ISSUE_URL, REPOSITORY_URL } from "./communityLinks";
+import { REPORT_ISSUE_URL, REPOSITORY_URL } from "./communityLinks";
+import { useExtensionStoreUrl } from "./browserExtension/useExtensionStoreUrl";
 import {
   IconArrowLeft,
   IconCheck,
@@ -226,7 +227,8 @@ export function Settings({
   const b = t.settings.browser;
   // A failed check hides the last known state: it may be stale.
   const shownExtension = extensionCheckFailed ? null : extension;
-  const storeLabel = shownExtension ? storeLinkLabel(b, shownExtension) : null;
+  const storeUrl = useExtensionStoreUrl();
+  const storeLabel = shownExtension && storeUrl ? storeLinkLabel(b, shownExtension) : null;
   const extensionStatusKind = extensionCheckFailed ? "failed" : (extension?.state ?? "checking");
   const errorText = grantErrorLabel(t, workspace.error);
   const wideId = workspace.computerWide?.id ?? null;
@@ -448,7 +450,7 @@ export function Settings({
               </p>
               {storeLabel && (
                 <div className="extension-store">
-                  <CommunityLink href={EXTENSION_STORE_URL} icon={<IconExternal />} label={storeLabel} />
+                  <CommunityLink href={storeUrl ?? ""} icon={<IconExternal />} label={storeLabel} />
                 </div>
               )}
               <h2 id="browser-steps" className="settings-subtitle">

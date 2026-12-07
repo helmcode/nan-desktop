@@ -33,6 +33,7 @@
 mod backend;
 mod capture;
 mod extension_backend;
+mod extension_missing;
 #[cfg(test)]
 mod mock_backend;
 pub mod page;
@@ -930,8 +931,9 @@ pub(crate) enum BrowserError {
     Script(ScriptError),
     /// The browser could not be opened.
     Unavailable,
-    /// The Chrome extension is not connected to the app.
-    NotConnected,
+    /// The Chrome extension cannot take requests; what the app knows
+    /// about it.
+    NotConnected(crate::native_host::ExtensionStatus),
     /// The backend cannot do this (the text says what it can do).
     Unsupported(&'static str),
     /// The screenshot could not be taken.
@@ -1017,12 +1019,7 @@ impl BrowserError {
                 "browser_unavailable",
                 "The browser window could not be opened.",
             ),
-            Self::NotConnected => tools::error(
-                "extension_not_connected",
-                "NaN's extension in Chrome is not connected. Ask the user to open Chrome with the \
-                 NaN extension (or to switch the assistant's browser back to the in-app one in \
-                 Settings), then try again.",
-            ),
+            Self::NotConnected(status) => extension_missing::error_for_model(status),
             Self::Unsupported(what) => tools::error("not_supported", what),
             Self::Screenshot(message) => tools::error("screenshot_unavailable", message),
         }
@@ -1525,6 +1522,11 @@ pub(crate) async fn run_model_tool(
         }
         BrowserBackendKind::Extension => {
             let hub = app.state::<Arc<Hub>>();
+            let status = hub.status();
+            if extension_missing::unavailable(&status) {
+                extension_missing::notify(app, conversation_id, &status);
+                return ToolRun::text(BrowserError::NotConnected(status).for_model());
+            }
             let extension = ChromeExtension {
                 hub: &hub,
                 conversation_id,

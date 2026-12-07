@@ -350,6 +350,20 @@ export const en = {
     browserAllowed: "The browser no longer asks. You can change this in Settings.",
     browserSessionAllowed: "The browser will not ask until you quit the app.",
   },
+  // Chat card: the assistant's browser is Chrome but the extension cannot act.
+  extensionMissing: {
+    region: "Chrome extension",
+    notInstalled:
+      "The assistant tried to use your Chrome, but the “NaN” extension is not installed. Install it from the Chrome Web Store and keep the NaN app open: it connects by itself.",
+    disconnected:
+      "The assistant tried to use your Chrome, but the NaN extension is not connected. Open Chrome: with the NaN app open, it connects by itself.",
+    updateExtension: "The NaN extension in your Chrome needs an update before the assistant can use it.",
+    updateApp: "The NaN extension in your Chrome is newer than this app. Update the NaN app.",
+    install: "Install in Chrome",
+    update: "Update in Chrome",
+    openSettings: "Open browser settings",
+    dismiss: "Dismiss",
+  },
   computerWide: {
     title: "Give access to your whole computer?",
     point1: "The assistant can ask to read, create or change any file in your user account.",

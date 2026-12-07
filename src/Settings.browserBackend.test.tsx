@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).c
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
 import { EXTENSION_STATUS_POLL_MS } from "./core";
-import { EXTENSION_STORE_URL } from "./communityLinks";
+const STORE_URL = "https://chromewebstore.google.com/detail/hlekhjngblhcickdlaafkmmjjnljehde";
 import { I18nProvider } from "./i18n";
 import type { Locale } from "./i18n/locale";
 import { Settings } from "./Settings";
@@ -57,6 +57,7 @@ async function mount({
     memory_settings_get: () => ({ mode: "remote" }),
     app_info: () => ({ version: "0.2.14" }),
     open_external: () => undefined,
+    extension_store_url: () => STORE_URL,
   });
   const view = render(
     <I18nProvider initial={locale}>
@@ -144,16 +145,15 @@ describe("Settings > Browser: where the assistant browses", () => {
 
   it("offers the Web Store and the onboarding steps when there is no extension", async () => {
     await mount({ backend: "extension" });
-    const install = screen.getByRole("link", { name: "Instalar desde la Chrome Web Store" });
-    expect(install.getAttribute("href")).toBe(EXTENSION_STORE_URL);
-    // The extension's own listing (its id is checked against the native
-    // host's in communityLinks.test.ts), not the store's home page.
-    expect(EXTENSION_STORE_URL).toMatch(/^https:\/\/chromewebstore\.google\.com\/detail\/[a-p]{32}$/);
+    // The extension's own listing, as the core gives it (store_url in
+    // native_host/mod.rs), not the store's home page.
+    const install = await screen.findByRole("link", { name: "Instalar desde la Chrome Web Store" });
+    expect(install.getAttribute("href")).toBe(STORE_URL);
     await act(async () => {
       fireEvent.click(install);
     });
     // Opened in the system browser, never in the app window.
-    expect(invokedWith("open_external")).toEqual([{ url: EXTENSION_STORE_URL }]);
+    expect(invokedWith("open_external")).toEqual([{ url: STORE_URL }]);
     const steps = screen.getByRole("list", { name: "Cómo se usa" });
     const items = within(steps).getAllByRole("listitem").map((item) => item.textContent ?? "");
     expect(items).toHaveLength(4);
