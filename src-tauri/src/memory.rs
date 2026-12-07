@@ -351,7 +351,7 @@ pub fn merge_records(
                 if local.has_in_progress || updated_at <= local.updated_at {
                     continue;
                 }
-                Some(local.id)
+                Some((local.id, local.updated_at.as_str()))
             }
             None => {
                 // Present under another profile: never cross profiles.

@@ -808,6 +808,12 @@ pub struct AttachmentView<'a> {
 }
 
 impl AttachmentRecord {
+    /// An image that has no text description yet (one kept by an edit
+    /// already carries the description written for the original).
+    pub fn needs_description(&self) -> bool {
+        self.kind.is_image() && self.description.is_none()
+    }
+
     pub fn view(&self) -> AttachmentView<'_> {
         AttachmentView {
             id: &self.id,
@@ -853,7 +859,7 @@ pub struct AttachmentInput {
 }
 
 /// Cut `text` to at most `max` characters; `true` when something was cut.
-fn cap_text(text: &str, max: usize) -> (String, bool) {
+pub(crate) fn cap_text(text: &str, max: usize) -> (String, bool) {
     match text.char_indices().nth(max) {
         Some((cut, _)) => (text[..cut].to_string(), true),
         None => (text.to_string(), false),
@@ -1548,6 +1554,17 @@ mod tests {
             description: None,
             vision_rejected: false,
         }
+    }
+
+    #[test]
+    fn only_undescribed_images_need_a_description() {
+        assert!(record(AttachmentKind::Image, "a.png").needs_description());
+        let described = AttachmentRecord {
+            description: Some("a cat".into()),
+            ..record(AttachmentKind::Image, "a.png")
+        };
+        assert!(!described.needs_description());
+        assert!(!record(AttachmentKind::Pdf, "a.pdf").needs_description());
     }
 
     #[test]

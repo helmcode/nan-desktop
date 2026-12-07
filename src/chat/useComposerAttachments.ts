@@ -28,6 +28,7 @@ import {
   attachmentPayload,
   clipboardImages,
   pendingAsMessageAttachments,
+  stagedAsPending,
   extractText,
   withTimeout,
   fileToBase64,
@@ -177,14 +178,7 @@ export function useComposerAttachments({
       else if (first) setProblem({ reason: first.reason, name: first.name });
       else if (accepted.length > 0) setProblem(null);
       if (accepted.length === 0) return;
-      const fresh: PendingAttachment[] = accepted.map((staged) => ({
-        id: staged.id,
-        kind: staged.kind,
-        name: staged.name,
-        size: staged.size,
-        previewPath: staged.preview_path,
-        status: staged.kind === "image" ? "ready" : "reading",
-      }));
+      const fresh = accepted.map(stagedAsPending);
       commit(withTray(key, [...tray, ...fresh]));
       onAddedRef.current?.();
       for (const item of fresh) {

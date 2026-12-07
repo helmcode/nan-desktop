@@ -200,6 +200,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_column(conn, "messages", "tool_trace", "TEXT")?;
     ensure_column(conn, "messages", "attachments", "TEXT")?;
     ensure_column(conn, "messages", "shares", "TEXT")?;
+    // The edit tables.
+    crate::message_edit::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
     conn.execute_batch(
@@ -654,10 +656,16 @@ pub fn set_conversation_title(
     Ok(())
 }
 
-/// Bump a conversation's `updated_at` to now (recency ordering).
+/// Bump a conversation's `updated_at` to now (recency ordering), and at
+/// least 2 ms past its previous `updated_at` and `synced_at`: a change is
+/// always newer than the last sync, even when the server clock that
+/// stamped it runs ahead.
 pub fn touch_conversation(conn: &Connection, conversation_id: i64) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "UPDATE conversations SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        "UPDATE conversations SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', max(
+             julianday('now'),
+             COALESCE(julianday(updated_at), 0) + 2.0 / 86400000,
+             COALESCE(julianday(synced_at), 0) + 2.0 / 86400000))
          WHERE id = ?1",
         [conversation_id],
     )?;
@@ -713,6 +721,20 @@ pub fn insert_user_message_with_attachments(
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Insert a user message, with its attachments when it has any.
+pub fn insert_user_message(
+    conn: &Connection,
+    conversation_id: i64,
+    content: &str,
+    attachments: &[crate::attachments::AttachmentRecord],
+) -> Result<i64, rusqlite::Error> {
+    if attachments.is_empty() {
+        insert_message(conn, conversation_id, "user", content, None)
+    } else {
+        insert_user_message_with_attachments(conn, conversation_id, content, attachments)
+    }
 }
 
 /// Store the description of one image attachment of a message (the side
@@ -846,13 +868,16 @@ pub fn message_in_conversation(
 /// JSON of tool replies, or the reply text itself (the model is told the
 /// path and may quote it). A plain substring match on the raw columns, so a
 /// row whose artifacts JSON no longer parses still keeps its files.
+/// References of replies removed by an edit count too
+/// (`message_edit_kept_media`).
 pub fn references_file_name(conn: &Connection, file_name: &str) -> Result<bool, rusqlite::Error> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages
              WHERE instr(COALESCE(media_path, ''), ?1) > 0
                 OR instr(COALESCE(artifacts, ''), ?1) > 0
                 OR instr(COALESCE(attachments, ''), ?1) > 0
-                OR instr(content, ?1) > 0)",
+                OR instr(content, ?1) > 0)
+             OR EXISTS(SELECT 1 FROM message_edit_kept_media WHERE instr(refs, ?1) > 0)",
         [file_name],
         |row| row.get::<_, bool>(0),
     )
@@ -1328,14 +1353,19 @@ impl KeptLocal {
     }
 }
 
-/// Insert (`local_id: None`) or overwrite a conversation with the remote
+/// Insert (`local: None`) or overwrite a conversation with the remote
 /// copy: title, timestamps and all TEXT messages are replaced; local image
 /// rows are kept (they never travel). The row is marked synced at the
-/// remote `updated_at`. Runs in one transaction.
+/// remote `updated_at`. Runs in one transaction. `local` is the local
+/// conversation and the `updated_at` the caller saw; the overwrite applies
+/// only when the row still has that `updated_at`, it is older than the
+/// remote one and no reply of the conversation is in progress, checked
+/// inside the transaction (a change made after the caller looked is kept
+/// and uploaded later).
 #[allow(clippy::too_many_arguments)]
 pub fn write_remote_conversation(
     conn: &Connection,
-    local_id: Option<i64>,
+    local: Option<(i64, &str)>,
     profile_id: &str,
     remote_id: &str,
     title: &str,
@@ -1351,8 +1381,17 @@ pub fn write_remote_conversation(
     // turn end reason and the tool trace are device-local too and kept the
     // same way.
     let mut kept_local: Vec<KeptLocal> = Vec::new();
-    let id = match local_id {
-        Some(id) => {
+    let id = match local {
+        Some((id, seen_updated_at)) => {
+            let replaced = tx.execute(
+                "UPDATE conversations SET title = ?1, updated_at = ?2, synced_at = ?2
+                 WHERE id = ?3 AND updated_at = ?5 AND updated_at < ?2
+                   AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?3 AND status = ?4)",
+                rusqlite::params![title, updated_at, id, STATUS_IN_PROGRESS, seen_updated_at],
+            )?;
+            if replaced == 0 {
+                return Ok(id);
+            }
             {
                 let mut stmt = tx.prepare(
                     "SELECT role, content, created_at, artifacts, end_reason, tool_trace, attachments, shares FROM messages
@@ -1376,10 +1415,6 @@ pub fn write_remote_conversation(
                     kept_local.push(row?);
                 }
             }
-            tx.execute(
-                "UPDATE conversations SET title = ?1, updated_at = ?2, synced_at = ?2 WHERE id = ?3",
-                rusqlite::params![title, updated_at, id],
-            )?;
             tx.execute(
                 "DELETE FROM messages WHERE conversation_id = ?1 AND media_path IS NULL",
                 [id],
@@ -1857,6 +1892,16 @@ mod tests {
         let conn = Connection::open(dir.path().join("chat-test.db")).expect("open temp db");
         ensure_schema(&conn).expect("schema");
         conn
+    }
+
+    /// The conversation's `updated_at` as a sync snapshot sees it.
+    fn seen(conn: &Connection, id: i64) -> String {
+        conn.query_row(
+            "SELECT updated_at FROM conversations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .expect("updated_at")
     }
 
     #[test]
@@ -2386,14 +2431,13 @@ mod tests {
         // overwrite with that copy keeps it on the reply still present.
         let remote = export_messages(&conn, conv).expect("export");
         assert!(
-            serde_json::to_string(&remote)
+            !serde_json::to_string(&remote)
                 .expect("json")
-                .find("artifacts.helmcode.com")
-                .is_none()
+                .contains("artifacts.helmcode.com")
         );
         write_remote_conversation(
             &conn,
-            Some(conv),
+            Some((conv, &seen(&conn, conv))),
             "nan",
             "rid-share",
             "t",
@@ -2553,10 +2597,9 @@ mod tests {
             vec!["draw a cat", "done"]
         );
         assert!(
-            serde_json::to_string(&exported)
+            !serde_json::to_string(&exported)
                 .expect("json")
-                .find("/local/cat.png")
-                .is_none(),
+                .contains("/local/cat.png"),
             "media paths never leave the device"
         );
     }
@@ -2692,12 +2735,12 @@ mod tests {
         });
         write_remote_conversation(
             &conn,
-            Some(conv),
+            Some((conv, &seen(&conn, conv))),
             "nan",
             "r1",
             "t",
             "2026-01-01",
-            "2026-12-01",
+            "2099-12-01",
             &remote,
         )
         .expect("write");
@@ -2722,12 +2765,12 @@ mod tests {
         }];
         write_remote_conversation(
             &conn,
-            Some(conv),
+            Some((conv, &seen(&conn, conv))),
             "nan",
             "r1",
             "t",
             "2026-01-01",
-            "2026-12-02",
+            "2099-12-02",
             &other,
         )
         .expect("write");
@@ -2782,7 +2825,7 @@ mod tests {
         ];
         let same = write_remote_conversation(
             &conn,
-            Some(id),
+            Some((id, &seen(&conn, id))),
             "nan",
             "rid-1",
             "New title",
@@ -2846,7 +2889,7 @@ mod tests {
         });
         write_remote_conversation(
             &conn,
-            Some(conv),
+            Some((conv, &seen(&conn, conv))),
             "nan",
             "rid-art",
             "t",
@@ -2873,7 +2916,7 @@ mod tests {
         // A reply the remote copy no longer has takes its artifacts with it.
         write_remote_conversation(
             &conn,
-            Some(conv),
+            Some((conv, &seen(&conn, conv))),
             "nan",
             "rid-art",
             "t",
@@ -3021,7 +3064,7 @@ mod tests {
 
         write_remote_conversation(
             &conn,
-            Some(conv),
+            Some((conv, &seen(&conn, conv))),
             "nan",
             "rid-turn",
             "t",
