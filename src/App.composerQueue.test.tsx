@@ -13,6 +13,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { openAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow, ConversationView } from "./types";
@@ -433,8 +434,11 @@ describe("composer queue while a reply runs", () => {
 
   it("keeps image mode and skills unavailable while a reply runs", async () => {
     await startStreaming();
-    expect((screen.getByRole("button", { name: "Crear imagen" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Usar skill" }) as HTMLButtonElement).disabled).toBe(true);
+    const menu = openAddMenu("Añadir archivos y más");
+    const createImage = within(menu).getByRole("menuitemcheckbox", { name: "Crear una imagen" }) as HTMLButtonElement;
+    expect(createImage.disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: "Skills" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
     // A leading "/" while busy is plain text: no picker opens.
     await type("/resumen");
     expect(screen.queryByRole("listbox")).toBeNull();

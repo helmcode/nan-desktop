@@ -2096,13 +2096,6 @@ button:disabled {
   border-color: rgba(129, 140, 248, 0.55);
 }
 
-/* Round 7: image mode ON is unmistakable: accent icon on an accent wash. */
-.icon-btn.image-toggle.active {
-  color: var(--accent-text);
-  background-color: var(--accent-soft);
-  border-color: rgba(129, 140, 248, 0.55);
-}
-
 .composer-input {
   display: block;
   width: 100%;
@@ -3436,11 +3429,6 @@ button:disabled {
 
 .skill-pill-x:hover {
   background-color: rgba(129, 140, 248, 0.2);
-}
-
-.icon-btn.skill-toggle.active {
-  color: var(--accent-text);
-  background-color: var(--accent-soft);
 }
 
 .skill-picker {

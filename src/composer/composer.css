@@ -1,0 +1,147 @@
+/* The composer's "+" button, its menu and the image-mode chip. */
+
+.composer-lead {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.composer-add {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.composer-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 999px;
+  background-color: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.composer-add-btn svg {
+  transition: transform 0.2s ease;
+}
+
+.composer-add-btn:hover:not(:disabled),
+.composer-add-btn.open {
+  background-color: var(--surface-3);
+  color: var(--text);
+}
+
+.composer-add-btn.open svg {
+  transform: rotate(45deg);
+}
+
+.composer-add-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer-add-btn:focus-visible,
+.composer-add-item:focus-visible,
+.composer-mode-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.composer-add-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 15rem;
+  padding: 0.35rem;
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.2);
+  animation: composer-add-in 0.14s ease-out;
+}
+
+@keyframes composer-add-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+.composer-add-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: none;
+  border-radius: 10px;
+  background-color: transparent;
+  color: var(--text);
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-add-item svg {
+  flex: none;
+  color: var(--text-2);
+}
+
+.composer-add-item:hover:not(:disabled),
+.composer-add-item:focus-visible {
+  background-color: var(--surface-3);
+}
+
+.composer-add-item.active,
+.composer-add-item.active svg {
+  color: var(--accent-text);
+}
+
+.composer-add-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 30px;
+  padding: 0 0.65rem;
+  border: 1px solid rgba(129, 140, 248, 0.55);
+  border-radius: 999px;
+  background-color: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 0.82rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.composer-mode-chip:hover:not(:disabled) {
+  background-color: rgba(129, 140, 248, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-add-menu {
+    animation: none;
+  }
+
+  .composer-add-btn svg {
+    transition: none;
+  }
+}

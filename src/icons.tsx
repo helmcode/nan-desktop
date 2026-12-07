@@ -128,8 +128,7 @@ export const IconImage = (p: IconProps) => (
   </Icon>
 );
 
-/// Round 7: the composer's "create an image" mode. A sparkle, NOT a picture
-/// frame: the frame read as "attach a file" (designer feedback).
+/// A sparkle: the video editor's AI actions.
 export const IconSparkles = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
@@ -353,5 +352,11 @@ export const IconPlay = (p: IconProps) => (
 export const IconGrip = (p: IconProps) => (
   <Icon {...p}>
     <path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01" />
+  </Icon>
+);
+
+export const IconBook = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
   </Icon>
 );

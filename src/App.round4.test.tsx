@@ -10,6 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow } from "./types";
@@ -220,7 +221,7 @@ describe("generate_image tool end to end over the event wire (round 4)", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("hola");
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     await sendMessage("a red fox", "Image description");
     await waitFor(() =>
       expect(invokedWith("image_generate")).toEqual([{ conversationId: 7, prompt: "a red fox", size: "1024x1024" }]),
@@ -240,13 +241,13 @@ describe("image mode is per conversation (round 4)", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("hola");
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     expect(await screen.findByRole("textbox", { name: "Image description" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
     await screen.findByText("other chat");
     expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Create image" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Back to messages" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Report" }));
     await screen.findByText("hola");
@@ -257,11 +258,11 @@ describe("image mode is per conversation (round 4)", () => {
     resetTauri(handlers({ conversation_create: () => 9 }));
     renderApp();
     await screen.findByText("hola");
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     fireEvent.click(screen.getByRole("button", { name: /New chat/ }));
     expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     store.set(9, []);
     await sendMessage("a boat", "Image description");
     await waitFor(() => expect(invokedWith("image_generate")[0]?.conversationId).toBe(9));

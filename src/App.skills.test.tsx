@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Local skills (T14/S1) over the mocked Tauri IPC: the Skills view (empty
-// state, create, edit, delete), the composer's "Use skill" button and "/"
+// state, create, edit, delete), the composer's "Skills" option in the + menu and "/"
 // picker, the "Using: ..." pill (on/off changes the NEXT chat_send), "Save as
 // skill" preloading the chat's first message, and the size cap.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import type { Skill, SkillInput } from "./skills/skills";
@@ -308,11 +309,11 @@ describe("Skills view", () => {
 });
 
 describe("Using a skill in the chat", () => {
-  it("the Use skill button lists the skills; picking one shows the pill and sends its id", async () => {
+  it("Skills in the + menu lists the skills; picking one shows the pill and sends its id", async () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Report", "Weekly report")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    chooseFromAddMenu("Skills");
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "ToneFormal tone",
@@ -334,7 +335,7 @@ describe("Using a skill in the chat", () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    chooseFromAddMenu("Skills");
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("first");
     await waitFor(() => expect(invokedWith("chat_send")[0]?.skillId).toBe(ID_A));
@@ -422,7 +423,7 @@ describe("Using a skill in the chat", () => {
     });
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    chooseFromAddMenu("Skills");
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("hello");
     expect(

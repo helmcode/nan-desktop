@@ -23,6 +23,12 @@ export const es: Strings = {
     cancel: "Cancelar",
     genericError: "Algo ha fallado. Vuelve a intentarlo.",
   },
+  composerAdd: {
+    button: "Añadir archivos y más",
+    upload: "Subir imagen o archivo",
+    skills: "Skills",
+    createImage: "Crear una imagen",
+  },
   intelligence: {
     button: "Nivel de inteligencia",
     label: "Nivel de inteligencia",
@@ -549,7 +555,6 @@ export const es: Strings = {
     zoomOut: "Alejar",
     actualSize: "Tamaño real",
     zoomLevel: (percent: number) => `${percent} %`,
-    editImagesLabel: "Elige imágenes de tu ordenador para editarlas",
     chip: (label: string) => `Editando ${label}`,
     chipRefs: (n: number) => (n === 1 ? "1 referencia" : `${n} referencias`),
     stopEditing: "Dejar de editar",

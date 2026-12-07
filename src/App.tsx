@@ -106,12 +106,9 @@ import {
   IconGlobe,
   IconMemory,
   IconMic,
-  IconPaperclip,
   IconPanel,
   IconPencil,
-  IconImage,
   IconPlus,
-  IconSparkles,
   IconSpeaker,
   IconStop,
   IconTrash,
@@ -194,6 +191,7 @@ import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
 import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
 import { IntelligencePicker } from "./intelligence/IntelligencePicker";
+import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
@@ -3592,14 +3590,27 @@ function ChatShell({
                   disabled={imageGeneratingActive}
                 />
                 <div className="composer-bar">
-                  <FolderPicker
-                    workspace={workspace}
-                    selected={selectedFolders}
-                    onChange={changeSelection}
-                    onAskComputerWide={() => setAskComputerWide(true)}
-                    onOpenSettings={() => openSettings("folders")}
-                    locked={streamingActive}
-                  />
+                  <div className="composer-lead">
+                    {!imageEdit.editing && (
+                      <ComposerAddMenu
+                        imageMode={imageMode}
+                        skillsOpen={pickerVisible}
+                        disabled={imageGeneratingActive}
+                        uploadOnly={streamingActive}
+                        onUpload={() => void attach.pick()}
+                        onSkills={() => setSkillPickerOpen(true)}
+                        onToggleImage={toggleImageMode}
+                      />
+                    )}
+                    <FolderPicker
+                      workspace={workspace}
+                      selected={selectedFolders}
+                      onChange={changeSelection}
+                      onAskComputerWide={() => setAskComputerWide(true)}
+                      onOpenSettings={() => openSettings("folders")}
+                      locked={streamingActive}
+                    />
+                  </div>
                   <div className="composer-tools">
                     {!imageMode && !imageEdit.editing && (
                       <IntelligencePicker models={models} value={model} onChange={setModel} />
@@ -3619,66 +3630,6 @@ function ChatShell({
                           ))}
                         </select>
                       </label>
-                    )}
-                    {!imageMode && !imageEdit.editing && (
-                      <button
-                        type="button"
-                        className="icon-btn attach-btn"
-                        aria-label={t.attachments.attach}
-                        title={t.attachments.attach}
-                        onClick={() => void attach.pick()}
-                        disabled={imageGeneratingActive}
-                      >
-                        <IconPaperclip size={18} />
-                      </button>
-                    )}
-                    {!imageMode && !imageEdit.editing && (
-                      <button
-                        type="button"
-                        className={`icon-btn skill-toggle${pickerVisible ? " active" : ""}`}
-                        aria-expanded={pickerVisible}
-                        aria-label={t.skills.useSkill}
-                        title={t.skills.useSkill}
-                        onClick={() => {
-                          if (!pickerVisible) {
-                            setSkillPickerOpen(true);
-                            return;
-                          }
-                          if (slash !== null) setSlashDismissed(true);
-                          closeSkillPicker();
-                        }}
-                        disabled={composerBusy}
-                      >
-                        <IconBolt size={18} />
-                      </button>
-                    )}
-                    {!imageEdit.editing && (
-                      <button
-                        type="button"
-                        className="icon-btn edit-images-btn"
-                        aria-label={t.imageEdit.editImagesLabel}
-                        title={t.imageEdit.editImagesLabel}
-                        onClick={() => {
-                          setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
-                          void imageEdit.pick();
-                        }}
-                        disabled={composerBusy || imageEdit.picking}
-                      >
-                        <IconImage size={18} />
-                      </button>
-                    )}
-                    {!imageEdit.editing && (
-                      <button
-                        type="button"
-                        className={`icon-btn image-toggle${imageMode ? " active" : ""}`}
-                        aria-pressed={imageMode}
-                        aria-label={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                        title={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                        onClick={toggleImageMode}
-                        disabled={composerBusy}
-                      >
-                        <IconSparkles size={18} />
-                      </button>
                     )}
                     {VOICE_UI && (
                       <button

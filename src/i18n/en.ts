@@ -20,6 +20,12 @@ export const en = {
     cancel: "Cancel",
     genericError: "Something went wrong. Try again.",
   },
+  composerAdd: {
+    button: "Add files and more",
+    upload: "Upload image or file",
+    skills: "Skills",
+    createImage: "Create an image",
+  },
   intelligence: {
     button: "Intelligence level",
     label: "Intelligence level",
@@ -548,7 +554,6 @@ export const en = {
     zoomOut: "Zoom out",
     actualSize: "Actual size",
     zoomLevel: (percent: number) => `${percent}%`,
-    editImagesLabel: "Choose images from your computer to edit",
     chip: (label: string) => `Editing ${label}`,
     chipRefs: (n: number) => (n === 1 ? "1 reference" : `${n} references`),
     stopEditing: "Stop editing",
