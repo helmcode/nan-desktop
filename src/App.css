@@ -671,14 +671,8 @@ button:disabled {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
-.conv-menu-delete:hover,
-.conv-menu-delete.armed {
+.conv-menu-delete:hover {
   color: var(--error);
-}
-
-.conv-menu-delete.armed {
-  background-color: var(--error-soft);
-  font-weight: 500;
 }
 
 .conv-menu-delete[aria-disabled="true"] {

@@ -193,6 +193,7 @@ import { QueuedMessages } from "./chat/QueuedMessages";
 import { NOTIFY_PROFILE } from "./notify/api";
 import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
+import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
@@ -587,20 +588,18 @@ function Authorizing({
 // Conversation row menu (round 17, S4): the three dots on hover or focus
 // ---------------------------------------------------------------------------
 
-/// "Rename" and "Delete" for one conversation. Delete keeps the two-step
-/// confirmation (the first click arms it, the second deletes); Escape or a
-/// click outside closes the menu and gives focus back to its button.
+/// "Rename" and "Delete" for one conversation. Delete closes the menu and
+/// asks in a confirmation dialog; Escape or a click outside closes the menu
+/// and gives focus back to its button.
 function ConversationMenu({
   id,
   title,
-  armed,
   deleteLocked,
   onRename,
   onDelete,
 }: {
   id: number;
   title: string;
-  armed: boolean;
   /// An image job (creation or edit) writes to this chat: deleting waits.
   deleteLocked: boolean;
   onRename: () => void;
@@ -647,7 +646,7 @@ function ConversationMenu({
   };
 
   return (
-    <div className={`conv-menu${open || armed ? " open" : ""}`} ref={rootRef}>
+    <div className={`conv-menu${open ? " open" : ""}`} ref={rootRef}>
       <button
         ref={triggerRef}
         type="button"
@@ -678,17 +677,19 @@ function ConversationMenu({
           <button
             type="button"
             role="menuitem"
-            className={`ws-menu-item conv-menu-delete${armed ? " armed" : ""}`}
-            aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
+            className="ws-menu-item conv-menu-delete"
+            aria-label={t.sidebar.deleteLabel(title)}
             aria-disabled={deleteLocked ? "true" : undefined}
             aria-describedby={deleteLocked ? `conv-delete-lock-${id}` : undefined}
-            title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
+            title={deleteLocked ? t.sidebar.deleteImageBusy : t.sidebar.deleteTitle}
             onClick={() => {
-              if (!deleteLocked) onDelete();
+              if (deleteLocked) return;
+              setOpen(false);
+              onDelete();
             }}
           >
             <IconTrash size={15} />
-            <span className="ws-menu-text">{armed ? t.sidebar.deleteArmed : t.sidebar.deleteTitle}</span>
+            <span className="ws-menu-text">{t.sidebar.deleteTitle}</span>
           </button>
           {deleteLocked && (
             <span id={`conv-delete-lock-${id}`} className="visually-hidden">
@@ -1872,26 +1873,15 @@ function ChatShell({
     [refreshConversations, syncMemory],
   );
 
-  // Deletion is permanent: the first click arms an inline confirmation
-  // (auto-disarmed after 4 s); the second, explicit click deletes.
+  // Deletion is permanent: the chat a confirmation dialog is asking about.
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
-  const deleteArmTimer = useRef<number | null>(null);
-  const confirmDeleteConversation = useCallback(
-    (conversationId: number): void => {
-      // An image job (creation or edit) still writes to this chat.
-      if (imageGeneratingIdsRef.current.has(conversationId)) return;
-      if (pendingDeleteId !== conversationId) {
-        setPendingDeleteId(conversationId);
-        if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
-        deleteArmTimer.current = window.setTimeout(() => setPendingDeleteId(null), 4000);
-        return;
-      }
-      if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
-      setPendingDeleteId(null);
-      void deleteConversation(conversationId);
-    },
-    [pendingDeleteId, deleteConversation],
-  );
+  const confirmDeleteConversation = useCallback((): void => {
+    const conversationId = pendingDeleteId;
+    setPendingDeleteId(null);
+    // An image job (creation or edit) still writes to this chat.
+    if (conversationId === null || imageGeneratingIdsRef.current.has(conversationId)) return;
+    void deleteConversation(conversationId);
+  }, [pendingDeleteId, deleteConversation]);
 
   // Round 17 (S4): rename a conversation inline from its row menu. Enter
   // (or leaving the field) saves, Escape cancels; focus goes back to the
@@ -3118,7 +3108,6 @@ function ChatShell({
               {t.sidebar.unread}
             </span>
             {conversations.map((c) => {
-              const armed = pendingDeleteId === c.id;
               const unread = unreadIds.has(c.id) && c.id !== activeConvId;
               const live = streamingIds.has(c.id) || imageGeneratingIds.has(c.id);
               return (
@@ -3172,16 +3161,24 @@ function ChatShell({
                   <ConversationMenu
                     id={c.id}
                     title={c.title}
-                    armed={armed}
                     deleteLocked={imageGeneratingIds.has(c.id)}
                     onRename={() => setRenaming({ id: c.id, draft: c.title })}
-                    onDelete={() => confirmDeleteConversation(c.id)}
+                    onDelete={() => setPendingDeleteId(c.id)}
                   />
                 </div>
               );
             })}
             </RecentsSection>
           </nav>
+        )}
+        {pendingDeleteId !== null && (
+          <DeleteConversationDialog
+            onConfirm={confirmDeleteConversation}
+            onCancel={() => {
+              setFocusMenuOf(pendingDeleteId);
+              setPendingDeleteId(null);
+            }}
+          />
         )}
         <div className="sidebar-bottom">
           <UserMenu

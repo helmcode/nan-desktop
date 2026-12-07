@@ -1023,18 +1023,31 @@ describe("round 17 (S4): the conversation row menu", () => {
     expect(invokedWith("conversation_rename")).toEqual([]);
   });
 
-  it("Delete keeps the destructive two-step confirmation", async () => {
+  it("Delete asks in a dialog; Cancel keeps the chat, Delete removes it", async () => {
     setupRows();
     renderApp("en");
     fireEvent.click(await kebab());
-    fireEvent.click(screen.getByRole("menuitem", { name: 'Delete chat "Report"' }));
+    const item = screen.getByRole("menuitem", { name: 'Delete chat "Report"' });
+    expect(item.textContent).toBe("Delete");
+    fireEvent.click(item);
     expect(invokedWith("conversation_delete")).toEqual([]);
-    const armed = screen.getByRole("menuitem", { name: 'Click again to delete "Report" forever' });
-    expect(armed.textContent).toBe("Delete?");
+    // The menu closes and the confirmation takes over.
+    expect(screen.queryByRole("menu")).toBeNull();
+    screen.getByRole("alertdialog", { name: "Delete chat?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(invokedWith("conversation_delete")).toEqual([]);
+    // Cancel gives focus back to the row's options button.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: 'Options for "Report"' })));
+
+    fireEvent.click(await kebab());
+    fireEvent.click(screen.getByRole("menuitem", { name: 'Delete chat "Report"' }));
+    const dialog = screen.getByRole("alertdialog", { name: "Delete chat?" });
     await act(async () => {
-      fireEvent.click(armed);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     });
     expect(invokedWith("conversation_delete")).toEqual([{ conversationId: 7 }]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     // Round 17 review (U4): focus lands on "New chat", not on <body>.
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "New chat" })));
   });
@@ -1077,12 +1090,11 @@ describe("round 17 (S4): the conversation row menu", () => {
     setupRows();
     renderApp("es");
     fireEvent.click(await screen.findByRole("button", { name: "Opciones de «Report»" }));
-    // Round 17 review (U2): "Borrar", like the skills list and v0.2.5.
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Renombrar", "Borrar"]);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Borrar la conversación «Report»" }));
-    expect(screen.getByRole("menuitem", { name: "Pulsa otra vez para borrar «Report» para siempre" }).textContent).toBe(
-      "¿Borrar?",
-    );
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Renombrar", "Eliminar"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Eliminar la conversación «Report»" }));
+    screen.getByRole("alertdialog", { name: "¿Eliminar la conversación?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Opciones de «Report»" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Renombrar" }));
     const input = screen.getByRole("textbox", { name: "Nuevo nombre para «Report»" });
     // Round 17 review (U5): the tooltip reads as a sentence.
@@ -1224,11 +1236,11 @@ describe("round 17 (S5): unread replies are bold in the sidebar", () => {
     await screen.findByText("hola");
     await act(async () => emit("chat://done", { conversation_id: 8 }));
     await waitFor(() => expect(item("Other")?.classList.contains("unread")).toBe(true));
-    // The two-step delete: arm, then confirm.
+    // Delete, then confirm in the dialog.
     fireEvent.click(screen.getByRole("button", { name: 'Options for "Other"' }));
     fireEvent.click(screen.getByRole("menuitem", { name: 'Delete chat "Other"' }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: 'Click again to delete "Other" forever' }));
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
     });
     expect(invokedWith("conversation_delete")).toEqual([{ conversationId: 8 }]);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Other" })).toBeNull());
