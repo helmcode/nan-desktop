@@ -206,6 +206,8 @@ import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackD
 
 // The preview pane and its renderers load on first use (S21).
 const PreviewPane = lazy(() => import("./preview/PreviewPane"));
+import { PreviewDivider } from "./preview/PreviewDivider";
+import { usePreviewWidth } from "./preview/usePreviewWidth";
 const VideosSurface = lazy(() => import("./video/VideosSurface").then((m) => ({ default: m.VideosSurface })));
 
 // The renderer never sees profile URLs, API keys or session tokens (S4/S12):
@@ -1941,6 +1943,7 @@ function ChatShell({
   // Preview pane (S21): one state per conversation.
   const previewKey = activeConvId ?? NEW_CHAT_KEY;
   const preview = previews.get(previewKey);
+  const previewWidth = usePreviewWidth();
   const openPreview = useCallback((target: PreviewTarget): void => {
     const key = activeConvRef.current ?? NEW_CHAT_KEY;
     setPreviews((prev) => new Map(prev).set(key, { target, open: true }));
@@ -3314,7 +3317,11 @@ function ChatShell({
             </div>
           }
         >
-        <div className={`chat-area${preview?.open ? " with-preview" : ""}`}>
+        <div
+          ref={previewWidth.areaRef}
+          className={`chat-area${preview?.open ? " with-preview" : ""}`}
+          style={previewWidth.areaStyle}
+        >
           <section className="chat-main">
             {sessionExpired && (
               <div className="banner" role="alert">
@@ -3758,6 +3765,7 @@ function ChatShell({
               </Suspense>
             )}
           </ErrorBoundary>
+          {preview?.open && <PreviewDivider width={previewWidth} />}
         </div>
         </ErrorBoundary>
       )}
