@@ -26,7 +26,7 @@ export const es: Strings = {
   composerAdd: {
     button: "Añadir archivos y más",
     upload: "Subir imagen o archivo",
-    skills: "Skills",
+    skills: "Ver skills",
     createImage: "Crear una imagen",
   },
   intelligence: {

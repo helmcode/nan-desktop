@@ -509,7 +509,7 @@ describe("The Team tab", () => {
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     await waitFor(() => expect(invokedWith("skills_team_cache_put").length).toBeGreaterThanOrEqual(2));
-    chooseFromAddMenu("Skills");
+    chooseFromAddMenu("View skills");
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getByText("Beta")).toBeTruthy();
     expect(within(list).getByText("Alpha")).toBeTruthy();

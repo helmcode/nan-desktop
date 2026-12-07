@@ -23,7 +23,7 @@ export const en = {
   composerAdd: {
     button: "Add files and more",
     upload: "Upload image or file",
-    skills: "Skills",
+    skills: "View skills",
     createImage: "Create an image",
   },
   intelligence: {

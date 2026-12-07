@@ -47,7 +47,7 @@ describe("ComposerAddMenu", () => {
     const menu = open();
     expect(plus().getAttribute("aria-expanded")).toBe("true");
     const all = items(menu);
-    expect(all.map((i) => i.textContent)).toEqual(["Upload image or file", "Skills", "Create an image"]);
+    expect(all.map((i) => i.textContent)).toEqual(["Upload image or file", "View skills", "Create an image"]);
     expect(all.every((i) => i.querySelector("svg") !== null)).toBe(true);
     expect(document.activeElement).toBe(all[0]);
   });
@@ -57,7 +57,7 @@ describe("ComposerAddMenu", () => {
     fireEvent.click(within(open()).getByRole("menuitem", { name: "Upload image or file" }));
     expect(props.onUpload).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.click(within(open()).getByRole("menuitem", { name: "Skills" }));
+    fireEvent.click(within(open()).getByRole("menuitem", { name: "View skills" }));
     expect(props.onSkills).toHaveBeenCalledTimes(1);
     fireEvent.click(within(open()).getByRole("menuitemcheckbox", { name: "Create an image" }));
     expect(props.onToggleImage).toHaveBeenCalledTimes(1);
@@ -87,7 +87,7 @@ describe("ComposerAddMenu", () => {
 
   it("marks Skills while its picker is open", () => {
     setup({ skillsOpen: true });
-    expect(within(open()).getByRole("menuitem", { name: "Skills" }).className).toContain("active");
+    expect(within(open()).getByRole("menuitem", { name: "View skills" }).className).toContain("active");
   });
 
   it("in image mode: upload and skills are off, Create an image is checked, and a chip turns the mode off", () => {
@@ -98,7 +98,7 @@ describe("ComposerAddMenu", () => {
     expect(props.onToggleImage).toHaveBeenCalledTimes(1);
     const menu = open();
     expect(within(menu).getByRole("menuitem", { name: "Upload image or file" }).hasAttribute("disabled")).toBe(true);
-    expect(within(menu).getByRole("menuitem", { name: "Skills" }).hasAttribute("disabled")).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "View skills" }).hasAttribute("disabled")).toBe(true);
     expect(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }).getAttribute("aria-checked")).toBe(
       "true",
     );
@@ -114,7 +114,7 @@ describe("ComposerAddMenu", () => {
     setup({ uploadOnly: true });
     const menu = open();
     expect(within(menu).getByRole("menuitem", { name: "Upload image or file" }).hasAttribute("disabled")).toBe(false);
-    expect(within(menu).getByRole("menuitem", { name: "Skills" }).hasAttribute("disabled")).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "View skills" }).hasAttribute("disabled")).toBe(true);
     expect(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }).hasAttribute("disabled")).toBe(true);
   });
 
@@ -124,7 +124,7 @@ describe("ComposerAddMenu", () => {
     const menu = open();
     expect(items(menu).map((i) => i.textContent)).toEqual([
       "Upload image or file",
-      "Skills",
+      "View skills",
       "Save chat as skill",
       "Create an image",
     ]);
@@ -141,7 +141,7 @@ describe("ComposerAddMenu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Añadir archivos y más" }));
     expect(items(screen.getByRole("menu")).map((i) => i.textContent)).toEqual([
       "Subir imagen o archivo",
-      "Skills",
+      "Ver skills",
       "Crear una imagen",
     ]);
   });

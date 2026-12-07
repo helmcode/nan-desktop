@@ -313,7 +313,7 @@ describe("Using a skill in the chat", () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Report", "Weekly report")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    chooseFromAddMenu("Skills");
+    chooseFromAddMenu("View skills");
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "ToneFormal tone",
@@ -335,7 +335,7 @@ describe("Using a skill in the chat", () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    chooseFromAddMenu("Skills");
+    chooseFromAddMenu("View skills");
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("first");
     await waitFor(() => expect(invokedWith("chat_send")[0]?.skillId).toBe(ID_A));
@@ -423,7 +423,7 @@ describe("Using a skill in the chat", () => {
     });
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    chooseFromAddMenu("Skills");
+    chooseFromAddMenu("View skills");
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("hello");
     expect(

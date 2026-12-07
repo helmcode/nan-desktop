@@ -437,7 +437,7 @@ describe("composer queue while a reply runs", () => {
     const menu = openAddMenu("Añadir archivos y más");
     const createImage = within(menu).getByRole("menuitemcheckbox", { name: "Crear una imagen" }) as HTMLButtonElement;
     expect(createImage.disabled).toBe(true);
-    expect((within(menu).getByRole("menuitem", { name: "Skills" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: "Ver skills" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(window, { key: "Escape" });
     // A leading "/" while busy is plain text: no picker opens.
     await type("/resumen");
