@@ -3543,22 +3543,6 @@ function ChatShell({
                   disabled={imageGeneratingActive}
                 />
                 <div className="composer-bar">
-                  {!imageEdit.editing && (
-                    <ComposerAddMenu
-                      imageMode={imageMode}
-                      skillsOpen={pickerVisible}
-                      disabled={imageGeneratingActive}
-                      uploadOnly={streamingActive}
-                      onUpload={() => void attach.pick()}
-                      onSkills={() => setSkillPickerOpen(true)}
-                      onSaveSkill={
-                        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
-                          ? () => void saveChatAsSkill()
-                          : undefined
-                      }
-                      onToggleImage={toggleImageMode}
-                    />
-                  )}
                   <textarea
                     ref={composerRef}
                     className="composer-input"
@@ -3597,46 +3581,7 @@ function ChatShell({
                     rows={1}
                     disabled={imageGeneratingActive}
                   />
-                  <FolderPicker
-                    workspace={workspace}
-                    selected={selectedFolders}
-                    onChange={changeSelection}
-                    onAskComputerWide={() => setAskComputerWide(true)}
-                    onOpenSettings={() => openSettings("folders")}
-                    locked={streamingActive}
-                  />
                   <div className="composer-tools">
-                    {!imageMode && !imageEdit.editing && (
-                      <IntelligencePicker models={models} value={model} onChange={setModel} />
-                    )}
-                    {imageMode && (
-                      <label className="size-picker">
-                        <span className="visually-hidden">{t.chat.imageSizeLabel}</span>
-                        <select
-                          value={imageSize}
-                          onChange={(e) => setImageSize(e.currentTarget.value)}
-                          aria-label={t.chat.imageSizeLabel}
-                        >
-                          {IMAGE_SIZES.map((size) => (
-                            <option key={size} value={size}>
-                              {t.imageSizes[size] ?? size}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    {VOICE_UI && (
-                      <button
-                        type="button"
-                        className={`icon-btn${recording ? " recording" : ""}`}
-                        aria-label={recording ? t.chat.stopDictation : t.chat.dictate}
-                        title={recording ? t.chat.stopDictation : t.chat.dictate}
-                        onClick={() => void toggleRecording()}
-                        disabled={sttBusy || (composerBusy && !recording)}
-                      >
-                        {recording ? <IconStop size={18} /> : <IconMic size={18} />}
-                      </button>
-                    )}
                     {imageGeneratingActive ? (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void cancelImage()}>
                         <IconStop size={14} />
@@ -3683,6 +3628,67 @@ function ChatShell({
                       </button>
                     )}
                   </div>
+                </div>
+              </div>
+              <div className="composer-under">
+                <div className="composer-under-start">
+                  {!imageEdit.editing && (
+                    <ComposerAddMenu
+                      imageMode={imageMode}
+                      skillsOpen={pickerVisible}
+                      disabled={imageGeneratingActive}
+                      uploadOnly={streamingActive}
+                      onUpload={() => void attach.pick()}
+                      onSkills={() => setSkillPickerOpen(true)}
+                      onSaveSkill={
+                        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
+                          ? () => void saveChatAsSkill()
+                          : undefined
+                      }
+                      onToggleImage={toggleImageMode}
+                    />
+                  )}
+                  <FolderPicker
+                    workspace={workspace}
+                    selected={selectedFolders}
+                    onChange={changeSelection}
+                    onAskComputerWide={() => setAskComputerWide(true)}
+                    onOpenSettings={() => openSettings("folders")}
+                    locked={streamingActive}
+                  />
+                </div>
+                <div className="composer-under-end">
+                  {!imageMode && !imageEdit.editing && (
+                    <IntelligencePicker models={models} value={model} onChange={setModel} />
+                  )}
+                  {imageMode && (
+                    <label className="size-picker">
+                      <span className="visually-hidden">{t.chat.imageSizeLabel}</span>
+                      <select
+                        value={imageSize}
+                        onChange={(e) => setImageSize(e.currentTarget.value)}
+                        aria-label={t.chat.imageSizeLabel}
+                      >
+                        {IMAGE_SIZES.map((size) => (
+                          <option key={size} value={size}>
+                            {t.imageSizes[size] ?? size}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {VOICE_UI && (
+                    <button
+                      type="button"
+                      className={`icon-btn${recording ? " recording" : ""}`}
+                      aria-label={recording ? t.chat.stopDictation : t.chat.dictate}
+                      title={recording ? t.chat.stopDictation : t.chat.dictate}
+                      onClick={() => void toggleRecording()}
+                      disabled={sttBusy || (composerBusy && !recording)}
+                    >
+                      {recording ? <IconStop size={18} /> : <IconMic size={18} />}
+                    </button>
+                  )}
                 </div>
               </div>
               {attach.problem && (
