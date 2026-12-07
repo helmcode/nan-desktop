@@ -38,6 +38,8 @@ mod images;
 mod links;
 // Conversation memory: account-synced (default) or this-device-only.
 mod memory;
+// Editing a sent user message: replaces it and removes every later message.
+mod message_edit;
 // Centralized notifications (NaN only): in-app channel + local images.
 mod notifications;
 // Native host transport to the browser extension (F1): framing, protocol,
@@ -411,6 +413,7 @@ pub fn run() {
             chat::conversation_delete,
             chat::conversation_rename,
             chat::messages_list,
+            message_edit::message_edit_check,
             attachments::attachments_pick,
             attachments::attachments_stage_bytes,
             attachments::attachment_read,

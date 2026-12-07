@@ -1137,6 +1137,10 @@ pub(crate) fn session_token_from(
 /// content is still a normal user message (the UI sends a fixed "continue
 /// where you left off" text, stored and shown like any message); the flag
 /// only travels to the turn summary.
+///
+/// `edit` replaces a sent user message and removes every later message
+/// ([`crate::message_edit`]); it is refused while a reply or an image
+/// generation runs, and leaves the title as it is.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn chat_send(
@@ -1151,6 +1155,7 @@ pub fn chat_send(
     attachments: Option<Vec<crate::attachments::AttachmentInput>>,
     artifacts: Option<String>,
     video_context: Option<crate::video::context::VideoContext>,
+    edit: Option<crate::message_edit::EditInput>,
 ) -> Result<(), String> {
     let attachments = attachments.unwrap_or_default();
     // R-V1: technical details of a video request, checked before anything
@@ -1159,7 +1164,7 @@ pub fn chat_send(
         .as_ref()
         .map(crate::video::context::note)
         .transpose()?;
-    if content.trim().is_empty() && attachments.is_empty() {
+    if edit.is_none() && content.trim().is_empty() && attachments.is_empty() {
         return Err("message is empty".to_string());
     }
     // Privacy fix: the active user's realm only.
@@ -1169,6 +1174,15 @@ pub fn chat_send(
     let conversation = chat_store::conversation_get(&conn, conversation_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("unknown conversation id: {conversation_id}"))?;
+    if edit.is_some()
+        && (has_active_stream(&app.state::<ChatState>(), conversation_id)
+            || crate::images::has_active_image(
+                &app.state::<crate::images::ImagesState>(),
+                conversation_id,
+            ))
+    {
+        return Err(crate::message_edit::BUSY.to_string());
+    }
     // Resolved before anything is persisted: an unknown skill sends nothing.
     // A `team:<id>` is a skill shared by the user's org (S4), read from this
     // profile's offline cache (only while it is listed as approved).
@@ -1204,7 +1218,15 @@ pub fn chat_send(
         )
         .map_err(|err| format!("attachments:{}", err.as_str()))?
     };
-    if conversation.title.is_empty() {
+    let added = crate::attachments::counts_by_kind(&records);
+    // An edit keeps some of the original's attachments, ahead of the new ones.
+    let records = match &edit {
+        Some(edit) => {
+            crate::message_edit::prepare(&conn, conversation_id, edit, &content, records)?
+        }
+        None => records,
+    };
+    if edit.is_none() && conversation.title.is_empty() {
         let title_source = if content.trim().is_empty() {
             records.first().map(|r| r.name.clone()).unwrap_or_default()
         } else {
@@ -1217,17 +1239,23 @@ pub fn chat_send(
         )
         .map_err(|err| err.to_string())?;
     }
-    let user_row = if records.is_empty() {
-        chat_store::insert_message(&conn, conversation_id, "user", &content, None)
+    let user_row = if let Some(edit) = &edit {
+        crate::message_edit::replace_from(
+            &conn,
+            conversation_id,
+            edit.message_id,
+            &content,
+            &records,
+        )?
     } else {
-        chat_store::insert_user_message_with_attachments(&conn, conversation_id, &content, &records)
-    }
-    .map_err(|err| err.to_string())?;
+        chat_store::insert_user_message(&conn, conversation_id, &content, &records)
+            .map_err(|err| err.to_string())?
+    };
     // Stored: only now are the staged files consumed (a failure above leaves
     // them re-sendable).
     app.state::<crate::attachments::AttachmentsState>()
         .consume(&records.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
-    for (kind, count) in crate::attachments::counts_by_kind(&records) {
+    for (kind, count) in added {
         crate::telemetry::record(
             Some(&conversation.profile_id),
             crate::telemetry::attachment_added(kind, count),
@@ -1262,7 +1290,7 @@ pub fn chat_send(
         let describing = crate::attachments::DescribingGuard::mark(
             records
                 .iter()
-                .filter(|r| r.kind.is_image())
+                .filter(|r| r.needs_description())
                 .map(|r| r.id.clone())
                 .collect(),
         );
@@ -1273,12 +1301,14 @@ pub fn chat_send(
             conversation.profile_id.clone(),
             records
                 .into_iter()
-                .filter(|r| r.kind.is_image())
+                .filter(|r| r.needs_description())
                 .map(|r| (user_row, r))
                 .collect(),
         ));
     }
-    chat_store::touch_conversation(&conn, conversation_id).map_err(|err| err.to_string())?;
+    if edit.is_none() {
+        chat_store::touch_conversation(&conn, conversation_id).map_err(|err| err.to_string())?;
+    }
     // Only once the user's message is persisted (a send that failed before
     // this point changes nothing): a new message (not a "continue") lets a
     // browser the user closed be used again and ends this conversation's

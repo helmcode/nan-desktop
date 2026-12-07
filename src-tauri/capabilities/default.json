@@ -22,6 +22,7 @@
     "allow-conversation-delete",
     "allow-conversation-rename",
     "allow-messages-list",
+    "allow-message-edit-check",
     "allow-memory-settings-get",
     "allow-memory-set-mode",
     "allow-memory-sync",

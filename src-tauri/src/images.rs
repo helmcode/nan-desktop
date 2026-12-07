@@ -807,6 +807,16 @@ pub(crate) fn release_image(state: &ImagesState, conversation_id: i64, generatio
     }
 }
 
+/// Whether a generation or edit is running (or reserved) in the
+/// conversation. A poisoned registry answers yes: callers refuse rather
+/// than race a generation.
+pub(crate) fn has_active_image(state: &ImagesState, conversation_id: i64) -> bool {
+    match state.0.lock() {
+        Ok(guard) => guard.contains_key(&conversation_id.to_string()),
+        Err(_) => true,
+    }
+}
+
 /// Abort and remove the active generation entry for a conversation — the
 /// cancel path. Returns whether an active entry existed. An entry without an
 /// attached handle yet (a send that has not spawned its task) counts as
