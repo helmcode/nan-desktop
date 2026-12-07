@@ -446,7 +446,7 @@ describe("Save as skill", () => {
     await screen.findByText("Summarize my notes weekly");
     openAddMenu("Add files and more");
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Save chat as skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
     });
   }
 
@@ -463,7 +463,7 @@ describe("Save as skill", () => {
     // While the turn runs nothing opens and the button cannot be pressed again.
     expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
     const menu = openAddMenu();
-    expect((within(menu).getByRole("menuitem", { name: "Save chat as skill" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: "Save as skill" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(window, { key: "Escape" });
 
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
@@ -612,7 +612,7 @@ describe("Save as skill", () => {
     await screen.findByText("Summarize my notes weekly");
     openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar conversación como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
     });
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     expect(
@@ -637,7 +637,7 @@ describe("Save as skill", () => {
     await screen.findByText("Summarize my notes weekly");
     openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar conversación como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
     });
     expect(invokedWith("chat_send")[0]).toMatchObject({ content: "Guarda esta conversación como una skill reutilizable." });
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
@@ -651,7 +651,7 @@ describe("Save as skill", () => {
     resetTauri({ ...handlers([], []), conversation_list: () => [] });
     renderApp();
     await composer();
-    expect(screen.queryByRole("button", { name: "Save chat as skill" })).toBeNull();
-    expect(within(openAddMenu()).queryByRole("menuitem", { name: "Save chat as skill" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save as skill" })).toBeNull();
+    expect(within(openAddMenu()).queryByRole("menuitem", { name: "Save as skill" })).toBeNull();
   });
 });
