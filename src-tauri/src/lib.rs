@@ -352,13 +352,20 @@ pub fn run() {
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            let main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")
                 .inner_size(1180.0, 780.0)
                 .min_inner_size(820.0, 560.0)
-                .on_navigation(|url| links::navigation_allowed(url.as_str()))
-                .build()?;
+                .on_navigation(|url| links::navigation_allowed(url.as_str()));
+            // macOS: no native title; the page runs to the top edge with the
+            // traffic lights centred in its 52px header (src/titlebar).
+            #[cfg(target_os = "macos")]
+            let main = main
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(18.0, 24.0));
+            main.build()?;
             Ok(())
         })
         // A (re)loaded chat page starts with the edit mode closed: a reload
