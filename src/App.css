@@ -3385,10 +3385,6 @@ button:disabled {
   gap: 0.5rem;
 }
 
-.save-skill-btn {
-  margin-left: auto;
-}
-
 .skill-pill-row,
 .skill-picker-anchor {
   max-width: 46rem;

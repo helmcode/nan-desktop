@@ -1,12 +1,13 @@
 // The composer's "+" button. It opens a menu with "Upload image or file",
-// "Skills" and "Create an image". While the image mode is on, a chip next to
+// "Skills", "Save as skill" (when the chat has something to save) and
+// "Create an image". While the image mode is on, a chip next to
 // the button shows it and turns it off with one click. Arrow keys move
 // through the menu; Escape or a click outside closes it.
 
 import { useCallback, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconBook, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
+import { IconBolt, IconBook, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
 import "./composer.css";
 
@@ -17,6 +18,7 @@ export function ComposerAddMenu({
   uploadOnly,
   onUpload,
   onSkills,
+  onSaveSkill,
   onToggleImage,
 }: {
   /** The composer sends to the image generator. */
@@ -29,6 +31,8 @@ export function ComposerAddMenu({
   uploadOnly: boolean;
   onUpload: () => void;
   onSkills: () => void;
+  /** Saves the chat as a skill; absent while the chat has nothing to save. */
+  onSaveSkill?: () => void;
   onToggleImage: () => void;
 }) {
   const t = useT();
@@ -108,6 +112,18 @@ export function ComposerAddMenu({
             <IconBook size={18} />
             <span>{s.skills}</span>
           </button>
+          {onSaveSkill && (
+            <button
+              type="button"
+              role="menuitem"
+              className="composer-add-item"
+              onClick={choose(onSaveSkill)}
+              disabled={uploadOnly}
+            >
+              <IconBolt size={18} />
+              <span>{t.skills.saveFromChat}</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitemcheckbox"

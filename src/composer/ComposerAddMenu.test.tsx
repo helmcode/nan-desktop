@@ -118,6 +118,24 @@ describe("ComposerAddMenu", () => {
     expect(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }).hasAttribute("disabled")).toBe(true);
   });
 
+  it("offers Save as skill under Skills when the chat has messages, off while a reply streams", () => {
+    const onSaveSkill = vi.fn();
+    setup({ onSaveSkill });
+    const menu = open();
+    expect(items(menu).map((i) => i.textContent)).toEqual([
+      "Upload image or file",
+      "Skills",
+      "Save as skill",
+      "Create an image",
+    ]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Save as skill" }));
+    expect(onSaveSkill).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+    cleanup();
+    setup({ onSaveSkill, uploadOnly: true });
+    expect(within(open()).getByRole("menuitem", { name: "Save as skill" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("names everything in Spanish", () => {
     setup({}, "es");
     fireEvent.click(screen.getByRole("button", { name: "Añadir archivos y más" }));

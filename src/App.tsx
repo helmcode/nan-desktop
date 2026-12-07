@@ -3323,17 +3323,6 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
-              {messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm save-skill-btn"
-                  disabled={streamingActive}
-                  onClick={() => void saveChatAsSkill()}
-                >
-                  <IconBolt size={14} />
-                  {t.skills.saveFromChat}
-                </button>
-              )}
               {preview && (
                 <button
                   type="button"
@@ -3599,6 +3588,11 @@ function ChatShell({
                         uploadOnly={streamingActive}
                         onUpload={() => void attach.pick()}
                         onSkills={() => setSkillPickerOpen(true)}
+                        onSaveSkill={
+                          messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
+                            ? () => void saveChatAsSkill()
+                            : undefined
+                        }
                         onToggleImage={toggleImageMode}
                       />
                     )}

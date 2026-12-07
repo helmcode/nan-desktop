@@ -10,7 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
-import { chooseFromAddMenu } from "./test/composerAddMenu";
+import { chooseFromAddMenu, openAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import type { Skill, SkillInput } from "./skills/skills";
@@ -444,8 +444,9 @@ describe("Save as skill", () => {
 
   async function clickSave(): Promise<void> {
     await screen.findByText("Summarize my notes weekly");
+    openAddMenu("Add files and more");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save as skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
     });
   }
 
@@ -461,7 +462,9 @@ describe("Save as skill", () => {
     expect((box as HTMLTextAreaElement).value).toBe("half-typed idea");
     // While the turn runs nothing opens and the button cannot be pressed again.
     expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
-    expect((screen.getByRole("button", { name: "Save as skill" }) as HTMLButtonElement).disabled).toBe(true);
+    const menu = openAddMenu();
+    expect((within(menu).getByRole("menuitem", { name: "Save as skill" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
 
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
@@ -607,8 +610,9 @@ describe("Save as skill", () => {
     resetTauri(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
+    openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Guardar como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
     });
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     expect(
@@ -631,8 +635,9 @@ describe("Save as skill", () => {
     resetTauri(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
+    openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Guardar como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
     });
     expect(invokedWith("chat_send")[0]).toMatchObject({ content: "Guarda esta conversación como una skill reutilizable." });
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
@@ -647,5 +652,6 @@ describe("Save as skill", () => {
     renderApp();
     await composer();
     expect(screen.queryByRole("button", { name: "Save as skill" })).toBeNull();
+    expect(within(openAddMenu()).queryByRole("menuitem", { name: "Save as skill" })).toBeNull();
   });
 });
