@@ -104,6 +104,18 @@ describe("ExtensionMissingCards", () => {
     expect(screen.getByRole("group").textContent).toContain("Actualiza la app NaN");
     expect(screen.queryByRole("button", { name: /Chrome/ })).toBeNull();
   });
+
+  it("does not ask the core for the store address while there is no card", async () => {
+    render(
+      <I18nProvider initial="es">
+        <ExtensionMissingCards cards={[]} onOpenSettings={() => {}} onDismiss={() => {}} />
+        <ExtensionMissingCards cards={[]} onOpenSettings={() => {}} onDismiss={() => {}} />
+      </I18nProvider>,
+    );
+    await act(async () => {});
+    expect(invokedWith("extension_store_url")).toHaveLength(0);
+    expect(screen.queryByRole("group")).toBeNull();
+  });
 });
 
 describe("useExtensionMissing", () => {

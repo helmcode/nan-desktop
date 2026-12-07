@@ -28,15 +28,18 @@ function storeLabel(s: CardStrings, status: MissingStatus): string | null {
   return null;
 }
 
-export function ExtensionMissingCards({
-  cards,
-  onOpenSettings,
-  onDismiss,
-}: {
+type CardsProps = {
   cards: MissingCard[];
   onOpenSettings: () => void;
   onDismiss: (conversationId: number) => void;
-}) {
+};
+
+/// Renders nothing, and asks the core for nothing, while there is no card.
+export function ExtensionMissingCards(props: CardsProps) {
+  return props.cards.length > 0 ? <Cards {...props} /> : null;
+}
+
+function Cards({ cards, onOpenSettings, onDismiss }: CardsProps) {
   const t = useT();
   const s = t.extensionMissing;
   const storeUrl = useExtensionStoreUrl();
