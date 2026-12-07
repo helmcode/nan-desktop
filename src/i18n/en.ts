@@ -20,6 +20,13 @@ export const en = {
     cancel: "Cancel",
     genericError: "Something went wrong. Try again.",
   },
+  intelligence: {
+    button: "Intelligence level",
+    label: "Intelligence level",
+    levels: { low: "Low", medium: "Medium", high: "High", max: "Max" },
+    faster: "Faster",
+    smarter: "Smarter",
+  },
   language: {
     title: "Choose your language",
     lede: "You can change it later in Settings.",
@@ -214,8 +221,6 @@ export const en = {
   chat: {
     sessionExpired: "Your session expired. Sign in again to continue.",
     signInAgain: "Sign in again",
-    model: "Model",
-    modelLabel: "Assistant model",
     settings: "Settings",
     emptyTitle: "How can I help?",
     interrupted: "The reply was interrupted.",

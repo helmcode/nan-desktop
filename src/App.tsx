@@ -99,7 +99,6 @@ import {
   IconArrowUp,
   IconUser,
   IconBolt,
-  IconChevronDown,
   IconFile,
   IconFilm,
   IconFolder,
@@ -194,6 +193,7 @@ import { NOTIFY_PROFILE } from "./notify/api";
 import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
 import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
+import { IntelligencePicker } from "./intelligence/IntelligencePicker";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
@@ -3325,17 +3325,6 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
-              <label className="model-picker">
-                <span className="visually-hidden">{t.chat.model}</span>
-                <select value={model} onChange={(e) => setModel(e.currentTarget.value)} aria-label={t.chat.modelLabel}>
-                  {(models.length > 0 ? models : [model]).map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                </select>
-                <IconChevronDown size={14} />
-              </label>
               {messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0) && (
                 <button
                   type="button"
@@ -3612,6 +3601,9 @@ function ChatShell({
                     locked={streamingActive}
                   />
                   <div className="composer-tools">
+                    {!imageMode && !imageEdit.editing && (
+                      <IntelligencePicker models={models} value={model} onChange={setModel} />
+                    )}
                     {imageMode && (
                       <label className="size-picker">
                         <span className="visually-hidden">{t.chat.imageSizeLabel}</span>

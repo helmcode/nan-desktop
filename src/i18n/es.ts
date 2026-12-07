@@ -23,6 +23,13 @@ export const es: Strings = {
     cancel: "Cancelar",
     genericError: "Algo ha fallado. Vuelve a intentarlo.",
   },
+  intelligence: {
+    button: "Nivel de inteligencia",
+    label: "Nivel de inteligencia",
+    levels: { low: "Baja", medium: "Media", high: "Alta", max: "Máxima" },
+    faster: "Más rápido",
+    smarter: "Más inteligente",
+  },
   language: {
     title: "Elige tu idioma",
     lede: "Puedes cambiarlo después en Ajustes.",
@@ -215,8 +222,6 @@ export const es: Strings = {
   chat: {
     sessionExpired: "Tu sesión ha caducado. Vuelve a entrar para seguir.",
     signInAgain: "Volver a entrar",
-    model: "Modelo",
-    modelLabel: "Modelo del asistente",
     settings: "Ajustes",
     emptyTitle: "¿En qué puedo ayudarte?",
     interrupted: "La respuesta se interrumpió.",
