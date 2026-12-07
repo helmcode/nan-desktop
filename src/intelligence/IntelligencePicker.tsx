@@ -1,8 +1,9 @@
-// The composer's "Intelligence level" button. It opens a slider over the
+// The composer's "Intelligence level" button. Closed, it shows the selected
+// level; open, it reads "Intelligence level". It opens a slider over the
 // chat models, fastest on the left and smartest on the right, with the
-// level on top and the model's name in small print below. The thumb follows
-// the pointer while dragged and glides to the nearest model on release;
-// arrow keys move one model at a time. Escape or a click outside closes it,
+// level on top and the model's name in small print right under it. The
+// thumb follows the pointer while dragged and glides to the nearest model on
+// release; arrow keys move one model at a time. Escape or a click outside closes it,
 // and Escape gives focus back to the button.
 
 import {
@@ -49,6 +50,7 @@ export function IntelligencePicker({
   // While dragging, the labels preview the model the thumb would settle on.
   const shown = drag === null ? index : nearestIndex(drag, count);
   const level = s.levels[levels[shown] ?? "medium"];
+  const current = s.levels[levels[index] ?? "medium"];
   const shownModel = ranked[shown] ?? value;
 
   const close = useCallback(() => setOpen(false), []);
@@ -105,10 +107,11 @@ export function IntelligencePicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        title={`${s.levels[levels[index] ?? "medium"]} · ${ranked[index] ?? value}`}
+        aria-label={`${s.button}: ${current}`}
+        title={`${current} · ${ranked[index] ?? value}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span>{s.button}</span>
+        <span>{open ? s.button : current}</span>
         <IconChevronDown size={14} />
       </button>
       {open && (
@@ -116,6 +119,7 @@ export function IntelligencePicker({
           <p className="intelligence-level" aria-hidden="true">
             {level}
           </p>
+          <p className="intelligence-model">{shownModel}</p>
           <div
             ref={focusOnMount}
             role="slider"
@@ -147,7 +151,6 @@ export function IntelligencePicker({
             <span>{s.faster}</span>
             <span>{s.smarter}</span>
           </div>
-          <p className="intelligence-model">{shownModel}</p>
         </div>
       )}
     </div>

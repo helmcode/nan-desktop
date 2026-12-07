@@ -51,11 +51,17 @@ function sizeTrack(): void {
 afterEach(() => cleanup());
 
 describe("IntelligencePicker", () => {
-  it("is a closed button until clicked", () => {
+  it("is a closed button showing the selected level; open, it reads Intelligence level", () => {
     renderPicker();
     expect(button().getAttribute("aria-expanded")).toBe("false");
-    expect(button().textContent).toContain("Intelligence level");
+    expect(button().textContent).toBe("Medium");
+    expect(button().getAttribute("aria-label")).toBe("Intelligence level: Medium");
     expect(screen.queryByRole("slider")).toBeNull();
+    fireEvent.click(button());
+    expect(button().textContent).toBe("Intelligence level");
+    fireEvent.keyDown(slider(), { key: "End" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(button().textContent).toBe("High");
   });
 
   it("opens a slider at the current model, with its level above and its name below", () => {
@@ -71,6 +77,8 @@ describe("IntelligencePicker", () => {
     expect(position()).toBe(0.5);
     expect(panel().querySelector(".intelligence-level")?.textContent).toBe("Medium");
     expect(panel().querySelector(".intelligence-model")?.textContent).toBe("deepseek-v4-flash");
+    // The model name sits right under the level, above the slider.
+    expect(panel().querySelector(".intelligence-level + .intelligence-model")).not.toBeNull();
     // One stop mark per model.
     expect(panel().querySelectorAll(".intelligence-stop")).toHaveLength(3);
   });
