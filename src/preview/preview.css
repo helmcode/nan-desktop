@@ -1,0 +1,63 @@
+/* Preview pane width. `--preview-ratio` is the pane's share of the chat
+   area (usePreviewWidth.ts); the pane never drops below 320px and the chat
+   never below 360px (MIN_PREVIEW_PX and MIN_CHAT_PX in previewWidth.ts). */
+.chat-area.with-preview {
+  grid-template-columns:
+    minmax(0, 1fr)
+    clamp(320px, calc(var(--preview-ratio, 0.65) * 100%), calc(100% - 360px));
+}
+
+/* The divider shares the pane's grid cell, so every item has a fixed place. */
+.chat-area.with-preview > .chat-main {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.chat-area.with-preview > .preview-pane {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* A 9px grab zone centred on the pane's left border. */
+.preview-divider {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: start;
+  position: relative;
+  z-index: 5;
+  width: 9px;
+  margin-left: -5px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.preview-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background-color: transparent;
+  transition: background-color 0.15s ease, width 0.15s ease, left 0.15s ease;
+}
+
+.preview-divider:hover::after,
+.preview-divider:focus-visible::after,
+.chat-area.is-resizing .preview-divider::after {
+  left: 3px;
+  width: 3px;
+  background-color: var(--accent);
+}
+
+/* While dragging, a page in the pane's frame must not take the pointer, and
+   no text is selected along the way. */
+.chat-area.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.chat-area.is-resizing iframe {
+  pointer-events: none;
+}

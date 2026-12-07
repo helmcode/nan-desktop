@@ -781,10 +781,6 @@ button:disabled {
   min-height: 0;
 }
 
-.chat-area.with-preview {
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 42%);
-}
-
 .chat-main {
   display: flex;
   flex-direction: column;
@@ -3204,10 +3200,6 @@ button:disabled {
 @media (max-width: 900px) {
   .shell {
     grid-template-columns: 220px 1fr;
-  }
-
-  .chat-area.with-preview {
-    grid-template-columns: minmax(0, 1fr) minmax(280px, 50%);
   }
 }
 

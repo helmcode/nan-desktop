@@ -816,6 +816,7 @@ export const es: Strings = {
   preview: {
     title: "Vista previa",
     close: "Cerrar la vista previa",
+    resize: "Cambiar el ancho de la vista previa",
     open: "Abrir la vista previa",
     removeFromPreview: "Quitar de la vista previa",
     openInBrowser: "Abrir en el navegador",

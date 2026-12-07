@@ -823,6 +823,7 @@ export const en = {
   preview: {
     title: "Preview",
     close: "Close preview",
+    resize: "Resize preview",
     open: "Open preview",
     removeFromPreview: "Remove from preview",
     openInBrowser: "Open in browser",
