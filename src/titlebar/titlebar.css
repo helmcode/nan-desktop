@@ -1,0 +1,49 @@
+/* macOS: the page runs up to the window's top edge. The traffic lights sit
+   in the top-left corner with the sidebar toggle fixed beside them, over a
+   52px strip that the chat header matches so both read as one title bar.
+   Collapsing the sidebar hides it entirely; the toggle stays put. */
+
+.titlebar-overlay .sidebar-top {
+  padding-top: 0;
+}
+
+/* The header keeps the first 52px for the traffic lights and the toggle;
+   the brand sits under them, above "New chat". */
+.titlebar-overlay .sidebar-head {
+  padding: 52px 0.5rem 0;
+}
+
+.titlebar-overlay .sidebar-toggle {
+  position: fixed;
+  top: 10px;
+  left: 78px;
+  z-index: 30;
+  visibility: visible;
+}
+
+/* No rule under the chat header: the title bar and the chat are one
+   surface. */
+.titlebar-overlay .chat-header {
+  height: 52px;
+  min-height: 0;
+  padding-block: 0;
+  border-bottom: 0;
+}
+
+/* ---- collapsed: no rail, only the toggle ------------------------------- */
+
+.titlebar-overlay .shell.sidebar-collapsed {
+  grid-template-columns: 0 1fr;
+}
+
+.titlebar-overlay .sidebar.collapsed {
+  visibility: hidden;
+  overflow: hidden;
+  border-right: 0;
+}
+
+/* Room for the traffic lights and the toggle at the main column's left. */
+.titlebar-overlay .shell.sidebar-collapsed .chat-header,
+.titlebar-overlay .shell.sidebar-collapsed .video-editor-head {
+  padding-left: 124px;
+}

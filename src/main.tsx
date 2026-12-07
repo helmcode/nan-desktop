@@ -4,11 +4,18 @@ import { startApp } from "./ErrorBoundary";
 import { I18nProvider } from "./i18n";
 import { applyPreference, storedPreference, watchSystemTheme } from "./theme/theme";
 import "./theme/theme.css";
+import { installTitlebar } from "./titlebar/titlebar";
+import { windowControls } from "./titlebar/api";
+import "./titlebar/titlebar.css";
 
 // The stored theme is applied before the first render so the window never
 // flashes the other palette, and follows the OS while set to "system".
 applyPreference(storedPreference());
 watchSystemTheme();
+
+// macOS: the page draws the title bar, so it marks itself and moves the
+// window when its top strip is dragged.
+installTitlebar(document, navigator.userAgent, windowControls);
 
 // R19-A: the app runs under a root error boundary and a window crash guard,
 // so a crash shows a recovery screen instead of a black window.
