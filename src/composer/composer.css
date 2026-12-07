@@ -1,12 +1,5 @@
 /* The composer's "+" button, its menu and the image-mode chip. */
 
-.composer-lead {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-width: 0;
-}
-
 .composer-add {
   position: relative;
   display: inline-flex;

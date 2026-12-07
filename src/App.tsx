@@ -192,6 +192,7 @@ import { NotifyBell } from "./notify/NotifyBell";
 import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
 import { IntelligencePicker } from "./intelligence/IntelligencePicker";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
+import { useAutoGrow } from "./composer/useAutoGrow";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
@@ -1116,6 +1117,7 @@ function ChatShell({
 
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  useAutoGrow(composerRef, composer);
 
   // Composer attachments (paperclip, drop on the window, pasted images).
   // They stay usable while a reply runs: they then go with the queued
@@ -3540,71 +3542,69 @@ function ChatShell({
                   onFocusComposer={() => composerRef.current?.focus()}
                   disabled={imageGeneratingActive}
                 />
-                <textarea
-                  ref={composerRef}
-                  className="composer-input"
-                  value={composer}
-                  onChange={(e) => {
-                    const value = e.currentTarget.value;
-                    setComposer(value);
-                    setPickerIndex(0);
-                    if (!value.startsWith("/")) setSlashDismissed(false);
-                  }}
-                  onPaste={attach.paste}
-                  onKeyDown={(e) => {
-                    if (pickerKey(e)) return;
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      submit();
-                    }
-                  }}
-                  placeholder={
-                    sttBusy
-                      ? t.chat.placeholderTranscribing
-                      : imageEdit.editing
-                        ? t.imageEdit.placeholder
-                        : imageMode
-                          ? t.chat.placeholderImage
-                          : t.chat.placeholder
-                  }
-                  aria-label={
-                    imageEdit.editing
-                      ? t.imageEdit.instructionLabel
-                      : imageMode
-                        ? t.chat.imagePromptLabel
-                        : t.chat.messageLabel
-                  }
-                  maxLength={imageEdit.editing ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
-                  rows={2}
-                  disabled={imageGeneratingActive}
-                />
                 <div className="composer-bar">
-                  <div className="composer-lead">
-                    {!imageEdit.editing && (
-                      <ComposerAddMenu
-                        imageMode={imageMode}
-                        skillsOpen={pickerVisible}
-                        disabled={imageGeneratingActive}
-                        uploadOnly={streamingActive}
-                        onUpload={() => void attach.pick()}
-                        onSkills={() => setSkillPickerOpen(true)}
-                        onSaveSkill={
-                          messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
-                            ? () => void saveChatAsSkill()
-                            : undefined
-                        }
-                        onToggleImage={toggleImageMode}
-                      />
-                    )}
-                    <FolderPicker
-                      workspace={workspace}
-                      selected={selectedFolders}
-                      onChange={changeSelection}
-                      onAskComputerWide={() => setAskComputerWide(true)}
-                      onOpenSettings={() => openSettings("folders")}
-                      locked={streamingActive}
+                  {!imageEdit.editing && (
+                    <ComposerAddMenu
+                      imageMode={imageMode}
+                      skillsOpen={pickerVisible}
+                      disabled={imageGeneratingActive}
+                      uploadOnly={streamingActive}
+                      onUpload={() => void attach.pick()}
+                      onSkills={() => setSkillPickerOpen(true)}
+                      onSaveSkill={
+                        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
+                          ? () => void saveChatAsSkill()
+                          : undefined
+                      }
+                      onToggleImage={toggleImageMode}
                     />
-                  </div>
+                  )}
+                  <textarea
+                    ref={composerRef}
+                    className="composer-input"
+                    value={composer}
+                    onChange={(e) => {
+                      const value = e.currentTarget.value;
+                      setComposer(value);
+                      setPickerIndex(0);
+                      if (!value.startsWith("/")) setSlashDismissed(false);
+                    }}
+                    onPaste={attach.paste}
+                    onKeyDown={(e) => {
+                      if (pickerKey(e)) return;
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        submit();
+                      }
+                    }}
+                    placeholder={
+                      sttBusy
+                        ? t.chat.placeholderTranscribing
+                        : imageEdit.editing
+                          ? t.imageEdit.placeholder
+                          : imageMode
+                            ? t.chat.placeholderImage
+                            : t.chat.placeholder
+                    }
+                    aria-label={
+                      imageEdit.editing
+                        ? t.imageEdit.instructionLabel
+                        : imageMode
+                          ? t.chat.imagePromptLabel
+                          : t.chat.messageLabel
+                    }
+                    maxLength={imageEdit.editing ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
+                    rows={1}
+                    disabled={imageGeneratingActive}
+                  />
+                  <FolderPicker
+                    workspace={workspace}
+                    selected={selectedFolders}
+                    onChange={changeSelection}
+                    onAskComputerWide={() => setAskComputerWide(true)}
+                    onOpenSettings={() => openSettings("folders")}
+                    locked={streamingActive}
+                  />
                   <div className="composer-tools">
                     {!imageMode && !imageEdit.editing && (
                       <IntelligencePicker models={models} value={model} onChange={setModel} />
