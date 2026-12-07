@@ -139,6 +139,9 @@ export type ChatSendArgs = {
   /// this scene"), for the model only: the core validates them and adds a
   /// system note for this reply; they are never stored or shown.
   videoContext?: import("./video/api").VideoAskContext;
+  /// Editing a sent message: the row it replaces and the attachments of it
+  /// that stay. The core removes every later message in the same save.
+  edit?: import("./messageEdit/api").EditPayload;
 };
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@
 // history replays exactly what the model saw. Nothing leaves the computer
 // except, later, inside the chat request itself.
 
+import type { StagedAttachment } from "../core";
 import type { AttachmentKind, MessageAttachment } from "../types";
 
 /// Most files per message (mirrors `MAX_FILES_PER_MESSAGE` in the core).
@@ -57,6 +58,26 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /// extracted text of documents.
 export function attachmentPayload(items: readonly PendingAttachment[]): { id: string; text?: string }[] {
   return items.map((item) => (item.kind === "image" ? { id: item.id } : { id: item.id, text: item.text ?? "" }));
+}
+
+/// A file the core just staged, as a chip: images are ready, documents
+/// still have their text to read.
+export function stagedAsPending(staged: StagedAttachment): PendingAttachment {
+  return {
+    id: staged.id,
+    kind: staged.kind,
+    name: staged.name,
+    size: staged.size,
+    previewPath: staged.preview_path,
+    status: staged.kind === "image" ? "ready" : "reading",
+  };
+}
+
+/// The reason of a send the core refused for its files
+/// (`attachments:<reason>`), or null for any other failure.
+export function attachRefusal(err: unknown): string | null {
+  const text = String(err);
+  return text.startsWith("attachments:") ? text.slice("attachments:".length) : null;
 }
 
 /// Composer chips as message attachments (the just-sent bubble). Mirrors

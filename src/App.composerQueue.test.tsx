@@ -58,6 +58,7 @@ function handlers() {
       return undefined;
     },
     chat_stop: () => undefined,
+    message_edit_check: () => undefined,
     tts_stop: () => undefined,
     browser_state: () => browserView,
     browser_set_language: () => undefined,
@@ -186,6 +187,26 @@ describe("composer queue while a reply runs", () => {
       fireEvent.click(within(region).getByRole("button", { name: "Enviar ahora" }));
     });
     await waitFor(() => expect(sent()).toEqual(["primera", "segunda"]));
+  });
+
+  it("an edit sent after Stop releases the held queue, which goes out after the new reply", async () => {
+    await startStreaming();
+    await type("segunda");
+    await pressEnter();
+    rows = [...rows, row(150, "assistant", "Parado.", "user_stop")];
+    await act(async () => emit("chat://stopped", { conversation_id: 8, reason: "user_stop" }));
+    await waitFor(() => expect(within(queueRegion() as HTMLElement).getByText(/Has detenido la respuesta\./)).toBeTruthy());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Editar este mensaje" }));
+    const box = screen.getByRole("group", { name: "Editar mensaje" });
+    fireEvent.change(within(box).getByRole("textbox", { name: "Mensaje editado" }), { target: { value: "hola otra vez" } });
+    fireEvent.click(within(box).getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(sent()).toEqual(["primera", "hola otra vez"]));
+    expect(document.activeElement).toBe(composer());
+
+    rows = [row(160, "user", "hola otra vez")];
+    await endTurn("completed");
+    await waitFor(() => expect(sent()).toEqual(["primera", "hola otra vez", "segunda"]));
   });
 
   it("a new message releases a held queue and keeps the order", async () => {

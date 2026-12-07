@@ -1187,6 +1187,22 @@ export const en = {
       generic: "The file could not be attached. Try again.",
     },
   },
+  // Editing a sent message in place.
+  messageEdit: {
+    edit: "Edit",
+    editLabel: "Edit this message",
+    copyLabel: "Copy this message",
+    label: "Edit message",
+    inputLabel: "Edited message",
+    send: "Send",
+    errors: {
+      busy: "Wait for the reply to finish, or stop it, before sending the edit.",
+      save: "The edit could not be saved. The conversation is as it was. Try again.",
+      gone: "This message changed on another device, so the edit cannot be sent. Copy your text if you need it, then cancel.",
+      unsure: "The edit may not have been saved. Check the conversation before trying again.",
+      skill: "The skill in use no longer exists, so it was turned off. Send the edit again.",
+    },
+  },
   // share_artifact: the assistant shares a file as a link from the chat.
   shareTool: {
     ask: "Share as a link",

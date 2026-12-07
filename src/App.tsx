@@ -32,9 +32,10 @@ import { stripToolMarkup } from "./chat/toolMarkup";
 import { AllowNudgeCard } from "./components/AllowNudgeCard";
 import { BrowserBar, useBrowserView } from "./components/BrowserBar";
 import { ApprovalCard } from "./components/ApprovalCard";
-import { AttachmentTray, MessageAttachments, attachProblemText } from "./components/Attachments";
+import { AttachmentTray, attachProblemText } from "./components/Attachments";
 import { useComposerAttachments } from "./chat/useComposerAttachments";
 import {
+  attachRefusal,
   attachmentPayload,
   pendingAsMessageAttachments,
   type PendingAttachment,
@@ -206,6 +207,10 @@ import { cardsAt as extensionCardsAt } from "./browserExtension/extensionMissing
 import { useExtensionMissing } from "./browserExtension/useExtensionMissing";
 import { FeedbackModal } from "./feedback/FeedbackModal";
 import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
+import { UserMessage } from "./messageEdit/UserMessage";
+import { EditBox } from "./messageEdit/EditBox";
+import { useMessageEdit, type EditSubmit } from "./messageEdit/useMessageEdit";
+import { isEditRefusal, rowsBefore } from "./messageEdit/editDraft";
 
 // The preview pane and its renderers load on first use (S21).
 const PreviewPane = lazy(() => import("./preview/PreviewPane"));
@@ -2198,6 +2203,8 @@ function ChatShell({
   // typed, never with a fixed text.
   // `videoOverride` (round 24): a fixed video request's hidden context (the
   // automatic check's "fix it"); the composer's own video chip is untouched.
+  // `edit`: an edited sent message; it replaces that message and every
+  // later one on screen, and a failure goes back to the edit box.
   const send = useCallback(async (
     override?: string,
     continuation = false,
@@ -2206,6 +2213,7 @@ function ChatShell({
     skipSkill = false,
     autoFix = false,
     exportFix = 0,
+    edit?: EditSubmit,
   ): Promise<boolean> => {
     const text = (override ?? composer).trim();
     const fromTray = queuedFiles === undefined && override === undefined && attach.items.length > 0;
@@ -2235,7 +2243,7 @@ function ChatShell({
       const id = conversationId;
       // Optimistic user bubble; the core persists the real row first.
       setMessages((prev) => [
-        ...prev,
+        ...(edit ? rowsBefore(prev, edit.messageId) : prev),
         {
           id: -Date.now(),
           conversation_id: id,
@@ -2246,7 +2254,7 @@ function ChatShell({
           partial: false,
           media_path: null,
           sources: [],
-          attachments: shownAttachments,
+          attachments: edit ? [...edit.kept, ...shownAttachments] : shownAttachments,
         },
       ]);
       if (override === undefined) setComposer("");
@@ -2276,14 +2284,48 @@ function ChatShell({
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
+        ...(edit ? { edit: { messageId: edit.messageId, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
       });
       if (videoContext && !videoOverride) setVideoAsk(null);
+      // An edit follows a stopped or failed turn: the held queue goes out
+      // after the new reply, and typing goes on in the composer.
+      if (edit) {
+        setQueues((prev) => release(prev, id));
+        composerRef.current?.focus();
+      }
       void refreshConversations();
       return true;
     } catch (err) {
+      // Refused before anything was stored: the turn stops streaming and
+      // the conversation, when on screen, reloads.
+      const dropTurn = (stop: boolean): void => {
+        if (conversationId === null) return;
+        const id = conversationId;
+        if (stop) {
+          setStreamingIds((prev) => withoutKey(prev, id));
+          setDrafts((prev) => {
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+          });
+        }
+        if (activeConvRef.current === id) void loadMessages(id);
+      };
+      // An edit the core refused before saving goes back to the edit box
+      // alone. A removed skill and any other failure also take the paths
+      // below (skill recovery, normal send error).
+      if (edit) {
+        const refused = isEditRefusal(err);
+        dropTurn(refused);
+        edit.onError(err);
+        if (refused) {
+          void refreshConversations();
+          return false;
+        }
+      }
       // Nothing was sent: give the files back (to the composer, or to the
       // queued message through queueRefusalRef).
-      const refusal = String(err).startsWith("attachments:") ? String(err).slice("attachments:".length) : null;
+      const refusal = attachRefusal(err);
       // Explicit key: a new chat was created (and the screen may have
       // changed) while the send ran.
       if (takenAttachments.length > 0) {
@@ -2295,17 +2337,7 @@ function ChatShell({
         if (refusal) {
           if (!fromTray) queueRefusalRef.current = refusal;
           if (override === undefined) setComposer(text);
-          if (conversationId !== null) {
-            const id = conversationId;
-            setStreamingIds((prev) => withoutKey(prev, id));
-            setDrafts((prev) => {
-              const next = new Map(prev);
-              next.delete(id);
-              return next;
-            });
-            // Only reload what is on screen.
-            if (activeConvRef.current === id) void loadMessages(id);
-          }
+          dropTurn(true);
           void refreshConversations();
           return false;
         }
@@ -2329,7 +2361,7 @@ function ChatShell({
           });
           void loadMessages(id);
         }
-        setInlineError("skill");
+        if (!edit) setInlineError("skill");
         void refreshConversations();
         return false;
       }
@@ -2351,6 +2383,13 @@ function ChatShell({
       return false;
     }
   }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk]);
+
+  const messageEdit = useMessageEdit({
+    conversationId: activeConvId,
+    messages,
+    busy: streamingActive || imageGeneratingActive,
+    send: (request) => send(request.text, false, request.files, undefined, false, false, 0, request),
+  });
 
   const sendImage = useCallback(async (): Promise<void> => {
     const prompt = composer.trim();
@@ -2936,16 +2975,12 @@ function ChatShell({
   const renderMessage = (m: ChatMessageRow): ReactNode => {
     if (m.role !== "assistant") {
       return (
-        <article className="msg msg-user">
-          {m.attachments && m.attachments.length > 0 && (
-            <MessageAttachments
-              attachments={m.attachments}
-              onEdit={(path, name) => startEdit(m.id, path, name)}
-              onSaved={onImageSaved}
-            />
-          )}
-          {m.content.trim().length > 0 && <p className="msg-user-text">{m.content}</p>}
-        </article>
+        <UserMessage
+          message={m}
+          edit={messageEdit}
+          onEditImage={(path, name) => startEdit(m.id, path, name)}
+          onImageSaved={onImageSaved}
+        />
       );
     }
     if (m.media_path) {
@@ -3402,6 +3437,7 @@ function ChatShell({
                 <ApprovalCards cards={placed.tail} onRespond={(id, g) => void respondApproval(id, g)} />
                 {nudgeCardsAt(messages.length)}
                 {extensionCardsFor(messages.length)}
+                {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}
                 {streamingActive && visibleDraft !== undefined && (
                   <article className="msg msg-assistant streaming" aria-live="polite">
                     {visibleDraft.length > 0 && <Markdown text={visibleDraft} onOpenLink={openWebPreview} />}

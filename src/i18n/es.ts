@@ -1179,6 +1179,22 @@ export const es: Strings = {
       generic: "No se pudo adjuntar el archivo. Vuelve a intentarlo.",
     },
   },
+  // Editar un mensaje enviado en su sitio.
+  messageEdit: {
+    edit: "Editar",
+    editLabel: "Editar este mensaje",
+    copyLabel: "Copiar este mensaje",
+    label: "Editar mensaje",
+    inputLabel: "Mensaje editado",
+    send: "Enviar",
+    errors: {
+      busy: "Espera a que termine la respuesta, o detenla, antes de enviar la edición.",
+      save: "No se ha podido guardar la edición. La conversación sigue como estaba. Vuelve a intentarlo.",
+      gone: "Este mensaje ha cambiado en otro dispositivo, así que la edición no se puede enviar. Copia tu texto si lo necesitas y cancela.",
+      unsure: "Puede que la edición no se haya guardado. Revisa la conversación antes de volver a intentarlo.",
+      skill: "La skill en uso ya no existe, así que se ha desactivado. Vuelve a enviar la edición.",
+    },
+  },
   // share_artifact: el asistente comparte un archivo como enlace desde el chat.
   shareTool: {
     ask: "Compartir como enlace",
