@@ -36,12 +36,12 @@ describe("UserMenu (S20)", () => {
     expect(menu.querySelector(".avatar")).toBeNull();
   });
 
-  it("renders the chip with avatar initial, name and a closed menu", () => {
+  it("renders the chip with the name, no avatar, and a closed menu", () => {
     renderMenu();
     const chip = screen.getByRole("button", { name: /Account menu/ });
     expect(chip.getAttribute("aria-expanded")).toBe("false");
-    expect(chip.textContent).toContain("C");
-    expect(chip.textContent).toContain("cristian");
+    expect(chip.textContent).toBe("cristian");
+    expect(chip.querySelector(".avatar")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
   });
 

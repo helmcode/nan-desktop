@@ -1,7 +1,7 @@
 // Round 5 / TASK 2: the Helmcode symbol renders as a small rounded tile on
 // every surface (sidebar, empty state, about, preview link-out), sized by a
 // named variant so no surface picks an ad-hoc pixel size, with one shared
-// corner-radius ratio (the same rounded treatment as avatars and chips).
+// corner-radius ratio (the same rounded treatment as chips).
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { BRAND_MARK_SIZES, BrandMark } from "./brand";

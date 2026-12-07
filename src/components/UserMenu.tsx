@@ -1,4 +1,4 @@
-// S20: bottom-left user chip (avatar initial + account name + chevron) and
+// S20: bottom-left user chip (account name + chevron) and
 // its menu: account email and theme switch on top, then feedback, settings
 // and sign out. The settings sections (folders, memory, language, shared links)
 // are reached through Settings only.
@@ -9,7 +9,6 @@
 // F3: "Send feedback" opens the feedback modal (also Cmd/Ctrl+Shift+F).
 
 import { useEffect, useRef, useState } from "react";
-import { accountInitial } from "../copy";
 import { useEscape } from "../escapeLayers";
 import { useI18n } from "../i18n";
 import { IconChevronDown, IconFeedback, IconGear, IconLogout } from "../icons";
@@ -152,9 +151,6 @@ export function UserMenu({
         aria-label={`${t.userMenu.open}: ${accountName}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="avatar" aria-hidden="true">
-          {accountInitial(accountName)}
-        </span>
         <span className="user-chip-name">{accountName}</span>
         <IconChevronDown size={14} />
       </button>

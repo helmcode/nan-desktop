@@ -146,7 +146,7 @@ button:disabled {
 }
 
 /* The symbol tile (round 5): one radius ratio at every size, so the mark
-   gets the same rounded treatment as the avatar and the chips. Sizes are
+   gets the same rounded treatment as the chips. Sizes are
    the `--brand-mark-size` variants below (mirrored in brand.tsx). */
 .brand-mark {
   --brand-mark-size: 20px;
@@ -742,20 +742,6 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.avatar {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background-color: var(--accent);
-  color: #ffffff;
-  font-size: 0.85rem;
-  font-weight: 500;
 }
 
 .user-menu-pop {
@@ -3265,7 +3251,7 @@ button:disabled {
 }
 
 /* Brand mark tile (round 5): the official symbol inside a small rounded
-   tile, one corner-radius ratio at every size, matching the avatars and
+   tile, one corner-radius ratio at every size, matching the
    chips. Size variants set ONLY the size via the CSS variable. */
 .brand-mark img {
   width: auto;

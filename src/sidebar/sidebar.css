@@ -124,8 +124,7 @@
   padding: 0.4rem;
 }
 
-.sidebar.collapsed .user-chip-name,
-.sidebar.collapsed .user-chip > svg {
+.sidebar.collapsed .user-chip-name {
   display: none;
 }
 

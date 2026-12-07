@@ -42,6 +42,13 @@ beforeEach(() => window.localStorage.clear());
 afterEach(() => cleanup());
 
 describe("chat sidebar", () => {
+  it("keeps the account chip's chevron on the collapsed rail, with no avatar", () => {
+    const css = readFileSync("src/sidebar/sidebar.css", "utf8");
+    expect(css).toMatch(/\.sidebar\.collapsed \.user-chip-name \{\s*display: none;/);
+    expect(css).not.toMatch(/\.sidebar\.collapsed \.user-chip > svg/);
+    expect(readFileSync("src/App.css", "utf8")).not.toMatch(/^\.avatar \{/m);
+  });
+
   it("puts the collapse toggle at the far right of the header, after the brand", async () => {
     setup();
     await screen.findByRole("button", { name: "Report" });

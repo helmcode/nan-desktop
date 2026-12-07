@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  accountInitial,
   chatErrorLabel,
   commandErrorLabel,
   folderName,
@@ -51,12 +50,6 @@ describe("copy helpers", () => {
     expect(grantErrorKind("boom")).toBe("generic");
     expect(grantErrorLabel(en, "")).toBe("");
     expect(grantErrorLabel(es, "scope")).toBe(es.grantErrors.scope);
-  });
-
-  it("derives the avatar initial", () => {
-    expect(accountInitial("cristian")).toBe("C");
-    expect(accountInitial("  Ángela")).toBe("Á");
-    expect(accountInitial("")).toBe("?");
   });
 
   it("folder names", () => {

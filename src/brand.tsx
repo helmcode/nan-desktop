@@ -20,7 +20,7 @@ export const BRAND_MARK_SIZES = { sm: 20, md: 28, lg: 32, xl: 40 } as const;
 export type BrandMarkSize = keyof typeof BRAND_MARK_SIZES;
 
 /// The Helmcode symbol inside a rounded tile (one corner-radius ratio at
-/// every size, like the avatar and the chips). The official symbol is tall
+/// every size, like the chips). The official symbol is tall
 /// (115x157), so the tile is square and the glyph keeps its aspect ratio
 /// inside it. Decorative by default (the product name is always next to it);
 /// pass a label when it stands alone.
