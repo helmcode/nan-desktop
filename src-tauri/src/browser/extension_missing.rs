@@ -45,7 +45,8 @@ pub fn notify(app: &AppHandle, conversation_id: i64, status: &ExtensionStatus) {
 /// The tool error for the model, by what the app knows about the
 /// extension. Pure.
 pub fn error_for_model(status: &ExtensionStatus) -> String {
-    let settings = "or to switch the assistant's browser back to the in-app one in Settings > Browser";
+    let settings =
+        "or to switch the assistant's browser back to the in-app one in Settings > Browser";
     let stop = "Do not use the browser again in this answer.";
     let store = store_url();
     match status {
