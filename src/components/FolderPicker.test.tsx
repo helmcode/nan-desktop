@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { I18nProvider } from "../i18n";
 import type { GrantView } from "../types";
 import type { Workspace } from "../workspace";
+import { renderToStaticMarkup } from "react-dom/server";
+import { IconFolder } from "../icons";
 import { FolderPicker } from "./FolderPicker";
 
 afterEach(cleanup);
@@ -54,6 +56,11 @@ function renderPicker(ws: Workspace, selected: string[], locale: "en" | "es" = "
 }
 
 const chip = () => screen.getByTitle("Where the assistant can work");
+const folderGlyph = (): string => {
+  const host = document.createElement("div");
+  host.innerHTML = renderToStaticMarkup(<IconFolder />);
+  return host.querySelector("svg")?.innerHTML ?? "";
+};
 
 describe("FolderPicker", () => {
   it("shows no folder selected by default (not all of them)", () => {
@@ -109,6 +116,8 @@ describe("FolderPicker", () => {
     const ws = workspace({ folders: [], pickFolder: vi.fn(async () => PROYECTO) });
     const { onChange } = renderPicker(ws, []);
     expect(chip().textContent).toBe("Choose a working folder");
+    // A folder icon, the same as when folders exist (no "+").
+    expect(chip().querySelector("svg")?.innerHTML).toBe(folderGlyph());
     await act(async () => {
       fireEvent.click(chip());
     });
