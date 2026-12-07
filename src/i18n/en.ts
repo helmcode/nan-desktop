@@ -218,7 +218,6 @@ export const en = {
     modelLabel: "Assistant model",
     settings: "Settings",
     emptyTitle: "How can I help?",
-    emptyHint: "Enter sends. Shift + Enter adds a line.",
     interrupted: "The reply was interrupted.",
     unfinished: "I stopped before finishing.",
     unfinishedReason: {

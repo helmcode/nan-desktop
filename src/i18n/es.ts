@@ -219,7 +219,6 @@ export const es: Strings = {
     modelLabel: "Modelo del asistente",
     settings: "Ajustes",
     emptyTitle: "¿En qué puedo ayudarte?",
-    emptyHint: "Intro envía. Mayús + Intro añade una línea.",
     interrupted: "La respuesta se interrumpió.",
     unfinished: "Me he detenido antes de terminar.",
     unfinishedReason: {

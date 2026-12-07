@@ -3378,7 +3378,6 @@ function ChatShell({
                   <div className="empty-state">
                     <BrandMark size="xl" />
                     <p className="empty-title">{t.chat.emptyTitle}</p>
-                    <p className="empty-hint">{t.chat.emptyHint}</p>
                   </div>
                 )}
                 <ApprovalCards cards={placed.after.get(0)} onRespond={(id, g) => void respondApproval(id, g)} />
