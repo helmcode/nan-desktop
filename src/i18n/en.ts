@@ -264,7 +264,7 @@ export const en = {
       seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`,
     generatingImage: "Creating the image. It usually takes about a minute.",
     sendFailed: "Could not send the message. Try again.",
-    placeholder: "Write a message",
+    placeholder: "Ask Helmcode",
     placeholderImage: "Describe the image to create…",
     placeholderTranscribing: "Transcribing…",
     messageLabel: "Message",

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The empty chat: the brand mark and the greeting, with no keyboard hint
-// under it.
+// under it, and a composer that invites asking Helmcode.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { resetTauri } from "../test/tauriMock";
@@ -47,5 +47,17 @@ describe("empty chat", () => {
     setup("es");
     expect(await screen.findByText("¿En qué puedo ayudarte?")).toBeTruthy();
     expect(screen.queryByText(/Intro envía/)).toBeNull();
+  });
+
+  it("invites asking Helmcode in the message box", async () => {
+    setup("en");
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    expect(box.getAttribute("placeholder")).toBe("Ask Helmcode");
+  });
+
+  it("invites asking Helmcode in Spanish too", async () => {
+    setup("es");
+    const box = await screen.findByRole("textbox", { name: "Mensaje" });
+    expect(box.getAttribute("placeholder")).toBe("Preguntar a Helmcode");
   });
 });

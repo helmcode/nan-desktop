@@ -101,7 +101,7 @@ describe("composer image mode clarity (round 7)", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(toggle.classList.contains("active")).toBe(false);
     const box = screen.getByRole("textbox", { name: "Message" });
-    expect(box.getAttribute("placeholder")).toBe("Write a message");
+    expect(box.getAttribute("placeholder")).toBe("Ask Helmcode");
 
     fireEvent.click(toggle);
     const active = screen.getByRole("button", { name: "Back to messages" });
@@ -114,7 +114,7 @@ describe("composer image mode clarity (round 7)", () => {
     expect(imageBox.closest(".composer-box")?.classList.contains("image-mode")).toBe(true);
 
     fireEvent.click(active);
-    expect(screen.getByRole("textbox", { name: "Message" }).getAttribute("placeholder")).toBe("Write a message");
+    expect(screen.getByRole("textbox", { name: "Message" }).getAttribute("placeholder")).toBe("Ask Helmcode");
   });
 
   it("speaks Spanish", async () => {
