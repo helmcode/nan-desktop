@@ -1,0 +1,165 @@
+// @vitest-environment jsdom
+// The "Connectors" entry of the composer's "+" menu.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
+vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
+
+import { ComposerAddMenu } from "../composer/ComposerAddMenu";
+import { I18nProvider } from "../i18n";
+import { invokedWith, resetTauri } from "../test/tauriMock";
+import { connector, snapshot } from "./testData";
+import type { Snapshot } from "./types";
+
+let current: Snapshot;
+
+beforeEach(() => {
+  current = snapshot({
+    connectors: [
+      connector(),
+      connector({ id: "c2", name: "mail", origin: "org", owner: false, enabled: false, status: { state: "off" } }),
+      connector({ id: "c3", name: "Wiki", origin: "shared", owner: false, status: { state: "needs_authorization" } }),
+      connector({
+        id: "c4",
+        name: "Tracker",
+        status: { state: "error", reason: "unreachable" },
+      }),
+    ],
+  });
+  resetTauri({
+    connectors_list: () => current,
+    connectors_change: () => current,
+  });
+});
+
+afterEach(cleanup);
+
+function setup(withConnectors = true) {
+  const onManageConnectors = vi.fn();
+  render(
+    <I18nProvider initial="en">
+      <ComposerAddMenu
+        imageMode={false}
+        skillsOpen={false}
+        disabled={false}
+        uploadOnly={false}
+        onUpload={vi.fn()}
+        onSkills={vi.fn()}
+        onToggleImage={vi.fn()}
+        onManageConnectors={withConnectors ? onManageConnectors : undefined}
+      />
+    </I18nProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add files and more" }));
+  return onManageConnectors;
+}
+
+async function expand(): Promise<HTMLElement> {
+  fireEvent.click(screen.getByRole("menuitem", { name: "Connectors" }));
+  return screen.findByRole("menu", { name: "Connectors" });
+}
+
+describe("the Connectors submenu", () => {
+  it("is absent without a way to manage connectors, and loads nothing until expanded", () => {
+    setup(false);
+    expect(screen.queryByRole("menuitem", { name: "Connectors" })).toBeNull();
+    cleanup();
+    setup();
+    expect(screen.getByRole("menuitem", { name: "Connectors" }).getAttribute("aria-expanded")).toBe("false");
+    expect(invokedWith("connectors_list")).toHaveLength(0);
+  });
+
+  it("lists every visible connector with its switch, origin and status", async () => {
+    setup();
+    const menu = await expand();
+    await within(menu).findByRole("menuitemcheckbox", { name: /Docs/ });
+    const docs = within(menu).getByRole("menuitemcheckbox", { name: /Docs/ });
+    expect(docs.getAttribute("aria-checked")).toBe("true");
+    const mail = within(menu).getByRole("menuitemcheckbox", { name: /mail/ });
+    expect(mail.getAttribute("aria-checked")).toBe("false");
+    expect(mail.textContent).toContain("Organization");
+    expect(mail.textContent).toContain("M");
+    expect(within(menu).getByRole("menuitemcheckbox", { name: /Wiki/ }).textContent).toContain("Shared");
+    expect(within(menu).getByRole("menuitem", { name: "Wiki: Needs authorization" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Tracker: Can't connect" })).toBeTruthy();
+  });
+
+  it("turns a connector on or off without closing the menu", async () => {
+    setup();
+    const menu = await expand();
+    fireEvent.click(await within(menu).findByRole("menuitemcheckbox", { name: /mail/ }));
+    await waitFor(() =>
+      expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "set_enabled", id: "c2", enabled: true } }]),
+    );
+    expect(screen.getByRole("menu", { name: "Connectors" })).toBeTruthy();
+  });
+
+  it("opens Settings from a status and from Manage connectors", async () => {
+    const onManage = setup();
+    const menu = await expand();
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: "Wiki: Needs authorization" }));
+    expect(onManage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add files and more" }));
+    fireEvent.click(within(await expand()).getByRole("menuitem", { name: "Manage connectors" }));
+    expect(onManage).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the add dialog over the window", async () => {
+    setup();
+    const menu = await expand();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Add connector" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "Add connector" })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Cancel" })[0]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says how the connector added from the menu connected, until Done", async () => {
+    resetTauri({
+      connectors_list: () => current,
+      connectors_save: () => ({
+        result: "saved",
+        id: "c9",
+        test: { state: "connected", tools: [{ name: "a", title: null, description: null }] },
+      }),
+    });
+    setup();
+    fireEvent.click(within(await expand()).getByRole("menuitem", { name: "Add connector" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Name" }), { target: { value: "Notes" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /Server URL/ }), {
+      target: { value: "https://notes.example/mcp" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect((await screen.findByText("Notes: Connected · 1 tool")).getAttribute("role")).toBe("status");
+    const done = screen.getByRole("button", { name: "Done" });
+    expect(document.activeElement).toBe(done);
+    fireEvent.click(done);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("authorizes an automatic connector from its row without leaving the menu", async () => {
+    current = snapshot({
+      connectors: [connector({ id: "c5", name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
+    });
+    resetTauri({
+      connectors_list: () => current,
+      connectors_authorize: () => ({ result: "rejected" }),
+    });
+    const onManage = setup();
+    const menu = await expand();
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: "Notes: Authorize" }));
+    expect(await within(menu).findByText("The server did not authorize the app.")).toBeTruthy();
+    expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c5" } }]);
+    expect(onManage).not.toHaveBeenCalled();
+  });
+
+  it("shows the empty state and the tool warning", async () => {
+    current = snapshot({ connectors: [], enabled_tools: 41 });
+    setup();
+    const menu = await expand();
+    expect(await within(menu).findByText("You have no connectors yet.")).toBeTruthy();
+    expect(within(menu).getByRole("note").textContent).toContain("41 tools are on");
+  });
+});

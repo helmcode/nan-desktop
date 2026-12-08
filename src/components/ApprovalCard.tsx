@@ -7,6 +7,7 @@ import type { ApprovalCardState } from "../chat/approvals";
 import type { ShareAsk } from "../core";
 import { isOpen } from "../chat/approvals";
 import { useT } from "../i18n";
+import { isConnectorAction } from "../connectors/types";
 import "./ApprovalShare.css";
 import {
   IconCheck,
@@ -15,6 +16,7 @@ import {
   IconGlobe,
   IconImage,
   IconMove,
+  IconPlug,
   IconShare,
   IconTerminal,
   IconTrash,
@@ -34,6 +36,9 @@ function actionIcon(action: string): ReactNode {
       return <IconImage size={16} />;
     case "share_artifact":
       return <IconShare size={16} />;
+    case "connector_tool":
+    case "connector_destructive":
+      return <IconPlug size={16} />;
     case "write_website":
     case "browser_site":
     case "browser_site_used":
@@ -106,7 +111,8 @@ export function ApprovalCard({
     card.action === "delete_path" ||
     card.action === "run_command" ||
     card.action === "browser_payment" ||
-    card.action === "browser_irreversible";
+    card.action === "browser_irreversible" ||
+    card.action === "connector_destructive";
   const detail = (card.inChrome ? t.approval.chromeDetails[card.action] : undefined) ?? t.approval.details[card.action];
 
   if (card.notice) {
@@ -171,7 +177,7 @@ export function ApprovalCard({
         {card.permanent && <span className="approval-permanent">{t.approval.permanent}</span>}
         {card.diffPreview && (
           <details className="approval-diff">
-            <summary>{t.approval.changes}</summary>
+            <summary>{isConnectorAction(card.action) ? t.approval.arguments : t.approval.changes}</summary>
             <pre>{card.diffPreview}</pre>
           </details>
         )}

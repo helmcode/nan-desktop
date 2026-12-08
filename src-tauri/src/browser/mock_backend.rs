@@ -243,7 +243,7 @@ impl MockGates {
 }
 
 impl Gates for MockGates {
-    fn allows_without_asking(&self) -> bool {
+    fn allows_without_asking(&self, _conversation_id: i64) -> bool {
         self.allow_mode
     }
 

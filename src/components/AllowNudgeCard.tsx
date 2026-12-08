@@ -7,7 +7,7 @@
 
 import type { Nudge, NudgeScope } from "../chat/allowNudge";
 import { useT } from "../i18n";
-import { IconCheck, IconX } from "../icons";
+import { DismissButton, GrantedLine, ScopeButtons } from "./NudgeChoices";
 
 export function AllowNudgeCard({
   nudge,
@@ -35,19 +35,10 @@ export function AllowNudgeCard({
         ? t.nudge.browserSessionAllowed
         : t.nudge.browserAllowed
       : t.nudge.allowed(folderName);
-    return (
-      <div className="approval-line granted" role="status">
-        <IconCheck size={14} />
-        <span className="approval-line-text">{text}</span>
-      </div>
-    );
+    return <GrantedLine text={text} />;
   }
 
-  const dismiss = (
-    <button type="button" className="icon-btn" aria-label={t.nudge.dismiss} title={t.nudge.dismiss} onClick={onDismiss}>
-      <IconX size={15} />
-    </button>
-  );
+  const dismiss = <DismissButton onDismiss={onDismiss} />;
 
   if (isBrowser) {
     return (
@@ -59,14 +50,7 @@ export function AllowNudgeCard({
               {t.nudge.switching}
             </span>
           ) : (
-            <>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => onAllowBrowser("always")}>
-                {t.nudge.browserAlways}
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAllowBrowser("session")}>
-                {t.nudge.browserSession}
-              </button>
-            </>
+            <ScopeButtons onChoose={onAllowBrowser} />
           )}
           {dismiss}
         </div>

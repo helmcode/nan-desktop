@@ -197,10 +197,12 @@ describe("browser suggestion", () => {
 });
 
 describe("countsForNudge", () => {
-  it("counts folder actions but never a share", () => {
+  it("counts folder actions but never a share or a connector call", () => {
     for (const action of ["write_file", "delete_path", "run_command", "save_image", "write_website"]) {
       expect(countsForNudge(action)).toBe(true);
     }
     expect(countsForNudge("share_artifact")).toBe(false);
+    expect(countsForNudge("connector_tool")).toBe(false);
+    expect(countsForNudge("connector_destructive")).toBe(false);
   });
 });

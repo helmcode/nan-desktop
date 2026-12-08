@@ -1,0 +1,325 @@
+/* Settings → Connectors (src/connectors). Flat rules only. */
+
+.connectors-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.connectors-warning {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.connector-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.connector-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.connector-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.connector-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.connector-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-2);
+}
+
+.connector-card[data-state="connected"] .connector-status-dot {
+  background: var(--ok);
+}
+
+.connector-card[data-state="error"] .connector-status-dot,
+.connector-card[data-state="needs_authorization"] .connector-status-dot {
+  background: var(--warn);
+}
+
+.connector-url {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-reason {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.connector-tools ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0 0;
+  margin: 0;
+  list-style: none;
+}
+
+.connector-actions {
+  flex-wrap: wrap;
+}
+
+.connector-authorizing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.connector-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connector-advanced summary {
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.connector-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.connector-confirm p {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 13px;
+}
+
+.connector-dialog {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.connector-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.connector-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connector-form[hidden] {
+  display: none;
+}
+
+.connector-auth {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.connector-auth-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.connector-headers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connector-header-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+}
+
+.connector-header-error {
+  grid-column: 1 / -1;
+}
+
+/* Connector letter badge (menu rows and chat call cards). */
+.connector-letter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+/* The "+" menu's Connectors entry. */
+.connector-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px 0.6rem;
+  padding-left: 0.4rem;
+  border-left: 1px solid var(--border);
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.connector-menu-grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-menu-row {
+  display: flex;
+  flex-direction: column;
+}
+
+.connector-menu-origin {
+  flex: none;
+  color: var(--text-3);
+  font-size: 0.72rem;
+}
+
+.connector-menu-switch {
+  flex: none;
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+}
+
+.connector-menu-switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.connector-menu-status {
+  align-self: flex-start;
+  margin: 0 0 4px 2.4rem;
+  padding: 1px 8px;
+  border: none;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.connector-menu-note {
+  margin: 4px 0.5rem;
+  color: var(--text-2);
+  font-size: 0.8rem;
+}
+
+.connector-menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+/* Chat card of one connector tool call. */
+.connector-call {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.connector-call-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.8rem;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.connector-call-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-call-status {
+  flex: none;
+  color: var(--text-2);
+  font-size: 0.78rem;
+}
+
+.connector-call-error .connector-call-status,
+.connector-call-denied .connector-call-status {
+  color: var(--error);
+}
+
+.connector-call-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0 0.8rem 0.7rem;
+}
+
+.connector-call-label {
+  color: var(--text-2);
+  font-size: 0.75rem;
+}
+
+.connector-call-body pre {
+  max-height: 14rem;
+  margin: 0;
+  overflow: auto;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.connector-call-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.75rem;
+}

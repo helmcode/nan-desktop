@@ -48,7 +48,7 @@ pub struct ApprovalRequest {
     pub permanent: bool,
     pub expires_in_secs: u64,
     /// The folder allows this action without asking, but the assistant
-    /// browsed the web in this task (in-app browser protection).
+    /// read web pages or connector results in this task.
     pub after_browsing: bool,
     /// `share_artifact`: what the share does (file, audience, expiry, risk).
     /// Absent on every other action.

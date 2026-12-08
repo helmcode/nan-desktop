@@ -26,6 +26,7 @@
 // suggestion (separate remembered list).
 
 import type { GrantView } from "../types";
+import { isConnectorAction } from "../connectors/types";
 import { isInsideRoots } from "./filePaths";
 import { realmScopedKey } from "./realmStorage";
 
@@ -84,11 +85,12 @@ export type NudgeEvent =
   | { type: "clearConversation"; conversationId: number };
 
 /// Whether an answered approval counts towards any suggestion family
-/// (folder/computer or browser). A share (share_artifact) never does: it is
-/// neither a folder nor a browser action and always asks, so neither its
-/// yes nor its no may move (or reset) any count.
+/// (folder/computer or browser). A share (share_artifact) and a connector
+/// call (connector_*) never do: they are neither folder nor browser actions
+/// (connectors have their own suggestion, src/connectors/callCards.ts), so
+/// neither their yes nor their no may move (or reset) any count.
 export function countsForNudge(action: string): boolean {
-  return action !== "share_artifact";
+  return action !== "share_artifact" && !isConnectorAction(action);
 }
 
 export function targetKey(target: NudgeTarget): string {

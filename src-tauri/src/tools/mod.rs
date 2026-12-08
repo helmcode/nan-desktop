@@ -44,6 +44,7 @@ pub mod grants;
 pub mod save_skill;
 pub mod share_artifact;
 pub mod trash;
+pub mod untrusted;
 pub mod website;
 
 use std::collections::HashMap;
@@ -280,9 +281,10 @@ pub struct ToolsState {
     /// user's own .html, a website-*.html another tool overwrote) keeps the
     /// whitelist renderer. Cleared on every realm switch.
     websites: Mutex<HashMap<PathBuf, [u8; 32]>>,
-    /// In-app browser protection: conversations whose current task fed
-    /// browser results to the model (cleared by the user's next message).
-    browsed: Mutex<std::collections::HashSet<i64>>,
+    /// Untrusted-content protection: conversations whose current task fed
+    /// web pages or connector results to the model, and from where
+    /// (cleared by the user's next message).
+    untrusted: untrusted::Untrusted,
     /// "Allow the browser for this session": same effect as the stored
     /// `browser_mode = allow`, in memory only (never persisted), until the
     /// app quits or the realm switches.
@@ -299,7 +301,7 @@ impl Default for ToolsState {
             session_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
-            browsed: Mutex::new(std::collections::HashSet::new()),
+            untrusted: untrusted::Untrusted::default(),
             browser_session_allow: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -363,9 +365,7 @@ impl ToolsState {
         if let Ok(mut websites) = self.websites.lock() {
             websites.clear();
         }
-        if let Ok(mut browsed) = self.browsed.lock() {
-            browsed.clear();
-        }
+        self.untrusted.clear_all();
         // The next user decides for themselves.
         self.set_browser_session_allow(false);
     }
@@ -381,31 +381,29 @@ impl ToolsState {
             .store(allowed, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// A browser result was fed to the model in this conversation.
-    pub fn mark_browsed(&self, conversation_id: i64) {
-        if let Ok(mut browsed) = self.browsed.lock() {
-            browsed.insert(conversation_id);
-        }
+    /// A web page or connector result was fed to the model in this
+    /// conversation.
+    pub fn mark_untrusted(&self, conversation_id: i64, source: untrusted::Source) {
+        self.untrusted.mark(conversation_id, source);
     }
 
-    /// The user sent a new message: the browsing guard of that
+    /// The user sent a new message: the untrusted-content guard of that
     /// conversation ends.
-    pub fn clear_browsed(&self, conversation_id: i64) {
-        if let Ok(mut browsed) = self.browsed.lock() {
-            browsed.remove(&conversation_id);
-        }
+    pub fn clear_untrusted(&self, conversation_id: i64) {
+        self.untrusted.clear(conversation_id);
     }
 
-    /// Did the current task of this conversation browse the web? A
-    /// poisoned lock reads as "yes" (fail closed).
-    pub fn browsed(&self, conversation_id: Option<i64>) -> bool {
-        let Some(id) = conversation_id else {
-            return false;
-        };
-        self.browsed
-            .lock()
-            .map(|set| set.contains(&id))
-            .unwrap_or(true)
+    /// What the current task of this conversation read (both sources when
+    /// the state cannot be read: fail closed).
+    pub fn untrusted_sources(&self, conversation_id: Option<i64>) -> untrusted::Sources {
+        self.untrusted.sources(conversation_id)
+    }
+
+    /// Whether a call of connector `connector_id` asks because the task
+    /// read web pages or another connector's results.
+    pub fn guards_connector(&self, conversation_id: i64, connector_id: &str) -> bool {
+        self.untrusted
+            .guards_connector(conversation_id, connector_id)
     }
 
     /// Record that `write_website` wrote these validated `bytes` at the
@@ -2837,7 +2835,10 @@ fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
 
 /// Show a native (title, text, accept) confirmation off the main thread;
 /// anything but a yes is a no.
-async fn confirm_dialog(app: &AppHandle, dialog: (&'static str, String, &'static str)) -> bool {
+pub(crate) async fn confirm_dialog(
+    app: &AppHandle,
+    dialog: (&'static str, String, &'static str),
+) -> bool {
     let dialog_app = app.clone();
     off_main_thread(move || {
         let (title, text, accept) = dialog;
@@ -3292,10 +3293,12 @@ pub fn guarded_after_browsing(action_kind: &str) -> bool {
     )
 }
 
-/// The in-app browser protection on top of [`approval_route`]: once the
-/// conversation's current task browsed the web (page content may carry
-/// instructions), an action that would run without a prompt asks inline
-/// instead, while the guard setting is on. Pure.
+/// The untrusted-content protection on top of [`approval_route`]: once the
+/// conversation's current task read web pages or connector results (they
+/// may carry instructions), an action that would run without a prompt asks
+/// inline instead, while the guard is on. Pure. `guard_on` comes from
+/// `Sources::guard_on`, which is false without any mark, so it implies
+/// `browsed`.
 pub fn route_after_browsing(
     route: ApprovalRoute,
     action_kind: &str,
@@ -3330,8 +3333,7 @@ fn touches_computer_wide(store: &GrantsStore, proposal: &PendingProposal) -> boo
 
 /// The sentence the native dialog adds when only the browsing guard made
 /// it ask.
-pub const AFTER_BROWSING_NOTE: &str =
-    "Se pregunta porque el asistente ha visitado páginas web en esta tarea.";
+pub const AFTER_BROWSING_NOTE: &str = "Se pregunta porque el asistente ha leído páginas web o resultados de conectores en esta tarea.";
 
 /// The approval request card for a stored proposal (built by the core).
 pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
@@ -3434,11 +3436,15 @@ pub(crate) async fn approve_proposal<A: Approver>(
             }),
     );
     let base = approval_route(&store, proposal);
+    let sources = state.untrusted_sources(proposal.conversation_id);
     let route = route_after_browsing(
         base,
         proposal.action.kind(),
-        state.browsed(proposal.conversation_id),
-        !browser_allows(store.browser_mode, state.browser_session_allowed()),
+        sources.any(),
+        sources.guard_on(browser_allows(
+            store.browser_mode,
+            state.browser_session_allowed(),
+        )),
         touches_computer_wide(&store, proposal),
     );
     let after_browsing = base != route;
@@ -3465,7 +3471,7 @@ pub(crate) async fn approve_proposal<A: Approver>(
                 proposal.diff.as_deref(),
             );
             if after_browsing {
-                audit_after_browsing(dir, proposal)?;
+                audit_after_browsing(dir, proposal, sources)?;
                 text = format!("{text}\n\n{AFTER_BROWSING_NOTE}");
             }
             let granted = approver.native(title, text).await;
@@ -3479,7 +3485,7 @@ pub(crate) async fn approve_proposal<A: Approver>(
             // The card says why it asks although the folder allows.
             request.after_browsing = after_browsing;
             if after_browsing {
-                audit_after_browsing(dir, proposal)?;
+                audit_after_browsing(dir, proposal, sources)?;
             }
             approver.inline(request).await
         }
@@ -3495,7 +3501,11 @@ pub(crate) async fn approve_proposal<A: Approver>(
 }
 
 /// Audit that allow mode was suspended by the post-browsing guard.
-fn audit_after_browsing(dir: &Path, proposal: &PendingProposal) -> Result<(), Rejection> {
+fn audit_after_browsing(
+    dir: &Path,
+    proposal: &PendingProposal,
+    sources: untrusted::Sources,
+) -> Result<(), Rejection> {
     audit_event(
         dir,
         AuditEntry {
@@ -3505,7 +3515,7 @@ fn audit_after_browsing(dir: &Path, proposal: &PendingProposal) -> Result<(), Re
             outcome: "asked".into(),
             grant_id: proposal.grant_id.clone(),
             profile_id: Some(proposal.profile_id.clone()),
-            detail: Some("allow mode suspended: the assistant browsed the web in this task".into()),
+            detail: Some(sources.audit_detail().into()),
         },
     )
 }
@@ -5597,8 +5607,12 @@ mod tests {
             path: path_str(&root.join("a.txt")),
         };
         // The assistant browsed in conversation 1 (run_with uses it).
-        st.mark_browsed(1);
-        assert!(st.browsed(Some(1)) && !st.browsed(Some(2)) && !st.browsed(None));
+        st.mark_untrusted(1, untrusted::Source::Web);
+        assert!(
+            st.untrusted_sources(Some(1)).any()
+                && !st.untrusted_sources(Some(2)).any()
+                && !st.untrusted_sources(None).any()
+        );
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(&dir, &st, &approver, &write).expect("asked, then allowed");
         assert_eq!(route, ApprovalRoute::Inline);
@@ -5612,7 +5626,7 @@ mod tests {
         let deny = FakeApprover::answering(false);
         assert!(run_with(&dir, &st, &deny, &write).is_err());
         // The user's next message ends the guard.
-        st.clear_browsed(1);
+        st.clear_untrusted(1);
         let silent = FakeApprover::answering(false);
         let (route, _) = run_with(&dir, &st, &silent, &write).expect("allow mode again");
         assert_eq!(route, ApprovalRoute::Auto);
@@ -5633,7 +5647,7 @@ mod tests {
         );
         browser_asks(&dir);
         apply_browser_mode(&dir, &st, ApprovalMode::Allow).expect("stored");
-        st.mark_browsed(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         let approver = FakeApprover::answering(false);
         let write = ToolAction::WriteFile {
             path: path_str(&root.join("a.txt")),
@@ -5642,6 +5656,13 @@ mod tests {
         let (route, _) = run_with(&dir, &st, &approver, &write).expect("no prompt");
         assert_eq!(route, ApprovalRoute::Auto);
         assert_eq!(approver.prompts(), (0, 0));
+        // A connector result asks in every browser mode.
+        st.mark_untrusted(1, untrusted::Source::Connector("docs".into()));
+        let asked = FakeApprover::answering(true);
+        let (route, _) = run_with(&dir, &st, &asked, &write).expect("asked");
+        assert_eq!(route, ApprovalRoute::Inline);
+        st.clear_untrusted(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         // The change is audited.
         assert!(
             audit::tail(&dir, 50)
@@ -5656,7 +5677,7 @@ mod tests {
         assert_eq!(route, ApprovalRoute::Inline);
         // A realm switch forgets every browsed conversation.
         st.reset_for_realm_switch();
-        assert!(!st.browsed(Some(1)));
+        assert!(!st.untrusted_sources(Some(1)).any());
     }
 
     #[test]
@@ -5679,7 +5700,7 @@ mod tests {
             grants::load_or_seed(&dir).unwrap().browser_mode,
             ApprovalMode::Ask
         );
-        st.mark_browsed(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         let silent = FakeApprover::answering(false);
         let (route, _) = run_with(&dir, &st, &silent, &write).expect("no prompt");
         assert_eq!(route, ApprovalRoute::Auto);
@@ -5687,7 +5708,7 @@ mod tests {
         // A realm switch ends it: the next user decides for themselves.
         st.reset_for_realm_switch();
         assert!(!st.browser_session_allowed());
-        st.mark_browsed(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         let asked = FakeApprover::answering(true);
         let (route, _) = run_with(&dir, &st, &asked, &write).expect("asked");
         assert_eq!(route, ApprovalRoute::Inline);
@@ -5940,7 +5961,7 @@ mod tests {
         let (home, app_data, _guard) = mixed_computer_wide_layout();
         let st = state();
         browser_asks(&app_data);
-        st.mark_browsed(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(
             &app_data,
@@ -6395,7 +6416,7 @@ mod tests {
         // The temp folder never prompts by itself: the post-browsing guard
         // (browser in ask) is what can still put a card in front of it.
         browser_asks(&dir);
-        st.mark_browsed(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         let approver = FakeApprover::answering(false);
         let err = tauri::async_runtime::block_on(write_website_in(
             &dir,
@@ -7428,7 +7449,7 @@ mod tests {
         } = two_folder_layout();
         set_grant_mode(&dir, "g1", ApprovalMode::Allow);
         st.set_conversation_scope(1, Some(vec!["g1".into()]));
-        st.mark_browsed(1);
+        st.mark_untrusted(1, untrusted::Source::Web);
         // Browser in allow (the default): the guard is off.
         let approver = FakeApprover::answering(true);
         write_site((&dir, &st), &approver);
@@ -7543,7 +7564,7 @@ mod tests {
         set_grant_mode(&app_data, "cw", ApprovalMode::Allow);
         let st = state();
         browser_asks(&app_data);
-        st.mark_browsed(4);
+        st.mark_untrusted(4, untrusted::Source::Web);
         let proposal = propose(
             &app_data,
             &st,

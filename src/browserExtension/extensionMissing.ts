@@ -32,13 +32,14 @@ export function dismissMissing(cards: MissingCard[], conversationId: number): Mi
   return cards.filter((card) => card.conversationId !== conversationId);
 }
 
-/// The cards of `conversationId` that go after message `slot` of `total`.
-export function cardsAt(
-  cards: MissingCard[],
+/// The cards of `conversationId` that go after message `slot` of `total`
+/// (a card without an anchor, or past the end, goes after the last one).
+export function cardsAt<T extends { conversationId: number; anchorIndex: number | null }>(
+  cards: readonly T[],
   conversationId: number | null,
   slot: number,
   total: number,
-): MissingCard[] {
+): T[] {
   return cards.filter(
     (card) => card.conversationId === conversationId && Math.min(card.anchorIndex ?? total, total) === slot,
   );

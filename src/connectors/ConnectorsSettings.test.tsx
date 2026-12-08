@@ -1,0 +1,220 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
+vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
+
+import { I18nProvider } from "../i18n";
+import { invokedWith, resetTauri } from "../test/tauriMock";
+import { ConnectorsSettings } from "./ConnectorsSettings";
+import type { Snapshot } from "./types";
+import { connector, snapshot } from "./testData";
+
+let current: Snapshot;
+
+beforeEach(() => {
+  current = snapshot();
+  resetTauri({
+    connectors_list: () => current,
+    connectors_change: () => current,
+    connectors_save: () => ({
+      result: "saved",
+      id: "c2",
+      test: {
+        state: "connected",
+        tools: [{ name: "a", title: null, description: null }],
+      },
+    }),
+  });
+});
+
+afterEach(() => cleanup());
+
+function renderSection() {
+  const onBack = vi.fn();
+  render(
+    <I18nProvider initial="en">
+      <ConnectorsSettings onBack={onBack} />
+    </I18nProvider>,
+  );
+  return { onBack };
+}
+
+async function card(name = "Docs") {
+  return (await screen.findByText(name)).closest("li") as HTMLElement;
+}
+
+describe("ConnectorsSettings", () => {
+  it("lists my connectors with their status and tools", async () => {
+    current = snapshot({
+      connectors: [connector(), connector({ id: "c9", name: "Team", origin: "org", owner: false })],
+    });
+    renderSection();
+    const docs = await card();
+    expect(within(docs).getByText("Connected · 2 tools")).toBeTruthy();
+    expect(within(docs).getByText("1 tool")).toBeTruthy();
+    expect(screen.queryByText("Team")).toBeNull();
+  });
+
+  it("shows why a connector is not connected and offers Reconnect", async () => {
+    current = snapshot({
+      connectors: [
+        connector({
+          status: { state: "error", reason: "credentials_rejected" },
+        }),
+      ],
+    });
+    renderSection();
+    const docs = await card();
+    expect(within(docs).getByText("The server rejected the credentials.")).toBeTruthy();
+    fireEvent.click(within(docs).getByRole("button", { name: "Reconnect" }));
+    await waitFor(() =>
+      expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "reconnect", id: "c1" } }]),
+    );
+  });
+
+  it("sends switch, mode, tool, refresh and sign out changes", async () => {
+    renderSection();
+    const docs = await card();
+    fireEvent.click(within(docs).getByRole("switch", { name: "Use Docs" }));
+    fireEvent.click(within(docs).getByRole("radio", { name: "Allow without asking" }));
+    fireEvent.click(within(docs).getByRole("switch", { name: "Use the fetch tool" }));
+    fireEvent.click(within(docs).getByRole("button", { name: "Refresh tools" }));
+    fireEvent.click(within(docs).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(invokedWith("connectors_change")).toHaveLength(5));
+    expect(invokedWith("connectors_change").map((args) => args?.change)).toEqual([
+      { kind: "set_enabled", id: "c1", enabled: false },
+      { kind: "set_mode", id: "c1", mode: "allow" },
+      { kind: "set_tool", id: "c1", tool: "fetch", enabled: true },
+      { kind: "refresh_tools", id: "c1" },
+      { kind: "sign_out", id: "c1" },
+    ]);
+  });
+
+  it("asks before deleting", async () => {
+    renderSection();
+    const docs = await card();
+    fireEvent.click(within(docs).getByRole("button", { name: "Delete" }));
+    expect(within(docs).getByText(/Delete Docs\? Its saved credentials are removed too/)).toBeTruthy();
+    fireEvent.click(within(docs).getByRole("button", { name: "Cancel" }));
+    expect(invokedWith("connectors_change")).toEqual([]);
+    fireEvent.click(within(docs).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(docs).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "delete", id: "c1" } }]));
+  });
+
+  it("sets the default mode for new connectors", async () => {
+    renderSection();
+    const group = await screen.findByRole("radiogroup", {
+      name: "New connectors",
+    });
+    fireEvent.click(within(group).getByRole("radio", { name: "Allow without asking" }));
+    await waitFor(() =>
+      expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "set_default_mode", mode: "allow" } }]),
+    );
+  });
+
+  it("warns above the tool limit", async () => {
+    current = snapshot({ enabled_tools: 41 });
+    renderSection();
+    expect(await screen.findByText(/41 tools are on\. Above 40/)).toBeTruthy();
+  });
+
+  it("adds a connector and reports its tools", async () => {
+    current = snapshot({ connectors: [] });
+    renderSection();
+    expect(await screen.findByText("You have no connectors yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add connector" }));
+    const dialog = screen.getByRole("dialog", { name: "Add connector" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), {
+      target: { value: "Wiki" },
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Server URL/ }), {
+      target: { value: "https://wiki.example/mcp" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Wiki: Connected · 1 tool")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens Edit with the connector's settings", async () => {
+    renderSection();
+    const docs = await card();
+    fireEvent.click(within(docs).getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit connector" });
+    expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveProperty("value", "Docs");
+  });
+
+  it("authorizes an automatic connector from its card and reports how it ended", async () => {
+    current = snapshot({
+      connectors: [connector({ auth: "automatic", status: { state: "needs_authorization" } })],
+    });
+    resetTauri({
+      connectors_list: () => current,
+      connectors_authorize: () => ({ result: "timed_out" }),
+    });
+    renderSection();
+    const docs = await card();
+    expect(within(docs).getByText(/authorization expired and could not be refreshed/)).toBeTruthy();
+    expect(within(docs).queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(invokedWith("connectors_authorize")).toEqual([]);
+    fireEvent.click(within(docs).getByRole("button", { name: "Authorize" }));
+    expect(await within(docs).findByText("Authorization took too long. Try again.")).toBeTruthy();
+    expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c1" } }]);
+  });
+
+  it("offers Authorize again on a connected automatic connector and cancels the wait", async () => {
+    current = snapshot({ connectors: [connector({ auth: "automatic" })] });
+    let finish: () => void = () => undefined;
+    resetTauri({
+      connectors_list: () => current,
+      connectors_authorize: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ result: "cancelled" });
+        }),
+      connectors_authorize_cancel: () => {
+        finish();
+        return null;
+      },
+    });
+    renderSection();
+    const docs = await card();
+    fireEvent.click(within(docs).getByRole("button", { name: "Authorize again" }));
+    expect(await within(docs).findByText("Waiting for you to finish in the browser…")).toBeTruthy();
+    fireEvent.click(within(docs).getByRole("button", { name: "Cancel" }));
+    expect(await within(docs).findByText("Authorization cancelled.")).toBeTruthy();
+    expect(invokedWith("connectors_authorize_cancel")).toEqual([{ request: { id: "c1" } }]);
+  });
+
+  it("closes the dialog with a notice once a new connector is authorized", async () => {
+    current = snapshot({ connectors: [] });
+    resetTauri({
+      connectors_list: () => current,
+      connectors_save: () => ({ result: "saved", id: "c2", test: { state: "needs_authorization" } }),
+      connectors_authorize: () => ({ result: "authorized" }),
+    });
+    renderSection();
+    await screen.findByText("You have no connectors yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Add connector" }));
+    const dialog = screen.getByRole("dialog", { name: "Add connector" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "Wiki" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Server URL/ }), {
+      target: { value: "https://wiki.example/mcp" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue in browser" }));
+    expect(await screen.findByText("Wiki is authorized.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says when the list cannot load", async () => {
+    resetTauri({
+      connectors_list: () => {
+        throw new Error("boom");
+      },
+    });
+    renderSection();
+    expect(await screen.findByText("Could not load your connectors. Try again in a moment.")).toBeTruthy();
+  });
+});

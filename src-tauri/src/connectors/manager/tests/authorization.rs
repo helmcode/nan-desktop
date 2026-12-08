@@ -1,0 +1,688 @@
+//! OAuth: authorizing in the browser, refreshing tokens and signing out.
+
+use std::collections::HashMap;
+
+use rmcp::model::{CallToolResult, JsonObject};
+
+use super::*;
+use crate::connectors::manager::calls::CallError;
+use crate::connectors::oauth::mock::MockAuth;
+use crate::connectors::oauth::{AuthorizeOutcome, Login};
+use rmcp::transport::auth::AuthError;
+
+fn oauth_server(auth: MockAuth) -> (MockServer, Arc<MockAuth>) {
+    oauth_server_in(MockMode::Streamable, auth)
+}
+
+fn oauth_server_in(mode: MockMode, auth: MockAuth) -> (MockServer, Arc<MockAuth>) {
+    let auth = Arc::new(auth);
+    let server = MockServer::start(MockConfig::new(mode).oauth(&auth));
+    (server, auth)
+}
+
+/// The vault account of connector `id` that holds `kind` in realm A.
+fn account(id: &str, kind: &str) -> String {
+    format!("connector:realmA:{id}:{kind}")
+}
+
+/// The stored tokens of connector `id`.
+fn tokens(h: &Harness, id: &str) -> Option<String> {
+    h.vault.get(&account(id, "oauth")).unwrap()
+}
+
+/// The stored client secret of connector `id`.
+fn client_secret(h: &Harness, id: &str) -> Option<String> {
+    h.vault.get(&account(id, "oauth_secret")).unwrap()
+}
+
+/// The first token request the server received with grant type `grant`.
+fn token_form(auth: &MockAuth, grant: &str) -> Option<HashMap<String, String>> {
+    auth.token_forms()
+        .into_iter()
+        .find(|form| form.get("grant_type").map(String::as_str) == Some(grant))
+}
+
+/// Starts authorizing connector `id` without waiting for the outcome.
+fn authorize_in_background(
+    h: &Harness,
+    id: &str,
+) -> tauri::async_runtime::JoinHandle<Result<AuthorizeOutcome, String>> {
+    let (manager, id) = (h.manager.clone(), id.to_owned());
+    tauri::async_runtime::spawn(async move { manager.authorize(&id).await })
+}
+
+/// The `scope` parameter of the first authorization page opened.
+fn requested_scope(auth: &MockAuth) -> Option<String> {
+    let query = auth.authorize_queries()[0].clone();
+    let url = reqwest::Url::parse(&format!("http://page.test/?{query}")).unwrap();
+    url.query_pairs()
+        .find(|(key, _)| key == "scope")
+        .map(|(_, value)| value.into_owned())
+}
+
+async fn call_echo(manager: &Manager, id: &str) -> Result<CallToolResult, CallError> {
+    manager
+        .call_tool(id, "echo", JsonObject::new(), Duration::from_secs(5))
+        .await
+}
+
+/// How a test changes a connector while its tokens are on their way.
+#[derive(Debug, Clone, Copy)]
+enum Invalidation {
+    SignOut,
+    Delete,
+    MoveToAnotherOrigin,
+}
+
+const INVALIDATIONS: [Invalidation; 3] = [
+    Invalidation::SignOut,
+    Invalidation::Delete,
+    Invalidation::MoveToAnotherOrigin,
+];
+
+async fn invalidate(h: &Harness, id: &str, how: Invalidation, elsewhere: &MockServer) {
+    let id = id.to_owned();
+    match how {
+        Invalidation::SignOut => {
+            h.change(Change::SignOut { id }).await;
+        }
+        Invalidation::Delete => {
+            h.change(Change::Delete { id }).await;
+        }
+        Invalidation::MoveToAnotherOrigin => {
+            let moved = Draft {
+                id: Some(id.clone()),
+                ..automatic(&elsewhere.url)
+            };
+            assert_eq!(saved_id(&h.save(moved, false).await), id);
+        }
+    }
+}
+
+fn automatic(url: &str) -> Draft {
+    Draft {
+        auth: AuthKind::Automatic,
+        ..draft("OAuth", url)
+    }
+}
+
+/// A connector whose client secret makes the authorization read the vault.
+fn with_client_secret(url: &str) -> Draft {
+    Draft {
+        oauth_client_id: Some("app".into()),
+        oauth_client_secret: Some("s3cret-cs".into()),
+        ..automatic(url)
+    }
+}
+
+/// Save `draft` and wait for the card to ask for authorization.
+async fn added(h: &Harness, draft: Draft) -> String {
+    let outcome = h.save(draft, false).await;
+    assert!(
+        matches!(
+            outcome,
+            SaveOutcome::Saved {
+                test: TestResult::NeedsAuthorization,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    h.wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
+        .await;
+    saved_id(&outcome)
+}
+
+/// Add and authorize a connector, and wait until it is connected.
+async fn authorized(h: &Harness, draft: Draft) -> String {
+    let id = added(h, draft).await;
+    assert_eq!(
+        h.manager.authorize(&id).await.unwrap(),
+        AuthorizeOutcome::Authorized
+    );
+    h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+        .await;
+    id
+}
+
+#[test]
+fn dynamic_registration_authorizes_and_connects() {
+    let (server, auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(snapshot.connectors[0].tools.len(), 1);
+        assert_eq!(auth.registrations(), 1);
+        assert_eq!(auth.grants(), 1);
+        assert_eq!(h.browser.opened().len(), 1);
+        let query = &auth.authorize_queries()[0];
+        assert!(query.contains("code_challenge_method=S256"));
+        assert!(query.contains("resource="));
+        eventually(|| {
+            h.browser
+                .pages()
+                .iter()
+                .any(|page| page.contains("Done, you can go back to the app."))
+        })
+        .await;
+
+        assert!(tokens(&h, &id).is_some_and(|json| json.contains("access-")));
+        let file = std::fs::read_to_string(h.realm_a.path().join("connectors.json")).unwrap();
+        assert!(!file.contains("access-") && !file.contains("refresh-"));
+    });
+}
+
+#[test]
+fn a_client_id_and_secret_skip_registration() {
+    let (server, auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let draft = Draft {
+            scopes: Some("read write".into()),
+            ..with_client_secret(&server.url)
+        };
+        let id = authorized(&h, draft).await;
+        assert_eq!(auth.registrations(), 0);
+        assert!(auth.authorize_queries()[0].contains("scope=read+write"));
+        let exchange = token_form(&auth, "authorization_code").unwrap();
+        assert_eq!(
+            exchange.get("client_secret").map(String::as_str),
+            Some("s3cret-cs")
+        );
+
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(
+            snapshot.connectors[0].oauth.client_id.as_deref(),
+            Some("app")
+        );
+        assert!(snapshot.connectors[0].oauth.has_secret);
+        let file = std::fs::read_to_string(h.realm_a.path().join("connectors.json")).unwrap();
+        assert!(!file.contains("s3cret-cs"));
+        assert_eq!(client_secret(&h, &id).as_deref(), Some("s3cret-cs"));
+    });
+}
+
+#[test]
+fn a_server_without_registration_needs_a_client_id() {
+    let (server, _auth) = oauth_server(MockAuth::new().without_registration());
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::NoRegistration
+        );
+        assert!(h.browser.opened().is_empty());
+    });
+}
+
+#[test]
+fn only_automatic_connectors_are_authorized() {
+    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
+    let h = Harness::new();
+    run(async {
+        let id = saved_id(&h.save(draft("Plain", &server.url), false).await);
+        assert!(h.manager.authorize(&id).await.is_err());
+        assert!(h.browser.opened().is_empty());
+    });
+}
+
+#[test]
+fn a_refused_authorization_is_rejected_and_repeated_failures_wait() {
+    let (server, auth) = oauth_server(MockAuth::new().denying());
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        for _ in 0..3 {
+            assert_eq!(
+                h.manager.authorize(&id).await.unwrap(),
+                AuthorizeOutcome::Rejected
+            );
+        }
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::Limited {
+                retry_after_secs: 30
+            }
+        );
+        assert_eq!(h.browser.opened().len(), 3);
+        assert_eq!(auth.grants(), 0);
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(status_of(&snapshot, 0), Some(Status::NeedsAuthorization));
+        eventually(|| {
+            h.browser
+                .pages()
+                .iter()
+                .any(|page| page.contains("did not finish"))
+        })
+        .await;
+    });
+}
+
+#[test]
+fn an_unfinished_authorization_times_out_or_is_cancelled() {
+    let (server, _auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    h.browser.set_follow(Follow::Nothing);
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::TimedOut
+        );
+
+        let task = authorize_in_background(&h, &id);
+        eventually(|| h.browser.opened().len() == 2).await;
+        h.manager.cancel_authorization(&id).await;
+        assert_eq!(task.await.unwrap().unwrap(), AuthorizeOutcome::Cancelled);
+    });
+}
+
+#[test]
+fn a_rejected_token_is_refreshed_once() {
+    let (server, auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        auth.revoke_tokens();
+        let lists = server.lists();
+        h.change(Change::RefreshTools { id }).await;
+        eventually(|| server.lists() > lists).await;
+        eventually(|| auth.refreshes() == 1).await;
+        let snapshot = h.wait_for(|s| s.connectors[0].tools.len() == 1).await;
+        assert_eq!(status_of(&snapshot, 0), Some(Status::Connected));
+    });
+}
+
+#[test]
+fn renaming_an_authorized_connector_keeps_it_connected() {
+    let (server, auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, with_client_secret(&server.url)).await;
+        let grants = auth.grants();
+        let renamed = Draft {
+            id: Some(id.clone()),
+            name: "Renamed".into(),
+            oauth_client_secret: None,
+            ..with_client_secret(&server.url)
+        };
+        let outcome = h.save(renamed, false).await;
+        assert!(
+            matches!(
+                outcome,
+                SaveOutcome::Saved {
+                    test: TestResult::Connected { .. },
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+            .await;
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.grants(), grants);
+        assert_eq!(h.browser.opened().len(), 1);
+        assert_eq!(h.manager.snapshot().await.connectors[0].name, "Renamed");
+    });
+}
+
+#[test]
+fn signing_out_drops_the_tokens_and_keeps_the_client_secret() {
+    let (server, _auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, with_client_secret(&server.url)).await;
+        h.change(Change::SignOut { id: id.clone() }).await;
+        h.wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
+            .await;
+        assert_eq!(tokens(&h, &id), None);
+        assert_eq!(client_secret(&h, &id).as_deref(), Some("s3cret-cs"));
+    });
+}
+
+#[test]
+fn an_expired_token_is_refreshed_on_a_tool_call_without_asking() {
+    let (server, auth) = oauth_server(MockAuth::new().expires_in(2));
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        let (rejected, lists) = (auth.rejected(), server.lists());
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.refreshes(), 1);
+        assert_eq!(auth.rejected(), rejected);
+        assert_eq!(server.lists(), lists);
+        assert_eq!(h.browser.opened().len(), 1);
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(status_of(&snapshot, 0), Some(Status::Connected));
+    });
+}
+
+#[test]
+fn a_revoked_refresh_token_needs_authorization_and_leaves_the_chat() {
+    let (server, auth) = oauth_server(MockAuth::new().refresh_fails());
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        assert_eq!(h.manager.chat_offer().await.tools.len(), 1);
+        auth.revoke_tokens();
+        assert!(call_echo(&h.manager, &id).await.is_err());
+        let snapshot = h
+            .wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
+            .await;
+        assert!(snapshot.connectors[0].tools.is_empty());
+        assert_eq!(snapshot.enabled_tools, 0);
+        assert!(h.manager.chat_offer().await.tools.is_empty());
+        assert_eq!(h.browser.opened().len(), 1);
+    });
+}
+
+#[test]
+fn an_authorization_cancelled_at_once_never_opens_the_browser() {
+    let (server, auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, with_client_secret(&server.url)).await;
+        h.vault.pause_reads();
+        let task = authorize_in_background(&h, &id);
+        eventually(|| h.vault.waiting_reads() > 0).await;
+        h.manager.cancel_authorization(&id).await;
+        h.vault.resume_reads();
+        assert_eq!(task.await.unwrap().unwrap(), AuthorizeOutcome::Cancelled);
+        assert!(h.browser.opened().is_empty());
+        assert_eq!(auth.grants(), 0);
+
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::Authorized
+        );
+    });
+}
+
+#[test]
+fn an_authorization_cancelled_while_a_save_is_writing_never_opens_the_browser() {
+    let (server, auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        let writing = h.manager.inner.writing.lock().await;
+        let task = authorize_in_background(&h, &id);
+        let mut pending = false;
+        for _ in 0..250 {
+            pending = h
+                .manager
+                .inner
+                .state
+                .lock()
+                .await
+                .authorizations
+                .is_pending(&id);
+            if pending {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(pending);
+        h.manager.cancel_authorization(&id).await;
+        drop(writing);
+        assert_eq!(task.await.unwrap().unwrap(), AuthorizeOutcome::Cancelled);
+        assert!(h.browser.opened().is_empty());
+        assert_eq!(auth.registrations() + auth.grants(), 0);
+        assert!(
+            !h.manager
+                .inner
+                .state
+                .lock()
+                .await
+                .authorizations
+                .is_pending(&id)
+        );
+    });
+}
+
+#[test]
+fn tokens_stored_before_a_late_cancel_end_as_authorized() {
+    let (server, _auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        h.vault.pause_writes();
+        let task = authorize_in_background(&h, &id);
+        eventually(|| h.vault.waiting_writes() > 0).await;
+        h.manager.cancel_authorization(&id).await;
+        h.vault.resume_writes();
+        assert_eq!(task.await.unwrap().unwrap(), AuthorizeOutcome::Authorized);
+        assert!(tokens(&h, &id).is_some());
+        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+            .await;
+        assert!(
+            h.browser
+                .pages()
+                .iter()
+                .any(|page| page.contains("Done, you can go back to the app."))
+        );
+    });
+}
+
+#[test]
+fn a_redirect_the_server_does_not_accept_is_explained() {
+    let (server, _auth) = oauth_server(MockAuth::new().denying_with("invalid_request"));
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::Refused {
+                error: "invalid_request".into()
+            }
+        );
+        assert_eq!(tokens(&h, &id), None);
+    });
+}
+
+#[test]
+fn a_save_that_fails_in_the_vault_keeps_the_connector_authorized() {
+    let (server, _auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, with_client_secret(&server.url)).await;
+        h.vault.set_failing_deletes(true);
+        let registered = Draft {
+            id: Some(id.clone()),
+            ..automatic(&server.url)
+        };
+        let saved = h
+            .manager
+            .save(
+                SaveRequest {
+                    draft: registered,
+                    force: false,
+                },
+                |_| async { true },
+            )
+            .await;
+        assert!(saved.is_err(), "{saved:?}");
+        h.vault.set_failing_deletes(false);
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert!(tokens(&h, &id).is_some());
+    });
+}
+
+#[test]
+fn switching_accounts_during_the_vault_read_cancels_the_authorization() {
+    let (server, auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let id = added(&h, with_client_secret(&server.url)).await;
+        h.vault.pause_reads();
+        let task = authorize_in_background(&h, &id);
+        eventually(|| h.vault.waiting_reads() > 0).await;
+        h.use_realm_b();
+        h.manager.sync().await;
+        h.vault.resume_reads();
+        assert_eq!(task.await.unwrap().unwrap(), AuthorizeOutcome::Cancelled);
+        assert!(h.browser.opened().is_empty());
+        assert_eq!(auth.grants(), 0);
+        assert_eq!(tokens(&h, &id), None);
+    });
+}
+
+#[test]
+fn tokens_granted_after_the_connector_changed_are_never_stored() {
+    for how in INVALIDATIONS {
+        let (server, auth) = oauth_server(MockAuth::new());
+        let (elsewhere, _) = oauth_server(MockAuth::new());
+        let h = Harness::new();
+        run(async {
+            let id = added(&h, automatic(&server.url)).await;
+            auth.hold_tokens();
+            let task = authorize_in_background(&h, &id);
+            eventually(|| auth.held() > 0).await;
+            invalidate(&h, &id, how, &elsewhere).await;
+            auth.release_tokens();
+            let outcome = task.await.unwrap().unwrap();
+            assert_eq!(outcome, AuthorizeOutcome::Cancelled, "{how:?}");
+            eventually(|| auth.held() == 0).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(tokens(&h, &id), None, "{how:?}");
+        });
+    }
+}
+
+#[test]
+fn a_refresh_that_ends_after_the_connector_changed_is_dropped() {
+    for how in INVALIDATIONS {
+        let (server, auth) = oauth_server(MockAuth::new());
+        let (elsewhere, _) = oauth_server(MockAuth::new());
+        let h = Harness::new();
+        run(async {
+            let id = authorized(&h, automatic(&server.url)).await;
+            let login = Login {
+                vault: h.vault,
+                account: account(&id, "oauth"),
+                secret_account: None,
+            };
+            let http = client::http_client().unwrap();
+            let refreshing = login.client(&http, &server.url).await.unwrap().unwrap();
+            auth.hold_tokens();
+            let refresh = tauri::async_runtime::spawn(async move {
+                let manager = refreshing.auth_manager.lock().await;
+                manager.refresh_token().await.map(|_| ())
+            });
+            eventually(|| auth.held() > 0).await;
+            invalidate(&h, &id, how, &elsewhere).await;
+            assert_eq!(tokens(&h, &id), None, "{how:?}");
+            auth.release_tokens();
+            let refreshed = refresh.await.unwrap();
+            assert!(
+                matches!(&refreshed, Err(AuthError::CredentialStoreError(e)) if e.contains("changed")),
+                "{how:?}: {refreshed:?}"
+            );
+            eventually(|| auth.refreshes() == 1).await;
+            assert_eq!(tokens(&h, &id), None, "{how:?}");
+        });
+    }
+}
+
+#[test]
+fn discovery_never_follows_metadata_to_private_or_link_local_addresses() {
+    for issuer in ["http://10.0.0.1:9", "http://169.254.169.254"] {
+        let (server, auth) = oauth_server(MockAuth::new().foreign_server(issuer));
+        let h = Harness::new();
+        run(async {
+            let id = added(&h, automatic(&server.url)).await;
+            assert_eq!(
+                h.manager.authorize(&id).await.unwrap(),
+                AuthorizeOutcome::Failed,
+                "{issuer}"
+            );
+            assert!(h.browser.opened().is_empty());
+            assert_eq!(auth.registrations() + auth.grants(), 0);
+        });
+    }
+}
+
+#[test]
+fn the_first_authorization_asks_for_the_scopes_the_resource_names() {
+    let cases: [(MockAuth, Option<&str>); 3] = [
+        (
+            MockAuth::new().server_scopes(&["read", "write", "admin"]),
+            None,
+        ),
+        (
+            MockAuth::new()
+                .server_scopes(&["read", "write", "admin"])
+                .resource_scopes(&["read"]),
+            Some("read"),
+        ),
+        (
+            MockAuth::new()
+                .server_scopes(&["read", "write", "admin"])
+                .resource_scopes(&["read", "write"])
+                .challenge_scope("calls"),
+            Some("calls"),
+        ),
+    ];
+    for (mock, expected) in cases {
+        let (server, auth) = oauth_server(mock);
+        let h = Harness::new();
+        run(async {
+            authorized(&h, automatic(&server.url)).await;
+            assert_eq!(requested_scope(&auth).as_deref(), expected);
+        });
+    }
+}
+
+#[test]
+fn a_registered_client_secret_stays_in_the_vault_and_refreshes_after_a_reconnect() {
+    let (server, auth) = oauth_server(MockAuth::new().registration_secret());
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        let secret_of = |grant: &str| {
+            token_form(&auth, grant).and_then(|form| form.get("client_secret").cloned())
+        };
+        let secret = secret_of("authorization_code").unwrap();
+        assert!(secret.starts_with("dyn-secret-"));
+        assert!(tokens(&h, &id).unwrap().contains(&secret));
+        let file = std::fs::read_to_string(h.realm_a.path().join("connectors.json")).unwrap();
+        assert!(!file.contains(&secret));
+        let snapshot = serde_json::to_string(&h.manager.snapshot().await).unwrap();
+        assert!(!snapshot.contains(&secret));
+
+        h.change(Change::Reconnect { id: id.clone() }).await;
+        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+            .await;
+        auth.revoke_tokens();
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.refreshes(), 1);
+        assert_eq!(secret_of("refresh_token").as_deref(), Some(secret.as_str()));
+    });
+}
+
+#[test]
+fn a_legacy_sse_connector_is_discovered_from_its_stream_and_refreshes_its_token() {
+    let mock = MockAuth::new()
+        .challenge_only_metadata()
+        .post_without_challenge()
+        .expires_in(2);
+    let (server, auth) = oauth_server_in(MockMode::LegacySse, mock);
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.sse_url())).await;
+        assert_eq!(auth.grants(), 1);
+
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.refreshes(), 1);
+
+        auth.revoke_tokens();
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.refreshes(), 2);
+        assert_eq!(h.browser.opened().len(), 1);
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(status_of(&snapshot, 0), Some(Status::Connected));
+    });
+}

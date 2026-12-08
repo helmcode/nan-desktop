@@ -1,6 +1,6 @@
 // The composer's "+" button. It opens a menu with "Upload image or file",
-// "Skills", "Save as skill" (when the chat has something to save) and
-// "Create an image". While the image mode is on, a chip next to
+// "Skills", "Save as skill" (when the chat has something to save),
+// "Create an image" and, when the app offers them, "Connectors". While the image mode is on, a chip next to
 // the button shows it and turns it off with one click. Arrow keys move
 // through the menu; Escape or a click outside closes it.
 
@@ -9,6 +9,7 @@ import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconBolt, IconBook, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
+import { AddConnectorFromMenu, ConnectorsSubmenu } from "../connectors/ConnectorsSubmenu";
 import "./composer.css";
 
 export function ComposerAddMenu({
@@ -20,6 +21,7 @@ export function ComposerAddMenu({
   onSkills,
   onSaveSkill,
   onToggleImage,
+  onManageConnectors,
 }: {
   /** The composer sends to the image generator. */
   imageMode: boolean;
@@ -34,10 +36,13 @@ export function ComposerAddMenu({
   /** Saves the chat as a skill; absent while the chat has nothing to save. */
   onSaveSkill?: () => void;
   onToggleImage: () => void;
+  /** Opens Settings → Connectors; absent: the menu has no Connectors entry. */
+  onManageConnectors?: () => void;
 }) {
   const t = useT();
   const s = t.composerAdd;
   const [open, setOpen] = useState(false);
+  const [addingConnector, setAddingConnector] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
@@ -135,8 +140,12 @@ export function ComposerAddMenu({
             <IconImage size={18} />
             <span>{s.createImage}</span>
           </button>
+          {onManageConnectors && (
+            <ConnectorsSubmenu onAdd={choose(() => setAddingConnector(true))} onManage={choose(onManageConnectors)} />
+          )}
         </div>
       )}
+      {addingConnector && <AddConnectorFromMenu onClose={() => setAddingConnector(false)} />}
       {imageMode && (
         <button
           type="button"
