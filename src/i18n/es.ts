@@ -1227,7 +1227,7 @@ export const es: Strings = {
     copyLabel: (title: string) => `Copiar el enlace de ${title}`,
   },
   subagents: {
-    agents: { explore: "Explorar", general: "General", verifier: "Verificador" },
+    agents: { explore: "Explorador", general: "General", verifier: "Verificador" },
     cardLabel: (agent: string, description: string) => `Subagente ${agent}: ${description}`,
     starting: "Empezando",
     thinking: "Pensando",
@@ -1253,6 +1253,6 @@ export const es: Strings = {
     },
     showLastText: "Ver lo que escribió antes de fallar",
     stoppedNote: "Se detuvo antes de terminar. El asistente no recibió ningún resultado.",
-    interruptedNote: "La app se cerró mientras este subagente trabajaba. No terminó.",
+    interruptedNote: "Se interrumpió antes de terminar.",
   },
 };

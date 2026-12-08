@@ -245,6 +245,9 @@ describe("SubagentCard", () => {
 
   it("says Starting, then Thinking, in Spanish too", () => {
     renderCard(run({ rounds: 1, toolCalls: 1 }), 0, undefined, "es");
+    expect(screen.getByTestId("subagent-card").getAttribute("aria-label")).toBe(
+      "Subagente Explorador: Find the config loader",
+    );
     expect(screen.getByRole("status").textContent).toContain(es.subagents.starting);
     expect(screen.getByRole("status").textContent).toContain("1 ronda · 1 llamada a herramienta");
     cleanup();
@@ -338,12 +341,12 @@ describe("SubagentCard", () => {
     render(
       <I18nProvider initial="en">
         <SubagentResult
-          message={resultRow(5, 3, "interrupted", "The app closed while this subagent was running; it did not finish.")}
+          message={resultRow(5, 3, "interrupted", "It was interrupted before it finished; its work did not complete.")}
         />
       </I18nProvider>,
     );
     const card = screen.getByTestId("subagent-card");
-    expect(within(card).getByText(en.subagents.interruptedNote)).toBeTruthy();
+    expect(within(card).getByText("It was interrupted before it finished.")).toBeTruthy();
     expect(card.textContent).toContain(en.subagents.status.interrupted);
     expect(card.className).toContain("subagent-interrupted");
     expect(within(card).queryByRole("button")).toBeNull();

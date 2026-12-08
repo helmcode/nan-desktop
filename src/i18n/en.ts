@@ -1263,7 +1263,7 @@ export const en = {
     },
     showLastText: "Show what it wrote before failing",
     stoppedNote: "Stopped before it finished. The assistant did not get a result.",
-    interruptedNote: "The app closed while this subagent was running. It did not finish.",
+    interruptedNote: "It was interrupted before it finished.",
   },
 };
 

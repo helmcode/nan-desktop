@@ -62,6 +62,8 @@ export interface SubagentRun {
   summary: string;
   /** Why it failed; null when it did not, or the core did not say. */
   errorKind: FailureKind | null;
+  /** A settled run whose stored row the chat has shown: its row is its card from then on. */
+  absorbed?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,7 +145,8 @@ export function parseTurnStarted(payload: unknown): number | null {
 
 export type RunsEvent =
   | { type: "update"; update: SubagentUpdate; at: number }
-  | { type: "done"; done: SubagentDone };
+  | { type: "done"; done: SubagentDone }
+  | { type: "absorb"; conversationId: number; runIds: ReadonlySet<number> };
 
 /** Merge an event into the runs, one entry per `run_id`, in start order. */
 export function runsReducer(state: SubagentRun[], event: RunsEvent): SubagentRun[] {
@@ -168,6 +171,13 @@ export function runsReducer(state: SubagentRun[], event: RunsEvent): SubagentRun
           ? { ...run, status: done.status, summary: done.summary, errorKind: done.errorKind }
           : run,
       );
+    }
+    case "absorb": {
+      const { conversationId, runIds } = event;
+      const absorbs = (run: SubagentRun): boolean =>
+        !run.absorbed && run.status !== "running" && run.conversationId === conversationId && runIds.has(run.runId);
+      if (!state.some(absorbs)) return state;
+      return state.map((run) => (absorbs(run) ? { ...run, absorbed: true } : run));
     }
     default:
       return state;

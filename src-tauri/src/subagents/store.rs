@@ -15,9 +15,9 @@ pub const RETENTION_DAYS: u32 = 30;
 /// The report of a run whose result could not be written.
 pub const UNSAVED_TEXT: &str = "The subagent finished, but its result could not be saved.";
 
-/// The report of a run the app closed on (or a realm switch aborted).
+/// The report of a run the app closed on or a realm switch aborted.
 pub const INTERRUPTED_TEXT: &str =
-    "The app closed while this subagent was running; it did not finish.";
+    "It was interrupted before it finished; its work did not complete.";
 
 /// How a run stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +253,24 @@ pub fn forget_from(
         rusqlite::params![conversation_id, from_id],
     )?;
     Ok(())
+}
+
+/// The conversation's `running` runs launched by message `from_id` or a
+/// later one: the runs an edit of `from_id` discards.
+pub fn running_from(
+    conn: &Connection,
+    conversation_id: i64,
+    from_id: i64,
+) -> Result<Vec<i64>, rusqlite::Error> {
+    conn.prepare_cached(
+        "SELECT id FROM subagent_runs
+         WHERE conversation_id = ?1 AND status = 'running' AND parent_message_id >= ?2
+         ORDER BY id",
+    )?
+    .query_map(rusqlite::params![conversation_id, from_id], |row| {
+        row.get(0)
+    })?
+    .collect()
 }
 
 /// The runs among `run_ids` already marked delivered.

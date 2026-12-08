@@ -28,7 +28,9 @@
 //! A wake-up turn that runs claims the conversation ([`WakeIo::claim`]):
 //! no further wake-up starts for it until a request carries a result not
 //! carried before, or a new result is queued. A wake-up turn that carried
-//! nothing new never leads to another one.
+//! nothing new never leads to another one. At most [`MAX_WAKE_UPS`](super::registry::MAX_WAKE_UPS) run in
+//! a row: after that, results wait for the user's next send
+//! ([`SubagentState::user_sent`]).
 
 use std::future::Future;
 use std::path::Path;
@@ -121,8 +123,9 @@ pub async fn held(ready: oneshot::Receiver<()>, turn: impl Future<Output = ()>) 
 
 /// Whether a wake-up with `ticket` may start: the ticket still holds (no
 /// realm switch, Stop or delete since it was taken, the conversation's
-/// last delivery was recorded and no wake-up turn ran for it with nothing
-/// new carried since), its realm folder is the active one, and
+/// last delivery was recorded, no wake-up turn ran for it with nothing
+/// new carried since, and fewer than [`MAX_WAKE_UPS`](super::registry::MAX_WAKE_UPS) ran since the user's
+/// last send), its realm folder is the active one, and
 /// the conversation holds a settled result that no request has carried
 /// (a cancelled run never counts).
 pub fn should_wake(

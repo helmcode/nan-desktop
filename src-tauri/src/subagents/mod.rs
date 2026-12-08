@@ -686,6 +686,48 @@ pub fn stop_conversation(app: &AppHandle, conversation_id: i64) {
     }
 }
 
+/// The user sent a message in the conversation (`chat_send`): its
+/// wake-ups count from zero again ([`SubagentState::user_sent`]).
+pub fn user_sent(app: &AppHandle, conversation_id: i64) {
+    app.state::<SubagentState>().user_sent(conversation_id);
+}
+
+/// An edit of message `from_id`: stop the runs launched in the rows it
+/// discards, like the card's Stop (`cancelled`, nothing delivered, no
+/// wake-up). Runs launched before it keep running. Call it before the rows
+/// are deleted, so a run that settles meanwhile stores its row in the cut.
+pub fn stop_discarded(
+    app: &AppHandle,
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    from_id: i64,
+) {
+    let state = app.state::<SubagentState>();
+    for done in stop_discarded_in(&state, conn, conversation_id, from_id) {
+        events::emit_done(app, &done);
+    }
+}
+
+/// [`stop_discarded`] without the events: the cards' `done` payloads.
+pub fn stop_discarded_in(
+    state: &SubagentState,
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    from_id: i64,
+) -> Vec<DonePayload> {
+    let run_ids = store::running_from(conn, conversation_id, from_id).unwrap_or_else(|err| {
+        eprintln!(
+            "helmcode-desktop: subagent runs of conversation {conversation_id} not read for an edit ({err})"
+        );
+        Vec::new()
+    });
+    run_ids
+        .into_iter()
+        .filter_map(|run_id| Some((run_id, state.take(run_id)?)))
+        .map(|(run_id, run)| end_run(state, run_id, run, Status::Cancelled))
+        .collect()
+}
+
 /// A realm switch: abort every child and mark it `interrupted` in its own
 /// realm. No event: the next user's window must not see the cards.
 pub fn abort_all(app: &AppHandle) {

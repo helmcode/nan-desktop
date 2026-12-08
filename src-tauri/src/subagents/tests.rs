@@ -650,9 +650,18 @@ fn db() -> Result<Db, String> {
 
 /// Admit a run backed by a real row of `db`.
 fn admit(state: &SubagentState, db: &Db) -> Result<i64, String> {
+    admit_from(state, db, None)
+}
+
+/// Admit a run launched by the assistant reply `parent_message_id`.
+fn admit_from(
+    state: &SubagentState,
+    db: &Db,
+    parent_message_id: Option<i64>,
+) -> Result<i64, String> {
     let new_run = store::NewRun {
         conversation_id: db.conversation_id,
-        parent_message_id: None,
+        parent_message_id,
         agent: "explore",
         description: "Find config",
         model: "glm5.3",
@@ -1750,6 +1759,79 @@ fn a_wake_up_turn_that_carries_nothing_new_never_wakes_again() -> Result<(), Str
 }
 
 #[test]
+fn wake_ups_stop_after_three_in_a_row_until_the_user_sends() -> Result<(), String> {
+    let db = db()?;
+    let (chat, state) = (ChatState::default(), SubagentState::default());
+    let io = FakeWake::new(&chat, &state, &db);
+    settle_one(&state, &db, "Round 0.")?;
+    for turn in 0..registry::MAX_WAKE_UPS {
+        assert!(wake::wake(&io, db.conversation_id), "wake-up {turn}");
+        // The turn carries the result and launches another task, which
+        // settles before the turn ends.
+        let rows = history(&db)?;
+        deliver(&state, &db.conn, db.conversation_id, &rows);
+        settle_one(&state, &db, &format!("Round {}.", turn + 1))?;
+        let generation = io.spawned.borrow()[turn].0;
+        assert!(crate::chat::release_stream(
+            &chat,
+            db.conversation_id,
+            generation
+        ));
+    }
+    assert!(pending(&db)?, "the last result waits");
+    assert!(!wake::wake(&io, db.conversation_id), "no fourth wake-up");
+    assert_eq!(io.starts(), registry::MAX_WAKE_UPS);
+    assert!(!busy(&chat, db.conversation_id));
+    // The user's send starts a new count.
+    state.user_sent(db.conversation_id);
+    assert!(wake::wake(&io, db.conversation_id));
+    assert_eq!(io.starts(), registry::MAX_WAKE_UPS + 1);
+    take_reported();
+    Ok(())
+}
+
+#[test]
+fn an_edit_stops_the_runs_its_cut_discards_and_keeps_the_earlier_ones() -> Result<(), String> {
+    take_reported();
+    let db = db()?;
+    let state = SubagentState::default();
+    let insert = |role: &str, text: &str| {
+        chat_store::insert_message(&db.conn, db.conversation_id, role, text, None)
+            .map_err(|e| e.to_string())
+    };
+    insert("user", "Map the API")?;
+    let first_reply = insert("assistant", "Launching.")?;
+    let kept = admit_from(&state, &db, Some(first_reply))?;
+    let edited = insert("user", "And the tests")?;
+    let second_reply = insert("assistant", "Launching again.")?;
+    let discarded = admit_from(&state, &db, Some(second_reply))?;
+    let done = stop_discarded_in(&state, &db.conn, db.conversation_id, edited);
+    assert_eq!(
+        done.iter()
+            .map(|done| (done.run_id, done.status))
+            .collect::<Vec<_>>(),
+        vec![(discarded, "cancelled")]
+    );
+    assert_eq!(
+        store::status_of(&db.conn, discarded).as_deref(),
+        Some("cancelled")
+    );
+    assert!(
+        inbox_messages(&state, db.conversation_id, &[]).is_empty(),
+        "nothing delivered"
+    );
+    assert!(!pending(&db)?, "nothing to wake for");
+    assert_eq!(
+        state.running(db.conversation_id),
+        1,
+        "the earlier run keeps going"
+    );
+    assert_eq!(store::status_of(&db.conn, kept).as_deref(), Some("running"));
+    assert_eq!(take_reported(), vec![(discarded, "cancelled")]);
+    Ok(())
+}
+
+#[test]
 fn a_result_whose_row_is_gone_is_not_pending_and_wakes_nothing() -> Result<(), String> {
     let db = db()?;
     let (chat, state) = (ChatState::default(), SubagentState::default());
@@ -2120,6 +2202,11 @@ fn the_recovery_sweep_interrupts_reports_and_is_idempotent() -> Result<(), Strin
         assert!(row.content.contains("status=\"interrupted\""));
         assert!(row.content.contains(store::INTERRUPTED_TEXT));
     }
+    assert_eq!(
+        store::INTERRUPTED_TEXT,
+        "It was interrupted before it finished; its work did not complete.",
+        "neutral: an app close and a realm switch both write it"
+    );
     assert_eq!(
         rows.iter()
             .filter_map(|row| child::result_run_id(&row.content))

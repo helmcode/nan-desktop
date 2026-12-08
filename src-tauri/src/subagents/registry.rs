@@ -25,6 +25,12 @@ use tauri::async_runtime::JoinHandle;
 
 use super::agents::{Agent, MAX_RUNNING};
 
+/// The most wake-up turns a conversation runs in a row with no user send
+/// in between. Past it, results wait undelivered and ride with the user's
+/// next message, so a wake-up that launches more children cannot keep the
+/// conversation going by itself.
+pub const MAX_WAKE_UPS: usize = 3;
+
 /// One run in flight.
 pub struct Run {
     pub conversation_id: i64,
@@ -90,6 +96,8 @@ struct Registry {
     /// Conversations a wake-up turn ran for since a request last carried
     /// a result not carried before, or since a new result was queued.
     spent: HashSet<i64>,
+    /// Wake-up turns per conversation since the user's last send.
+    wake_ups: HashMap<i64, usize>,
 }
 
 impl Registry {
@@ -99,6 +107,7 @@ impl Registry {
             && self.stops.get(&conversation_id).copied().unwrap_or(0) == ticket.stops
             && !self.held.contains(&conversation_id)
             && !self.spent.contains(&conversation_id)
+            && self.wake_ups.get(&conversation_id).copied().unwrap_or(0) < MAX_WAKE_UPS
     }
 
     fn take_run(&mut self, run_id: i64) -> Option<Run> {
@@ -288,8 +297,21 @@ impl SubagentState {
     /// queued. Returns whether the turn may run.
     pub fn claim(&self, conversation_id: i64, ticket: &Ticket) -> bool {
         self.with(false, |registry| {
-            registry.honors(conversation_id, ticket) && registry.spent.insert(conversation_id)
+            let claimed =
+                registry.honors(conversation_id, ticket) && registry.spent.insert(conversation_id);
+            if claimed {
+                *registry.wake_ups.entry(conversation_id).or_default() += 1;
+            }
+            claimed
         })
+    }
+
+    /// The user sent a message in the conversation: the wake-ups count
+    /// from zero again ([`MAX_WAKE_UPS`]).
+    pub fn user_sent(&self, conversation_id: i64) {
+        self.with((), |registry| {
+            registry.wake_ups.remove(&conversation_id);
+        });
     }
 
     /// A request of the conversation carried results not carried before.

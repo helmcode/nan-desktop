@@ -1254,6 +1254,7 @@ pub fn chat_send(
         .map_err(|err| err.to_string())?;
     }
     let user_row = if let Some(edit) = &edit {
+        crate::subagents::stop_discarded(&app, &conn, conversation_id, edit.message_id);
         crate::message_edit::replace_from(
             &conn,
             conversation_id,
@@ -1339,6 +1340,7 @@ pub fn chat_send(
     // generation so a superseded task is aborted instead of orphaned.
     let superseding = has_active_stream(&state, conversation_id);
     let generation = reserve_stream(&state, conversation_id)?;
+    crate::subagents::user_sent(&app, conversation_id);
     if superseding {
         // The replaced turn ends like a Stop: its reply keeps what arrived
         // and records `user_stop` (its task reports the same from Drop), and

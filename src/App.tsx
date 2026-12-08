@@ -1197,7 +1197,7 @@ function ChatShell({
     setDrafts((prev) => new Map(prev).set(conversationId, ""));
     declaredOutputsRef.current.delete(conversationId);
     if (activeConvRef.current === conversationId) void loadMessages(conversationId);
-  });
+  }, messages);
 
   // Round 15 (F4): "Save as skill" drafts. The model's distilled draft per
   // conversation (chat://skill_draft), the conversations whose "Save as

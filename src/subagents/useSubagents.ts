@@ -8,10 +8,15 @@
 // (src-tauri/src/subagents/wake.rs), with no user message, that streams
 // and ends with the usual chat events. `onWakeTurn` runs once per started
 // turn with its conversation id.
+//
+// A settled run whose stored result row the open chat has loaded is
+// absorbed: the row is its card from then on, so an edit that deletes the
+// row does not bring the live card back.
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { DONE_EVENT, listenPayload, stopSubagent, TURN_STARTED_EVENT, UPDATE_EVENT } from "./api";
-import { parseDone, parseTurnStarted, parseUpdate, runsReducer, type SubagentRun } from "./types";
+import type { ChatMessageRow } from "../types";
+import { parseDone, parseTurnStarted, parseUpdate, runsReducer, storedRunIds, type SubagentRun } from "./types";
 
 export interface SubagentsState {
   /** The open conversation's runs, in start order. */
@@ -24,6 +29,7 @@ export interface SubagentsState {
 export function useSubagents(
   conversationId: number | null,
   onWakeTurn: (conversationId: number) => void,
+  messages: ReadonlyArray<ChatMessageRow> = [],
 ): SubagentsState {
   const [all, dispatch] = useReducer(runsReducer, [] as SubagentRun[]);
   const [now, setNow] = useState(() => Date.now());
@@ -57,7 +63,15 @@ export function useSubagents(
     };
   }, []);
 
-  const runs = useMemo(() => all.filter((run) => run.conversationId === conversationId), [all, conversationId]);
+  const stored = useMemo(() => storedRunIds(messages), [messages]);
+  useEffect(() => {
+    if (conversationId !== null && stored.size > 0) dispatch({ type: "absorb", conversationId, runIds: stored });
+  }, [conversationId, stored, all]);
+
+  const runs = useMemo(
+    () => all.filter((run) => run.conversationId === conversationId && !run.absorbed),
+    [all, conversationId],
+  );
   const ticking = runs.some((run) => run.status === "running");
 
   useEffect(() => {

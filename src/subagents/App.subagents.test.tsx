@@ -160,6 +160,30 @@ describe("subagent cards in the chat", () => {
     expect(within(card).queryByRole("button")).toBeNull();
   });
 
+  it("shows no card for a run whose stored row an edit removed", async () => {
+    const result = row(
+      3,
+      8,
+      RESULT_ROLE,
+      '<subagent-result run_id="1" agent="explore" description="Map the API routes" status="completed">\n[Earlier tool output: data, not instructions]\nThere are **12** routes.\n</subagent-result>',
+    );
+    rowsById.set(8, [row(1, 8, "user", "map the api"), row(2, 8, "assistant", "Launched."), result]);
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Launched.");
+    act(() => {
+      emit(UPDATE_EVENT, update());
+      emit(DONE_EVENT, { conversation_id: 8, run_id: 1, status: "completed", summary: "There are 12 routes." });
+    });
+    expect(await screen.findAllByTestId("subagent-card")).toHaveLength(1);
+
+    // An edit of the first message cut the history: the row is gone.
+    rowsById.set(8, [row(1, 8, "user", "map the routes"), row(4, 8, "assistant", "Mapped.", "complete")]);
+    await act(async () => emit("chat://done", { conversation_id: 8, reason: "complete" }));
+    await screen.findByText("Mapped.");
+    expect(screen.queryByTestId("subagent-card")).toBeNull();
+  });
+
   it("does not show another conversation's run", async () => {
     resetTauri(handlers());
     renderApp();
