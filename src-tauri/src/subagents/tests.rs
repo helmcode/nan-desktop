@@ -835,7 +835,7 @@ fn stop_aborts_the_reply_before_it_stops_the_runs() -> Result<(), String> {
             .find(&format!("fn {name}(app: &AppHandle"))
             .ok_or(name.to_string())?;
         let body = &source[start..];
-        Ok(&body[..body.find("\n}\n").ok_or(format!("the end of {name}"))?])
+        Ok(&body[..body.find("\n}").ok_or(format!("the end of {name}"))?])
     };
     let abort_turn = body_of("abort_turn")?;
     let cancel = abort_turn.find(".cancel(").ok_or("cancel")?;
@@ -1836,7 +1836,7 @@ fn a_failed_sign_in_reopens_subagents_for_the_realm_in_place() -> Result<(), Str
         .find("fn store_credentials(")
         .ok_or("store_credentials")?;
     let body = &source[start..];
-    let body = &body[..body.find("\n}\n").ok_or("the end")?];
+    let body = &body[..body.find("\n}").ok_or("the end")?];
     let stop = body.find("stop_realm_tasks(app);").ok_or("stops")?;
     let open = body.find("open_realm(app);").ok_or("reopens")?;
     assert!(
