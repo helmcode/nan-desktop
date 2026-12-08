@@ -1533,7 +1533,7 @@ async fn run_chat_stream(
         Err(_) => return fail_early(tracker, ErrorKind::Protocol),
     };
 
-    let mut host = TurnHost {
+    let host = TurnHost {
         app: app.clone(),
         window: window.clone(),
         dir,
@@ -1550,7 +1550,6 @@ async fn run_chat_stream(
         rows,
         images: chat_models_config().is_vision(&model),
         app_data,
-        plain_history: Vec::new(),
         tracker,
         row: None,
         sources: Vec::new(),
@@ -1558,8 +1557,7 @@ async fn run_chat_stream(
         shares: tools::share_artifact::ShareTurn::default(),
     };
     let traced_history = host.history(true);
-    host.plain_history = host.history(false);
-    let replayed_traces = traced_history.len() != host.plain_history.len();
+    let replayed_traces = traced_history.len() != host.history(false).len();
     let config = crate::agent_loop::Config {
         client,
         base,
@@ -1619,8 +1617,6 @@ struct TurnHost {
     /// until it rejects one in this reply).
     images: bool,
     app_data: Option<std::path::PathBuf>,
-    /// The history without replayed tool traces (the retry fallback).
-    plain_history: Vec<serde_json::Value>,
     tracker: TurnTracker,
     /// The `in_progress` assistant row, once the first request was
     /// accepted.
@@ -1795,17 +1791,11 @@ impl crate::agent_loop::Host for TurnHost {
     }
 
     fn prefix(&mut self, traces: bool) -> Vec<serde_json::Value> {
-        let history = if traces {
-            self.history(true)
-        } else {
-            self.plain_history.clone()
-        };
-        self.compose(history)
+        self.compose(self.history(traces))
     }
 
     fn drop_images(&mut self) -> Vec<(i64, String)> {
         self.images = false;
-        self.plain_history = self.history(false);
         turn::real_image_ids(&self.rows)
     }
 

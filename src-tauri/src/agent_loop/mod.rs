@@ -128,12 +128,12 @@ pub trait Host: Send {
 }
 
 /// What one streamed round produced.
-pub(crate) struct RoundOutput {
+struct RoundOutput {
     /// This round's text only (sent back with its tool calls).
-    pub text: String,
-    pub tool_calls: Vec<ToolCall>,
+    text: String,
+    tool_calls: Vec<ToolCall>,
     /// How the stream ended (clean, truncated by length, or cut).
-    pub end: RoundEnd,
+    end: RoundEnd,
 }
 
 /// Run the model ↔ tool rounds until the model answers in text, the round
@@ -215,37 +215,26 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                 // No more screenshots this reply: the model rejected images.
                 crate::browser::tools::drop_screenshot_tool(&mut offered_tools);
                 pending_rejected = Some(host.drop_images());
-                let prefix = host.prefix(!traces_dropped);
-                let new_len = prefix.len();
-                messages = chat::rebase_messages(&messages, prefix_len, prefix);
-                prefix_len = new_len;
+                swap_prefix(&mut messages, &mut prefix_len, host.prefix(!traces_dropped));
                 // This reply's browser screenshots are images too.
                 rejected_had_screenshots = crate::browser::stub_screenshots(&mut messages) > 0;
                 continue;
             }
             match turn::retry_after_400(round, offer_tools, traces_dropped, replayed_traces) {
-                turn::Retry400::WithoutTraces => {
-                    traces_dropped = true;
-                    let prefix = host.prefix(false);
-                    let new_len = prefix.len();
-                    messages = chat::rebase_messages(&messages, prefix_len, prefix);
-                    prefix_len = new_len;
-                }
+                turn::Retry400::WithoutTraces => {}
                 turn::Retry400::WithoutTools => {
                     offered_tools.clear();
                     offer_tools = false;
-                    if round == 0 && !traces_dropped {
-                        traces_dropped = true;
-                        let prefix = host.prefix(false);
-                        let new_len = prefix.len();
-                        messages = chat::rebase_messages(&messages, prefix_len, prefix);
-                        prefix_len = new_len;
-                    }
                 }
                 turn::Retry400::GiveUp => {
                     failed = Some(chat::classify_chat_status(status));
                     break 'rounds;
                 }
+            }
+            // Both retries send the plain history on round 0.
+            if round == 0 && !traces_dropped {
+                traces_dropped = true;
+                swap_prefix(&mut messages, &mut prefix_len, host.prefix(false));
             }
         };
         let reply_id = match reply {
@@ -369,6 +358,14 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
     })
 }
 
+/// Replace the request prefix (system prompt and history) with `prefix`,
+/// keeping everything after it, and remember where the new one ends.
+fn swap_prefix(messages: &mut Vec<Value>, prefix_len: &mut usize, prefix: Vec<Value>) {
+    let new_len = prefix.len();
+    *messages = chat::rebase_messages(messages, *prefix_len, prefix);
+    *prefix_len = new_len;
+}
+
 /// POST one chat-completions request; transport failures are classified,
 /// the status is left to the caller (it may retry a 400 without tools).
 async fn post_completion(
@@ -392,7 +389,7 @@ async fn post_completion(
 /// not an error: the text received so far stays (the caller decides what a
 /// cut with nothing received means). Generic over the byte stream so it is
 /// testable without a network.
-pub(crate) async fn consume_round<S, B, E, H: Host>(
+async fn consume_round<S, B, E, H: Host>(
     stream: S,
     accumulated: &mut String,
     host: &mut H,

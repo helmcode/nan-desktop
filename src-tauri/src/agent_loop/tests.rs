@@ -121,12 +121,14 @@ fn data(payload: &Value) -> String {
 
 const DONE: &str = "data: [DONE]\n\n";
 
+/// A chunk payload with a visible text delta.
+fn content_chunk(text: &str) -> Value {
+    json!({ "choices": [{ "delta": { "content": text } }] })
+}
+
 /// A text-only reply that ends cleanly.
 fn text_reply(text: &str) -> String {
-    format!(
-        "{}{DONE}",
-        data(&json!({ "choices": [{ "delta": { "content": text } }] }))
-    )
+    format!("{}{DONE}", data(&content_chunk(text)))
 }
 
 /// A reply that asks for tools: `(provider id, name)`, an empty id means
@@ -642,7 +644,7 @@ fn each_round_hands_the_host_the_trace_so_far() -> Result<(), String> {
 /// network failure of a started reply.
 #[test]
 fn a_cut_keeps_its_text_unless_nothing_arrived() -> Result<(), String> {
-    let cut = data(&json!({ "choices": [{ "delta": { "content": "Medio" } }] }));
+    let cut = data(&content_chunk("Medio"));
     let (host, outcome, _) = run_scripted(vec![ok(cut)], 5, false, Fake::default())?;
     assert_eq!(outcome.end, kept(TurnEndReason::StreamCut));
     assert_eq!(outcome.text, "Medio");
@@ -665,7 +667,7 @@ fn a_cut_keeps_its_text_unless_nothing_arrived() -> Result<(), String> {
 fn a_truncated_round_ends_as_length_without_running_its_tools() -> Result<(), String> {
     let body = format!(
         "{}{}{DONE}",
-        data(&json!({ "choices": [{ "delta": { "content": "Largo" } }] })),
+        data(&content_chunk("Largo")),
         data(
             &json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "name": "read_file", "arguments": "{" } }] }, "finish_reason": "length" }] })
         ),
@@ -715,12 +717,9 @@ fn a_failure_after_tool_work_keeps_the_reply_unless_unauthorized() -> Result<(),
 
 // ---- one round's stream (consume_round) ------------------------------------
 
-fn content_chunk(text: &str) -> String {
-    json!({ "choices": [{ "delta": { "content": text } }] }).to_string()
-}
-
-fn sse(data: &str) -> Result<Vec<u8>, &'static str> {
-    Ok(format!("data: {data}\n\n").into_bytes())
+/// One network chunk carrying `frame`.
+fn chunk(frame: &str) -> Result<Vec<u8>, &'static str> {
+    Ok(frame.as_bytes().to_vec())
 }
 
 /// A read error mid-body is a cut, not an error: the text that arrived was
@@ -728,8 +727,8 @@ fn sse(data: &str) -> Result<Vec<u8>, &'static str> {
 #[test]
 fn a_read_error_mid_body_is_a_cut_that_keeps_the_text() -> Result<(), String> {
     let chunks = vec![
-        sse(&content_chunk("Hola, ")),
-        sse(&content_chunk("mundo")),
+        chunk(&data(&content_chunk("Hola, "))),
+        chunk(&data(&content_chunk("mundo"))),
         Err("reset"),
     ];
     let mut accumulated = String::new();
@@ -769,7 +768,7 @@ fn a_read_error_mid_body_is_a_cut_that_keeps_the_text() -> Result<(), String> {
 fn a_clean_or_truncated_stream_is_classified_by_its_end() -> Result<(), String> {
     let mut accumulated = String::new();
     let mut host = Fake::default();
-    let clean = vec![sse(&content_chunk("ok")), sse("[DONE]")];
+    let clean = vec![chunk(&data(&content_chunk("ok"))), chunk(DONE)];
     let out = tauri::async_runtime::block_on(consume_round(
         futures_util::stream::iter(clean),
         &mut accumulated,
@@ -779,9 +778,11 @@ fn a_clean_or_truncated_stream_is_classified_by_its_end() -> Result<(), String> 
     assert_eq!(out.end, RoundEnd::Clean);
 
     let truncated = vec![
-        sse(&content_chunk("long")),
-        sse(r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#),
-        sse("[DONE]"),
+        chunk(&data(&content_chunk("long"))),
+        chunk(&data(
+            &json!({ "choices": [{ "delta": {}, "finish_reason": "length" }] }),
+        )),
+        chunk(DONE),
     ];
     let out = tauri::async_runtime::block_on(consume_round(
         futures_util::stream::iter(truncated),
@@ -792,15 +793,5 @@ fn a_clean_or_truncated_stream_is_classified_by_its_end() -> Result<(), String> 
     assert_eq!(out.end, RoundEnd::Length);
     assert_eq!(accumulated, "ok\n\nlong", "later rounds are separated");
     assert_eq!(host.deltas, vec!["ok".to_string(), "\n\nlong".into()]);
-
-    // Ended without [DONE] or a finish reason, no error: still a cut.
-    let silent = vec![sse(&content_chunk("x"))];
-    let out = tauri::async_runtime::block_on(consume_round(
-        futures_util::stream::iter(silent),
-        &mut accumulated,
-        &mut host,
-    ))
-    .map_err(|kind| format!("{kind:?}"))?;
-    assert_eq!(out.end, RoundEnd::Cut);
     Ok(())
 }
