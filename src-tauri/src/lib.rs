@@ -14,6 +14,8 @@
 // metadata (never conversation content, files, paths or anything the user
 // writes) goes only to the signed-in profile's own platform API.
 
+// The model ↔ tool rounds loop shared by every run of the model with tools.
+mod agent_loop;
 // Shared artifacts (F1): snapshot upload of a granted file + link list/revoke.
 mod artifacts;
 // Chat attachments: composer files (pick, drop, paste), vision routing.
