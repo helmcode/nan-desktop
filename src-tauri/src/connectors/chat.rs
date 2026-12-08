@@ -16,7 +16,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rmcp::model::{CallToolResult, JsonObject};
@@ -233,6 +233,8 @@ pub struct ChatTools {
     vision: bool,
     /// The no-tools notice was shown.
     notified: AtomicBool,
+    /// Calls run so far in this reply, for their chat ids.
+    calls: AtomicU64,
     /// The newest state of each call, for the reply's history.
     records: Mutex<Kept>,
 }
@@ -289,8 +291,21 @@ impl ChatTools {
         }
     }
 
+    /// The id a call goes by in the chat, its history and its kept result.
+    /// Models repeat ids such as `call_0` from one round or reply to the
+    /// next, so the id joins the reply's row and the call's place in it.
+    fn chat_call_id(&self, message_id: i64) -> String {
+        let n = self.calls.fetch_add(1, Ordering::Relaxed);
+        format!("{message_id}-{n}")
+    }
+
     /// Run one connector call through its permission and the server.
     pub async fn call(&self, app: &AppHandle, input: &CallInput<'_>) -> ToolRun {
+        let call_id = self.chat_call_id(input.message_id);
+        let input = &CallInput {
+            call_id: &call_id,
+            ..*input
+        };
         let Some(manager) = app.try_state::<Manager>() else {
             return text(error("unavailable", "Connectors are not available."));
         };
@@ -1235,6 +1250,35 @@ mod tests {
         assert!(unknown.content.contains("unknown_tool"));
         assert_eq!(*host.activity.lock().unwrap(), 0);
         assert!(host.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn calls_with_a_repeated_model_id_keep_their_own_cards() {
+        let tools = chat_tools(false);
+        let connection = FakeConnection::new(PermissionMode::Allow, ok("hit"));
+        let approver = FakeApprover {
+            grant: true,
+            asked: Mutex::new(Vec::new()),
+        };
+        let host = FakeHost::default();
+        for _ in 0..2 {
+            let call_id = tools.chat_call_id(1);
+            let input = CallInput {
+                call_id: &call_id,
+                ..input("{}")
+            };
+            tauri::async_runtime::block_on(tools.dispatch(&connection, &approver, &host, &input));
+        }
+        let mut ids: Vec<String> = host
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.call_id.clone())
+            .collect();
+        ids.dedup();
+        assert_eq!(ids, ["1-0", "1-1"]);
+        assert!(ids.iter().all(|id| !id.starts_with("app-")));
     }
 
     #[test]
