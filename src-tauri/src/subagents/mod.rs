@@ -351,7 +351,10 @@ impl From<String> for WriteFailure {
 /// Run `write`, and again after each pause of [`SETTLE_RETRY_MS`] while it
 /// fails with a failure worth retrying (not a busy or locked database,
 /// which already waited out the busy timeout: retrying it would multiply
-/// the wait of a caller on the main thread). Returns its last outcome.
+/// the wait of a caller on the main thread). A failure to open the
+/// database is always retried: `chat_store::open_db` reports it as text,
+/// so a busy database during its schema steps cannot be told apart.
+/// Returns its last outcome.
 pub fn retry_write<T>(mut write: impl FnMut() -> Result<T, WriteFailure>) -> Result<T, String> {
     let mut outcome = write();
     for pause in SETTLE_RETRY_MS {
@@ -575,8 +578,9 @@ pub fn deliver(
     messages
 }
 
-/// [`drain_inbox`] over a registry.
-pub fn inbox_messages(
+/// The conversation's drained inbox, minus the results whose row the
+/// turn's history already holds, as user messages.
+fn inbox_messages(
     state: &SubagentState,
     conversation_id: i64,
     rows: &[ChatMessageRow],

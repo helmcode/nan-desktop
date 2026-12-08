@@ -11,11 +11,14 @@
 //! the slot; a turn releases its slot and then checks for undelivered
 //! results ([`end_turn`]); a wake-up that holds the slot and finds nothing
 //! releases it and checks once more. Whichever side looks last sees the
-//! other, so a result is never left waiting with no turn to carry it.
+//! other, so a result is never left waiting with no turn to carry it. The
+//! one exception is a turn that fails before its first request (no key,
+//! no endpoint, no database): it releases its slot without checking, and a
+//! result that settled meanwhile waits for the next send or settle.
 //!
 //! A wake-up carries a [`Ticket`] taken where it began (the child's launch,
 //! or the start of the turn that ended). Stop and delete void the
-//! conversation's tickets ([`cancel`]) and a realm switch voids every
+//! conversation's tickets ([`stop_turn`]) and a realm switch voids every
 //! ticket, each before it takes the stream slots away. The turn's task is
 //! spawned held ([`start`]): it is registered on its reservation, the
 //! ticket is checked once more, and only then does it run. So a voided
@@ -265,8 +268,15 @@ pub fn end_turn(app: &AppHandle, ticket: Ticket, conversation_id: i64, generatio
     }
 }
 
-/// Stop or delete on the conversation: no wake-up taken before now
-/// starts. Called before the conversation's stream is aborted.
-pub fn cancel(app: &AppHandle, conversation_id: i64) {
+/// Stop or delete on the conversation: void its wake-up tickets, abort its
+/// running reply, then stop its children. Returns whether a reply was
+/// running. The order matters: a wake-up registered on the slot before the
+/// tickets are voided is aborted with the reply, and one that checks after
+/// finds its ticket void; the reply is aborted before the children stop,
+/// so it cannot start a run after they are stopped.
+pub fn stop_turn(app: &AppHandle, conversation_id: i64) -> Result<bool, String> {
     app.state::<SubagentState>().cancel(conversation_id);
+    let aborted = chat::abort_reply(app, conversation_id);
+    super::stop_conversation(app, conversation_id);
+    aborted
 }

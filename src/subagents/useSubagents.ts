@@ -2,10 +2,16 @@
 // card events (through api.ts), merges them by run id, drops malformed
 // payloads, and ticks once a second while one of the shown runs is still
 // running. The chat shell remounts per realm, so runs never cross accounts.
+//
+// It also reports wake-up turns: when a child settles and no turn is
+// running, the core starts a parent turn by itself
+// (src-tauri/src/subagents/wake.rs), with no user message, that streams
+// and ends with the usual chat events. `onWakeTurn` runs once per started
+// turn with its conversation id.
 
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
-import { onSubagentDone, onSubagentUpdate, stopSubagent } from "./api";
-import { parseDone, parseUpdate, runsReducer, type SubagentRun } from "./types";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { DONE_EVENT, listenPayload, stopSubagent, TURN_STARTED_EVENT, UPDATE_EVENT } from "./api";
+import { parseDone, parseTurnStarted, parseUpdate, runsReducer, type SubagentRun } from "./types";
 
 export interface SubagentsState {
   /** The open conversation's runs, in start order. */
@@ -15,9 +21,16 @@ export interface SubagentsState {
   stop: (runId: number) => void;
 }
 
-export function useSubagents(conversationId: number | null): SubagentsState {
+export function useSubagents(
+  conversationId: number | null,
+  onWakeTurn: (conversationId: number) => void,
+): SubagentsState {
   const [all, dispatch] = useReducer(runsReducer, [] as SubagentRun[]);
   const [now, setNow] = useState(() => Date.now());
+  const wakeTurn = useRef(onWakeTurn);
+  useEffect(() => {
+    wakeTurn.current = onWakeTurn;
+  }, [onWakeTurn]);
 
   useEffect(() => {
     let alive = true;
@@ -26,13 +39,17 @@ export function useSubagents(conversationId: number | null): SubagentsState {
       if (alive) offs.push(off);
       else off();
     };
-    void onSubagentUpdate((payload) => {
+    void listenPayload(UPDATE_EVENT, (payload) => {
       const update = parseUpdate(payload);
       if (update) dispatch({ type: "update", update, at: Date.now() });
     }).then(keep, () => undefined);
-    void onSubagentDone((payload) => {
+    void listenPayload(DONE_EVENT, (payload) => {
       const done = parseDone(payload);
       if (done) dispatch({ type: "done", done });
+    }).then(keep, () => undefined);
+    void listenPayload(TURN_STARTED_EVENT, (payload) => {
+      const started = parseTurnStarted(payload);
+      if (started !== null) wakeTurn.current(started);
     }).then(keep, () => undefined);
     return () => {
       alive = false;

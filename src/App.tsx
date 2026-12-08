@@ -198,7 +198,6 @@ import { RecentsSection } from "./sidebar/RecentsSection";
 import { SubagentCards, SubagentResult } from "./subagents/SubagentCard";
 import { lastReplyId, RESULT_ROLE } from "./subagents/types";
 import { useSubagents } from "./subagents/useSubagents";
-import { useWakeTurns } from "./subagents/useWakeTurns";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
 import "./sidebar/sidebar.css";
@@ -933,7 +932,6 @@ function ChatShell({
 
   // Inline approval cards (S14) and per-conversation preview pane (S21).
   const [approvals, dispatchApproval] = useReducer(approvalsReducer, [] as ApprovalCardState[]);
-  const subagents = useSubagents(activeConvId);
   const [previews, setPreviews] = useState<Map<number, PreviewState>>(() => new Map());
 
   // Per-conversation folder selection (composer picker): none by default.
@@ -1194,7 +1192,7 @@ function ChatShell({
 
   // A wake-up turn (the core resumed the chat for a subagent's result)
   // streams like any turn, so the composer queues meanwhile.
-  useWakeTurns((conversationId) => {
+  const subagents = useSubagents(activeConvId, (conversationId) => {
     setStreamingIds((prev) => new Set(prev).add(conversationId));
     if (activeConvRef.current === conversationId) void loadMessages(conversationId);
   });

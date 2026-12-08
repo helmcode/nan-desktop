@@ -220,13 +220,17 @@ pub fn pending(conn: &Connection, conversation_id: i64) -> Result<bool, rusqlite
 /// Mark the runs whose result entered a request as delivered. Returns how
 /// many were not marked before.
 pub fn mark_delivered(conn: &Connection, run_ids: &[i64]) -> Result<usize, rusqlite::Error> {
-    let mut statement = conn
-        .prepare_cached("UPDATE subagent_runs SET delivered = 1 WHERE id = ?1 AND delivered = 0")?;
-    let mut marked = 0;
-    for run_id in run_ids {
-        marked += statement.execute([run_id])?;
-    }
-    Ok(marked)
+    conn.prepare_cached(
+        "UPDATE subagent_runs SET delivered = 1
+         WHERE delivered = 0 AND id IN (SELECT value FROM json_each(?1))",
+    )?
+    .execute([id_list(run_ids)?])
+}
+
+/// `run_ids` as a JSON array, for `json_each`.
+fn id_list(run_ids: &[i64]) -> Result<String, rusqlite::Error> {
+    serde_json::to_string(run_ids)
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))
 }
 
 /// The history of the conversation is cut at message `from_id` (an edit
@@ -256,13 +260,11 @@ pub fn delivered_among(
     conn: &Connection,
     run_ids: &[i64],
 ) -> Result<std::collections::HashSet<i64>, rusqlite::Error> {
-    let ids = serde_json::to_string(run_ids)
-        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
     conn.prepare_cached(
         "SELECT id FROM subagent_runs
          WHERE delivered = 1 AND id IN (SELECT value FROM json_each(?1))",
     )?
-    .query_map([ids], |row| row.get(0))?
+    .query_map([id_list(run_ids)?], |row| row.get(0))?
     .collect()
 }
 

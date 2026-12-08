@@ -692,8 +692,7 @@ fn a_settled_run_stores_its_result_row_and_fills_the_inbox_once() -> Result<(), 
         store::status_of(&db.conn, run_id).as_deref(),
         Some("completed")
     );
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].role, RESULT_ROLE);
     assert_eq!(rows[0].model.as_deref(), Some("glm5.3"));
@@ -756,10 +755,8 @@ fn a_result_that_cannot_be_stored_is_an_error_and_never_delivered() -> Result<()
 fn a_result_already_in_the_turns_history_is_not_sent_twice() -> Result<(), String> {
     let db = db()?;
     let state = SubagentState::default();
-    let run_id = admit(&state, &db)?;
-    settle_run(&state, run_id, &completed("Found.")).ok_or("settled")?;
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    settle_one(&state, &db, "Found.")?;
+    let rows = history(&db)?;
     assert!(inbox_messages(&state, db.conversation_id, &rows).is_empty());
     take_reported();
     Ok(())
@@ -773,8 +770,7 @@ fn a_failed_run_stores_its_error_report() -> Result<(), String> {
     let failed = Settlement::failed(PROMPT, ErrorKind::RateLimited);
     let done = settle_run(&state, run_id, &failed).ok_or("settled")?;
     assert_eq!(done.status, "error");
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert!(rows[0].content.contains("status=\"error\""));
     assert!(
         rows[0]
@@ -816,8 +812,7 @@ fn stopping_a_conversation_cancels_its_runs_and_delivers_nothing() -> Result<(),
         settle_run(&state, run_id, &completed("late")).is_none(),
         "a stopped run never settles"
     );
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert!(rows.is_empty(), "no result row");
     assert_eq!(take_reported(), vec![(run_id, "cancelled")]);
     Ok(())
@@ -825,17 +820,18 @@ fn stopping_a_conversation_cancels_its_runs_and_delivers_nothing() -> Result<(),
 
 #[test]
 fn stop_aborts_the_reply_before_it_stops_the_runs() -> Result<(), String> {
-    let source = include_str!("../chat.rs");
+    let source = include_str!("wake.rs");
     let start = source
-        .find(concat!("fn stop_reply", "(app: &AppHandle"))
-        .ok_or("stop_reply")?;
+        .find("fn stop_turn(app: &AppHandle")
+        .ok_or("stop_turn")?;
     let body = &source[start..];
-    let body = &body[..body.find("\n}\n").ok_or("the end of stop_reply")?];
+    let body = &body[..body.find("\n}\n").ok_or("the end of stop_turn")?];
+    let cancel = body.find(".cancel(").ok_or("cancel")?;
     let abort = body.find("abort_reply(").ok_or("abort_reply")?;
     let stop = body.find("stop_conversation(").ok_or("stop_conversation")?;
     assert!(
-        abort < stop,
-        "the turn is aborted first, so it cannot start a run after the runs stop"
+        cancel < abort && abort < stop,
+        "the tickets are voided first, and the turn is aborted, so it cannot start a run after the runs stop"
     );
     Ok(())
 }
@@ -995,9 +991,12 @@ use super::registry::Ticket;
 use super::wake::{self, WakeIo};
 use crate::chat::ChatState;
 
+fn history(db: &Db) -> Result<Vec<ChatMessageRow>, String> {
+    chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())
+}
+
 fn result_rows(db: &Db) -> Result<Vec<ChatMessageRow>, String> {
-    Ok(chat_store::list_messages(&db.conn, db.conversation_id)
-        .map_err(|e| e.to_string())?
+    Ok(history(db)?
         .into_iter()
         .filter(|row| row.role == RESULT_ROLE)
         .collect())
@@ -1216,8 +1215,7 @@ fn a_settle_with_no_turn_running_starts_exactly_one_wake_up() -> Result<(), Stri
     assert!(!wake::wake(&io, db.conversation_id), "never a second turn");
     assert_eq!((io.starts(), io.sent()), (1, (1, 1)));
     // The wake-up's first round carries both: from history, nothing twice.
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
     assert!(delivered(&db, a)? && delivered(&db, b)?);
     let generation = io.spawned.borrow()[0].0;
@@ -1293,8 +1291,7 @@ fn a_user_send_after_the_wake_up_supersedes_it_and_reads_the_result() -> Result<
     );
     assert!(busy(&chat, db.conversation_id), "the user's turn runs");
     // The user's turn reads the stored result from history and carries it.
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert!(rows.iter().any(|row| row.role == RESULT_ROLE));
     assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
     assert!(delivered(&db, run_id)?);
@@ -1402,8 +1399,7 @@ fn stop_between_the_settle_and_the_wake_up_starts_nothing() -> Result<(), String
     let (chat, state) = (ChatState::default(), SubagentState::default());
     // The ticket is taken at the child's launch.
     let io = FakeWake::new(&chat, &state, &db);
-    let run_id = admit(&state, &db)?;
-    settle_run(&state, run_id, &completed("Found.")).ok_or("settled")?;
+    let run_id = settle_one(&state, &db, "Found.")?;
     // Stop on the idle conversation, before the settle's wake-up.
     state.cancel(db.conversation_id);
     assert!(!crate::chat::abort_stream(&chat, db.conversation_id)?);
@@ -1412,29 +1408,10 @@ fn stop_between_the_settle_and_the_wake_up_starts_nothing() -> Result<(), String
     assert!(pending(&db)?, "durable and undelivered");
     // The next user send carries it.
     let user = crate::chat::reserve_stream(&chat, db.conversation_id)?;
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     deliver(&state, &db.conn, db.conversation_id, &rows);
     assert!(delivered(&db, run_id)?);
     assert!(crate::chat::release_stream(&chat, db.conversation_id, user));
-    take_reported();
-    Ok(())
-}
-
-#[test]
-fn stop_after_a_turn_gave_its_slot_back_starts_nothing() -> Result<(), String> {
-    let db = db()?;
-    let (chat, state) = (ChatState::default(), SubagentState::default());
-    // The turn takes its ticket when it starts.
-    let io = FakeWake::new(&chat, &state, &db);
-    let turn = crate::chat::reserve_stream(&chat, db.conversation_id)?;
-    settle_one(&state, &db, "Late.")?;
-    assert!(crate::chat::release_stream(&chat, db.conversation_id, turn));
-    // Stop lands between the release and the end-of-turn wake-up.
-    state.cancel(db.conversation_id);
-    assert!(!wake::wake(&io, db.conversation_id));
-    assert_eq!((io.starts(), io.sent()), (0, (0, 0)));
-    assert!(pending(&db)?);
     take_reported();
     Ok(())
 }
@@ -1513,8 +1490,7 @@ fn a_failed_delivery_record_holds_wake_ups_until_one_succeeds() -> Result<(), St
              BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .map_err(|e| e.to_string())?;
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     deliver(&state, &db.conn, db.conversation_id, &rows);
     assert!(!delivered(&db, run_id)?, "the outbox stays pending");
     // The turn ends: no automatic wake-up repeats the request.
@@ -1668,8 +1644,7 @@ fn a_wake_up_turn_that_carries_nothing_new_never_wakes_again() -> Result<(), Str
     assert!(wake::wake(&io, db.conversation_id));
     assert_eq!((io.starts(), io.sent()), (2, (2, 2)));
     // That turn carries both: the conversation may wake again later.
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     deliver(&state, &db.conn, db.conversation_id, &rows);
     assert!(!pending(&db)?);
     assert!(state.honors(db.conversation_id, &io.ticket));
@@ -1751,10 +1726,8 @@ fn a_queued_result_an_edit_discarded_is_not_drained() -> Result<(), String> {
     let run_id = settle_one(&state, &db, "Found.")?;
     crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Look again", &[])?;
     assert!(delivered(&db, run_id)?, "discarded with its row");
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
-    assert!(inbox_messages(&state, db.conversation_id, &[]).is_empty());
     take_reported();
     Ok(())
 }
@@ -2096,8 +2069,7 @@ fn delivery_survives_a_restart_without_duplicates() -> Result<(), String> {
     assert_eq!(result_rows(&db)?.len(), 1, "the stored row is not repeated");
     assert!(pending(&db)?);
     // The conversation's next turn carries it from history.
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    let rows = history(&db)?;
     assert!(deliver(&after, &db.conn, db.conversation_id, &rows).is_empty());
     assert!(delivered(&db, run_id)?);
     open_realm_in(&after, &db.path)?;

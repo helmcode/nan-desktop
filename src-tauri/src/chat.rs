@@ -1381,11 +1381,7 @@ pub fn chat_stop(app: AppHandle, conversation_id: i64) -> Result<(), String> {
 /// closing the in-app browser that reply was driving). What already
 /// arrived stays persisted.
 pub(crate) fn stop_reply(app: &AppHandle, conversation_id: i64) -> Result<(), String> {
-    crate::subagents::wake::cancel(app, conversation_id);
-    let aborted = abort_reply(app, conversation_id);
-    // The aborted turn can no longer start a run; then its runs stop.
-    crate::subagents::stop_conversation(app, conversation_id);
-    if !aborted? {
+    if !crate::subagents::wake::stop_turn(app, conversation_id)? {
         return Ok(());
     }
     finish_stopped_reply(app, conversation_id)
@@ -2361,9 +2357,7 @@ pub fn conversation_create(
 /// Delete a conversation and its messages.
 #[tauri::command]
 pub fn conversation_delete(app: AppHandle, conversation_id: i64) -> Result<(), String> {
-    crate::subagents::wake::cancel(&app, conversation_id);
-    let _ = abort_reply(&app, conversation_id);
-    crate::subagents::stop_conversation(&app, conversation_id);
+    let _ = crate::subagents::wake::stop_turn(&app, conversation_id);
     let dir = crate::realm::active_dir(&app)?;
     let conn = chat_store::open_db(&dir)?;
     chat_store::delete_conversation(&conn, conversation_id).map_err(|err| err.to_string())
