@@ -343,6 +343,41 @@ fn signing_out_drops_the_tokens_and_keeps_the_client_secret() {
 }
 
 #[test]
+fn signing_out_and_deleting_revoke_the_tokens_on_the_server() {
+    let (server, auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, with_client_secret(&server.url)).await;
+        h.change(Change::SignOut { id: id.clone() }).await;
+        h.wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
+            .await;
+        let revoked = auth.revocations();
+        let hints: Vec<&str> = revoked
+            .iter()
+            .map(|form| form["token_type_hint"].as_str())
+            .collect();
+        assert_eq!(hints, ["refresh_token", "access_token"]);
+        assert!(revoked.iter().all(|form| form["client_id"] == "app"));
+        assert!(
+            revoked
+                .iter()
+                .all(|form| form["client_secret"] == "s3cret-cs")
+        );
+        assert_eq!(tokens(&h, &id), None);
+
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::Authorized
+        );
+        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+            .await;
+        h.change(Change::Delete { id: id.clone() }).await;
+        assert_eq!(auth.revocations().len(), 4);
+        assert_eq!(tokens(&h, &id), None);
+    });
+}
+
+#[test]
 fn an_expired_token_is_refreshed_on_a_tool_call_without_asking() {
     let (server, auth) = oauth_server(MockAuth::new().expires_in(2));
     let h = Harness::new();
@@ -554,7 +589,9 @@ fn tokens_granted_after_the_connector_changed_are_never_stored() {
 #[test]
 fn a_refresh_that_ends_after_the_connector_changed_is_dropped() {
     for how in INVALIDATIONS {
-        let (server, auth) = oauth_server(MockAuth::new());
+        // Without revocation the server still honors the refresh token, so
+        // only the vault generation keeps the new tokens out.
+        let (server, auth) = oauth_server(MockAuth::new().without_revocation());
         let (elsewhere, _) = oauth_server(MockAuth::new());
         let h = Harness::new();
         run(async {

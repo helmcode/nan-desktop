@@ -218,6 +218,14 @@ fn current(state: &State, id: &str, ticket: u64, realm: &RealmRef) -> bool {
 }
 
 impl Inner {
+    /// Ask the authorization server to revoke the stored tokens of `def`
+    /// before they are deleted. Best effort: see `Login::revoke`.
+    pub(super) async fn revoke(&self, realm: &RealmRef, def: &ConnectorDef) {
+        if let (Some(login), Some(http)) = (self.login(realm, def), &self.deps.http) {
+            login.revoke(http, &def.url).await;
+        }
+    }
+
     /// The stored authorization of an automatic connector, for connecting.
     pub(super) fn login(&self, realm: &RealmRef, def: &ConnectorDef) -> Option<Login> {
         if def.auth != AuthKind::Automatic {

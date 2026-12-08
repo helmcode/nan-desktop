@@ -58,6 +58,8 @@ struct State {
     registered: HashMap<String, Option<String>>,
     authorize_queries: Vec<String>,
     token_forms: Vec<HashMap<String, String>>,
+    /// Every form posted to the revocation endpoint.
+    revocations: Vec<HashMap<String, String>>,
     grants: usize,
     refreshes: usize,
     rejected: usize,
@@ -74,6 +76,8 @@ enum Metadata {
 
 pub struct MockAuth {
     registration: bool,
+    /// The metadata names a revocation endpoint.
+    revocation: bool,
     /// Registration hands out a client secret, which the token endpoint
     /// then requires.
     registration_secret: bool,
@@ -107,6 +111,7 @@ impl MockAuth {
     pub fn new() -> Self {
         Self {
             registration: true,
+            revocation: true,
             registration_secret: false,
             metadata: Metadata::WellKnown,
             foreign_server: None,
@@ -122,6 +127,12 @@ impl MockAuth {
             gate: Mutex::new((false, 0)),
             released: Condvar::new(),
         }
+    }
+
+    /// The metadata names no revocation endpoint.
+    pub fn without_revocation(mut self) -> Self {
+        self.revocation = false;
+        self
     }
 
     /// The metadata advertises no registration endpoint.
@@ -224,6 +235,11 @@ impl MockAuth {
         self.state.lock().unwrap().registrations
     }
 
+    /// Every form posted to the revocation endpoint.
+    pub fn revocations(&self) -> Vec<HashMap<String, String>> {
+        self.state.lock().unwrap().revocations.clone()
+    }
+
     /// Codes exchanged for tokens.
     pub fn grants(&self) -> usize {
         self.state.lock().unwrap().grants
@@ -281,6 +297,9 @@ impl MockAuth {
                 if self.registration {
                     metadata["registration_endpoint"] = json!(format!("{origin}/register"));
                 }
+                if self.revocation {
+                    metadata["revocation_endpoint"] = json!(format!("{origin}/revoke"));
+                }
                 if !self.server_scopes.is_empty() {
                     metadata["scopes_supported"] = json!(self.server_scopes);
                 }
@@ -292,6 +311,7 @@ impl MockAuth {
             ("POST", "/register") if self.registration => self.register(body),
             ("GET", "/authorize") => self.authorize(query),
             ("POST", "/token") => self.token(headers, body),
+            ("POST", "/revoke") if self.revocation => self.revoke(body),
             (_, "/mcp") => self.check_bearer(headers, &origin, "/mcp")?,
             ("POST", "/sse") if self.post_without_challenge => return None,
             (_, "/sse" | "/messages") => self.check_bearer(headers, &origin, "/sse")?,
@@ -366,6 +386,18 @@ impl MockAuth {
             headers: vec![("Location", location)],
             body: String::new(),
         }
+    }
+
+    /// RFC 7009: forget the token and answer 200 whether it was known.
+    fn revoke(&self, body: &[u8]) -> Answer {
+        let params = form(&String::from_utf8_lossy(body));
+        let mut state = self.state.lock().unwrap();
+        if let Some(token) = params.get("token") {
+            state.access.remove(token);
+            state.refresh.remove(token);
+        }
+        state.revocations.push(params);
+        Answer::status("200 OK")
     }
 
     fn token(&self, headers: &HashMap<String, String>, body: &[u8]) -> Answer {

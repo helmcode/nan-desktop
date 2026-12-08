@@ -24,6 +24,9 @@ pub use storage::{generation, invalidate};
 /// How long the user has to finish in the browser.
 pub const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// How long signing out or deleting waits for the server to revoke tokens.
+pub const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How an authorization ended. The dialog shows one message per case.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]

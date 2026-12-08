@@ -472,6 +472,7 @@ impl Manager {
             }
             Change::SignOut { id } => {
                 let def = find_def(&next, &id)?;
+                self.inner.revoke(&realm, &def).await;
                 self.inner
                     .vault_task(&realm, move |secrets| secrets.sign_out(&def))
                     .await?;
@@ -494,6 +495,7 @@ impl Manager {
                 state.session_allow.remove(&id);
                 state.authorizations.cancel(&id);
                 drop(state);
+                self.inner.revoke(&realm, &def).await;
                 cleanup = self
                     .inner
                     .vault_task(&realm, move |secrets| secrets.delete_all(&def))

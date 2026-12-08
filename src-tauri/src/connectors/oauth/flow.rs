@@ -5,18 +5,18 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, WWW_AUTHENTICATE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
 use rmcp::model::ProtocolVersion;
 use rmcp::transport::auth::{
-    AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
-    CredentialStore, InMemoryCredentialStore, OAuthClientConfig,
+    AuthClient, AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationRequest,
+    AuthorizationSession, CredentialStore, InMemoryCredentialStore, OAuthClientConfig,
 };
 use serde_json::json;
 use tokio::sync::watch;
 
 use super::loopback::{Callback, Loopback, Page, finish};
 use super::storage::{self, Entry, VaultCredentials, blocking, resource_of};
-use super::{AuthorizeOutcome, Browser};
+use super::{AuthorizeOutcome, Browser, REVOKE_TIMEOUT};
 use crate::credentials::CredentialStore as Vault;
 
 /// The name the app registers with an authorization server.
@@ -320,18 +320,41 @@ fn is_private(ip: &IpAddr) -> bool {
     }
 }
 
+/// Whether `url` is https, or http on loopback.
+fn secure_page(url: &reqwest::Url) -> bool {
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    url.scheme() == "https" || (url.scheme() == "http" && loopback)
+}
+
 /// The `state` of an authorization URL, which the redirect must carry back.
 /// `None` when the URL is not one the browser should open: only HTTPS, or
 /// HTTP on loopback.
 fn state_of(page: &str) -> Option<String> {
     let url = reqwest::Url::parse(page).ok()?;
-    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+    if !secure_page(&url) {
         return None;
     }
     url.query_pairs()
         .find(|(key, _)| key == "state")
         .map(|(_, value)| value.into_owned())
+}
+
+/// The revocation endpoint the authorization server's metadata names, when
+/// it is https, or http on loopback.
+fn revocation_endpoint(metadata: &AuthorizationMetadata) -> Option<reqwest::Url> {
+    let endpoint = metadata
+        .additional_fields
+        .get("revocation_endpoint")?
+        .as_str()?;
+    let url = reqwest::Url::parse(endpoint).ok()?;
+    secure_page(&url).then_some(url)
+}
+
+/// `pairs` encoded as an `application/x-www-form-urlencoded` body.
+fn form_body(pairs: &[(&str, &str)]) -> Option<String> {
+    let mut url = reqwest::Url::parse("http://localhost/").ok()?;
+    url.query_pairs_mut().extend_pairs(pairs);
+    url.query().map(str::to_owned)
 }
 
 /// The server's `WWW-Authenticate` challenge, which points discovery at its
@@ -444,6 +467,77 @@ impl Login {
         Ok(Some(AuthClient::new(http.clone(), manager)))
     }
 
+    /// Ask the authorization server to revoke the stored tokens (RFC 7009)
+    /// when its metadata names a revocation endpoint: the refresh token
+    /// first, then the access token. Best effort and bounded by
+    /// `REVOKE_TIMEOUT`; the caller deletes the tokens from the vault
+    /// whatever the answer. `true` when the server accepted every request.
+    pub async fn revoke(&self, http: &reqwest::Client, url: &str) -> bool {
+        tokio::time::timeout(REVOKE_TIMEOUT, self.revoke_now(http, url))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn revoke_now(&self, http: &reqwest::Client, url: &str) -> bool {
+        let generation = storage::generation(&self.account);
+        let resource = resource_of(url);
+        let (vault, account) = (self.vault, self.account.clone());
+        let Ok(Some(entry)) =
+            blocking(move || storage::read(vault, &account, &resource, generation)).await
+        else {
+            return false;
+        };
+        let Some(tokens) = entry
+            .credentials
+            .token_response
+            .as_ref()
+            .and_then(|tokens| serde_json::to_value(tokens).ok())
+        else {
+            return false;
+        };
+        let Ok(manager) = manager_for(url).await else {
+            return false;
+        };
+        let Ok(resolution) = manager
+            .resolve_metadata_from_challenge(entry.challenge.as_deref())
+            .await
+        else {
+            return false;
+        };
+        let Some(endpoint) = revocation_endpoint(&resolution.metadata) else {
+            return false;
+        };
+        let secret = match entry.client_secret {
+            Some(secret) => Some(secret),
+            None => self.client_secret().await.ok().flatten(),
+        };
+        let mut accepted = true;
+        for hint in ["refresh_token", "access_token"] {
+            let Some(token) = tokens[hint].as_str() else {
+                continue;
+            };
+            let mut form = vec![
+                ("token", token),
+                ("token_type_hint", hint),
+                ("client_id", entry.credentials.client_id.as_str()),
+            ];
+            if let Some(secret) = &secret {
+                form.push(("client_secret", secret));
+            }
+            let Some(body) = form_body(&form) else {
+                return false;
+            };
+            let sent = http
+                .post(endpoint.clone())
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(body)
+                .send()
+                .await;
+            accepted &= sent.is_ok_and(|response| response.status().is_success());
+        }
+        accepted
+    }
+
     async fn client_secret(&self) -> Result<Option<String>, AuthError> {
         let Some(account) = self.secret_account.clone() else {
             return Ok(None);
@@ -489,6 +583,37 @@ mod tests {
             assert!(!on_private_network("https://93.184.216.34/mcp").await);
             assert!(!on_private_network("http://127.0.0.1:9/mcp").await);
         });
+    }
+
+    #[test]
+    fn only_a_secure_revocation_endpoint_is_used() {
+        let metadata = |revocation: Option<&str>| -> AuthorizationMetadata {
+            let mut value = json!({
+                "authorization_endpoint": "https://as.test/authorize",
+                "token_endpoint": "https://as.test/token",
+            });
+            if let Some(endpoint) = revocation {
+                value["revocation_endpoint"] = json!(endpoint);
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let endpoint = |revocation| revocation_endpoint(&metadata(revocation)).map(String::from);
+        assert_eq!(
+            endpoint(Some("https://as.test/revoke")).as_deref(),
+            Some("https://as.test/revoke")
+        );
+        assert!(endpoint(Some("http://127.0.0.1:9/revoke")).is_some());
+        assert_eq!(endpoint(Some("http://as.test/revoke")), None);
+        assert_eq!(endpoint(Some("not a url")), None);
+        assert_eq!(endpoint(None), None);
+    }
+
+    #[test]
+    fn the_revocation_form_is_url_encoded() {
+        assert_eq!(
+            form_body(&[("token", "a b&c"), ("client_id", "app")]).as_deref(),
+            Some("token=a+b%26c&client_id=app")
+        );
     }
 
     #[test]
