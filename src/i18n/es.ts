@@ -1271,7 +1271,6 @@ export const es: Strings = {
       delete: "Eliminar",
       confirmDelete: (name: string) => `¿Eliminar ${name}? También se borran sus credenciales guardadas.`,
       confirm: "Eliminar",
-      cancel: "Cancelar",
     },
     dialog: {
       addTitle: "Añadir conector",

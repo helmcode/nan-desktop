@@ -1279,7 +1279,6 @@ export const en = {
       delete: "Delete",
       confirmDelete: (name: string) => `Delete ${name}? Its saved credentials are removed too.`,
       confirm: "Delete",
-      cancel: "Cancel",
     },
     dialog: {
       addTitle: "Add connector",

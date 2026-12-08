@@ -301,11 +301,6 @@ impl ChatTools {
 
     /// Run one connector call through its permission and the server.
     pub async fn call(&self, app: &AppHandle, input: &CallInput<'_>) -> ToolRun {
-        let call_id = self.chat_call_id(input.message_id);
-        let input = &CallInput {
-            call_id: &call_id,
-            ..*input
-        };
         let Some(manager) = app.try_state::<Manager>() else {
             return text(error("unavailable", "Connectors are not available."));
         };
@@ -317,35 +312,41 @@ impl ChatTools {
         };
         let slot = Mutex::new(None);
         let recorder = super::apps::Recorder::new(manager.inner(), &slot);
-        let run = self.dispatch(&recorder, &approver, &host, input).await;
+        let (run, call_id) = self.dispatch(&recorder, &approver, &host, input).await;
         if let Some(offered) = self.map.get(input.name).filter(|offered| offered.app) {
-            super::apps::remember(app, input, offered, slot);
+            let input = CallInput {
+                call_id: &call_id,
+                ..*input
+            };
+            super::apps::remember(app, &input, offered, slot);
         }
         run
     }
 
-    /// Find the called tool, show the chat as working and run the call;
-    /// images go back only to a model that sees them.
+    /// Find the called tool, show the chat as working and run the call
+    /// under its chat id, which comes back with the run; images go back
+    /// only to a model that sees them.
     pub(crate) async fn dispatch<C: Connection, A: Approver, H: Host>(
         &self,
         connection: &C,
         approver: &A,
         host: &H,
         input: &CallInput<'_>,
-    ) -> ToolRun {
+    ) -> (ToolRun, String) {
+        let call_id = self.chat_call_id(input.message_id);
         let Some(offered) = self.map.get(input.name) else {
-            return text(error(
-                "unknown_tool",
-                "This connector tool is not available.",
-            ));
+            let unknown = error("unknown_tool", "This connector tool is not available.");
+            return (text(unknown), call_id);
         };
         host.activity(input.conversation_id);
         let input = CallInput {
+            call_id: &call_id,
             images: self.vision && input.images,
             ..*input
         };
         let audit_dir = self.audit_dir.as_deref();
-        run_call(connection, approver, host, audit_dir, offered, &input).await
+        let run = run_call(connection, approver, host, audit_dir, offered, &input).await;
+        (run, call_id)
     }
 }
 
@@ -1232,7 +1233,7 @@ mod tests {
             images,
             ..input("{}")
         };
-        let run =
+        let (run, _) =
             tauri::async_runtime::block_on(tools.dispatch(&connection, &approver, &host, &input));
         (run, host)
     }
@@ -1260,25 +1261,31 @@ mod tests {
             grant: true,
             asked: Mutex::new(Vec::new()),
         };
-        let host = FakeHost::default();
-        for _ in 0..2 {
-            let call_id = tools.chat_call_id(1);
-            let input = CallInput {
-                call_id: &call_id,
-                ..input("{}")
-            };
-            tauri::async_runtime::block_on(tools.dispatch(&connection, &approver, &host, &input));
-        }
-        let mut ids: Vec<String> = host
-            .events
+        let host = StoringHost {
+            records: Mutex::new(Kept::default()),
+            reply: None,
+        };
+        let input = CallInput {
+            call_id: "call_0",
+            message_id: 1,
+            ..input("{}")
+        };
+        let ids: Vec<String> = (0..2)
+            .map(|_| {
+                let dispatched = tools.dispatch(&connection, &approver, &host, &input);
+                tauri::async_runtime::block_on(dispatched).1
+            })
+            .collect();
+        assert_eq!(ids, ["1-0", "1-1"]);
+        let kept: Vec<String> = host
+            .records
             .lock()
             .unwrap()
+            .records
             .iter()
             .map(|event| event.call_id.clone())
             .collect();
-        ids.dedup();
-        assert_eq!(ids, ["1-0", "1-1"]);
-        assert!(ids.iter().all(|id| !id.starts_with("app-")));
+        assert_eq!(kept, ids);
     }
 
     #[test]

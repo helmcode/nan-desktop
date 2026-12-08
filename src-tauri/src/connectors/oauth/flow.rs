@@ -471,21 +471,19 @@ impl Login {
     /// when its metadata names a revocation endpoint: the refresh token
     /// first, then the access token. Best effort and bounded by
     /// `REVOKE_TIMEOUT`; the caller deletes the tokens from the vault
-    /// whatever the answer. `true` when the server accepted every request.
-    pub async fn revoke(&self, http: &reqwest::Client, url: &str) -> bool {
-        tokio::time::timeout(REVOKE_TIMEOUT, self.revoke_now(http, url))
-            .await
-            .unwrap_or(false)
+    /// whatever the answer.
+    pub async fn revoke(&self, http: &reqwest::Client, url: &str) {
+        let _ = tokio::time::timeout(REVOKE_TIMEOUT, self.revoke_now(http, url)).await;
     }
 
-    async fn revoke_now(&self, http: &reqwest::Client, url: &str) -> bool {
+    async fn revoke_now(&self, http: &reqwest::Client, url: &str) {
         let generation = storage::generation(&self.account);
         let resource = resource_of(url);
         let (vault, account) = (self.vault, self.account.clone());
         let Ok(Some(entry)) =
             blocking(move || storage::read(vault, &account, &resource, generation)).await
         else {
-            return false;
+            return;
         };
         let Some(tokens) = entry
             .credentials
@@ -493,25 +491,24 @@ impl Login {
             .as_ref()
             .and_then(|tokens| serde_json::to_value(tokens).ok())
         else {
-            return false;
+            return;
         };
         let Ok(manager) = manager_for(url).await else {
-            return false;
+            return;
         };
         let Ok(resolution) = manager
             .resolve_metadata_from_challenge(entry.challenge.as_deref())
             .await
         else {
-            return false;
+            return;
         };
         let Some(endpoint) = revocation_endpoint(&resolution.metadata) else {
-            return false;
+            return;
         };
         let secret = match entry.client_secret {
             Some(secret) => Some(secret),
             None => self.client_secret().await.ok().flatten(),
         };
-        let mut accepted = true;
         for hint in ["refresh_token", "access_token"] {
             let Some(token) = tokens[hint].as_str() else {
                 continue;
@@ -525,17 +522,15 @@ impl Login {
                 form.push(("client_secret", secret));
             }
             let Some(body) = form_body(&form) else {
-                return false;
+                return;
             };
-            let sent = http
+            let _ = http
                 .post(endpoint.clone())
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
                 .send()
                 .await;
-            accepted &= sent.is_ok_and(|response| response.status().is_success());
         }
-        accepted
     }
 
     async fn client_secret(&self) -> Result<Option<String>, AuthError> {
