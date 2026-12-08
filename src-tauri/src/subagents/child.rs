@@ -420,15 +420,18 @@ pub fn result_message(
     )
 }
 
+/// The text every `subagent_result` content starts with, up to its run id.
+pub const RESULT_START: &str = "<subagent-result run_id=\"";
+
 /// How a run's `subagent_result` content starts: the tag and its run id.
 pub fn result_prefix(run_id: i64) -> String {
-    format!("<subagent-result run_id=\"{run_id}\" ")
+    format!("{RESULT_START}{run_id}\" ")
 }
 
 /// The run id of a `subagent_result` content.
 pub fn result_run_id(content: &str) -> Option<i64> {
     content
-        .strip_prefix("<subagent-result run_id=\"")?
+        .strip_prefix(RESULT_START)?
         .split('"')
         .next()?
         .parse()

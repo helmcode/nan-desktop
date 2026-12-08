@@ -311,20 +311,58 @@ impl ChildIo for AppIo {
 }
 
 /// The pauses before each new attempt at writing a settled run.
+#[cfg(not(test))]
 const SETTLE_RETRY_MS: [u64; 2] = [50, 250];
+/// Tests try again at once.
+#[cfg(test)]
+const SETTLE_RETRY_MS: [u64; 2] = [0, 0];
+
+/// A failed write, and whether another attempt may succeed.
+#[derive(Debug)]
+pub struct WriteFailure {
+    pub message: String,
+    pub retry: bool,
+}
+
+impl From<rusqlite::Error> for WriteFailure {
+    /// A busy or locked database is not tried again: the connection's busy
+    /// timeout already waited for it.
+    fn from(err: rusqlite::Error) -> Self {
+        let busy = matches!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        );
+        WriteFailure {
+            message: err.to_string(),
+            retry: !busy,
+        }
+    }
+}
+
+impl From<String> for WriteFailure {
+    fn from(message: String) -> Self {
+        WriteFailure {
+            message,
+            retry: true,
+        }
+    }
+}
 
 /// Run `write`, and again after each pause of [`SETTLE_RETRY_MS`] while it
-/// fails. Returns its last outcome.
-pub fn retry_write<T>(mut write: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+/// fails with a failure worth retrying (not a busy or locked database,
+/// which already waited out the busy timeout: retrying it would multiply
+/// the wait of a caller on the main thread). Returns its last outcome.
+pub fn retry_write<T>(mut write: impl FnMut() -> Result<T, WriteFailure>) -> Result<T, String> {
     let mut outcome = write();
     for pause in SETTLE_RETRY_MS {
-        if outcome.is_ok() {
-            break;
+        match &outcome {
+            Err(failure) if failure.retry => {}
+            _ => break,
         }
         std::thread::sleep(Duration::from_millis(pause));
         outcome = write();
     }
-    outcome
+    outcome.map_err(|failure| failure.message)
 }
 
 /// A finished child: when the run is still in the registry (nothing
@@ -398,7 +436,7 @@ fn store_settled(
     run_id: i64,
     settlement: &Settlement,
     content: &str,
-) -> Result<Option<i64>, String> {
+) -> Result<Option<i64>, WriteFailure> {
     let conn = chat_store::open_db(&run.dir)?;
     let completed = settlement.status == Status::Completed;
     let settled = store::Settled {
@@ -409,8 +447,8 @@ fn store_settled(
         error: (!completed).then_some(settlement.report.as_str()),
         transcript: Some(&settlement.transcript),
     };
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    if !store::settle(&tx, run_id, &settled).map_err(|e| e.to_string())? {
+    let tx = conn.unchecked_transaction()?;
+    if !store::settle(&tx, run_id, &settled)? {
         return Ok(None);
     }
     let row_id = chat_store::insert_message(
@@ -419,9 +457,8 @@ fn store_settled(
         RESULT_ROLE,
         content,
         Some(&run.model),
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+    )?;
+    tx.commit()?;
     Ok(Some(row_id))
 }
 
@@ -443,7 +480,7 @@ pub fn end_run(state: &SubagentState, run_id: i64, run: Run, status: Status) -> 
     };
     let written = retry_write(|| {
         let conn = chat_store::open_db(&run.dir)?;
-        store::settle(&conn, run_id, &settled).map_err(|e| e.to_string())
+        Ok(store::settle(&conn, run_id, &settled)?)
     });
     if let Err(err) = written {
         eprintln!(
@@ -500,7 +537,9 @@ pub fn drain_inbox(
 
 /// [`drain_inbox`] over a registry and a database: the drained results
 /// and the history's `subagent_result` rows are the ones the request
-/// carries, and their runs are marked delivered. While that mark cannot be
+/// carries, and their runs are marked delivered. A drained result whose
+/// run is already delivered is dropped: an edit discarded it with its row
+/// (or a request already carried it). While that mark cannot be
 /// written the conversation is held: no wake-up starts for it, so a
 /// failing write never turns into a loop of requests.
 pub fn deliver(
@@ -509,17 +548,20 @@ pub fn deliver(
     conversation_id: i64,
     rows: &[ChatMessageRow],
 ) -> Vec<Value> {
-    let messages = inbox_messages(state, conversation_id, rows);
+    let mut messages = inbox_messages(state, conversation_id, rows);
+    let run_id = |message: &Value| message["content"].as_str().and_then(child::result_run_id);
+    let drained: Vec<i64> = messages.iter().filter_map(run_id).collect();
+    if !drained.is_empty()
+        && let Ok(discarded) = store::delivered_among(conn, &drained)
+    {
+        messages.retain(|message| run_id(message).is_none_or(|id| !discarded.contains(&id)));
+    }
     let carried: Vec<i64> = rows
         .iter()
         .filter(|row| row.role == RESULT_ROLE)
         .map(|row| row.content.as_str())
-        .chain(
-            messages
-                .iter()
-                .filter_map(|message| message["content"].as_str()),
-        )
         .filter_map(child::result_run_id)
+        .chain(messages.iter().filter_map(run_id))
         .collect();
     let marked = store::mark_delivered(conn, &carried);
     match &marked {
@@ -581,19 +623,18 @@ pub fn open_realm_in(state: &SubagentState, dir: &Path) -> Result<usize, String>
 /// The recovery sweep, in one transaction: runs left `running` (up to run
 /// id `cutoff`, not in `live`) become `interrupted`, and every undelivered run gets its
 /// `subagent_result` row if it has none, so it rides with the
-/// conversation's next turn. It never starts a turn. Returns how many rows
-/// it stored.
+/// conversation's next turn. It never starts a turn. The transaction takes
+/// the write lock when it begins, so its first write never has to upgrade
+/// a read lock (which fails at once when another writer holds the
+/// database).
 pub fn recover(
     conn: &rusqlite::Connection,
     live: &HashSet<i64>,
     cutoff: i64,
-) -> Result<usize, String> {
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let mut stored = 0;
+) -> Result<(), String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     for run in store::sweep(&tx, live, cutoff).map_err(|e| e.to_string())? {
-        if store::has_result_row(&tx, run.conversation_id, run.run_id).map_err(|e| e.to_string())? {
-            continue;
-        }
         let content = child::result_message(
             run.run_id,
             &run.agent,
@@ -609,25 +650,16 @@ pub fn recover(
             Some(&run.model),
         )
         .map_err(|e| e.to_string())?;
-        stored += 1;
     }
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(stored)
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Stop on a conversation (and deleting it): abort its children, mark them
 /// `cancelled` and close their cards.
 pub fn stop_conversation(app: &AppHandle, conversation_id: i64) {
-    let runs = app
-        .state::<SubagentState>()
-        .take_conversation(conversation_id);
-    for (run_id, run) in runs {
-        let done = end_run(
-            &app.state::<SubagentState>(),
-            run_id,
-            run,
-            Status::Cancelled,
-        );
+    let state = app.state::<SubagentState>();
+    for (run_id, run) in state.take_conversation(conversation_id) {
+        let done = end_run(&state, run_id, run, Status::Cancelled);
         events::emit_done(app, &done);
     }
 }
@@ -644,15 +676,11 @@ pub fn abort_all(app: &AppHandle) {
 /// The card's Stop button: abort one run. Returns whether it was running.
 #[tauri::command]
 pub async fn subagents_stop(app: AppHandle, run_id: i64) -> Result<bool, String> {
-    let Some(run) = app.state::<SubagentState>().take(run_id) else {
+    let state = app.state::<SubagentState>();
+    let Some(run) = state.take(run_id) else {
         return Ok(false);
     };
-    let done = end_run(
-        &app.state::<SubagentState>(),
-        run_id,
-        run,
-        Status::Cancelled,
-    );
+    let done = end_run(&state, run_id, run, Status::Cancelled);
     events::emit_done(&app, &done);
     Ok(true)
 }

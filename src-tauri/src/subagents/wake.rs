@@ -134,17 +134,15 @@ pub fn should_wake(
             .is_ok_and(|conn| store::pending(&conn, conversation_id).unwrap_or(false))
 }
 
-/// The inputs of a wake-up turn, resolved in the core. The folder scope is
-/// the conversation's current one in `ToolsState`, read by the turn.
+/// The inputs of a wake-up turn that depend on the conversation, resolved
+/// in the core. The turn runs with no skill, no share offer and no video
+/// note, as a new turn; the folder scope is the conversation's current one
+/// in `ToolsState`, read by the turn.
 pub struct TurnInputs {
     pub profile_id: String,
     /// The conversation's last assistant model while it is offered, else
     /// [`chat::DEFAULT_MODEL`].
     pub model: String,
-    pub skill: Option<crate::skills::ActiveSkill>,
-    pub continued: bool,
-    pub share_offer: ShareOffer,
-    pub video_note: Option<crate::video::context::Note>,
 }
 
 /// [`TurnInputs`] for the conversation, from its database. Fails when the
@@ -165,10 +163,6 @@ pub fn turn_inputs(
     Ok(TurnInputs {
         profile_id: conversation.profile_id,
         model,
-        skill: None,
-        continued: false,
-        share_offer: ShareOffer::Off,
-        video_note: None,
     })
 }
 
@@ -229,11 +223,11 @@ impl WakeIo for AppWake<'_> {
                 conversation_id,
                 inputs.profile_id,
                 inputs.model,
-                inputs.skill,
+                None,
                 generation,
-                inputs.continued,
-                inputs.share_offer,
-                inputs.video_note,
+                false,
+                ShareOffer::Off,
+                None,
             )
             .await;
         };
@@ -248,8 +242,8 @@ impl WakeIo for AppWake<'_> {
 }
 
 /// A child of the conversation settled; `ticket` was taken at its launch.
-pub fn wake_app(app: &AppHandle, ticket: Ticket, conversation_id: i64) -> bool {
-    wake(&AppWake { app, ticket }, conversation_id)
+pub fn wake_app(app: &AppHandle, ticket: Ticket, conversation_id: i64) {
+    wake(&AppWake { app, ticket }, conversation_id);
 }
 
 /// The ticket of a turn that starts now in the realm folder `dir`.

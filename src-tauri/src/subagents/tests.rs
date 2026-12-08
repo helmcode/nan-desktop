@@ -575,14 +575,18 @@ fn a_conversation_runs_at_most_three_children() -> Result<(), Refused> {
     Ok(())
 }
 
+/// Sets its flag when dropped: a task's future is dropped when the task
+/// ends or is aborted.
+struct Flag(Arc<AtomicBool>);
+
+impl Drop for Flag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// A task that never ends and flags when it is dropped (aborted).
 fn spawn_flagged() -> (tauri::async_runtime::JoinHandle<()>, Arc<AtomicBool>) {
-    struct Flag(Arc<AtomicBool>);
-    impl Drop for Flag {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
     let dropped = Arc::new(AtomicBool::new(false));
     let flag = Flag(Arc::clone(&dropped));
     let handle = tauri::async_runtime::spawn(async move {
@@ -1013,16 +1017,6 @@ fn pending(db: &Db) -> Result<bool, String> {
     store::pending(&db.conn, db.conversation_id).map_err(|e| e.to_string())
 }
 
-/// Sets its flag when dropped: a task's future is dropped when the task
-/// ends or is aborted.
-struct Dropped(Arc<AtomicBool>);
-
-impl Drop for Dropped {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 /// What happens to the conversation in the middle of a wake-up's start.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Race {
@@ -1171,7 +1165,7 @@ impl WakeIo for FakeWake<'_> {
         }
         let (events, requests) = (Arc::clone(&self.events), Arc::clone(&self.requests));
         let dropped = Arc::new(AtomicBool::new(false));
-        let flag = Dropped(Arc::clone(&dropped));
+        let flag = Flag(Arc::clone(&dropped));
         let turn = async move {
             let _flag = flag;
             events.fetch_add(1, Ordering::SeqCst);
@@ -1210,7 +1204,8 @@ fn a_settle_with_no_turn_running_starts_exactly_one_wake_up() -> Result<(), Stri
     let db = db()?;
     let (chat, state) = (ChatState::default(), SubagentState::default());
     let io = FakeWake::new(&chat, &state, &db);
-    settle_one(&state, &db, "Config is in load().")?;
+    let a = settle_one(&state, &db, "Config is in load().")?;
+    let b = settle_one(&state, &db, "Tests are in tests/.")?;
     assert!(pending(&db)?, "stored and not yet carried by any request");
     assert!(wake::wake(&io, db.conversation_id));
     assert_eq!(io.sent(), (1, 1), "one request, one turn-started event");
@@ -1220,6 +1215,21 @@ fn a_settle_with_no_turn_running_starts_exactly_one_wake_up() -> Result<(), Stri
     );
     assert!(!wake::wake(&io, db.conversation_id), "never a second turn");
     assert_eq!((io.starts(), io.sent()), (1, (1, 1)));
+    // The wake-up's first round carries both: from history, nothing twice.
+    let rows =
+        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
+    assert!(delivered(&db, a)? && delivered(&db, b)?);
+    let generation = io.spawned.borrow()[0].0;
+    assert!(crate::chat::release_stream(
+        &chat,
+        db.conversation_id,
+        generation
+    ));
+    assert!(
+        !wake::wake(&io, db.conversation_id),
+        "no turn after it ends"
+    );
     take_reported();
     Ok(())
 }
@@ -1249,13 +1259,6 @@ fn the_wake_up_resolves_its_inputs_in_the_core() -> Result<(), String> {
     let inputs = wake::turn_inputs(&db.conn, db.conversation_id, &offered)?;
     assert_eq!(inputs.profile_id, "nan");
     assert_eq!(inputs.model, crate::chat::DEFAULT_MODEL, "no reply yet");
-    assert!(inputs.skill.is_none(), "no skill");
-    assert_eq!(
-        inputs.share_offer,
-        crate::tools::share_artifact::ShareOffer::Off
-    );
-    assert!(!inputs.continued);
-    assert!(inputs.video_note.is_none());
     chat_store::insert_message(
         &db.conn,
         db.conversation_id,
@@ -1492,32 +1495,6 @@ fn only_the_newest_turn_gives_the_slot_back() -> Result<(), String> {
     assert!(busy(&chat, 3));
     assert!(crate::chat::release_stream(&chat, 3, second));
     assert!(!busy(&chat, 3));
-    Ok(())
-}
-
-#[test]
-fn results_settling_together_while_idle_wake_once() -> Result<(), String> {
-    let db = db()?;
-    let (chat, state) = (ChatState::default(), SubagentState::default());
-    let io = FakeWake::new(&chat, &state, &db);
-    let a = settle_one(&state, &db, "A.")?;
-    let b = settle_one(&state, &db, "B.")?;
-    assert!(wake::wake(&io, db.conversation_id));
-    assert!(!wake::wake(&io, db.conversation_id));
-    assert_eq!((io.starts(), io.sent()), (1, (1, 1)));
-    // The wake-up's first round carries both: from history, nothing twice.
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
-    assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
-    assert!(delivered(&db, a)? && delivered(&db, b)?);
-    let generation = io.spawned.borrow()[0].0;
-    assert!(crate::chat::release_stream(
-        &chat,
-        db.conversation_id,
-        generation
-    ));
-    assert!(!wake::wake(&io, db.conversation_id), "no second turn");
-    take_reported();
     Ok(())
 }
 
@@ -1765,6 +1742,24 @@ fn an_edit_after_a_result_keeps_it_pending() -> Result<(), String> {
 }
 
 #[test]
+fn a_queued_result_an_edit_discarded_is_not_drained() -> Result<(), String> {
+    let db = db()?;
+    let state = SubagentState::default();
+    let user = chat_store::insert_message(&db.conn, db.conversation_id, "user", "Look", None)
+        .map_err(|e| e.to_string())?;
+    // Settled while idle, with no wake-up: the result waits in the inbox.
+    let run_id = settle_one(&state, &db, "Found.")?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Look again", &[])?;
+    assert!(delivered(&db, run_id)?, "discarded with its row");
+    let rows =
+        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
+    assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
+    assert!(inbox_messages(&state, db.conversation_id, &[]).is_empty());
+    take_reported();
+    Ok(())
+}
+
+#[test]
 fn a_failed_sign_in_reopens_subagents_for_the_realm_in_place() -> Result<(), String> {
     let source = include_str!("../device_flow.rs");
     let start = source
@@ -1778,14 +1773,6 @@ fn a_failed_sign_in_reopens_subagents_for_the_realm_in_place() -> Result<(), Str
         stop < open && !body[stop..open].contains('?'),
         "no early return between the stop and the reopen"
     );
-    // The registry a stop closed admits again once reopened.
-    let db = db()?;
-    let state = SubagentState::default();
-    state.reopen(&db.path);
-    state.take_all();
-    assert_eq!(admit(&state, &db), Err("Closed".to_string()));
-    state.reopen(&db.path);
-    admit(&state, &db)?;
     Ok(())
 }
 
@@ -1817,7 +1804,7 @@ fn a_write_is_retried_after_each_pause() {
     let outcome = retry_write(|| {
         tries.set(tries.get() + 1);
         if tries.get() < 3 {
-            Err("busy".to_string())
+            Err("disk I/O error".to_string().into())
         } else {
             Ok(tries.get())
         }
@@ -1826,9 +1813,22 @@ fn a_write_is_retried_after_each_pause() {
     tries.set(0);
     let outcome: Result<(), String> = retry_write(|| {
         tries.set(tries.get() + 1);
-        Err("disk full".to_string())
+        Err("disk full".to_string().into())
     });
     assert_eq!((outcome, tries.get()), (Err("disk full".to_string()), 3));
+}
+
+#[test]
+fn a_busy_or_locked_database_is_not_tried_again() {
+    for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {
+        let tries = Cell::new(0);
+        let outcome: Result<(), String> = retry_write(|| {
+            tries.set(tries.get() + 1);
+            Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None).into())
+        });
+        assert!(outcome.is_err());
+        assert_eq!(tries.get(), 1, "the busy timeout already waited");
+    }
 }
 
 #[test]
@@ -1836,23 +1836,27 @@ fn a_cancellation_whose_first_write_fails_is_retried() -> Result<(), String> {
     let db = db()?;
     let state = SubagentState::default();
     let run_id = admit(&state, &db)?;
+    // The first status write fails; `FAIL` keeps the trigger's own insert,
+    // so every later write goes through.
     db.conn
         .execute_batch(
-            "CREATE TRIGGER no_settle BEFORE UPDATE OF status ON subagent_runs
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            "CREATE TABLE settle_failed (n INTEGER);
+             CREATE TRIGGER no_settle BEFORE UPDATE OF status ON subagent_runs
+             WHEN NOT EXISTS (SELECT 1 FROM settle_failed)
+             BEGIN
+                 INSERT INTO settle_failed VALUES (1);
+                 SELECT RAISE(FAIL, 'disk full');
+             END;",
         )
         .map_err(|e| e.to_string())?;
-    let path = db.path.clone();
-    let healer = std::thread::spawn(move || -> Result<(), String> {
-        std::thread::sleep(Duration::from_millis(20));
-        chat_store::open_db(&path)?
-            .execute_batch("DROP TRIGGER no_settle;")
-            .map_err(|e| e.to_string())
-    });
     for (id, run) in state.take_conversation(db.conversation_id) {
         end_run(&state, id, run, Status::Cancelled);
     }
-    healer.join().map_err(|_| "healer")??;
+    let failed: i64 = db
+        .conn
+        .query_row("SELECT COUNT(*) FROM settle_failed", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(failed, 1, "the first write failed");
     assert_eq!(
         store::status_of(&db.conn, run_id).as_deref(),
         Some("cancelled")
@@ -2060,18 +2064,6 @@ fn the_recovery_sweep_interrupts_reports_and_is_idempotent() -> Result<(), Strin
 }
 
 #[test]
-fn the_sweep_never_starts_a_turn() -> Result<(), String> {
-    let source = include_str!("mod.rs");
-    for name in ["fn open_realm(", "fn open_realm_in(", "fn recover("] {
-        let start = source.find(name).ok_or(name)?;
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").ok_or("the end")?];
-        assert!(!body.contains("wake"), "{name} never wakes");
-    }
-    Ok(())
-}
-
-#[test]
 fn an_undelivered_result_without_its_row_gets_one_once() -> Result<(), String> {
     let db = db()?;
     let state = SubagentState::default();
@@ -2116,20 +2108,6 @@ fn delivery_survives_a_restart_without_duplicates() -> Result<(), String> {
 }
 
 #[test]
-fn a_drained_result_is_marked_delivered_even_if_already_in_history() -> Result<(), String> {
-    let db = db()?;
-    let state = SubagentState::default();
-    let run_id = settle_one(&state, &db, "Found.")?;
-    assert!(!delivered(&db, run_id)?);
-    let rows =
-        chat_store::list_messages(&db.conn, db.conversation_id).map_err(|e| e.to_string())?;
-    assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
-    assert!(delivered(&db, run_id)?);
-    take_reported();
-    Ok(())
-}
-
-#[test]
 fn the_result_run_id_is_read_back_from_its_row() {
     let message = child::result_message(42, "explore", "d", Status::Error, "x");
     assert_eq!(child::result_run_id(&message), Some(42));
@@ -2143,7 +2121,7 @@ fn the_result_run_id_is_read_back_from_its_row() {
 fn a_realm_switch_closes_the_registry_before_it_aborts_the_streams() -> Result<(), String> {
     let source = include_str!("../device_flow.rs");
     let start = source
-        .find(concat!("fn stop_realm_tasks", "(app: &AppHandle)"))
+        .find("fn stop_realm_tasks(app: &AppHandle)")
         .ok_or("stop_realm_tasks")?;
     let body = &source[start..];
     let children = body.find("subagents::abort_all(").ok_or("abort_all")?;

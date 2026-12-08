@@ -1194,14 +1194,10 @@ function ChatShell({
 
   // A wake-up turn (the core resumed the chat for a subagent's result)
   // streams like any turn, so the composer queues meanwhile.
-  const wakeTurnStarted = useCallback(
-    (conversationId: number) => {
-      setStreamingIds((prev) => new Set(prev).add(conversationId));
-      if (activeConvRef.current === conversationId) void loadMessages(conversationId);
-    },
-    [loadMessages],
-  );
-  useWakeTurns(wakeTurnStarted);
+  useWakeTurns((conversationId) => {
+    setStreamingIds((prev) => new Set(prev).add(conversationId));
+    if (activeConvRef.current === conversationId) void loadMessages(conversationId);
+  });
 
   // Round 15 (F4): "Save as skill" drafts. The model's distilled draft per
   // conversation (chat://skill_draft), the conversations whose "Save as

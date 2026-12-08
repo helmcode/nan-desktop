@@ -177,11 +177,21 @@ pub fn settle(
     Ok(changed == 1)
 }
 
+/// SQL that holds for a settled run with its report stored that no
+/// request has carried.
+const UNDELIVERED: &str = "delivered = 0 AND status IN ('completed', 'error', 'interrupted')
+     AND COALESCE(result, error) IS NOT NULL";
+
 /// SQL that holds when the run `subagent_runs.id` has its
 /// `subagent_result` row ([`super::child::result_prefix`]) in its
 /// conversation, at message id `min_id` (an SQL expression) or later.
+/// [`super::child::RESULT_START`] is a constant without `'`, so it is
+/// safe inside the SQL literal.
 fn result_row_exists(min_id: &str) -> String {
-    let prefix = "'<subagent-result run_id=\"' || subagent_runs.id || '\" '";
+    let prefix = format!(
+        "'{}' || subagent_runs.id || '\" '",
+        super::child::RESULT_START
+    );
     format!(
         "EXISTS (SELECT 1 FROM messages m
              WHERE m.conversation_id = subagent_runs.conversation_id
@@ -199,10 +209,7 @@ pub fn pending(conn: &Connection, conversation_id: i64) -> Result<bool, rusqlite
     conn.query_row(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM subagent_runs
-                 WHERE conversation_id = ?1 AND delivered = 0
-                   AND status IN ('completed', 'error', 'interrupted')
-                   AND COALESCE(result, error) IS NOT NULL
-                   AND {})",
+                 WHERE conversation_id = ?1 AND {UNDELIVERED} AND {})",
             result_row_exists("0")
         ),
         [conversation_id],
@@ -231,7 +238,7 @@ pub fn forget_from(
     conn: &Connection,
     conversation_id: i64,
     from_id: i64,
-) -> Result<usize, rusqlite::Error> {
+) -> Result<(), rusqlite::Error> {
     conn.execute(
         &format!(
             "UPDATE subagent_runs SET delivered = 1
@@ -240,7 +247,23 @@ pub fn forget_from(
             result_row_exists("?2")
         ),
         rusqlite::params![conversation_id, from_id],
-    )
+    )?;
+    Ok(())
+}
+
+/// The runs among `run_ids` already marked delivered.
+pub fn delivered_among(
+    conn: &Connection,
+    run_ids: &[i64],
+) -> Result<std::collections::HashSet<i64>, rusqlite::Error> {
+    let ids = serde_json::to_string(run_ids)
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    conn.prepare_cached(
+        "SELECT id FROM subagent_runs
+         WHERE delivered = 1 AND id IN (SELECT value FROM json_each(?1))",
+    )?
+    .query_map([ids], |row| row.get(0))?
+    .collect()
 }
 
 /// The highest run id the database ever handed out (ids are never reused).
@@ -252,8 +275,9 @@ pub fn last_run_id(conn: &Connection) -> Result<i64, rusqlite::Error> {
     )
 }
 
-/// A run whose result no request has carried, as the recovery sweep
-/// leaves it: settled, with the report its `subagent_result` row holds.
+/// A run whose result no request has carried and whose `subagent_result`
+/// row is missing, as the recovery sweep leaves it: settled, with the
+/// report that row holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Undelivered {
     pub run_id: i64,
@@ -267,8 +291,8 @@ pub struct Undelivered {
 
 /// The recovery sweep's store step: `running` rows up to run id `cutoff`
 /// and not in `live` become `interrupted`, an `interrupted` row without a report gets
-/// [`INTERRUPTED_TEXT`], and every settled run with `delivered = 0` is
-/// returned, oldest first.
+/// [`INTERRUPTED_TEXT`], and every settled run with `delivered = 0` and
+/// no `subagent_result` row in its conversation is returned, oldest first.
 pub fn sweep(
     conn: &Connection,
     live: &std::collections::HashSet<i64>,
@@ -291,13 +315,13 @@ pub fn sweep(
          WHERE status = 'interrupted' AND error IS NULL",
         [INTERRUPTED_TEXT],
     )?;
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "SELECT id, conversation_id, agent, description, model, status, COALESCE(result, error)
          FROM subagent_runs
-         WHERE delivered = 0 AND status IN ('completed', 'error', 'interrupted')
-           AND COALESCE(result, error) IS NOT NULL
+         WHERE {UNDELIVERED} AND NOT {}
          ORDER BY id",
-    )?;
+        result_row_exists("0")
+    ))?;
     let rows = statement.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -325,22 +349,6 @@ pub fn sweep(
         }
     }
     Ok(undelivered)
-}
-
-/// Whether the conversation stores a `subagent_result` row for the run.
-pub fn has_result_row(
-    conn: &Connection,
-    conversation_id: i64,
-    run_id: i64,
-) -> Result<bool, rusqlite::Error> {
-    let prefix = super::child::result_prefix(run_id);
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM messages
-             WHERE conversation_id = ?1 AND role = ?2
-               AND substr(content, 1, length(?3)) = ?3)",
-        rusqlite::params![conversation_id, super::RESULT_ROLE, prefix],
-        |row| row.get(0),
-    )
 }
 
 /// The status a run row holds, if the row exists.
