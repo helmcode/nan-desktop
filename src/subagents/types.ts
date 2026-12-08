@@ -120,6 +120,11 @@ export function parseDone(payload: unknown): SubagentDone | null {
   return { conversationId: payload.conversation_id, runId: payload.run_id, status, summary: payload.summary };
 }
 
+/** The conversation of a `subagents://turn-started` payload, or null when it is malformed. */
+export function parseTurnStarted(payload: unknown): number | null {
+  return isRecord(payload) && isId(payload.conversation_id) ? payload.conversation_id : null;
+}
+
 export type RunsEvent =
   | { type: "update"; update: SubagentUpdate; at: number }
   | { type: "done"; done: SubagentDone };

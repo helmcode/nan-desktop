@@ -12,6 +12,13 @@ pub const TRANSCRIPT_CAP_BYTES: usize = 64 * 1024;
 /// Days a run row is kept after its last update.
 pub const RETENTION_DAYS: u32 = 30;
 
+/// The report of a run whose result could not be written.
+pub const UNSAVED_TEXT: &str = "The subagent finished, but its result could not be saved.";
+
+/// The report of a run the app closed on (or a realm switch aborted).
+pub const INTERRUPTED_TEXT: &str =
+    "The app closed while this subagent was running; it did not finish.";
+
 /// How a run stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -31,6 +38,19 @@ impl Status {
             Status::Cancelled => "cancelled",
             Status::Interrupted => "interrupted",
         }
+    }
+
+    /// The status a row stores.
+    pub fn parse(stored: &str) -> Option<Status> {
+        [
+            Status::Running,
+            Status::Completed,
+            Status::Error,
+            Status::Cancelled,
+            Status::Interrupted,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == stored)
     }
 }
 
@@ -132,12 +152,13 @@ pub struct Settled<'a> {
 }
 
 /// Settle a running run. A run that already settled is left as it is.
+/// Returns whether this call settled it.
 pub fn settle(
     conn: &Connection,
     run_id: i64,
     settled: &Settled<'_>,
-) -> Result<(), rusqlite::Error> {
-    conn.execute(
+) -> Result<bool, rusqlite::Error> {
+    let changed = conn.execute(
         "UPDATE subagent_runs
          SET status = ?2, rounds = ?3, tool_calls = ?4, result = ?5, error = ?6,
              transcript = COALESCE(?7, transcript),
@@ -153,11 +174,176 @@ pub fn settle(
             settled.transcript
         ],
     )?;
-    Ok(())
+    Ok(changed == 1)
+}
+
+/// SQL that holds when the run `subagent_runs.id` has its
+/// `subagent_result` row ([`super::child::result_prefix`]) in its
+/// conversation, at message id `min_id` (an SQL expression) or later.
+fn result_row_exists(min_id: &str) -> String {
+    let prefix = "'<subagent-result run_id=\"' || subagent_runs.id || '\" '";
+    format!(
+        "EXISTS (SELECT 1 FROM messages m
+             WHERE m.conversation_id = subagent_runs.conversation_id
+               AND m.id >= {min_id} AND m.role = '{}'
+               AND substr(m.content, 1, length({prefix})) = {prefix})",
+        super::RESULT_ROLE
+    )
+}
+
+/// Whether the conversation holds a settled result that no request has
+/// carried yet: a `completed`, `error` or `interrupted` run with its report
+/// stored, `delivered = 0` and its `subagent_result` row in the history
+/// (a result whose row is gone gets it back from the recovery sweep).
+pub fn pending(conn: &Connection, conversation_id: i64) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM subagent_runs
+                 WHERE conversation_id = ?1 AND delivered = 0
+                   AND status IN ('completed', 'error', 'interrupted')
+                   AND COALESCE(result, error) IS NOT NULL
+                   AND {})",
+            result_row_exists("0")
+        ),
+        [conversation_id],
+        |row| row.get(0),
+    )
+}
+
+/// Mark the runs whose result entered a request as delivered. Returns how
+/// many were not marked before.
+pub fn mark_delivered(conn: &Connection, run_ids: &[i64]) -> Result<usize, rusqlite::Error> {
+    let mut statement = conn
+        .prepare_cached("UPDATE subagent_runs SET delivered = 1 WHERE id = ?1 AND delivered = 0")?;
+    let mut marked = 0;
+    for run_id in run_ids {
+        marked += statement.execute([run_id])?;
+    }
+    Ok(marked)
+}
+
+/// The history of the conversation is cut at message `from_id` (an edit
+/// replaces it and every later message): the runs whose `subagent_result`
+/// row goes with it are marked delivered, so neither a wake-up nor the
+/// recovery sweep brings back a result the user discarded. Call it before
+/// the rows are deleted, in the same transaction.
+pub fn forget_from(
+    conn: &Connection,
+    conversation_id: i64,
+    from_id: i64,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        &format!(
+            "UPDATE subagent_runs SET delivered = 1
+             WHERE conversation_id = ?1 AND delivered = 0
+               AND {}",
+            result_row_exists("?2")
+        ),
+        rusqlite::params![conversation_id, from_id],
+    )
+}
+
+/// The highest run id the database ever handed out (ids are never reused).
+pub fn last_run_id(conn: &Connection) -> Result<i64, rusqlite::Error> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'subagent_runs'",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// A run whose result no request has carried, as the recovery sweep
+/// leaves it: settled, with the report its `subagent_result` row holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undelivered {
+    pub run_id: i64,
+    pub conversation_id: i64,
+    pub agent: String,
+    pub description: String,
+    pub model: String,
+    pub status: Status,
+    pub report: String,
+}
+
+/// The recovery sweep's store step: `running` rows up to run id `cutoff`
+/// and not in `live` become `interrupted`, an `interrupted` row without a report gets
+/// [`INTERRUPTED_TEXT`], and every settled run with `delivered = 0` is
+/// returned, oldest first.
+pub fn sweep(
+    conn: &Connection,
+    live: &std::collections::HashSet<i64>,
+    cutoff: i64,
+) -> Result<Vec<Undelivered>, rusqlite::Error> {
+    let running: Vec<i64> = conn
+        .prepare("SELECT id FROM subagent_runs WHERE status = 'running' AND id <= ?1")?
+        .query_map([cutoff], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for run_id in running.iter().filter(|id| !live.contains(id)) {
+        conn.execute(
+            "UPDATE subagent_runs
+             SET status = 'interrupted', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE id = ?1 AND status = 'running'",
+            [run_id],
+        )?;
+    }
+    conn.execute(
+        "UPDATE subagent_runs SET error = ?1
+         WHERE status = 'interrupted' AND error IS NULL",
+        [INTERRUPTED_TEXT],
+    )?;
+    let mut statement = conn.prepare(
+        "SELECT id, conversation_id, agent, description, model, status, COALESCE(result, error)
+         FROM subagent_runs
+         WHERE delivered = 0 AND status IN ('completed', 'error', 'interrupted')
+           AND COALESCE(result, error) IS NOT NULL
+         ORDER BY id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
+        ))
+    })?;
+    let mut undelivered = Vec::new();
+    for row in rows {
+        let (run_id, conversation_id, agent, description, model, status, report) = row?;
+        if let Some(status) = Status::parse(&status) {
+            undelivered.push(Undelivered {
+                run_id,
+                conversation_id,
+                agent,
+                description,
+                model,
+                status,
+                report,
+            });
+        }
+    }
+    Ok(undelivered)
+}
+
+/// Whether the conversation stores a `subagent_result` row for the run.
+pub fn has_result_row(
+    conn: &Connection,
+    conversation_id: i64,
+    run_id: i64,
+) -> Result<bool, rusqlite::Error> {
+    let prefix = super::child::result_prefix(run_id);
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages
+             WHERE conversation_id = ?1 AND role = ?2
+               AND substr(content, 1, length(?3)) = ?3)",
+        rusqlite::params![conversation_id, super::RESULT_ROLE, prefix],
+        |row| row.get(0),
+    )
 }
 
 /// The status a run row holds, if the row exists.
-#[cfg(test)]
 pub fn status_of(conn: &Connection, run_id: i64) -> Option<String> {
     conn.query_row(
         "SELECT status FROM subagent_runs WHERE id = ?1",

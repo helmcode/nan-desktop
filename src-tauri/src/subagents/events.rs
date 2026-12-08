@@ -1,11 +1,14 @@
 //! The events the cards follow. Both carry `conversation_id` and
 //! `run_id`; the renderer keeps the cards of the conversation it shows.
+//! `subagents://turn-started` tells the renderer that the core started a
+//! wake-up turn.
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 pub const UPDATE_EVENT: &str = "subagents://update";
 pub const DONE_EVENT: &str = "subagents://done";
+pub const TURN_STARTED_EVENT: &str = "subagents://turn-started";
 
 /// What a running child is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,4 +52,19 @@ pub fn emit_update(app: &AppHandle, payload: &UpdatePayload) {
 
 pub fn emit_done(app: &AppHandle, payload: &DonePayload) {
     let _ = app.emit_to("main", DONE_EVENT, payload);
+}
+
+/// `subagents://turn-started`: a wake-up turn of the conversation started.
+/// It streams and ends with the usual `chat://` events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TurnStartedPayload {
+    pub conversation_id: i64,
+}
+
+pub fn emit_turn_started(app: &AppHandle, conversation_id: i64) {
+    let _ = app.emit_to(
+        "main",
+        TURN_STARTED_EVENT,
+        TurnStartedPayload { conversation_id },
+    );
 }

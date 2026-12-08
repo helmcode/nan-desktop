@@ -1,0 +1,278 @@
+//! The wake-up turn: when a child settles and no parent turn is running,
+//! the core starts one by itself, with no user message, over the stored
+//! history (which now holds the result). A user send and a wake-up both
+//! go through the conversation's stream slot (`ChatState`), so exactly one
+//! turn runs:
+//! - a wake-up reserves only an idle slot ([`chat::reserve_idle_stream`]);
+//!   a running turn drains the result itself, or wakes again when it ends;
+//! - a user send that comes later supersedes the wake-up like any turn.
+//!
+//! Each side writes before it looks: a settle stores its row and then tries
+//! the slot; a turn releases its slot and then checks for undelivered
+//! results ([`end_turn`]); a wake-up that holds the slot and finds nothing
+//! releases it and checks once more. Whichever side looks last sees the
+//! other, so a result is never left waiting with no turn to carry it.
+//!
+//! A wake-up carries a [`Ticket`] taken where it began (the child's launch,
+//! or the start of the turn that ended). Stop and delete void the
+//! conversation's tickets ([`cancel`]) and a realm switch voids every
+//! ticket, each before it takes the stream slots away. The turn's task is
+//! spawned held ([`start`]): it is registered on its reservation, the
+//! ticket is checked once more, and only then does it run. So a voided
+//! wake-up either finds its ticket void or is aborted with the slot, before
+//! it emits anything or sends a request.
+//!
+//! A wake-up turn that runs claims the conversation ([`WakeIo::claim`]):
+//! no further wake-up starts for it until a request carries a result not
+//! carried before, or a new result is queued. A wake-up turn that carried
+//! nothing new never leads to another one.
+
+use std::future::Future;
+use std::path::Path;
+
+use tauri::{AppHandle, Manager};
+use tokio::sync::oneshot;
+
+use super::registry::Ticket;
+use super::{SubagentState, events, store};
+use crate::chat::{self, ChatState};
+use crate::chat_store;
+use crate::tools::share_artifact::ShareOffer;
+
+/// What a wake-up needs from the app.
+pub trait WakeIo {
+    /// Reserve the conversation's stream slot when no turn holds it.
+    fn reserve_idle(&self, conversation_id: i64) -> Option<u64>;
+    /// Give a reserved slot back.
+    fn release(&self, conversation_id: i64, generation: u64);
+    /// Whether a wake-up should start now ([`should_wake`]).
+    fn pending(&self, conversation_id: i64) -> bool;
+    /// Record that a wake-up turn of the conversation runs now
+    /// ([`SubagentState::claim`]). Returns whether it may.
+    fn claim(&self, conversation_id: i64) -> bool;
+    /// Spawn the turn's task, held until `ready` fires, and register it on
+    /// the reservation. `Ok(false)`: the reservation is gone (a send, a
+    /// Stop, a delete or a realm switch took the slot) and the task was
+    /// aborted before it ran.
+    fn spawn_held(
+        &self,
+        conversation_id: i64,
+        generation: u64,
+        ready: oneshot::Receiver<()>,
+    ) -> Result<bool, String>;
+}
+
+/// Start the wake-up turn when the conversation is idle and holds an
+/// undelivered result. Returns whether a turn started.
+/// A wake-up that has nothing to start for never touches the slot.
+pub fn wake(io: &impl WakeIo, conversation_id: i64) -> bool {
+    if !io.pending(conversation_id) {
+        return false;
+    }
+    loop {
+        let Some(generation) = io.reserve_idle(conversation_id) else {
+            return false;
+        };
+        let pending = io.pending(conversation_id);
+        if pending && start(io, conversation_id, generation) {
+            return true;
+        }
+        io.release(conversation_id, generation);
+        // A result stored while this slot was held found the slot taken:
+        // look again, now that it is free.
+        if pending || !io.pending(conversation_id) {
+            return false;
+        }
+    }
+}
+
+/// Start the turn on a reserved slot: spawn its task held, register it,
+/// check the wake-up once more and claim it, and only then let it run. Stop, delete and
+/// a realm switch void the ticket before they take the slot, so a task
+/// registered before that is aborted with the slot, and a check made after
+/// it fails. Returns whether the turn runs; when it does not, the caller
+/// gives the slot back.
+pub fn start(io: &impl WakeIo, conversation_id: i64, generation: u64) -> bool {
+    let (go, ready) = oneshot::channel();
+    match io.spawn_held(conversation_id, generation, ready) {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(err) => {
+            eprintln!(
+                "helmcode-desktop: wake-up turn for conversation {conversation_id} not started ({err})"
+            );
+            return false;
+        }
+    }
+    // Dropping `go` unsent ends the held task before it does anything.
+    io.pending(conversation_id) && io.claim(conversation_id) && go.send(()).is_ok()
+}
+
+/// The body of a held task: `turn` runs once `ready` fires, and never when
+/// its sender is dropped. `turn` does nothing until it is polled.
+pub async fn held(ready: oneshot::Receiver<()>, turn: impl Future<Output = ()>) {
+    if ready.await.is_ok() {
+        turn.await;
+    }
+}
+
+/// Whether a wake-up with `ticket` may start: the ticket still holds (no
+/// realm switch, Stop or delete since it was taken, the conversation's
+/// last delivery was recorded and no wake-up turn ran for it with nothing
+/// new carried since), its realm folder is the active one, and
+/// the conversation holds a settled result that no request has carried
+/// (a cancelled run never counts).
+pub fn should_wake(
+    state: &SubagentState,
+    active_dir: Option<&Path>,
+    ticket: &Ticket,
+    conversation_id: i64,
+) -> bool {
+    state.honors(conversation_id, ticket)
+        && active_dir == Some(ticket.dir.as_path())
+        && chat_store::open_db(&ticket.dir)
+            .is_ok_and(|conn| store::pending(&conn, conversation_id).unwrap_or(false))
+}
+
+/// The inputs of a wake-up turn, resolved in the core. The folder scope is
+/// the conversation's current one in `ToolsState`, read by the turn.
+pub struct TurnInputs {
+    pub profile_id: String,
+    /// The conversation's last assistant model while it is offered, else
+    /// [`chat::DEFAULT_MODEL`].
+    pub model: String,
+    pub skill: Option<crate::skills::ActiveSkill>,
+    pub continued: bool,
+    pub share_offer: ShareOffer,
+    pub video_note: Option<crate::video::context::Note>,
+}
+
+/// [`TurnInputs`] for the conversation, from its database. Fails when the
+/// conversation no longer exists.
+pub fn turn_inputs(
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    offered: &[String],
+) -> Result<TurnInputs, String> {
+    let conversation = chat_store::conversation_get(conn, conversation_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("unknown conversation id: {conversation_id}"))?;
+    let model = chat_store::last_assistant_model(conn, conversation_id)
+        .ok()
+        .flatten()
+        .filter(|model| offered.contains(model))
+        .unwrap_or_else(|| chat::DEFAULT_MODEL.to_string());
+    Ok(TurnInputs {
+        profile_id: conversation.profile_id,
+        model,
+        skill: None,
+        continued: false,
+        share_offer: ShareOffer::Off,
+        video_note: None,
+    })
+}
+
+/// [`WakeIo`] for the running app.
+struct AppWake<'a> {
+    app: &'a AppHandle,
+    ticket: Ticket,
+}
+
+impl WakeIo for AppWake<'_> {
+    fn reserve_idle(&self, conversation_id: i64) -> Option<u64> {
+        chat::reserve_idle_stream(&self.app.state::<ChatState>(), conversation_id)
+    }
+
+    fn release(&self, conversation_id: i64, generation: u64) {
+        chat::release_stream(&self.app.state::<ChatState>(), conversation_id, generation);
+    }
+
+    fn pending(&self, conversation_id: i64) -> bool {
+        let active = crate::realm::active_dir(self.app).ok();
+        should_wake(
+            &self.app.state::<SubagentState>(),
+            active.as_deref(),
+            &self.ticket,
+            conversation_id,
+        )
+    }
+
+    fn claim(&self, conversation_id: i64) -> bool {
+        self.app
+            .state::<SubagentState>()
+            .claim(conversation_id, &self.ticket)
+    }
+
+    fn spawn_held(
+        &self,
+        conversation_id: i64,
+        generation: u64,
+        ready: oneshot::Receiver<()>,
+    ) -> Result<bool, String> {
+        let window = self
+            .app
+            .get_webview_window("main")
+            .ok_or("no chat window")?
+            .as_ref()
+            .window();
+        let dir = self.ticket.dir.clone();
+        let conn = chat_store::open_db(&dir)?;
+        let inputs = turn_inputs(&conn, conversation_id, &chat::chat_models_config().models)?;
+        let app = self.app.clone();
+        let turn = async move {
+            // First, so the renderer marks the turn before any of its events.
+            events::emit_turn_started(&app, conversation_id);
+            chat::run_chat_stream(
+                app.clone(),
+                window,
+                dir,
+                conversation_id,
+                inputs.profile_id,
+                inputs.model,
+                inputs.skill,
+                generation,
+                inputs.continued,
+                inputs.share_offer,
+                inputs.video_note,
+            )
+            .await;
+        };
+        let handle = tauri::async_runtime::spawn(held(ready, turn));
+        chat::attach_stream(
+            &self.app.state::<ChatState>(),
+            conversation_id,
+            generation,
+            handle,
+        )
+    }
+}
+
+/// A child of the conversation settled; `ticket` was taken at its launch.
+pub fn wake_app(app: &AppHandle, ticket: Ticket, conversation_id: i64) -> bool {
+    wake(&AppWake { app, ticket }, conversation_id)
+}
+
+/// The ticket of a turn that starts now in the realm folder `dir`.
+pub fn turn_ticket(app: &AppHandle, dir: &Path, conversation_id: i64) -> Ticket {
+    app.state::<SubagentState>().ticket(dir, conversation_id)
+}
+
+/// A turn of the conversation ended: give its slot back and, when it still
+/// held it (no send, Stop, delete or realm switch replaced it), wake the
+/// conversation for results that settled after its last round. `ticket`
+/// was taken when the turn started, so a Stop since then voids it. The
+/// wake-up reads the database, so it runs on a blocking thread.
+pub fn end_turn(app: &AppHandle, ticket: Ticket, conversation_id: i64, generation: u64) {
+    if chat::release_stream(&app.state::<ChatState>(), conversation_id, generation) {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            wake_app(&app, ticket, conversation_id);
+        });
+    }
+}
+
+/// Stop or delete on the conversation: no wake-up taken before now
+/// starts. Called before the conversation's stream is aborted.
+pub fn cancel(app: &AppHandle, conversation_id: i64) {
+    app.state::<SubagentState>().cancel(conversation_id);
+}

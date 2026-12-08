@@ -362,8 +362,10 @@ pub fn logout_accounts(root: &std::path::Path, profile_id: &str) -> Vec<String> 
 /// temp namespace): a realm switch must not leak a reply, an approval card
 /// or a temp file into the next user's window.
 fn stop_realm_tasks(app: &AppHandle) {
-    crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
+    // Children first: it closes the registry, so no wake-up turn starts
+    // after the streams are aborted.
     crate::subagents::abort_all(app);
+    crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();
@@ -426,7 +428,8 @@ pub fn bind_and_store(
 }
 
 /// [`bind_and_store`] against the running app: stops the previous realm's
-/// tasks first, then binds and stores.
+/// tasks first, then binds and stores, then reopens subagents for the realm
+/// active after it, also when the bind failed.
 fn store_credentials(
     app: &AppHandle,
     profile_id: &str,
@@ -435,11 +438,22 @@ fn store_credentials(
     session_token: &str,
 ) -> Result<bool, ErrorKind> {
     stop_realm_tasks(app);
+    let stored = bind_realm(app, profile_id, identity, api_key, session_token);
+    crate::subagents::open_realm(app);
+    stored
+}
+
+/// The bind and store steps of [`store_credentials`].
+fn bind_realm(
+    app: &AppHandle,
+    profile_id: &str,
+    identity: &crate::realm::Identity,
+    api_key: &str,
+    session_token: &str,
+) -> Result<bool, ErrorKind> {
     let root = app.path().app_data_dir().map_err(|_| ErrorKind::Protocol)?;
     let vault = crate::credentials::store().map_err(credential_error)?;
-    let fresh = bind_and_store(&root, vault, profile_id, identity, api_key, session_token)?;
-    crate::subagents::open_realm(app);
-    Ok(fresh)
+    bind_and_store(&root, vault, profile_id, identity, api_key, session_token)
 }
 
 /// Credential-storage failures are local device failures, not server errors.

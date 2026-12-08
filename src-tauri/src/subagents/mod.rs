@@ -4,9 +4,14 @@
 //!
 //! A child's result is stored as a `subagent_result` message row, then
 //! queued in the conversation's inbox, which the running parent turn drains
-//! between rounds. When no turn is running the row is read by the next one.
+//! between rounds. When no turn is running the core starts one by itself
+//! (the wake-up turn, [`wake`]) over the stored history. A run is marked
+//! `delivered` once its result entered a request; the recovery sweep on
+//! realm open gives undelivered runs their row without starting a turn.
 //! Stop on the conversation, deleting it, a per-run Stop and a realm switch
-//! abort children; a stopped run delivers nothing.
+//! abort children; a stopped run delivers nothing and wakes nothing, and
+//! after a Stop or a delete no wake-up starts for results that were
+//! already stored: they ride with the user's next message.
 
 pub mod agents;
 pub mod child;
@@ -16,9 +21,10 @@ pub mod registry;
 pub mod store;
 #[cfg(test)]
 mod tests;
+pub mod wake;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -32,7 +38,7 @@ use child::{ChildHost, ChildIo, Progress, Settlement};
 use events::{DonePayload, Phase, UpdatePayload};
 pub use prompts::tool_definition;
 pub use registry::SubagentState;
-use registry::{InboxItem, Refused, Run};
+use registry::{InboxItem, Refused, Run, Ticket};
 use store::Status;
 
 /// The tool's name.
@@ -98,6 +104,8 @@ impl RunScope {
 /// What a child task needs.
 struct Job {
     app: AppHandle,
+    /// Where a wake-up for the run's result begins, taken at launch.
+    ticket: Ticket,
     scope: RunScope,
     agent: Agent,
     description: String,
@@ -127,6 +135,7 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
     let system = prompts::system_prompt(task.agent, workspace.as_ref(), &prompts::today());
     let conn = chat_store::open_db(&parent.dir).map_err(|_| unavailable())?;
     let state = app.state::<SubagentState>();
+    let ticket = state.ticket(&parent.dir, parent.conversation_id);
     let run = Run {
         conversation_id: parent.conversation_id,
         agent: task.agent,
@@ -152,6 +161,7 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
         })
         .map_err(|refused| match refused {
             Refused::Full => ToolError::too_many(),
+            Refused::Closed => unavailable(),
             Refused::Store(err) => {
                 eprintln!(
                     "helmcode-desktop: subagent run for conversation {} not stored ({err})",
@@ -162,6 +172,7 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
         })?;
     let job = Job {
         app: app.clone(),
+        ticket,
         scope: RunScope::new(&parent, run_id),
         agent: task.agent,
         description: task.description,
@@ -218,6 +229,7 @@ fn connect(profile_id: &str) -> Result<(reqwest::Client, String, String), ErrorK
 
 async fn run_job(job: Job) {
     let app = job.app.clone();
+    let ticket = job.ticket.clone();
     let run_id = job.scope.run_id;
     let settlement = match connect(&job.scope.profile_id) {
         Ok((client, base, key)) => {
@@ -236,9 +248,14 @@ async fn run_job(job: Job) {
         }
         Err(kind) => Settlement::failed(&job.prompt, kind),
     };
-    if let Some(done) = settle_run(&app.state::<SubagentState>(), run_id, &settlement) {
-        events::emit_done(&app, &done);
-    }
+    // Writing the result may wait between retries: off the async workers.
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(done) = settle_run(&app.state::<SubagentState>(), run_id, &settlement) {
+            events::emit_done(&app, &done);
+            wake::wake_app(&app, ticket, done.conversation_id);
+        }
+    })
+    .await;
 }
 
 /// The app side of a running child.
@@ -293,18 +310,48 @@ impl ChildIo for AppIo {
     }
 }
 
+/// The pauses before each new attempt at writing a settled run.
+const SETTLE_RETRY_MS: [u64; 2] = [50, 250];
+
+/// Run `write`, and again after each pause of [`SETTLE_RETRY_MS`] while it
+/// fails. Returns its last outcome.
+pub fn retry_write<T>(mut write: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut outcome = write();
+    for pause in SETTLE_RETRY_MS {
+        if outcome.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(pause));
+        outcome = write();
+    }
+    outcome
+}
+
 /// A finished child: when the run is still in the registry (nothing
-/// stopped it), store its settlement and its `subagent_result` row, queue
-/// the result for the running parent turn and report the run. A result
-/// that could not be stored is still queued (under [`unstored_row_id`])
-/// and the failure is logged. Returns the card's `done` event.
+/// stopped it), settle it ([`settle_taken`]). Returns the card's `done`
+/// event.
 pub fn settle_run(
     state: &SubagentState,
     run_id: i64,
     settlement: &Settlement,
 ) -> Option<DonePayload> {
     let run = state.take(run_id)?;
-    let completed = settlement.status == Status::Completed;
+    Some(settle_taken(state, run_id, run, settlement))
+}
+
+/// Store a taken run's settlement and its `subagent_result` row in one
+/// transaction ([`retry_write`]), then let the run leave
+/// the registry and queue the result for the running parent turn. The row
+/// is written only by the call that moves the run out of `running`; a run
+/// something else settled keeps that state and delivers nothing here. A
+/// result that could not be written is reported as an `error` with
+/// [`store::UNSAVED_TEXT`] and is neither queued nor deliverable.
+pub fn settle_taken(
+    state: &SubagentState,
+    run_id: i64,
+    run: Run,
+    settlement: &Settlement,
+) -> DonePayload {
     let content = child::result_message(
         run_id,
         run.agent.name(),
@@ -312,75 +359,99 @@ pub fn settle_run(
         settlement.status,
         &settlement.report,
     );
-    let stored = chat_store::open_db(&run.dir).and_then(|conn| {
-        let settled = store::Settled {
-            status: settlement.status,
-            rounds: settlement.rounds,
-            tool_calls: settlement.tool_calls,
-            result: completed.then_some(settlement.report.as_str()),
-            error: (!completed).then_some(settlement.report.as_str()),
-            transcript: Some(&settlement.transcript),
-        };
-        let _ = store::settle(&conn, run_id, &settled);
-        chat_store::insert_message(
-            &conn,
-            run.conversation_id,
-            RESULT_ROLE,
-            &content,
-            Some(&run.model),
-        )
-        .map_err(|e| e.to_string())
-    });
-    let row_id = stored.unwrap_or_else(|err| {
-        eprintln!("helmcode-desktop: subagent run {run_id} result not stored ({err})");
-        unstored_row_id(run_id)
-    });
-    state.push_inbox(run.conversation_id, InboxItem { row_id, content });
+    let stored = retry_write(|| store_settled(&run, run_id, settlement, &content));
+    let (status, summary, result) = match stored {
+        Ok(Some(row_id)) => (
+            settlement.status,
+            settlement.report.clone(),
+            Some((run.conversation_id, InboxItem { row_id, content })),
+        ),
+        Ok(None) => {
+            let status = chat_store::open_db(&run.dir)
+                .ok()
+                .and_then(|conn| store::status_of(&conn, run_id))
+                .and_then(|stored| Status::parse(&stored))
+                .unwrap_or(Status::Interrupted);
+            (status, String::new(), None)
+        }
+        Err(err) => {
+            eprintln!("helmcode-desktop: subagent run {run_id} result not stored ({err})");
+            (Status::Error, store::UNSAVED_TEXT.to_string(), None)
+        }
+    };
+    state.finish(run_id, result);
     #[cfg(test)]
-    REPORTED.with(|reported| {
-        reported
-            .borrow_mut()
-            .push((run_id, settlement.status.as_str()))
-    });
-    report(
-        &run,
-        settlement.status,
-        settlement.rounds,
-        settlement.tool_calls,
-    );
-    Some(DonePayload {
+    REPORTED.with(|reported| reported.borrow_mut().push((run_id, status.as_str())));
+    report(&run, status, settlement.rounds, settlement.tool_calls);
+    DonePayload {
         conversation_id: run.conversation_id,
         run_id,
-        status: settlement.status.as_str(),
-        summary: settlement.report.clone(),
-    })
+        status: status.as_str(),
+        summary,
+    }
 }
 
-/// The inbox id of a result whose row could not be stored: negative, so
-/// no stored row of the turn's history can match it.
-pub fn unstored_row_id(run_id: i64) -> i64 {
-    -run_id.saturating_abs()
+/// One attempt at [`settle_taken`]'s transaction: the result row's id, or
+/// `None` when the run was no longer `running`.
+fn store_settled(
+    run: &Run,
+    run_id: i64,
+    settlement: &Settlement,
+    content: &str,
+) -> Result<Option<i64>, String> {
+    let conn = chat_store::open_db(&run.dir)?;
+    let completed = settlement.status == Status::Completed;
+    let settled = store::Settled {
+        status: settlement.status,
+        rounds: settlement.rounds,
+        tool_calls: settlement.tool_calls,
+        result: completed.then_some(settlement.report.as_str()),
+        error: (!completed).then_some(settlement.report.as_str()),
+        transcript: Some(&settlement.transcript),
+    };
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if !store::settle(&tx, run_id, &settled).map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let row_id = chat_store::insert_message(
+        &tx,
+        run.conversation_id,
+        RESULT_ROLE,
+        content,
+        Some(&run.model),
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(Some(row_id))
 }
 
 /// Abort a run taken out of the registry: its task, its commands, and its
-/// row marked `status` (`cancelled` or `interrupted`). Nothing is
-/// delivered. Returns the card's `done` event.
-pub fn end_run(run_id: i64, run: Run, status: Status) -> DonePayload {
+/// row marked `status` (`cancelled` or `interrupted`), then it leaves the
+/// registry. Nothing is delivered. Returns the card's `done` event.
+pub fn end_run(state: &SubagentState, run_id: i64, run: Run, status: Status) -> DonePayload {
     if let Some(handle) = &run.handle {
         handle.abort();
     }
     crate::process::stop_owner_commands(run.conversation_id, Owner::Run(run_id));
-    if let Ok(conn) = chat_store::open_db(&run.dir) {
-        let settled = store::Settled {
-            status,
-            rounds: run.rounds,
-            tool_calls: run.tool_calls,
-            result: None,
-            error: None,
-            transcript: None,
-        };
-        let _ = store::settle(&conn, run_id, &settled);
+    let settled = store::Settled {
+        status,
+        rounds: run.rounds,
+        tool_calls: run.tool_calls,
+        result: None,
+        error: None,
+        transcript: None,
+    };
+    let written = retry_write(|| {
+        let conn = chat_store::open_db(&run.dir)?;
+        store::settle(&conn, run_id, &settled).map_err(|e| e.to_string())
+    });
+    if let Err(err) = written {
+        eprintln!(
+            "helmcode-desktop: subagent run {run_id} not marked {} ({err})",
+            status.as_str()
+        );
     }
+    state.finish(run_id, None);
     #[cfg(test)]
     REPORTED.with(|reported| reported.borrow_mut().push((run_id, status.as_str())));
     report(&run, status, run.rounds, run.tool_calls);
@@ -416,9 +487,50 @@ fn report(run: &Run, status: Status, rounds: usize, tool_calls: usize) {
 }
 
 /// The parent loop's inbox step: the conversation's settled results that
-/// the turn's history does not already hold, as user messages.
-pub fn drain_inbox(app: &AppHandle, conversation_id: i64, rows: &[ChatMessageRow]) -> Vec<Value> {
-    inbox_messages(&app.state::<SubagentState>(), conversation_id, rows)
+/// the turn's history does not already hold, as user messages. Every
+/// result the request now carries is marked delivered.
+pub fn drain_inbox(
+    app: &AppHandle,
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    rows: &[ChatMessageRow],
+) -> Vec<Value> {
+    deliver(&app.state::<SubagentState>(), conn, conversation_id, rows)
+}
+
+/// [`drain_inbox`] over a registry and a database: the drained results
+/// and the history's `subagent_result` rows are the ones the request
+/// carries, and their runs are marked delivered. While that mark cannot be
+/// written the conversation is held: no wake-up starts for it, so a
+/// failing write never turns into a loop of requests.
+pub fn deliver(
+    state: &SubagentState,
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    rows: &[ChatMessageRow],
+) -> Vec<Value> {
+    let messages = inbox_messages(state, conversation_id, rows);
+    let carried: Vec<i64> = rows
+        .iter()
+        .filter(|row| row.role == RESULT_ROLE)
+        .map(|row| row.content.as_str())
+        .chain(
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_str()),
+        )
+        .filter_map(child::result_run_id)
+        .collect();
+    let marked = store::mark_delivered(conn, &carried);
+    match &marked {
+        Ok(0) => {}
+        Ok(_) => state.carried(conversation_id),
+        Err(err) => eprintln!(
+            "helmcode-desktop: subagent results of conversation {conversation_id} not marked delivered ({err})"
+        ),
+    }
+    state.set_held(conversation_id, marked.is_err());
+    messages
 }
 
 /// [`drain_inbox`] over a registry.
@@ -435,24 +547,72 @@ pub fn inbox_messages(
         .collect()
 }
 
-/// A realm opens (app start, a sign-in that switches realms): its
-/// subagent housekeeping runs once, in the background.
+/// A realm opens (app start, a sign-in that switches realms): its children
+/// are admitted and wake-ups may start again, and its subagent housekeeping
+/// runs once, in the background.
 pub fn open_realm(app: &AppHandle) {
     let Ok(dir) = crate::realm::active_dir(app) else {
         return;
     };
+    app.state::<SubagentState>().reopen(&dir);
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(err) = open_realm_in(&dir) {
+        if let Err(err) = open_realm_in(&app.state::<SubagentState>(), &dir) {
             eprintln!("helmcode-desktop: subagent housekeeping failed ({err})");
         }
     });
 }
 
 /// [`open_realm`] for the realm folder `dir`: drop the runs past
-/// retention. Returns how many.
-pub fn open_realm_in(dir: &std::path::Path) -> Result<usize, String> {
+/// retention, then the recovery sweep ([`recover`]), outside the registry
+/// lock. Returns how many runs were dropped. The last run id is read
+/// before the live runs: a run admitted after that read has a higher id
+/// and the sweep leaves it alone, and a run that leaves the live set has
+/// written its final row first.
+pub fn open_realm_in(state: &SubagentState, dir: &Path) -> Result<usize, String> {
     let conn = chat_store::open_db(dir)?;
-    store::prune(&conn).map_err(|e| e.to_string())
+    let pruned = store::prune(&conn).map_err(|e| e.to_string())?;
+    let cutoff = store::last_run_id(&conn).map_err(|e| e.to_string())?;
+    let live = state.live(dir).ok_or("subagent registry unavailable")?;
+    recover(&conn, &live, cutoff)?;
+    Ok(pruned)
+}
+
+/// The recovery sweep, in one transaction: runs left `running` (up to run
+/// id `cutoff`, not in `live`) become `interrupted`, and every undelivered run gets its
+/// `subagent_result` row if it has none, so it rides with the
+/// conversation's next turn. It never starts a turn. Returns how many rows
+/// it stored.
+pub fn recover(
+    conn: &rusqlite::Connection,
+    live: &HashSet<i64>,
+    cutoff: i64,
+) -> Result<usize, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut stored = 0;
+    for run in store::sweep(&tx, live, cutoff).map_err(|e| e.to_string())? {
+        if store::has_result_row(&tx, run.conversation_id, run.run_id).map_err(|e| e.to_string())? {
+            continue;
+        }
+        let content = child::result_message(
+            run.run_id,
+            &run.agent,
+            &run.description,
+            run.status,
+            &run.report,
+        );
+        chat_store::insert_message(
+            &tx,
+            run.conversation_id,
+            RESULT_ROLE,
+            &content,
+            Some(&run.model),
+        )
+        .map_err(|e| e.to_string())?;
+        stored += 1;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(stored)
 }
 
 /// Stop on a conversation (and deleting it): abort its children, mark them
@@ -462,7 +622,12 @@ pub fn stop_conversation(app: &AppHandle, conversation_id: i64) {
         .state::<SubagentState>()
         .take_conversation(conversation_id);
     for (run_id, run) in runs {
-        let done = end_run(run_id, run, Status::Cancelled);
+        let done = end_run(
+            &app.state::<SubagentState>(),
+            run_id,
+            run,
+            Status::Cancelled,
+        );
         events::emit_done(app, &done);
     }
 }
@@ -470,8 +635,9 @@ pub fn stop_conversation(app: &AppHandle, conversation_id: i64) {
 /// A realm switch: abort every child and mark it `interrupted` in its own
 /// realm. No event: the next user's window must not see the cards.
 pub fn abort_all(app: &AppHandle) {
-    for (run_id, run) in app.state::<SubagentState>().take_all() {
-        end_run(run_id, run, Status::Interrupted);
+    let state = app.state::<SubagentState>();
+    for (run_id, run) in state.take_all() {
+        end_run(&state, run_id, run, Status::Interrupted);
     }
 }
 
@@ -481,7 +647,12 @@ pub async fn subagents_stop(app: AppHandle, run_id: i64) -> Result<bool, String>
     let Some(run) = app.state::<SubagentState>().take(run_id) else {
         return Ok(false);
     };
-    let done = end_run(run_id, run, Status::Cancelled);
+    let done = end_run(
+        &app.state::<SubagentState>(),
+        run_id,
+        run,
+        Status::Cancelled,
+    );
     events::emit_done(&app, &done);
     Ok(true)
 }

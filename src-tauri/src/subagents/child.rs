@@ -411,10 +411,26 @@ pub fn result_message(
     }
     let body = escape_result_tags(&body);
     format!(
-        "<subagent-result run_id=\"{run_id}\" agent=\"{}\" description=\"{}\" status=\"{}\">\n{}{body}\n</subagent-result>",
+        "{}agent=\"{}\" description=\"{}\" status=\"{}\">\n{}{body}\n</subagent-result>",
+        result_prefix(run_id),
         attribute(agent),
         attribute(description),
         status.as_str(),
         crate::turn::TRACE_RESULT_MARKER
     )
+}
+
+/// How a run's `subagent_result` content starts: the tag and its run id.
+pub fn result_prefix(run_id: i64) -> String {
+    format!("<subagent-result run_id=\"{run_id}\" ")
+}
+
+/// The run id of a `subagent_result` content.
+pub fn result_run_id(content: &str) -> Option<i64> {
+    content
+        .strip_prefix("<subagent-result run_id=\"")?
+        .split('"')
+        .next()?
+        .parse()
+        .ok()
 }

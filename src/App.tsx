@@ -198,6 +198,7 @@ import { RecentsSection } from "./sidebar/RecentsSection";
 import { SubagentCards, SubagentResult } from "./subagents/SubagentCard";
 import { lastReplyId, RESULT_ROLE } from "./subagents/types";
 import { useSubagents } from "./subagents/useSubagents";
+import { useWakeTurns } from "./subagents/useWakeTurns";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
 import "./sidebar/sidebar.css";
@@ -1190,6 +1191,17 @@ function ChatShell({
       setMessages([]);
     }
   }, []);
+
+  // A wake-up turn (the core resumed the chat for a subagent's result)
+  // streams like any turn, so the composer queues meanwhile.
+  const wakeTurnStarted = useCallback(
+    (conversationId: number) => {
+      setStreamingIds((prev) => new Set(prev).add(conversationId));
+      if (activeConvRef.current === conversationId) void loadMessages(conversationId);
+    },
+    [loadMessages],
+  );
+  useWakeTurns(wakeTurnStarted);
 
   // Round 15 (F4): "Save as skill" drafts. The model's distilled draft per
   // conversation (chat://skill_draft), the conversations whose "Save as

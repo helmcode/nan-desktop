@@ -990,18 +990,21 @@ fn has_active_stream(state: &ChatState, conversation_id: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// A stream id no other reservation has had or will have in this process.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Atomically abort the previous stream for `conversation_id` (if any) and
-/// reserve the next generation. No handle yet — `attach_stream` adds it.
-fn reserve_stream(state: &ChatState, conversation_id: i64) -> Result<u64, String> {
+/// reserve a new generation. No handle yet — `attach_stream` adds it.
+pub(crate) fn reserve_stream(state: &ChatState, conversation_id: i64) -> Result<u64, String> {
     let mut guard = state
         .0
         .lock()
         .map_err(|_| "chat state mutex poisoned".to_string())?;
     let map_key = conversation_id.to_string();
-    let generation = guard
-        .get(&map_key)
-        .map(|(entry_gen, _)| entry_gen + 1)
-        .unwrap_or(1);
+    let generation = next_generation();
     if let Some((_, Some(handle))) = guard.remove(&map_key) {
         handle.abort();
     }
@@ -1009,15 +1012,25 @@ fn reserve_stream(state: &ChatState, conversation_id: i64) -> Result<u64, String
     Ok(generation)
 }
 
+/// Reserve the stream of an idle conversation; never supersedes a turn.
+pub(crate) fn reserve_idle_stream(state: &ChatState, conversation_id: i64) -> Option<u64> {
+    use std::collections::hash_map::Entry;
+    match state.0.lock().ok()?.entry(conversation_id.to_string()) {
+        Entry::Occupied(_) => None,
+        Entry::Vacant(slot) => Some(slot.insert((next_generation(), None)).0),
+    }
+}
+
 /// Attach the freshly spawned handle to its reserved generation. If another
 /// send already superseded this one (a higher generation is registered), the
 /// handle is aborted immediately — the superseded task never streams.
-fn attach_stream(
+/// Returns whether the handle was attached.
+pub(crate) fn attach_stream(
     state: &ChatState,
     conversation_id: i64,
     generation: u64,
     handle: JoinHandle<()>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut guard = state
         .0
         .lock()
@@ -1026,24 +1039,25 @@ fn attach_stream(
     match guard.get(&map_key) {
         Some((entry_gen, _)) if *entry_gen == generation => {
             guard.insert(map_key, (generation, Some(handle)));
-            Ok(())
+            Ok(true)
         }
         _ => {
             handle.abort();
-            Ok(())
+            Ok(false)
         }
     }
 }
 
 /// Remove this task's registry entry — but only if it is still the newest
 /// (a superseding task must not be evicted by the stream it replaced).
-fn release_stream(state: &ChatState, conversation_id: i64, generation: u64) {
-    if let Ok(mut guard) = state.0.lock() {
-        let map_key = conversation_id.to_string();
-        if guard.get(&map_key).map(|(entry_gen, _)| *entry_gen) == Some(generation) {
-            guard.remove(&map_key);
-        }
-    }
+/// Returns whether it was.
+pub(crate) fn release_stream(state: &ChatState, conversation_id: i64, generation: u64) -> bool {
+    let Ok(mut guard) = state.0.lock() else {
+        return false;
+    };
+    let map_key = conversation_id.to_string();
+    let newest = guard.get(&map_key).map(|(entry_gen, _)| *entry_gen) == Some(generation);
+    newest && guard.remove(&map_key).is_some()
 }
 
 /// Abort and remove the active stream entry for a conversation — the stop
@@ -1052,7 +1066,7 @@ fn release_stream(state: &ChatState, conversation_id: i64, generation: u64) {
 /// entry existed. An entry without an attached handle yet (a send that has
 /// not spawned its task) counts as active: `attach_stream` will abort that
 /// task the moment it registers.
-fn abort_stream(state: &ChatState, conversation_id: i64) -> Result<bool, String> {
+pub(crate) fn abort_stream(state: &ChatState, conversation_id: i64) -> Result<bool, String> {
     let mut guard = state
         .0
         .lock()
@@ -1367,6 +1381,7 @@ pub fn chat_stop(app: AppHandle, conversation_id: i64) -> Result<(), String> {
 /// closing the in-app browser that reply was driving). What already
 /// arrived stays persisted.
 pub(crate) fn stop_reply(app: &AppHandle, conversation_id: i64) -> Result<(), String> {
+    crate::subagents::wake::cancel(app, conversation_id);
     let aborted = abort_reply(app, conversation_id);
     // The aborted turn can no longer start a run; then its runs stop.
     crate::subagents::stop_conversation(app, conversation_id);
@@ -1413,7 +1428,7 @@ pub(crate) fn finish_stopped_reply(app: &AppHandle, conversation_id: i64) -> Res
 /// SSE reply, accumulate deltas, persist the assistant message on success.
 /// `generation` identifies this task in the active-stream registry.
 #[allow(clippy::too_many_arguments)]
-async fn run_chat_stream(
+pub(crate) async fn run_chat_stream(
     app: AppHandle,
     window: Window,
     // The realm folder resolved by `chat_send` (never re-resolved here: a
@@ -1430,6 +1445,7 @@ async fn run_chat_stream(
 ) {
     let share_tool = share_offer == tools::share_artifact::ShareOffer::On;
     let state = app.state::<ChatState>();
+    let ticket = crate::subagents::wake::turn_ticket(&app, &dir, conversation_id);
     // The one place a turn is summarized (an abort reports `user_stop`).
     let tracker = TurnTracker::start(&profile_id, &model, continued);
     // An aborted task (Stop, a new send, a realm switch) ends the command
@@ -1574,7 +1590,7 @@ async fn run_chat_stream(
     };
     crate::agent_loop::run(config, host).await;
     commands.disarm();
-    release_stream(&state, conversation_id, generation);
+    crate::subagents::wake::end_turn(&app, ticket, conversation_id, generation);
 }
 
 /// Report a classified failure of a turn: `error_shown` telemetry and
@@ -1688,6 +1704,7 @@ impl crate::agent_loop::Host for TurnHost {
         self.tracker.rounds += 1;
         messages.extend(crate::subagents::drain_inbox(
             &self.app,
+            &self.conn,
             self.conversation_id,
             &self.rows,
         ));
@@ -2344,6 +2361,8 @@ pub fn conversation_create(
 /// Delete a conversation and its messages.
 #[tauri::command]
 pub fn conversation_delete(app: AppHandle, conversation_id: i64) -> Result<(), String> {
+    crate::subagents::wake::cancel(&app, conversation_id);
+    let _ = abort_reply(&app, conversation_id);
     crate::subagents::stop_conversation(&app, conversation_id);
     let dir = crate::realm::active_dir(&app)?;
     let conn = chat_store::open_db(&dir)?;
@@ -2513,11 +2532,9 @@ mod tests {
             "an active stream entry existed"
         );
         // The registry entry is gone: a second stop is a no-op `false`, and
-        // the slot is fresh again for a new send (generations only need to
-        // exceed the entry currently in the map — at most one per
-        // conversation exists at any time).
+        // a new send gets an id no reservation has had.
         assert!(!abort_stream(&state, 7).expect("second abort"));
-        assert_eq!(reserve_stream(&state, 7).expect("reserve again"), 1);
+        assert!(reserve_stream(&state, 7).expect("reserve again") > generation);
     }
 
     #[test]
