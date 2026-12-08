@@ -16,7 +16,7 @@ import {
   type Nudge,
   type NudgeScope,
 } from "./chat/allowNudge";
-import { approvalsReducer, placeCards, type ApprovalCardState } from "./chat/approvals";
+import { approvalsReducer, pendingConversationIds, placeCards, type ApprovalCardState } from "./chat/approvals";
 import { lastProducedTarget, type DeclaredOutput } from "./chat/autoOpen";
 import { rowsForDisplay, titleFromFirstMessage, withConversation } from "./chat/conversationList";
 import { messageFiles } from "./chat/filePaths";
@@ -195,6 +195,9 @@ import { IntelligencePicker } from "./intelligence/IntelligencePicker";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { RecentsSection } from "./sidebar/RecentsSection";
+import { SubagentCards, SubagentResult } from "./subagents/SubagentCard";
+import { lastReplyId, RESULT_ROLE } from "./subagents/types";
+import { useSubagents } from "./subagents/useSubagents";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
 import "./sidebar/sidebar.css";
@@ -929,6 +932,7 @@ function ChatShell({
 
   // Inline approval cards (S14) and per-conversation preview pane (S21).
   const [approvals, dispatchApproval] = useReducer(approvalsReducer, [] as ApprovalCardState[]);
+  const subagents = useSubagents(activeConvId);
   const [previews, setPreviews] = useState<Map<number, PreviewState>>(() => new Map());
 
   // Per-conversation folder selection (composer picker): none by default.
@@ -2938,6 +2942,7 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
+  const awaitingIds = pendingConversationIds(approvals);
   // The open conversation's allow-mode suggestions (folder and browser),
   // anchored like the cards.
   const activeNudges = nudges.active.filter((nudge) => nudge.conversationId === activeConvId);
@@ -2973,6 +2978,7 @@ function ChatShell({
   };
 
   const renderMessage = (m: ChatMessageRow): ReactNode => {
+    if (m.role === RESULT_ROLE) return <SubagentResult message={m} />;
     if (m.role !== "assistant") {
       return (
         <UserMessage
@@ -3018,7 +3024,7 @@ function ChatShell({
       !streamingActive &&
       !(activeConvId !== null && wantsFlush(queues, activeConvId)) &&
       isContinuable(m.end_reason) &&
-      messages[messages.length - 1]?.id === m.id;
+      lastReplyId(messages) === m.id;
     // A row that was only tool markup has nothing to show (S16).
     if (
       visible.trim().length === 0 &&
@@ -3200,6 +3206,9 @@ function ChatShell({
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
                       <span className="conv-title">{c.title}</span>
+                      {awaitingIds.has(c.id) && (
+                        <span className="conv-approval-dot" role="img" aria-label={t.sidebar.pendingApproval} />
+                      )}
                       {live && (
                         <>
                           <span className="pulse-dot" aria-hidden="true" />
@@ -3474,6 +3483,7 @@ function ChatShell({
                     )}
                   </article>
                 )}
+                <SubagentCards runs={subagents.runs} now={subagents.now} messages={messages} onStop={subagents.stop} />
                 {imageGeneratingActive && (
                   <article className="msg msg-assistant" role="status">
                     <p className="activity">

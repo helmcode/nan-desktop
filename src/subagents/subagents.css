@@ -1,0 +1,110 @@
+/* Subagent cards: one per child run, in the chat flow. */
+
+.subagent-cards,
+.subagent-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.subagent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.6rem 0.8rem;
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  font-size: 0.86rem;
+}
+
+.subagent-card.subagent-error {
+  border-color: rgba(255, 95, 86, 0.45);
+}
+
+.subagent-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.subagent-icon {
+  display: inline-flex;
+  color: var(--accent-text);
+}
+
+.subagent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.subagent-agent {
+  font-weight: 600;
+}
+
+.subagent-model,
+.subagent-tool {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text-2);
+}
+
+.subagent-model {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.subagent-elapsed,
+.subagent-counters {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-status {
+  color: var(--text-2);
+}
+
+.subagent-completed .subagent-status {
+  color: var(--ok);
+}
+
+.subagent-error .subagent-status,
+.subagent-error {
+  color: var(--error);
+}
+
+.subagent-step {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  color: var(--text-2);
+}
+
+.subagent-counters {
+  margin-left: auto;
+}
+
+.subagent-summary > summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+
+.subagent-note {
+  margin: 0;
+  color: var(--text-3);
+}
+
+.conv-approval-dot {
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background-color: var(--accent-text);
+}

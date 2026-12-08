@@ -133,6 +133,7 @@ export const es: Strings = {
     unread: "Respuesta nueva",
     noAccount: "Sin cuenta",
     replying: "Respondiendo",
+    pendingApproval: "Esperando tu aprobación",
   },
   userMenu: {
     open: "Menú de la cuenta",
@@ -1224,5 +1225,26 @@ export const es: Strings = {
     open: "Abrir",
     openLabel: (title: string) => `Abrir ${title} en el navegador`,
     copyLabel: (title: string) => `Copiar el enlace de ${title}`,
+  },
+  subagents: {
+    agents: { explore: "Explorar", general: "General", verifier: "Verificador" },
+    cardLabel: (agent: string, description: string) => `Subagente ${agent}: ${description}`,
+    starting: "Empezando",
+    thinking: "Pensando",
+    runningTool: "Ejecutando",
+    counters: (rounds: number, toolCalls: number) =>
+      `${rounds} ${rounds === 1 ? "ronda" : "rondas"} · ${toolCalls} ${toolCalls === 1 ? "herramienta" : "herramientas"}`,
+    stop: "Detener",
+    stopLabel: (description: string) => `Detener subagente: ${description}`,
+    status: {
+      running: "En curso",
+      completed: "Completado",
+      error: "Ha fallado",
+      cancelled: "Detenido",
+      interrupted: "Interrumpido",
+    },
+    showResult: "Ver resultado",
+    stoppedNote: "Se detuvo antes de terminar. El asistente no recibió ningún resultado.",
+    interruptedNote: "La app se cerró mientras este subagente trabajaba. No terminó.",
   },
 };

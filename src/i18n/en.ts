@@ -132,6 +132,8 @@ export const en = {
     noAccount: "No account",
     /** Screen-reader text on a chat whose reply is still streaming. */
     replying: "Replying",
+    /** Screen-reader text on a chat with an approval waiting. */
+    pendingApproval: "Waiting for your approval",
   },
   userMenu: {
     open: "Account menu",
@@ -1232,6 +1234,28 @@ export const en = {
     open: "Open",
     openLabel: (title: string) => `Open ${title} in the browser`,
     copyLabel: (title: string) => `Copy the link to ${title}`,
+  },
+  // Subagents: one card per background task the assistant delegated.
+  subagents: {
+    agents: { explore: "Explore", general: "General", verifier: "Verifier" },
+    cardLabel: (agent: string, description: string) => `Subagent ${agent}: ${description}`,
+    starting: "Starting",
+    thinking: "Thinking",
+    runningTool: "Running",
+    counters: (rounds: number, toolCalls: number) =>
+      `${rounds} ${rounds === 1 ? "round" : "rounds"} · ${toolCalls} ${toolCalls === 1 ? "tool call" : "tool calls"}`,
+    stop: "Stop",
+    stopLabel: (description: string) => `Stop subagent: ${description}`,
+    status: {
+      running: "Running",
+      completed: "Completed",
+      error: "Failed",
+      cancelled: "Stopped",
+      interrupted: "Interrupted",
+    },
+    showResult: "Show result",
+    stoppedNote: "Stopped before it finished. The assistant did not get a result.",
+    interruptedNote: "The app closed while this subagent was running. It did not finish.",
   },
 };
 
