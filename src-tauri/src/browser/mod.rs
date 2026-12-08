@@ -670,7 +670,7 @@ pub fn clear_profile_dir_in(app_local_data: &std::path::Path) -> bool {
 /// runs OFF the event-loop thread, which keeps the chat window responsive.
 fn on_destroyed(app: &AppHandle) {
     let stopped = destroyed_stop(&app.state::<BrowserState>(), |conversation_id| {
-        crate::chat::abort_reply(app, conversation_id).unwrap_or(false)
+        crate::subagents::wake::abort_turn(app, conversation_id).unwrap_or(false)
     });
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2578,10 +2578,10 @@ mod tests {
         let (sync_part, worker) = handler
             .split_once("spawn_blocking(")
             .expect("a blocking worker");
-        assert!(sync_part.contains("abort_reply"));
+        assert!(sync_part.contains("abort_turn"));
         assert!(!sync_part.contains("finish_stopped_reply"));
         assert!(worker.contains("finish_stopped_reply"));
-        assert!(!worker.contains("abort_reply"));
+        assert!(!worker.contains("abort_turn"));
         assert!(worker.contains("stop_conversation"));
     }
 

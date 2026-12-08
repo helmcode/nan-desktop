@@ -55,6 +55,11 @@
 }
 
 .subagent-model {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
   padding: 0.05rem 0.4rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -93,6 +98,13 @@
 
 .subagent-summary > summary {
   cursor: pointer;
+  color: var(--text-2);
+}
+
+.subagent-last-text {
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--text-2);
 }
 

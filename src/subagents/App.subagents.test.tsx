@@ -208,22 +208,22 @@ describe("subagent cards in the chat", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("map the api");
-    expect(within(sidebarButton("Notes")).queryByRole("img", { name: "Waiting for your approval" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Notes Waiting for your approval" })).toBeNull();
 
     act(() => {
       emit(APPROVAL_REQUEST_EVENT, approval({ approval_id: "pa-9", conversation_id: 5 }));
     });
+    // The dot is decorative; the button's name says it, with a space.
     await waitFor(() =>
-      expect(within(sidebarButton("Notes")).getByRole("img", { name: "Waiting for your approval" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "Notes Waiting for your approval" })).toBe(sidebarButton("Notes")),
     );
-    expect(within(sidebarButton("Backend")).queryByRole("img", { name: "Waiting for your approval" })).toBeNull();
+    expect(sidebarButton("Notes").querySelector(".conv-approval-dot")?.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Backend Waiting for your approval" })).toBeNull();
 
     act(() => {
       emit(APPROVAL_RESOLVED_EVENT, { approval_id: "pa-9", granted: false });
     });
-    await waitFor(() =>
-      expect(within(sidebarButton("Notes")).queryByRole("img", { name: "Waiting for your approval" })).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Notes Waiting for your approval" })).toBeNull());
   });
 });
 
@@ -255,8 +255,10 @@ describe("wake-up turns", () => {
   it("marks the chat as streaming with no user bubble and shows the result that woke it", async () => {
     await openChat();
     expect(stopButton()).toBeNull();
+    expect(screen.queryByTestId("turn-indicator")).toBeNull();
     await wakeUp();
     expect(await screen.findByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(await screen.findByTestId("turn-indicator")).toBeTruthy();
     expect(await screen.findByTestId("subagent-card")).toBeTruthy();
     expect(screen.getAllByText("map the api")).toHaveLength(1);
     expect(sent()).toEqual([]);

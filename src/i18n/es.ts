@@ -1233,7 +1233,7 @@ export const es: Strings = {
     thinking: "Pensando",
     runningTool: "Ejecutando",
     counters: (rounds: number, toolCalls: number) =>
-      `${rounds} ${rounds === 1 ? "ronda" : "rondas"} · ${toolCalls} ${toolCalls === 1 ? "herramienta" : "herramientas"}`,
+      `${rounds} ${rounds === 1 ? "ronda" : "rondas"} · ${toolCalls} ${toolCalls === 1 ? "llamada a herramienta" : "llamadas a herramientas"}`,
     stop: "Detener",
     stopLabel: (description: string) => `Detener subagente: ${description}`,
     status: {
@@ -1244,6 +1244,14 @@ export const es: Strings = {
       interrupted: "Interrumpido",
     },
     showResult: "Ver resultado",
+    errors: {
+      unauthorized: "Tu sesión ha caducado. Vuelve a iniciar sesión.",
+      rate_limited: "Tu cuenta ha llegado a un límite de uso o de crédito. Inténtalo más tarde.",
+      network: "El servicio del modelo no ha respondido. Inténtalo más tarde.",
+      unsaved: "Ha terminado, pero no se ha podido guardar su resultado.",
+      other: "Algo ha ido mal mientras trabajaba.",
+    },
+    showLastText: "Ver lo que escribió antes de fallar",
     stoppedNote: "Se detuvo antes de terminar. El asistente no recibió ningún resultado.",
     interruptedNote: "La app se cerró mientras este subagente trabajaba. No terminó.",
   },

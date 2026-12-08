@@ -34,7 +34,7 @@ use crate::chat::{self, ErrorKind};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::process::Owner;
 use agents::{Agent, ToolError};
-use child::{ChildHost, ChildIo, Progress, Settlement};
+use child::{ChildHost, ChildIo, Failure, Progress, Settlement};
 use events::{DonePayload, Phase, UpdatePayload};
 pub use prompts::tool_definition;
 pub use registry::SubagentState;
@@ -182,7 +182,7 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
         tools,
         conn,
     };
-    events::emit_update(app, &job.update(Phase::Started, None, 0, 0, 0));
+    job.emit(job.update(Phase::Started, None, 0, 0, 0));
     let handle = tauri::async_runtime::spawn(run_job(job));
     if let Err(handle) = state.attach(run_id, handle) {
         // Stopped before its task was attached (or already finished).
@@ -192,6 +192,16 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
 }
 
 impl Job {
+    /// Send a card update while the run is still current (see
+    /// [`SubagentState::while_live`]): none follows a stop or a realm switch.
+    fn emit(&self, payload: UpdatePayload) {
+        self.app
+            .state::<SubagentState>()
+            .while_live(self.scope.run_id, &self.ticket.dir, || {
+                events::emit_update(&self.app, &payload)
+            });
+    }
+
     fn update(
         &self,
         phase: Phase,
@@ -285,14 +295,13 @@ impl ChildIo for AppIo {
     }
 
     fn update(&mut self, progress: Progress) {
-        let payload = self.job.update(
+        self.job.emit(self.job.update(
             progress.phase,
             progress.tool_name,
             progress.rounds,
             progress.tool_calls,
             progress.elapsed_ms,
-        );
-        events::emit_update(&self.job.app, &payload);
+        ));
     }
 
     fn round_done(&mut self, rounds: usize, tool_calls: usize, transcript: &str) {
@@ -398,9 +407,15 @@ pub fn settle_taken(
         run.agent.name(),
         &run.description,
         settlement.status,
+        settlement.failure,
         &settlement.report,
     );
     let stored = retry_write(|| store_settled(&run, run_id, settlement, &content));
+    let error_kind = match &stored {
+        Ok(Some(_)) => settlement.failure.map(Failure::as_str),
+        Ok(None) => None,
+        Err(_) => Some(Failure::Unsaved.as_str()),
+    };
     let (status, summary, result) = match stored {
         Ok(Some(row_id)) => (
             settlement.status,
@@ -429,6 +444,7 @@ pub fn settle_taken(
         run_id,
         status: status.as_str(),
         summary,
+        error_kind,
     }
 }
 
@@ -500,6 +516,7 @@ pub fn end_run(state: &SubagentState, run_id: i64, run: Run, status: Status) -> 
         run_id,
         status: status.as_str(),
         summary: String::new(),
+        error_kind: None,
     }
 }
 
@@ -644,6 +661,7 @@ pub fn recover(
             &run.agent,
             &run.description,
             run.status,
+            None,
             &run.report,
         );
         chat_store::insert_message(

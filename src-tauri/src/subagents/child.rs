@@ -60,6 +60,8 @@ pub struct Settlement {
     pub rounds: usize,
     pub tool_calls: usize,
     pub transcript: String,
+    /// Why an `Error` run failed, for the card; `None` when it completed.
+    pub failure: Option<Failure>,
 }
 
 impl Settlement {
@@ -72,6 +74,44 @@ impl Settlement {
             report,
             rounds: 0,
             tool_calls: 0,
+            failure: Some(Failure::of(kind)),
+        }
+    }
+}
+
+/// Why a run failed, as the card shows it: a small fixed set the app
+/// localizes. The model reads the [`failure_report`] instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The session or key is no longer valid.
+    Unauthorized,
+    /// A rate or credit limit.
+    RateLimited,
+    /// The model service did not answer.
+    Network,
+    /// The run finished but its result could not be saved.
+    Unsaved,
+    /// Anything else.
+    Other,
+}
+
+impl Failure {
+    pub fn of(kind: ErrorKind) -> Self {
+        match kind {
+            ErrorKind::MissingKey | ErrorKind::Unauthorized => Failure::Unauthorized,
+            ErrorKind::RateLimited => Failure::RateLimited,
+            ErrorKind::Server | ErrorKind::Network => Failure::Network,
+            ErrorKind::Protocol | ErrorKind::Decode => Failure::Other,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Failure::Unauthorized => "unauthorized",
+            Failure::RateLimited => "rate_limited",
+            Failure::Network => "network",
+            Failure::Unsaved => "unsaved",
+            Failure::Other => "other",
         }
     }
 }
@@ -288,34 +328,35 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
 
     fn finish(mut self, outcome: Outcome) -> Settlement {
         self.close_round_text();
-        let (status, report) = match outcome.end {
-            End::Failed { kind, .. } => (Status::Error, failure_report(kind)),
+        let failed = match outcome.end {
+            End::Failed { kind, .. } => Err((kind, false)),
             End::Kept {
                 error: Some(kind), ..
-            } => (
-                Status::Error,
-                with_last_text(failure_report(kind), self.last_text.as_deref()),
-            ),
+            } => Err((kind, true)),
             End::Kept {
                 reason: TurnEndReason::StreamCut,
                 ..
-            } => (
-                Status::Error,
-                with_last_text(
-                    failure_report(ErrorKind::Network),
-                    self.last_text.as_deref(),
-                ),
-            ),
+            } => Err((ErrorKind::Network, true)),
             End::Kept {
                 reason: TurnEndReason::Completed | TurnEndReason::ToolCap | TurnEndReason::Length,
                 ..
-            } => (
-                Status::Completed,
-                self.last_text
-                    .take()
-                    .unwrap_or_else(|| EMPTY_REPORT.to_string()),
-            ),
-            End::Kept { .. } => (Status::Error, failure_report(ErrorKind::Protocol)),
+            } => Ok(self
+                .last_text
+                .take()
+                .unwrap_or_else(|| EMPTY_REPORT.to_string())),
+            End::Kept { .. } => Err((ErrorKind::Protocol, false)),
+        };
+        let (status, report, failure) = match failed {
+            Ok(report) => (Status::Completed, report, None),
+            Err((kind, last_text)) => {
+                let report = failure_report(kind);
+                let report = if last_text {
+                    with_last_text(report, self.last_text.as_deref())
+                } else {
+                    report
+                };
+                (Status::Error, report, Some(Failure::of(kind)))
+            }
         };
         Settlement {
             transcript: store::transcript(&self.prompt, &self.trace, Some(&report)),
@@ -323,6 +364,7 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
             report,
             rounds: self.rounds,
             tool_calls: self.tool_calls,
+            failure,
         }
     }
 }
@@ -362,18 +404,27 @@ pub fn with_last_text(report: String, last_text: Option<&str>) -> String {
 }
 
 /// Escape every opening or closing result tag in a report (any letter
-/// case): its leading `<` becomes `&lt;`.
+/// case, with or without ASCII whitespace around its `/`): its leading `<`
+/// becomes `&lt;`.
 pub fn escape_result_tags(body: &str) -> String {
-    const TAGS: [&[u8]; 2] = [b"<subagent-result", b"</subagent-result"];
+    const NAME: &[u8] = b"subagent-result";
     let bytes = body.as_bytes();
+    let skip_space = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        at
+    };
     let mut out = String::with_capacity(body.len());
     let mut copied = 0;
     for (at, _) in body.match_indices('<') {
-        let tag = TAGS.iter().any(|tag| {
-            bytes
-                .get(at..at + tag.len())
-                .is_some_and(|found| found.eq_ignore_ascii_case(tag))
-        });
+        let mut name = skip_space(at + 1);
+        if bytes.get(name) == Some(&b'/') {
+            name = skip_space(name + 1);
+        }
+        let tag = bytes
+            .get(name..name + NAME.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(NAME));
         if tag {
             out.push_str(&body[copied..at]);
             out.push_str("&lt;");
@@ -394,12 +445,14 @@ fn attribute(text: &str) -> String {
 
 /// The `subagent_result` row content, which is also the message the
 /// parent model reads: the run's tag, the data-not-instructions marker and
-/// the report, capped at [`crate::chat::MAX_TOOL_RESULT_CHARS`] chars.
+/// the report, capped at [`crate::chat::MAX_TOOL_RESULT_CHARS`] chars. A
+/// failed run's tag also carries its [`Failure`] as `error_kind`.
 pub fn result_message(
     run_id: i64,
     agent: &str,
     description: &str,
     status: Status,
+    failure: Option<Failure>,
     report: &str,
 ) -> String {
     let mut body: String = report
@@ -410,8 +463,11 @@ pub fn result_message(
         body.push_str("\n… (truncated)");
     }
     let body = escape_result_tags(&body);
+    let error_kind = failure
+        .map(|failure| format!(" error_kind=\"{}\"", failure.as_str()))
+        .unwrap_or_default();
     format!(
-        "{}agent=\"{}\" description=\"{}\" status=\"{}\">\n{}{body}\n</subagent-result>",
+        "{}agent=\"{}\" description=\"{}\" status=\"{}\"{error_kind}>\n{}{body}\n</subagent-result>",
         result_prefix(run_id),
         attribute(agent),
         attribute(description),

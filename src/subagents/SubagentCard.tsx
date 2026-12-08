@@ -9,7 +9,7 @@ import { IconBook, IconCheck, IconStop, IconTerminal } from "../icons";
 import { Markdown } from "../Markdown";
 import { elapsedSeconds } from "../chat/TurnIndicator";
 import type { ChatMessageRow } from "../types";
-import { elapsedAt, runFromResultRow, storedRunIds, type AgentName, type SubagentRun } from "./types";
+import { elapsedAt, lastTextOf, runFromResultRow, storedRunIds, type AgentName, type SubagentRun } from "./types";
 import "./subagents.css";
 
 function AgentIcon({ agent }: { agent: AgentName }): ReactNode {
@@ -22,15 +22,19 @@ export function SubagentCard({
   run,
   now,
   onStop,
+  onOpenLink,
 }: {
   run: SubagentRun;
   now: number;
   onStop?: (runId: number) => void;
+  /** Opens a link of the report (the chat's link handler). */
+  onOpenLink?: (url: string) => void;
 }) {
   const t = useT();
   const s = t.subagents;
   const running = run.status === "running";
   const seconds = elapsedSeconds(0, elapsedAt(run, now));
+  const lastText = run.status === "error" ? lastTextOf(run.summary) : null;
   return (
     <article
       className={`subagent-card subagent-${run.status}`}
@@ -42,12 +46,16 @@ export function SubagentCard({
         <span className="subagent-icon" aria-hidden="true">
           <AgentIcon agent={run.agent} />
         </span>
-        <span className="subagent-title">
+        <span className="subagent-title" title={run.description}>
           <span className="subagent-agent">{s.agents[run.agent]}</span>
           {" · "}
           <span className="subagent-description">{run.description}</span>
         </span>
-        {run.model && <span className="subagent-model">{run.model}</span>}
+        {run.model && (
+          <span className="subagent-model" title={run.model}>
+            {run.model}
+          </span>
+        )}
         {running ? (
           <span className="subagent-elapsed" aria-hidden="true">
             {t.chat.turnElapsed(seconds)}
@@ -84,10 +92,16 @@ export function SubagentCard({
       {run.status === "completed" && run.summary.length > 0 && (
         <details className="subagent-summary">
           <summary>{s.showResult}</summary>
-          <Markdown text={run.summary} />
+          <Markdown text={run.summary} onOpenLink={onOpenLink} />
         </details>
       )}
-      {run.status === "error" && run.summary.length > 0 && <p className="subagent-error">{run.summary}</p>}
+      {run.status === "error" && <p className="subagent-error">{s.errors[run.errorKind ?? "other"]}</p>}
+      {lastText && (
+        <details className="subagent-summary">
+          <summary>{s.showLastText}</summary>
+          <p className="subagent-last-text">{lastText}</p>
+        </details>
+      )}
       {run.status === "cancelled" && <p className="subagent-note">{s.stoppedNote}</p>}
       {run.status === "interrupted" && <p className="subagent-note">{s.interruptedNote}</p>}
     </article>
@@ -95,12 +109,18 @@ export function SubagentCard({
 }
 
 /** A stored `subagent_result` row as its settled card. */
-export function SubagentResult({ message }: { message: ChatMessageRow }) {
+export function SubagentResult({
+  message,
+  onOpenLink,
+}: {
+  message: ChatMessageRow;
+  onOpenLink?: (url: string) => void;
+}) {
   const run = runFromResultRow(message);
   if (!run) return null;
   return (
     <div className="subagent-row" id={`msg-${message.id}`}>
-      <SubagentCard run={run} now={0} />
+      <SubagentCard run={run} now={0} onOpenLink={onOpenLink} />
     </div>
   );
 }
@@ -111,11 +131,13 @@ export function SubagentCards({
   now,
   messages,
   onStop,
+  onOpenLink,
 }: {
   runs: SubagentRun[];
   now: number;
   messages: ChatMessageRow[];
   onStop: (runId: number) => void;
+  onOpenLink?: (url: string) => void;
 }) {
   const stored = storedRunIds(messages);
   const live = runs.filter((run) => !stored.has(run.runId));
@@ -123,7 +145,7 @@ export function SubagentCards({
   return (
     <div className="subagent-cards">
       {live.map((run) => (
-        <SubagentCard key={run.runId} run={run} now={now} onStop={onStop} />
+        <SubagentCard key={run.runId} run={run} now={now} onStop={onStop} onOpenLink={onOpenLink} />
       ))}
     </div>
   );

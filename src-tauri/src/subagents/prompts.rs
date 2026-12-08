@@ -26,7 +26,7 @@ fn catalog_line(agent: Agent) -> &'static str {
             "General-purpose worker with the same file and command access as this conversation, inside its granted folders. Use it for self-contained multi-step work that returns a single summary: implement a scoped change, fix something and run its checks, or process data."
         }
         Agent::Verifier => {
-            "Skeptical reviewer for work already done in this conversation. Use it on your own judgement before claiming something works: give it the claims to check and it tries to disprove them by reading the real files and running read-only commands. It cannot write or edit."
+            "Skeptical reviewer for work already done in this conversation. Use it on your own judgement before claiming something works: give it the claims to check and it tries to disprove them by reading the real files and running read-only commands. It is instructed not to modify files."
         }
     }
 }

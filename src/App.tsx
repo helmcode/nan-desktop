@@ -1194,6 +1194,8 @@ function ChatShell({
   // streams like any turn, so the composer queues meanwhile.
   const subagents = useSubagents(activeConvId, (conversationId) => {
     setStreamingIds((prev) => new Set(prev).add(conversationId));
+    setDrafts((prev) => new Map(prev).set(conversationId, ""));
+    declaredOutputsRef.current.delete(conversationId);
     if (activeConvRef.current === conversationId) void loadMessages(conversationId);
   });
 
@@ -2984,7 +2986,7 @@ function ChatShell({
   };
 
   const renderMessage = (m: ChatMessageRow): ReactNode => {
-    if (m.role === RESULT_ROLE) return <SubagentResult message={m} />;
+    if (m.role === RESULT_ROLE) return <SubagentResult message={m} onOpenLink={openWebPreview} />;
     if (m.role !== "assistant") {
       return (
         <UserMessage
@@ -3213,7 +3215,10 @@ function ChatShell({
                     >
                       <span className="conv-title">{c.title}</span>
                       {awaitingIds.has(c.id) && (
-                        <span className="conv-approval-dot" role="img" aria-label={t.sidebar.pendingApproval} />
+                        <>
+                          <span className="conv-approval-dot" aria-hidden="true" />{" "}
+                          <span className="visually-hidden">{t.sidebar.pendingApproval}</span>
+                        </>
                       )}
                       {live && (
                         <>
@@ -3489,7 +3494,7 @@ function ChatShell({
                     )}
                   </article>
                 )}
-                <SubagentCards runs={subagents.runs} now={subagents.now} messages={messages} onStop={subagents.stop} />
+                <SubagentCards runs={subagents.runs} now={subagents.now} messages={messages} onStop={subagents.stop} onOpenLink={openWebPreview} />
                 {imageGeneratingActive && (
                   <article className="msg msg-assistant" role="status">
                     <p className="activity">

@@ -268,15 +268,22 @@ pub fn end_turn(app: &AppHandle, ticket: Ticket, conversation_id: i64, generatio
     }
 }
 
-/// Stop or delete on the conversation: void its wake-up tickets, abort its
-/// running reply, then stop its children. Returns whether a reply was
-/// running. The order matters: a wake-up registered on the slot before the
-/// tickets are voided is aborted with the reply, and one that checks after
-/// finds its ticket void; the reply is aborted before the children stop,
-/// so it cannot start a run after they are stopped.
-pub fn stop_turn(app: &AppHandle, conversation_id: i64) -> Result<bool, String> {
+/// The in-memory half of [`stop_turn`], safe on the event-loop thread:
+/// void the conversation's wake-up tickets, then abort its running reply.
+/// Returns whether a reply was running. The order matters: a wake-up
+/// registered on the slot before the tickets are voided is aborted with
+/// the reply, and one that checks after finds its ticket void.
+pub fn abort_turn(app: &AppHandle, conversation_id: i64) -> Result<bool, String> {
     app.state::<SubagentState>().cancel(conversation_id);
-    let aborted = chat::abort_reply(app, conversation_id);
+    chat::abort_reply(app, conversation_id)
+}
+
+/// Stop or delete on the conversation: [`abort_turn`], then stop its
+/// children. Returns whether a reply was running. The reply is aborted
+/// before the children stop, so it cannot start a run after they are
+/// stopped.
+pub fn stop_turn(app: &AppHandle, conversation_id: i64) -> Result<bool, String> {
+    let aborted = abort_turn(app, conversation_id);
     super::stop_conversation(app, conversation_id);
     aborted
 }

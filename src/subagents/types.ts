@@ -7,10 +7,16 @@ export const RESULT_ROLE = "subagent_result";
 export type AgentName = "explore" | "general" | "verifier";
 export type RunStatus = "running" | "completed" | "error" | "cancelled" | "interrupted";
 export type RunPhase = "started" | "thinking" | "tool";
+/** Why a run failed (`error_kind`), from the core's fixed set. */
+export type FailureKind = "unauthorized" | "rate_limited" | "network" | "unsaved" | "other";
 
 const AGENTS: readonly AgentName[] = ["explore", "general", "verifier"];
 const STATUSES: readonly RunStatus[] = ["running", "completed", "error", "cancelled", "interrupted"];
 const PHASES: readonly RunPhase[] = ["started", "thinking", "tool"];
+const FAILURES: readonly FailureKind[] = ["unauthorized", "rate_limited", "network", "unsaved", "other"];
+
+/** The heading the core puts before a failed child's last text (child.rs LAST_TEXT_HEADING). */
+const LAST_TEXT = "\n\nLast text before the failure:\n";
 
 /** `subagents://update`, validated. */
 export interface SubagentUpdate {
@@ -32,6 +38,8 @@ export interface SubagentDone {
   runId: number;
   status: Exclude<RunStatus, "running">;
   summary: string;
+  /** Why it failed; null when it did not, or the core did not say. */
+  errorKind: FailureKind | null;
 }
 
 /** What one card shows: a live run, or a stored result row. */
@@ -52,6 +60,8 @@ export interface SubagentRun {
   receivedAt: number;
   /** The report (completed) or the error (error); empty when stopped. */
   summary: string;
+  /** Why it failed; null when it did not, or the core did not say. */
+  errorKind: FailureKind | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,7 +127,13 @@ export function parseDone(payload: unknown): SubagentDone | null {
   ) {
     return null;
   }
-  return { conversationId: payload.conversation_id, runId: payload.run_id, status, summary: payload.summary };
+  return {
+    conversationId: payload.conversation_id,
+    runId: payload.run_id,
+    status,
+    summary: payload.summary,
+    errorKind: oneOf(FAILURES, payload.error_kind),
+  };
 }
 
 /** The conversation of a `subagents://turn-started` payload, or null when it is malformed. */
@@ -136,7 +152,7 @@ export function runsReducer(state: SubagentRun[], event: RunsEvent): SubagentRun
       const { update, at } = event;
       const index = state.findIndex((run) => run.runId === update.runId);
       if (index === -1) {
-        return [...state, { ...update, status: "running", receivedAt: at, summary: "" }];
+        return [...state, { ...update, status: "running", receivedAt: at, summary: "", errorKind: null }];
       }
       const current = state[index];
       // A late update never reopens a settled card.
@@ -149,7 +165,7 @@ export function runsReducer(state: SubagentRun[], event: RunsEvent): SubagentRun
       const { done } = event;
       return state.map((run) =>
         run.runId === done.runId && run.conversationId === done.conversationId
-          ? { ...run, status: done.status, summary: done.summary }
+          ? { ...run, status: done.status, summary: done.summary, errorKind: done.errorKind }
           : run,
       );
     }
@@ -193,8 +209,15 @@ export function runFromResultRow(row: {
     toolCalls: 0,
     elapsedMs: 0,
     receivedAt: 0,
-    summary: body.replace(/&lt;(\/?subagent-result)/gi, "<$1"),
+    summary: body.replace(/&lt;([ \t\n\f\r]*\/?[ \t\n\f\r]*subagent-result)/gi, "<$1"),
+    errorKind: oneOf(FAILURES, attributes.get("error_kind")),
   };
+}
+
+/** A failed run's last text (what the child wrote before the failure), or null. */
+export function lastTextOf(summary: string): string | null {
+  const at = summary.indexOf(LAST_TEXT);
+  return at === -1 ? null : summary.slice(at + LAST_TEXT.length);
 }
 
 /** The run ids a conversation's stored rows already show. */

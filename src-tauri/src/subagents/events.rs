@@ -37,13 +37,15 @@ pub struct UpdatePayload {
 }
 
 /// `subagents://done`: once, when the run settles. `summary` is the final
-/// text, the error report, or empty for a stopped run.
+/// text, the error report, or empty for a stopped run. `error_kind` is a
+/// failed run's [`super::child::Failure`], for the card's localized text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DonePayload {
     pub conversation_id: i64,
     pub run_id: i64,
     pub status: &'static str,
     pub summary: String,
+    pub error_kind: Option<&'static str>,
 }
 
 pub fn emit_update(app: &AppHandle, payload: &UpdatePayload) {

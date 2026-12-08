@@ -175,6 +175,21 @@ impl SubagentState {
         });
     }
 
+    /// Run `emit` only while the run is in the registry for the realm folder
+    /// `dir` and the registry is open; returns whether it ran. It runs under
+    /// the lock, so a card update either comes before the run is taken out
+    /// (and so before its `done` event) or not at all.
+    pub fn while_live(&self, run_id: i64, dir: &Path, emit: impl FnOnce()) -> bool {
+        self.with(false, |registry| {
+            let live =
+                !registry.closed && registry.runs.get(&run_id).is_some_and(|run| run.dir == dir);
+            if live {
+                emit();
+            }
+            live
+        })
+    }
+
     /// Take one run out (its end is now the caller's, until
     /// [`SubagentState::finish`]).
     pub fn take(&self, run_id: i64) -> Option<Run> {
