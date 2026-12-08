@@ -3516,6 +3516,24 @@ pub(crate) struct AppApprover {
     pub app: AppHandle,
 }
 
+/// Emits `tools://approval-resolved` for one inline request when dropped.
+struct ResolvedOnDrop {
+    app: AppHandle,
+    approval_id: String,
+    granted: bool,
+}
+
+impl Drop for ResolvedOnDrop {
+    fn drop(&mut self) {
+        let approval_id = std::mem::take(&mut self.approval_id);
+        let resolved = approvals::ApprovalResolved {
+            approval_id,
+            granted: self.granted,
+        };
+        let _ = self.app.emit("tools://approval-resolved", resolved);
+    }
+}
+
 impl Approver for AppApprover {
     fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send {
         let app = self.app.clone();
@@ -3534,19 +3552,18 @@ impl Approver for AppApprover {
                 return false;
             };
             request.approval_id = ticket.id.clone();
-            let approval_id = ticket.id.clone();
             if app.emit("tools://approval-request", &request).is_err() {
                 return false;
             }
-            let granted = ticket.wait(PROPOSAL_TTL).await;
-            let _ = app.emit(
-                "tools://approval-resolved",
-                approvals::ApprovalResolved {
-                    approval_id,
-                    granted,
-                },
-            );
-            granted
+            // Resolved when answered or expired, and also when this wait is
+            // abandoned (its task was stopped): the card closes either way.
+            let mut resolved = ResolvedOnDrop {
+                app: app.clone(),
+                approval_id: ticket.id.clone(),
+                granted: false,
+            };
+            resolved.granted = ticket.wait(PROPOSAL_TTL).await;
+            resolved.granted
         }
     }
 
@@ -3604,6 +3621,20 @@ pub(crate) async fn run_model_action(
     conversation_id: i64,
     action: ToolAction,
 ) -> Result<ToolOutcome, Rejection> {
+    let turn = crate::process::Owner::Turn;
+    run_model_action_as(app, profile_id, conversation_id, action, turn).await
+}
+
+/// [`run_model_action`] on behalf of `owner`: the commands it runs are
+/// registered under that owner, so stopping the turn or one subagent run
+/// ends only its own commands.
+pub(crate) async fn run_model_action_as(
+    app: &AppHandle,
+    profile_id: &str,
+    conversation_id: i64,
+    action: ToolAction,
+    owner: crate::process::Owner,
+) -> Result<ToolOutcome, Rejection> {
     let dir = data_dir(app).map_err(|err| Rejection::new("io", err))?;
     let proposal = {
         let state = app.state::<ToolsState>();
@@ -3618,6 +3649,7 @@ pub(crate) async fn run_model_action(
     let exec_app = app.clone();
     let proposal_id = proposal.id.clone();
     off_main_thread(move || {
+        let _owner = crate::process::OwnerScope::enter(owner);
         let state = exec_app.state::<ToolsState>();
         execute(&dir, &state, &proposal_id)
     })

@@ -115,25 +115,25 @@ fn history(traces: bool) -> Vec<Value> {
 
 // ---- scripted SSE bodies -------------------------------------------------
 
-fn data(payload: &Value) -> String {
+pub(crate) fn data(payload: &Value) -> String {
     format!("data: {payload}\n\n")
 }
 
-const DONE: &str = "data: [DONE]\n\n";
+pub(crate) const DONE: &str = "data: [DONE]\n\n";
 
 /// A chunk payload with a visible text delta.
-fn content_chunk(text: &str) -> Value {
+pub(crate) fn content_chunk(text: &str) -> Value {
     json!({ "choices": [{ "delta": { "content": text } }] })
 }
 
 /// A text-only reply that ends cleanly.
-fn text_reply(text: &str) -> String {
+pub(crate) fn text_reply(text: &str) -> String {
     format!("{}{DONE}", data(&content_chunk(text)))
 }
 
 /// A reply that asks for tools: `(provider id, name)`, an empty id means
 /// the provider sent none.
-fn tools_reply(calls: &[(&str, &str)]) -> String {
+pub(crate) fn tools_reply(calls: &[(&str, &str)]) -> String {
     let fragments: Vec<Value> = calls
         .iter()
         .enumerate()
@@ -159,7 +159,9 @@ fn tools_reply(calls: &[(&str, &str)]) -> String {
 
 /// Serve one scripted `(status, body)` per connection; every request body
 /// arrives on the returned channel.
-fn serve(replies: Vec<(u16, String)>) -> Result<(String, mpsc::Receiver<Value>), String> {
+pub(crate) fn serve(
+    replies: Vec<(u16, String)>,
+) -> Result<(String, mpsc::Receiver<Value>), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let base = format!(
         "http://{}",
@@ -270,15 +272,15 @@ fn run_with(
     Ok((host, outcome, requests.try_iter().collect()))
 }
 
-fn ok(body: String) -> (u16, String) {
+pub(crate) fn ok(body: String) -> (u16, String) {
     (200, body)
 }
 
-fn offers_tools(request: &Value) -> bool {
+pub(crate) fn offers_tools(request: &Value) -> bool {
     request.get("tools").is_some()
 }
 
-fn messages(request: &Value) -> Vec<Value> {
+pub(crate) fn messages(request: &Value) -> Vec<Value> {
     request["messages"].as_array().cloned().unwrap_or_default()
 }
 

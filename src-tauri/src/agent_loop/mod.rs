@@ -22,7 +22,7 @@ use crate::sse::{flush_sse_buffer, parse_sse_buffer};
 use crate::turn::{self, RoundEnd, TurnEndReason};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// What one run of the loop sends: endpoint, model, tools and the first
 /// request's messages.
@@ -122,6 +122,12 @@ pub trait Host: Send {
     /// The retry without images got past the 400: those images were the
     /// cause.
     fn images_rejected(&mut self, images: &[(i64, String)]);
+
+    /// The step-budget note before round `next_round`: the turn's
+    /// [`turn::budget_note`] by default.
+    fn budget_note(&self, next_round: usize, max_rounds: usize) -> Option<String> {
+        turn::budget_note(next_round, max_rounds)
+    }
 
     /// The run ended.
     fn finish(self, outcome: Outcome) -> Self::Output;
@@ -320,7 +326,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         // Near the cap, tell the model how many steps are left so it wraps
         // up cleanly instead of stopping mid-action (live request only, not
         // stored in the trace).
-        turn::apply_budget_note(&mut messages, round + 1, max_rounds);
+        turn::append_note(&mut messages, host.budget_note(round + 1, max_rounds));
     }
 
     // A failure after tool work was done keeps the reply and lets the user

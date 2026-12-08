@@ -363,6 +363,7 @@ pub fn logout_accounts(root: &std::path::Path, profile_id: &str) -> Vec<String> 
 /// or a temp file into the next user's window.
 fn stop_realm_tasks(app: &AppHandle) {
     crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
+    crate::subagents::abort_all(app);
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();
@@ -436,7 +437,9 @@ fn store_credentials(
     stop_realm_tasks(app);
     let root = app.path().app_data_dir().map_err(|_| ErrorKind::Protocol)?;
     let vault = crate::credentials::store().map_err(credential_error)?;
-    bind_and_store(&root, vault, profile_id, identity, api_key, session_token)
+    let fresh = bind_and_store(&root, vault, profile_id, identity, api_key, session_token)?;
+    crate::subagents::open_realm(app);
+    Ok(fresh)
 }
 
 /// Credential-storage failures are local device failures, not server errors.

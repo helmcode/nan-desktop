@@ -18,6 +18,7 @@ const APP_COMMANDS: &[&str] = &[
     "device_logout",
     "chat_send",
     "chat_stop",
+    "subagents_stop",
     "models_list",
     "conversation_list",
     "conversation_create",

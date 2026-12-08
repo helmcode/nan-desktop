@@ -220,7 +220,7 @@ contract (events, fields, what is never sent, delivery rules) lives in
 implementation map (`src-tauri/src/telemetry.rs`):
 
 - **Builders** (`app_start`, `turn_end`, `tool_call`, `error_shown`,
-  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`) are the only way to make an event. Props
+  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`, `subagent_run`) are the only way to make an event. Props
   come from enums (`TurnEndReason`, `ToolOutcome`, `Surface`, the
   `ErrorKind` enums via their serde spelling), counters, durations and two
   fixed lists (`TOOL_NAMES`, the `chat-models.json` allowlist). A test
@@ -268,6 +268,41 @@ implementation map (`src-tauri/src/telemetry.rs`):
   cut short never swallows the next append. OS versions come from pure,
   platform-independent parsers (`parse_windows_ver`: first
   `d+.d+.d+(.d+)?` in `ver` output in any language; `parse_os_release`).
+
+## Subagents (the `task` tool)
+
+The parent model can delegate one self-contained task to a child agent with
+the `task` tool (`src-tauri/src/subagents/`). The child runs in the
+background on the shared agent loop (`agent_loop::run`) with its own
+context, so the parent's history gains only the `task` call, its immediate
+`{"ok": true, "run_id": ...}` result and, later, the child's report.
+
+- **Agents** (`agents.rs`): `explore` (read files, web search), `general`
+  (every file tool and `run_command`), `verifier` (read files, commands, web
+  search). Each gets the parent's catalogue filtered by its allowlist, so the
+  workspace gating is the parent's own; no child gets `task` (depth 1).
+  20 tool rounds plus a tool-free final round, at most 3 running children per
+  conversation. The model is the parent's unless the call names one the
+  model picker offers.
+- **Approvals**: a child's file actions go through the same
+  propose/approve/execute pipeline under the parent conversation, so cards
+  show in the parent chat. A declined action is a soft rejection: the child
+  re-plans. Its commands are tracked under `process::Owner::Run(run_id)`, so
+  a new parent turn does not stop them.
+- **Results** (`mod.rs`, `registry.rs`): a settled child writes a
+  `subagent_result` message row (replayed to the model as a user message,
+  never exported or synced) and queues it in the conversation's in-memory
+  inbox. A running parent turn drains the inbox between rounds; an idle
+  conversation reads the row on its next turn.
+- **Store** (`store.rs`): `subagent_runs` in the realm's `chat.db`, one row
+  per run with counters and a transcript capped at 64 KiB; rows are pruned 30
+  days after their last update and deleted with their conversation.
+- **Stop**: Stop on the conversation (also from the Chrome extension),
+  deleting it and each card's Stop (`subagents_stop`) abort children and mark
+  them `cancelled`; a realm switch marks them `interrupted`. A stopped run
+  delivers nothing.
+- **Events**: `subagents://update` (phase, current tool, counters) and
+  `subagents://done` (status and report) drive the cards in the chat.
 
 ## Send feedback (FEEDBACK.md F3)
 

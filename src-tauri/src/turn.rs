@@ -150,16 +150,12 @@ pub fn budget_note(next_round: usize, max_rounds: usize) -> Option<String> {
     })
 }
 
-/// Append the step-budget note (if any, see [`budget_note`]) to the last
-/// message (the round's last tool result) before round `next_round`.
+/// Append `note` (if any, see [`budget_note`]) to the last message when
+/// it is a tool result (the round's last one, before the next round).
 /// Live request only: the stored trace is built from the raw results.
 /// Returns whether a note was added.
-pub fn apply_budget_note(
-    messages: &mut [serde_json::Value],
-    next_round: usize,
-    max_rounds: usize,
-) -> bool {
-    let Some(note) = budget_note(next_round, max_rounds) else {
+pub fn append_note(messages: &mut [serde_json::Value], note: Option<String>) -> bool {
+    let Some(note) = note else {
         return false;
     };
     let Some(last) = messages.last_mut() else {
@@ -534,7 +530,13 @@ pub fn history_messages(
                 image_url.and_then(|load| load(record))
             })
         };
-        messages.push(serde_json::json!({ "role": row.role, "content": content }));
+        // A stored subagent result reaches the model as a user message.
+        let role = if row.role == crate::subagents::RESULT_ROLE {
+            "user"
+        } else {
+            row.role.as_str()
+        };
+        messages.push(serde_json::json!({ "role": role, "content": content }));
     }
     messages
 }
@@ -632,12 +634,12 @@ pub fn report_turn(summary: &TurnSummary) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
     thread_local! {
-        pub(super) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
+        pub(crate) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
     }
 
     fn take_reported() -> Vec<TurnSummary> {
@@ -747,11 +749,11 @@ mod tests {
             serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": "ok" }),
         ];
         assert!(
-            !apply_budget_note(&mut live, 10, 60),
+            !append_note(&mut live, budget_note(10, 60)),
             "plenty left: no note"
         );
         assert_eq!(live[1]["content"], "ok");
-        assert!(apply_budget_note(&mut live, 58, 60));
+        assert!(append_note(&mut live, budget_note(58, 60)));
         let noted = live[1]["content"].as_str().expect("text");
         assert!(noted.starts_with("ok\n\n[Note from the app: 2 tool steps left"));
         // The stored trace comes from the raw results: no note in it.
@@ -759,7 +761,7 @@ mod tests {
         assert!(!stored.contains("Note from the app"));
         // Never on a non-tool message.
         let mut text_only = vec![serde_json::json!({ "role": "user", "content": "hi" })];
-        assert!(!apply_budget_note(&mut text_only, 60, 60));
+        assert!(!append_note(&mut text_only, budget_note(60, 60)));
     }
 
     #[test]

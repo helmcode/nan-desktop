@@ -415,6 +415,7 @@ pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json:
     ];
     // R-V1: videos are always offered (they live in the app's library).
     defs.extend(crate::video::tool::tool_definitions());
+    defs.push(crate::subagents::tool_definition());
     if let Some(workspace) = workspace {
         defs.extend(file_tool_definitions(workspace.run_command));
     }
@@ -1327,8 +1328,8 @@ pub fn chat_send(
     if superseding {
         // The replaced turn ends like a Stop: its reply keeps what arrived
         // and records `user_stop` (its task reports the same from Drop), and
-        // a command it was running is ended.
-        crate::process::stop_conversation_commands(conversation_id);
+        // a command it was running is ended. Subagent runs keep theirs.
+        crate::process::stop_owner_commands(conversation_id, crate::process::Owner::Turn);
         let _ = chat_store::finalize_in_progress(&conn, conversation_id, "user_stop");
         let _ = chat_store::prune_tool_traces(&conn, Some(conversation_id));
     }
@@ -1366,7 +1367,10 @@ pub fn chat_stop(app: AppHandle, conversation_id: i64) -> Result<(), String> {
 /// closing the in-app browser that reply was driving). What already
 /// arrived stays persisted.
 pub(crate) fn stop_reply(app: &AppHandle, conversation_id: i64) -> Result<(), String> {
-    if !abort_reply(app, conversation_id)? {
+    let aborted = abort_reply(app, conversation_id);
+    // The aborted turn can no longer start a run; then its runs stop.
+    crate::subagents::stop_conversation(app, conversation_id);
+    if !aborted? {
         return Ok(());
     }
     finish_stopped_reply(app, conversation_id)
@@ -1385,7 +1389,7 @@ pub(crate) fn abort_reply(app: &AppHandle, conversation_id: i64) -> Result<bool,
 pub(crate) fn finish_stopped_reply(app: &AppHandle, conversation_id: i64) -> Result<(), String> {
     // A command the aborted turn was running keeps going on its blocking
     // thread: end its process tree now instead of at its timeout.
-    crate::process::stop_conversation_commands(conversation_id);
+    crate::process::stop_owner_commands(conversation_id, crate::process::Owner::Turn);
     let dir = crate::realm::active_dir(app)?;
     let conn = chat_store::open_db(&dir)?;
     chat_store::finalize_in_progress(&conn, conversation_id, "user_stop")
@@ -1679,8 +1683,14 @@ fn flush_reply(conn: &rusqlite::Connection, row: Option<i64>, text: &str) -> Res
 impl crate::agent_loop::Host for TurnHost {
     type Output = ();
 
-    fn before_round(&mut self, _messages: &mut Vec<serde_json::Value>) {
+    /// Settled subagent results join the live request between rounds.
+    fn before_round(&mut self, messages: &mut Vec<serde_json::Value>) {
         self.tracker.rounds += 1;
+        messages.extend(crate::subagents::drain_inbox(
+            &self.app,
+            self.conversation_id,
+            &self.rows,
+        ));
     }
 
     fn begin_reply(&mut self) -> Result<i64, ErrorKind> {
@@ -1727,6 +1737,16 @@ impl crate::agent_loop::Host for TurnHost {
             .await;
             screenshot = run.image;
             (run.content, Vec::new(), Vec::new())
+        } else if call.name == crate::subagents::TOOL_NAME {
+            let parent = crate::subagents::Parent {
+                dir: self.dir.clone(),
+                profile_id: self.profile_id.clone(),
+                conversation_id: self.conversation_id,
+                model: self.model.clone(),
+                message_id: self.row,
+            };
+            let content = crate::subagents::launch(&self.app, parent, &call.arguments);
+            (content, Vec::new(), Vec::new())
         } else {
             run_tool_call(
                 &self.app,
@@ -2324,6 +2344,7 @@ pub fn conversation_create(
 /// Delete a conversation and its messages.
 #[tauri::command]
 pub fn conversation_delete(app: AppHandle, conversation_id: i64) -> Result<(), String> {
+    crate::subagents::stop_conversation(&app, conversation_id);
     let dir = crate::realm::active_dir(&app)?;
     let conn = chat_store::open_db(&dir)?;
     chat_store::delete_conversation(&conn, conversation_id).map_err(|err| err.to_string())
@@ -3126,7 +3147,8 @@ mod tests {
                 "save_chat_as_skill",
                 "write_website",
                 "create_video",
-                "edit_video"
+                "edit_video",
+                "task"
             ],
             "round 3: the model can create images without a workspace; round 15: \
              it can always distill the chat into a skill draft; R20-D: it can always \
@@ -3148,6 +3170,7 @@ mod tests {
                 "write_website",
                 "create_video",
                 "edit_video",
+                "task",
                 "list_files",
                 "read_file",
                 "write_file",

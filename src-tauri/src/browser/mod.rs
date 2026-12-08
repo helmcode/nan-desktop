@@ -675,6 +675,7 @@ fn on_destroyed(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(conversation_id) = stopped {
+            crate::subagents::stop_conversation(&app, conversation_id);
             let _ = crate::chat::finish_stopped_reply(&app, conversation_id);
         }
         emit_state(&app);
@@ -2581,6 +2582,7 @@ mod tests {
         assert!(!sync_part.contains("finish_stopped_reply"));
         assert!(worker.contains("finish_stopped_reply"));
         assert!(!worker.contains("abort_reply"));
+        assert!(worker.contains("stop_conversation"));
     }
 
     #[test]
