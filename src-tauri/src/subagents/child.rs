@@ -57,7 +57,6 @@ pub struct Settlement {
     pub status: Status,
     /// The final text, or the error report.
     pub report: String,
-    pub error: Option<ErrorKind>,
     pub rounds: usize,
     pub tool_calls: usize,
     pub transcript: String,
@@ -71,7 +70,6 @@ impl Settlement {
             status: Status::Error,
             transcript: store::transcript(prompt, &[], Some(&report)),
             report,
-            error: Some(kind),
             rounds: 0,
             tool_calls: 0,
         }
@@ -113,10 +111,6 @@ pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
         .to_string(),
         result => crate::chat::outcome_for_model(result),
     }
-}
-
-fn invalid_call(message: &str) -> String {
-    serde_json::json!({ "ok": false, "error": "invalid_call", "message": message }).to_string()
 }
 
 /// The loop configuration of a child: its own tools, [`MAX_ROUNDS`], and
@@ -212,7 +206,10 @@ impl<Io: ChildIo> ChildHost<Io> {
 
     async fn run_tool(&mut self, call: &ToolCall) -> String {
         if !self.allowed.contains(&call.name) {
-            return invalid_call(&format!("{} is not available to this subagent.", call.name));
+            return crate::chat::invalid_call(&format!(
+                "{} is not available to this subagent.",
+                call.name
+            ));
         }
         if call.name == crate::web_search::TOOL_NAME {
             return match crate::web_search::parse_query(&call.arguments) {
@@ -222,7 +219,7 @@ impl<Io: ChildIo> ChildHost<Io> {
         }
         match crate::chat::action_from_call(&call.name, &call.arguments) {
             Ok(action) => tool_result_for_child(self.io.action(action).await),
-            Err(message) => invalid_call(&message),
+            Err(message) => crate::chat::invalid_call(&message),
         }
     }
 }
@@ -291,14 +288,13 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
 
     fn finish(mut self, outcome: Outcome) -> Settlement {
         self.close_round_text();
-        let (status, report, error) = match outcome.end {
-            End::Failed { kind, .. } => (Status::Error, failure_report(kind), Some(kind)),
+        let (status, report) = match outcome.end {
+            End::Failed { kind, .. } => (Status::Error, failure_report(kind)),
             End::Kept {
                 error: Some(kind), ..
             } => (
                 Status::Error,
                 with_last_text(failure_report(kind), self.last_text.as_deref()),
-                Some(kind),
             ),
             End::Kept {
                 reason: TurnEndReason::StreamCut,
@@ -309,7 +305,6 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
                     failure_report(ErrorKind::Network),
                     self.last_text.as_deref(),
                 ),
-                Some(ErrorKind::Network),
             ),
             End::Kept {
                 reason: TurnEndReason::Completed | TurnEndReason::ToolCap | TurnEndReason::Length,
@@ -319,19 +314,13 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
                 self.last_text
                     .take()
                     .unwrap_or_else(|| EMPTY_REPORT.to_string()),
-                None,
             ),
-            End::Kept { .. } => (
-                Status::Error,
-                failure_report(ErrorKind::Protocol),
-                Some(ErrorKind::Protocol),
-            ),
+            End::Kept { .. } => (Status::Error, failure_report(ErrorKind::Protocol)),
         };
         Settlement {
             transcript: store::transcript(&self.prompt, &self.trace, Some(&report)),
             status,
             report,
-            error,
             rounds: self.rounds,
             tool_calls: self.tool_calls,
         }

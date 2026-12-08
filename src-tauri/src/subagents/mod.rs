@@ -30,6 +30,7 @@ use crate::process::Owner;
 use agents::{Agent, ToolError};
 use child::{ChildHost, ChildIo, Progress, Settlement};
 use events::{DonePayload, Phase, UpdatePayload};
+pub use prompts::tool_definition;
 pub use registry::SubagentState;
 use registry::{InboxItem, Refused, Run};
 use store::Status;
@@ -40,11 +41,6 @@ pub const TOOL_NAME: &str = "task";
 /// The role of a stored child result. Replayed to the model as a user
 /// message; never exported or synced.
 pub const RESULT_ROLE: &str = "subagent_result";
-
-/// The `task` tool definition.
-pub fn tool_definition() -> Value {
-    prompts::tool_definition()
-}
 
 /// The parent turn that makes a `task` call.
 pub struct Parent {
@@ -74,32 +70,35 @@ pub fn launch(app: &AppHandle, parent: Parent, arguments: &str) -> String {
     }
 }
 
-/// Where a run's file actions are proposed: the parent's profile and
-/// conversation (the approval card shows in the parent chat, under the
-/// conversation's grants), with the run owning the commands they start.
+/// Who a run is: its id, and the parent's profile and conversation. Its
+/// file actions are proposed under that conversation (the approval card
+/// shows in the parent chat, under the conversation's grants), with the
+/// run owning the commands they start.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionTarget {
-    pub profile_id: String,
+pub struct RunScope {
+    pub run_id: i64,
     pub conversation_id: i64,
-    pub owner: Owner,
+    pub profile_id: String,
 }
 
-/// The [`ActionTarget`] of run `run_id` launched by `parent`.
-pub fn action_target(parent: &Parent, run_id: i64) -> ActionTarget {
-    ActionTarget {
-        profile_id: parent.profile_id.clone(),
-        conversation_id: parent.conversation_id,
-        owner: Owner::Run(run_id),
+impl RunScope {
+    pub fn new(parent: &Parent, run_id: i64) -> Self {
+        RunScope {
+            run_id,
+            conversation_id: parent.conversation_id,
+            profile_id: parent.profile_id.clone(),
+        }
+    }
+
+    pub fn owner(&self) -> Owner {
+        Owner::Run(self.run_id)
     }
 }
 
 /// What a child task needs.
 struct Job {
     app: AppHandle,
-    target: ActionTarget,
-    run_id: i64,
-    conversation_id: i64,
-    profile_id: String,
+    scope: RunScope,
     agent: Agent,
     description: String,
     model: String,
@@ -153,14 +152,17 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
         })
         .map_err(|refused| match refused {
             Refused::Full => ToolError::too_many(),
-            Refused::Store(_) => unavailable(),
+            Refused::Store(err) => {
+                eprintln!(
+                    "helmcode-desktop: subagent run for conversation {} not stored ({err})",
+                    parent.conversation_id
+                );
+                unavailable()
+            }
         })?;
     let job = Job {
         app: app.clone(),
-        target: action_target(&parent, run_id),
-        run_id,
-        conversation_id: parent.conversation_id,
-        profile_id: parent.profile_id,
+        scope: RunScope::new(&parent, run_id),
         agent: task.agent,
         description: task.description,
         model,
@@ -188,8 +190,8 @@ impl Job {
         elapsed_ms: u64,
     ) -> UpdatePayload {
         UpdatePayload {
-            conversation_id: self.conversation_id,
-            run_id: self.run_id,
+            conversation_id: self.scope.conversation_id,
+            run_id: self.scope.run_id,
             agent: self.agent.name(),
             description: self.description.clone(),
             model: self.model.clone(),
@@ -216,8 +218,8 @@ fn connect(profile_id: &str) -> Result<(reqwest::Client, String, String), ErrorK
 
 async fn run_job(job: Job) {
     let app = job.app.clone();
-    let run_id = job.run_id;
-    let settlement = match connect(&job.profile_id) {
+    let run_id = job.scope.run_id;
+    let settlement = match connect(&job.scope.profile_id) {
         Ok((client, base, key)) => {
             let messages = child::first_messages(&job.system, &job.prompt);
             let config = child::config(
@@ -249,19 +251,19 @@ impl ChildIo for AppIo {
         &mut self,
         action: crate::tools::ToolAction,
     ) -> Result<crate::tools::ToolOutcome, crate::tools::Rejection> {
-        let target = &self.job.target;
+        let scope = &self.job.scope;
         crate::tools::run_model_action_as(
             &self.job.app,
-            &target.profile_id,
-            target.conversation_id,
+            &scope.profile_id,
+            scope.conversation_id,
             action,
-            target.owner,
+            scope.owner(),
         )
         .await
     }
 
     async fn search(&mut self, query: String) -> String {
-        let results = crate::web_search::search(&self.job.profile_id, &query).await;
+        let results = crate::web_search::search(&self.job.scope.profile_id, &query).await;
         crate::web_search::results_for_model(&results)
     }
 
@@ -280,10 +282,10 @@ impl ChildIo for AppIo {
         self.job
             .app
             .state::<SubagentState>()
-            .progress(self.job.run_id, rounds, tool_calls);
+            .progress(self.job.scope.run_id, rounds, tool_calls);
         let _ = store::progress(
             &self.job.conn,
-            self.job.run_id,
+            self.job.scope.run_id,
             rounds,
             tool_calls,
             transcript,
@@ -334,9 +336,14 @@ pub fn settle_run(
         unstored_row_id(run_id)
     });
     state.push_inbox(run.conversation_id, InboxItem { row_id, content });
+    #[cfg(test)]
+    REPORTED.with(|reported| {
+        reported
+            .borrow_mut()
+            .push((run_id, settlement.status.as_str()))
+    });
     report(
         &run,
-        run_id,
         settlement.status,
         settlement.rounds,
         settlement.tool_calls,
@@ -374,7 +381,9 @@ pub fn end_run(run_id: i64, run: Run, status: Status) -> DonePayload {
         };
         let _ = store::settle(&conn, run_id, &settled);
     }
-    report(&run, run_id, status, run.rounds, run.tool_calls);
+    #[cfg(test)]
+    REPORTED.with(|reported| reported.borrow_mut().push((run_id, status.as_str())));
+    report(&run, status, run.rounds, run.tool_calls);
     DonePayload {
         conversation_id: run.conversation_id,
         run_id,
@@ -391,11 +400,7 @@ thread_local! {
 }
 
 /// The run's one `subagent_run` telemetry event.
-fn report(run: &Run, run_id: i64, status: Status, rounds: usize, tool_calls: usize) {
-    #[cfg(test)]
-    REPORTED.with(|reported| reported.borrow_mut().push((run_id, status.as_str())));
-    #[cfg(not(test))]
-    let _ = run_id;
+fn report(run: &Run, status: Status, rounds: usize, tool_calls: usize) {
     let duration_ms = u64::try_from(run.started.elapsed().as_millis()).unwrap_or(u64::MAX);
     crate::telemetry::record(
         Some(&run.profile_id),

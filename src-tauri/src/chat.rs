@@ -2305,7 +2305,7 @@ async fn run_tool_call(
     }
 }
 
-fn invalid_call(message: &str) -> String {
+pub(crate) fn invalid_call(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": "invalid_call", "message": message }).to_string()
 }
 

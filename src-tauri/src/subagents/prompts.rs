@@ -32,7 +32,7 @@ fn catalog_line(agent: Agent) -> &'static str {
 }
 
 /// The `task` tool's description: the fixed text plus the agent catalog.
-pub fn tool_description() -> String {
+fn tool_description() -> String {
     let catalog: Vec<String> = Agent::ALL
         .iter()
         .map(|agent| format!("- {}: {}", agent.name(), catalog_line(*agent)))
@@ -108,13 +108,8 @@ const VERIFIER_NOTE: &str = "Assume the work you are checking may be wrong. For 
 /// The folder the child works from: the first workspace folder, or the
 /// session's temporary folder when no folder is selected.
 fn working_directory(workspace: Option<&Workspace>) -> String {
-    let Some(workspace) = workspace else {
-        return "none (no folder is shared with this conversation)".to_string();
-    };
     workspace
-        .roots
-        .first()
-        .or(workspace.scratch.as_ref())
+        .and_then(|workspace| workspace.roots.first().or(workspace.scratch.as_ref()))
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "none (no folder is shared with this conversation)".to_string())
 }

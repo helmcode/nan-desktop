@@ -303,7 +303,6 @@ fn a_child_runs_its_tools_and_reports_its_last_text() -> Result<(), String> {
     let (settlement, log, requests) = run_child(replies, read_ok())?;
     assert_eq!(settlement.status, Status::Completed);
     assert_eq!(settlement.report, "The config is read in load().");
-    assert_eq!(settlement.error, None);
     assert_eq!((settlement.rounds, settlement.tool_calls), (2, 1));
     assert_eq!(requests.len(), 2);
     let first = messages(&requests[0]);
@@ -404,7 +403,6 @@ fn a_child_stops_at_its_round_cap_with_a_tool_free_final_round() -> Result<(), S
 fn a_failed_request_settles_as_an_error_with_guidance() -> Result<(), String> {
     let (settlement, _, _) = run_child(vec![(401, String::new())], read_ok())?;
     assert_eq!(settlement.status, Status::Error);
-    assert_eq!(settlement.error, Some(ErrorKind::Unauthorized));
     assert!(
         settlement
             .report
@@ -423,7 +421,6 @@ fn a_failure_after_tool_work_reports_the_last_text() -> Result<(), String> {
     );
     let (settlement, _, _) = run_child(vec![ok(first), (500, String::new())], read_ok())?;
     assert_eq!(settlement.status, Status::Error);
-    assert_eq!(settlement.error, Some(ErrorKind::Server));
     assert!(
         settlement
             .report
@@ -467,16 +464,16 @@ fn a_childs_action_is_proposed_in_the_parent_conversation() -> Result<(), String
         model: "glm5.3".into(),
         message_id: None,
     };
-    let target = action_target(&parent, 7);
-    assert_eq!(target.owner, crate::process::Owner::Run(7));
+    let scope = RunScope::new(&parent, 7);
+    assert_eq!(scope.owner(), crate::process::Owner::Run(7));
     let path = canonical.join("config.rs");
     let arguments = json!({ "path": path.to_string_lossy() }).to_string();
     let action = crate::chat::action_from_call("read_file", &arguments)?;
     let proposal = crate::tools::propose(
         data.path(),
         &crate::tools::ToolsState::default(),
-        &target.profile_id,
-        Some(target.conversation_id),
+        &scope.profile_id,
+        Some(scope.conversation_id),
         &action,
     )
     .map_err(|e| format!("{e:?}"))?;
@@ -665,7 +662,6 @@ fn completed(report: &str) -> Settlement {
     Settlement {
         status: Status::Completed,
         report: report.into(),
-        error: None,
         rounds: 3,
         tool_calls: 2,
         transcript: store::transcript(PROMPT, &[], Some(report)),
