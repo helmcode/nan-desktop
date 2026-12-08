@@ -3,7 +3,7 @@
 //! The transcript is device-local and capped; rows are pruned 30 days
 //! after their last update.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 /// Bytes the stored transcript of one run may take.
@@ -284,6 +284,20 @@ pub fn delivered_among(
     )?
     .query_map([id_list(run_ids)?], |row| row.get(0))?
     .collect()
+}
+
+/// Whether the reply that launched the run is no longer in the history
+/// (an edit cut it). A run without a parent reply, or with no row, is not.
+pub fn parent_gone(conn: &Connection, run_id: i64) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        "SELECT r.parent_message_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = r.parent_message_id)
+         FROM subagent_runs r WHERE r.id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|gone| gone.unwrap_or(false))
 }
 
 /// The highest run id the database ever handed out (ids are never reused).

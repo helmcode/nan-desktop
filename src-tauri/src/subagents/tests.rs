@@ -1831,6 +1831,71 @@ fn an_edit_stops_the_runs_its_cut_discards_and_keeps_the_earlier_ones() -> Resul
     Ok(())
 }
 
+/// A run taken for settling, then an edit cut at the user message before
+/// its parent reply (or after it, when `cut_after` is set): the settlement
+/// that follows. Returns the run id and its `done` event.
+fn settle_across_an_edit(
+    state: &SubagentState,
+    db: &Db,
+    cut_after: bool,
+) -> Result<(i64, DonePayload), String> {
+    let insert = |role: &str, text: &str| {
+        chat_store::insert_message(&db.conn, db.conversation_id, role, text, None)
+            .map_err(|e| e.to_string())
+    };
+    let edited = insert("user", "Map the API")?;
+    let reply = insert("assistant", "Launching.")?;
+    let run_id = admit_from(state, db, Some(reply))?;
+    let run = state.take(run_id).ok_or("the run was in flight")?;
+    let later = insert("user", "And the tests")?;
+    let cut = if cut_after { later } else { edited };
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, cut, "Edited", &[])?;
+    let done = settle_taken(state, run_id, run, &completed("Found."));
+    Ok((run_id, done))
+}
+
+#[test]
+fn a_run_settling_while_an_edit_removes_its_parent_is_cancelled_without_a_row() -> Result<(), String>
+{
+    take_reported();
+    let db = db()?;
+    let state = SubagentState::default();
+    let (run_id, done) = settle_across_an_edit(&state, &db, false)?;
+    assert_eq!((done.run_id, done.status), (run_id, "cancelled"));
+    assert_eq!(done.error_kind, None);
+    assert!(done.summary.is_empty());
+    assert!(result_rows(&db)?.is_empty(), "no row after the cut");
+    assert_eq!(
+        store::status_of(&db.conn, run_id).as_deref(),
+        Some("cancelled")
+    );
+    assert!(
+        inbox_messages(&state, db.conversation_id, &[]).is_empty(),
+        "nothing delivered"
+    );
+    assert!(!pending(&db)?, "nothing to wake for");
+    assert_eq!(state.running(db.conversation_id), 0);
+    assert_eq!(take_reported(), vec![(run_id, "cancelled")]);
+    Ok(())
+}
+
+#[test]
+fn a_run_whose_parent_survives_an_edit_still_stores_its_row() -> Result<(), String> {
+    take_reported();
+    let db = db()?;
+    let state = SubagentState::default();
+    let (run_id, done) = settle_across_an_edit(&state, &db, true)?;
+    assert_eq!((done.run_id, done.status), (run_id, "completed"));
+    assert_eq!(result_rows(&db)?.len(), 1);
+    assert_eq!(
+        store::status_of(&db.conn, run_id).as_deref(),
+        Some("completed")
+    );
+    assert_eq!(inbox_messages(&state, db.conversation_id, &[]).len(), 1);
+    assert_eq!(take_reported(), vec![(run_id, "completed")]);
+    Ok(())
+}
+
 #[test]
 fn a_result_whose_row_is_gone_is_not_pending_and_wakes_nothing() -> Result<(), String> {
     let db = db()?;

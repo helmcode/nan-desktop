@@ -393,7 +393,8 @@ pub fn settle_run(
 /// transaction ([`retry_write`]), then let the run leave
 /// the registry and queue the result for the running parent turn. The row
 /// is written only by the call that moves the run out of `running`; a run
-/// something else settled keeps that state and delivers nothing here. A
+/// something else settled keeps that state and delivers nothing here, and
+/// a run whose parent reply an edit removed ends `cancelled` with no row. A
 /// result that could not be written is reported as an `error` with
 /// [`store::UNSAVED_TEXT`] and is neither queued nor deliverable.
 pub fn settle_taken(
@@ -449,7 +450,8 @@ pub fn settle_taken(
 }
 
 /// One attempt at [`settle_taken`]'s transaction: the result row's id, or
-/// `None` when the run was no longer `running`.
+/// `None` when the run was no longer `running` or an edit removed the reply
+/// that launched it. That run is marked `cancelled`, with no row.
 fn store_settled(
     run: &Run,
     run_id: i64,
@@ -467,6 +469,17 @@ fn store_settled(
         transcript: Some(&settlement.transcript),
     };
     let tx = conn.unchecked_transaction()?;
+    if store::parent_gone(&tx, run_id)? {
+        let cancelled = store::Settled {
+            status: Status::Cancelled,
+            result: None,
+            error: None,
+            ..settled
+        };
+        store::settle(&tx, run_id, &cancelled)?;
+        tx.commit()?;
+        return Ok(None);
+    }
     if !store::settle(&tx, run_id, &settled)? {
         return Ok(None);
     }
@@ -694,8 +707,9 @@ pub fn user_sent(app: &AppHandle, conversation_id: i64) {
 
 /// An edit of message `from_id`: stop the runs launched in the rows it
 /// discards, like the card's Stop (`cancelled`, nothing delivered, no
-/// wake-up). Runs launched before it keep running. Call it before the rows
-/// are deleted, so a run that settles meanwhile stores its row in the cut.
+/// wake-up). Runs launched before it keep running. A run already settling
+/// is not in the registry and is skipped here: once its parent reply is
+/// gone it ends `cancelled` without a row ([`settle_taken`]).
 pub fn stop_discarded(
     app: &AppHandle,
     conn: &rusqlite::Connection,
