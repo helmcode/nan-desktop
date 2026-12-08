@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn the_link_is_validated_before_any_dialog() {
-        let source = include_str!("apps.rs");
+        let source = include_str!("apps.rs").replace("\r\n", "\n");
         let start = source
             .find("pub async fn connectors_app_open_link(")
             .unwrap();
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn the_realm_switch_clears_the_kept_results() {
-        let source = include_str!("../device_flow.rs");
+        let source = include_str!("../device_flow.rs").replace("\r\n", "\n");
         let start = source.find("fn stop_realm_tasks(").unwrap();
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         assert!(body.contains("try_state::<crate::connectors::apps::Results>()"));
