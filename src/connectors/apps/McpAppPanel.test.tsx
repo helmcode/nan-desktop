@@ -267,6 +267,25 @@ describe("the MCP App panel", () => {
     expect(screen.getByRole("button", { name: "Full screen" })).toBeTruthy();
   });
 
+  it("leaves full screen on Escape, and when the view writes to the composer", async () => {
+    renderPanel([card()]);
+    const { view } = await startedView();
+    const fullscreen = (): boolean => screen.getByRole("complementary").className.includes("mcp-app-fullscreen");
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+    expect(fullscreen()).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(fullscreen()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+    fromSource(view, {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "ui/message",
+      params: { role: "user", content: [{ type: "text", text: "Explain this" }] },
+    });
+    expect(screen.getByLabelText("composer").textContent).toBe("Draft\nExplain this");
+    expect(fullscreen()).toBe(false);
+  });
+
   it("tells the view when its display mode changes", async () => {
     renderPanel([card()]);
     const { posted } = await startedView();

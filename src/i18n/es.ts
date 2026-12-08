@@ -1368,7 +1368,7 @@ export const es: Strings = {
       allowedSession: (name: string) =>
         `${name} no preguntará hasta que cierres la aplicación. Sigue preguntando en las herramientas que pueden cambiar o borrar datos y después de que el asistente lea páginas web o resultados de otro conector.`,
     },
-    // Apps MCP de las herramientas de los conectores, en el panel lateral.
+    // MCP App views of connector tools, in the side panel.
     apps: {
       open: "Abrir",
       openLabel: (tool: string) => `Abrir la app de ${tool}`,

@@ -102,7 +102,7 @@ function CallCardView({ card, onOpenApp }: { card: ShownCall; onOpenApp?: (card:
       {onOpenApp && card.app && card.status === "done" && (
         <button
           type="button"
-          className="btn-secondary connector-call-open"
+          className="btn btn-secondary btn-sm connector-call-open"
           aria-label={t.connectors.apps.openLabel(card.tool)}
           onClick={() => onOpenApp(card)}
         >

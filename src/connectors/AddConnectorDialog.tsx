@@ -3,7 +3,8 @@
 // offers "Save anyway". Secret fields start blank and, when editing, a blank
 // one keeps the saved value unless the URL moves to another origin. A saved
 // connector with automatic authentication that asks to sign in moves to
-// step 2, where "Continue in browser" authorizes it.
+// step 2, where "Continue in browser" authorizes it. Opened to authorize a
+// saved connector, the dialog starts at step 2.
 
 import { useId, useState, type FormEvent } from "react";
 import { useEscape } from "../escapeLayers";
@@ -45,6 +46,8 @@ export function AddConnectorDialog({
   onSaved,
   onAuthorized,
   onClose,
+  authorizeFirst = false,
+  canEdit = true,
 }: {
   initial: ConnectorForm;
   /** Names of the other visible connectors (for the "taken" check). */
@@ -53,6 +56,10 @@ export function AddConnectorDialog({
   onSaved: (name: string, test: TestResult) => void;
   onAuthorized: (name: string) => void;
   onClose: () => void;
+  /** Start at step 2 for the saved connector in `initial`. */
+  authorizeFirst?: boolean;
+  /** Whether a server that needs an OAuth client ID leads to the form. */
+  canEdit?: boolean;
 }) {
   const t = useT();
   const c = t.connectors;
@@ -61,7 +68,11 @@ export function AddConnectorDialog({
   const ledeId = useId();
   const [form, setForm] = useState<ConnectorForm>(initial);
   const [errors, setErrors] = useState<Invalid[]>([]);
-  const [phase, setPhase] = useState<Phase>({ kind: "editing" });
+  const [phase, setPhase] = useState<Phase>(
+    authorizeFirst && initial.id !== null
+      ? { kind: "authorize", id: initial.id, name: initial.name }
+      : { kind: "editing" },
+  );
   const [advanced, setAdvanced] = useState(initial.oauthClientId !== "" || initial.scopes !== "");
   // The name this dialog saved under, which is no longer another connector's.
   const [savedName, setSavedName] = useState<string | null>(null);
@@ -130,7 +141,7 @@ export function AddConnectorDialog({
   const continueInBrowser = async (id: string, name: string): Promise<void> => {
     const outcome = await authorize.start(id);
     if (outcome.result === "authorized") onAuthorized(name);
-    else if (outcome.result === "no_registration") {
+    else if (outcome.result === "no_registration" && canEdit) {
       setAdvanced(true);
       setPhase({ kind: "editing" });
     }
@@ -293,7 +304,9 @@ export function AddConnectorDialog({
           {form.auth === "headers" && (
             <div className="connector-headers">
               {form.headers.map((row, index) => {
-                const rowError = fieldError(`headers.${index}.name`) ?? fieldError(`headers.${index}.value`);
+                const headerNameError = fieldError(`headers.${index}.name`);
+                const headerValueError = fieldError(`headers.${index}.value`);
+                const rowError = headerNameError ?? headerValueError;
                 return (
                   <div key={index} className="connector-header-row">
                     <input
@@ -301,6 +314,7 @@ export function AddConnectorDialog({
                       aria-label={d.headerName(index + 1)}
                       placeholder={d.headerNamePlaceholder}
                       value={row.name}
+                      aria-invalid={headerNameError !== null}
                       onChange={(e) => setHeader(index, { name: e.currentTarget.value })}
                     />
                     <input
@@ -309,6 +323,7 @@ export function AddConnectorDialog({
                       autoComplete="off"
                       aria-label={d.headerValue(index + 1)}
                       value={row.value}
+                      aria-invalid={headerValueError !== null}
                       placeholder={keptHeaders.includes(row.name.trim().toLowerCase()) ? d.keepSecret : d.headerValuePlaceholder}
                       onChange={(e) => setHeader(index, { value: e.currentTarget.value })}
                     />

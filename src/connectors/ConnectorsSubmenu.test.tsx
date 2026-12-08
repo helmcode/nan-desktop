@@ -139,7 +139,7 @@ describe("the Connectors submenu", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("authorizes an automatic connector from its row without leaving the menu", async () => {
+  it("authorizes an automatic connector from its row in a dialog that outlives the menu", async () => {
     current = snapshot({
       connectors: [connector({ id: "c5", name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
     });
@@ -150,9 +150,49 @@ describe("the Connectors submenu", () => {
     const onManage = setup();
     const menu = await expand();
     fireEvent.click(await within(menu).findByRole("menuitem", { name: "Notes: Authorize" }));
-    expect(await within(menu).findByText("The server did not authorize the app.")).toBeTruthy();
+    expect(screen.queryByRole("menu")).toBeNull();
+    const dialog = screen.getByRole("dialog", { name: "Authorize" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue in browser" }));
+    expect(await within(dialog).findByText("The server did not authorize the app.")).toBeTruthy();
     expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c5" } }]);
     expect(onManage).not.toHaveBeenCalled();
+  });
+
+  it("leads to the client ID in Advanced when the server does not register apps", async () => {
+    current = snapshot({
+      connectors: [connector({ id: "c5", name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
+    });
+    resetTauri({
+      connectors_list: () => current,
+      connectors_authorize: () => ({ result: "no_registration" }),
+    });
+    setup();
+    const menu = await expand();
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: "Notes: Authorize" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue in browser" }));
+    expect(await within(dialog).findByRole("heading", { name: "Edit connector" })).toBeTruthy();
+    expect(within(dialog).getByText(/Set an OAuth client ID in Advanced/)).toBeTruthy();
+    expect(within(dialog).getByLabelText(/OAuth client ID/)).toBeTruthy();
+  });
+
+  it("waits for the browser in the dialog, where it can be cancelled", async () => {
+    current = snapshot({
+      connectors: [connector({ id: "c5", name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
+    });
+    resetTauri({
+      connectors_list: () => current,
+      connectors_authorize: () => new Promise(() => undefined),
+      connectors_authorize_cancel: () => null,
+    });
+    setup();
+    fireEvent.click(await within(await expand()).findByRole("menuitem", { name: "Notes: Authorize" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue in browser" }));
+    expect(await within(dialog).findByRole("status")).toBeTruthy();
+    const [, cancel] = within(dialog).getAllByRole("button", { name: "Cancel" });
+    fireEvent.click(cancel);
+    expect(invokedWith("connectors_authorize_cancel")).toEqual([{ request: { id: "c5" } }]);
   });
 
   it("shows the empty state and the tool warning", async () => {

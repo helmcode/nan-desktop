@@ -2,7 +2,8 @@
 // visible connectors, each with a switch to use it in chats and a status
 // shortcut when it needs attention (Authorize, for automatic connectors
 // that need it), then "Add connector" and "Manage connectors". The list
-// loads only once the entry is expanded.
+// loads only once the entry is expanded. Adding and authorizing happen in a
+// dialog over the whole window, which stays open once the menu closes.
 
 import { createPortal } from "react-dom";
 import { useState } from "react";
@@ -11,12 +12,17 @@ import { IconChevronDown, IconPlug, IconPlus, IconGear } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
 import { useEscape } from "../escapeLayers";
 import { ConnectorLetter } from "./ConnectorLetter";
-import { EMPTY_FORM, overToolLimit, type ConnectorView } from "./types";
-import { authorizeMessage, useAuthorize } from "./useAuthorize";
+import { EMPTY_FORM, formFor, overToolLimit, type ConnectorView } from "./types";
 import { useConnectors } from "./useConnectors";
 import "./connectors.css";
 
-export function ConnectorsSubmenu({ onAdd, onManage }: { onAdd: () => void; onManage: () => void }) {
+interface MenuActions {
+  onAdd: () => void;
+  onAuthorize: (connector: ConnectorView) => void;
+  onManage: () => void;
+}
+
+export function ConnectorsSubmenu({ onAdd, onAuthorize, onManage }: MenuActions) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   return (
@@ -33,12 +39,12 @@ export function ConnectorsSubmenu({ onAdd, onManage }: { onAdd: () => void; onMa
         <span className="connector-menu-grow">{t.connectors.title}</span>
         <IconChevronDown size={14} />
       </button>
-      {expanded && <ConnectorList onAdd={onAdd} onManage={onManage} />}
+      {expanded && <ConnectorList onAdd={onAdd} onAuthorize={onAuthorize} onManage={onManage} />}
     </>
   );
 }
 
-function ConnectorList({ onAdd, onManage }: { onAdd: () => void; onManage: () => void }) {
+function ConnectorList({ onAdd, onAuthorize, onManage }: MenuActions) {
   const t = useT();
   const c = t.connectors;
   const m = c.menu;
@@ -53,6 +59,7 @@ function ConnectorList({ onAdd, onManage }: { onAdd: () => void; onManage: () =>
           key={connector.id}
           connector={connector}
           onToggle={() => void change({ kind: "set_enabled", id: connector.id, enabled: !connector.enabled })}
+          onAuthorize={() => onAuthorize(connector)}
           onManage={onManage}
         />
       ))}
@@ -77,20 +84,19 @@ function ConnectorList({ onAdd, onManage }: { onAdd: () => void; onManage: () =>
 function ConnectorRow({
   connector,
   onToggle,
+  onAuthorize,
   onManage,
 }: {
   connector: ConnectorView;
   onToggle: () => void;
+  onAuthorize: () => void;
   onManage: () => void;
 }) {
   const t = useT();
   const m = t.connectors.menu;
   const a = t.connectors.authorize;
-  const authorize = useAuthorize();
   const origin = connector.origin === "org" ? m.org : connector.origin === "shared" ? m.shared : null;
   const authorizable = connector.auth === "automatic" && connector.status.state === "needs_authorization";
-  const waiting = authorizable && authorize.state.kind === "waiting";
-  const authorizeError = authorizeMessage(authorize.state, a);
   const attention =
     connector.status.state === "needs_authorization"
       ? t.connectors.status.needsAuthorization
@@ -111,24 +117,13 @@ function ConnectorRow({
         {origin && <span className="connector-menu-origin">{origin}</span>}
         <span className={`connector-menu-switch${connector.enabled ? " on" : ""}`} aria-hidden="true" />
       </button>
-      {waiting && (
-        <button
-          type="button"
-          role="menuitem"
-          className="connector-menu-status"
-          aria-label={`${a.waiting} ${a.cancel}`}
-          onClick={authorize.cancel}
-        >
-          {a.cancel}
-        </button>
-      )}
-      {authorizable && !waiting && (
+      {authorizable && (
         <button
           type="button"
           role="menuitem"
           className="connector-menu-status"
           aria-label={t.connectors.connectedNotice(connector.name, a.authorize)}
-          onClick={() => void authorize.start(connector.id)}
+          onClick={onAuthorize}
         >
           {a.authorize}
         </button>
@@ -144,33 +139,28 @@ function ConnectorRow({
           {attention}
         </button>
       )}
-      {waiting && (
-        <p className="connector-menu-note" role="status">
-          {a.waiting}
-        </p>
-      )}
-      {authorizable && authorizeError && (
-        <p className="connector-menu-note" role="alert">
-          {authorizeError}
-        </p>
-      )}
     </div>
   );
 }
 
-/** The add dialog opened from the menu, over the whole window. Once the
- *  connector connects or is authorized, it says so until Done. */
-export function AddConnectorFromMenu({ onClose }: { onClose: () => void }) {
+/** The dialog opened from the menu, over the whole window: adding a
+ *  connector, or authorizing `connector`. Once the connector connects or is
+ *  authorized, it says so until Done. */
+export function AddConnectorFromMenu({ connector, onClose }: { connector?: ConnectorView; onClose: () => void }) {
   const c = useT().connectors;
   const { snapshot, save } = useConnectors();
   const [result, setResult] = useState("");
-  const otherNames = (snapshot?.connectors ?? []).map((connector) => connector.name);
+  const otherNames = (snapshot?.connectors ?? [])
+    .filter((other) => other.id !== connector?.id)
+    .map((other) => other.name);
   return createPortal(
     result ? (
       <AddedNotice text={result} onDone={onClose} />
     ) : (
       <AddConnectorDialog
-        initial={EMPTY_FORM}
+        initial={connector ? formFor(connector) : EMPTY_FORM}
+        authorizeFirst={connector !== undefined}
+        canEdit={connector?.owner ?? true}
         otherNames={otherNames}
         onSave={save}
         onSaved={(name, test) => {

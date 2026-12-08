@@ -92,15 +92,25 @@ describe("ConnectorsSettings", () => {
     ]);
   });
 
-  it("asks before deleting", async () => {
+  it("asks before deleting in a dialog that Escape and Cancel dismiss", async () => {
     renderSection();
     const docs = await card();
-    fireEvent.click(within(docs).getByRole("button", { name: "Delete" }));
-    expect(within(docs).getByText(/Delete Docs\? Its saved credentials are removed too/)).toBeTruthy();
-    fireEvent.click(within(docs).getByRole("button", { name: "Cancel" }));
+    const remove = within(docs).getByRole("button", { name: "Delete" });
+    remove.focus();
+    fireEvent.click(remove);
+    let confirm = screen.getByRole("alertdialog", { name: "Delete" });
+    expect(within(confirm).getByText(/Delete Docs\? Its saved credentials are removed too/)).toBeTruthy();
+    expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(remove);
+    fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
     expect(invokedWith("connectors_change")).toEqual([]);
-    fireEvent.click(within(docs).getByRole("button", { name: "Delete" }));
-    fireEvent.click(within(docs).getByRole("button", { name: "Delete" }));
+    fireEvent.click(remove);
+    confirm = screen.getByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() => expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "delete", id: "c1" } }]));
   });
 

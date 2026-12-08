@@ -10,6 +10,7 @@ import { useT } from "../i18n";
 import { IconBolt, IconBook, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
 import { AddConnectorFromMenu, ConnectorsSubmenu } from "../connectors/ConnectorsSubmenu";
+import type { ConnectorView } from "../connectors/types";
 import "./composer.css";
 
 export function ComposerAddMenu({
@@ -42,7 +43,8 @@ export function ComposerAddMenu({
   const t = useT();
   const s = t.composerAdd;
   const [open, setOpen] = useState(false);
-  const [addingConnector, setAddingConnector] = useState(false);
+  // The connector dialog opened from the menu: adding one, or authorizing `connector`.
+  const [connectorDialog, setConnectorDialog] = useState<{ connector?: ConnectorView } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
@@ -141,11 +143,17 @@ export function ComposerAddMenu({
             <span>{s.createImage}</span>
           </button>
           {onManageConnectors && (
-            <ConnectorsSubmenu onAdd={choose(() => setAddingConnector(true))} onManage={choose(onManageConnectors)} />
+            <ConnectorsSubmenu
+              onAdd={choose(() => setConnectorDialog({}))}
+              onAuthorize={(connector) => choose(() => setConnectorDialog({ connector }))()}
+              onManage={choose(onManageConnectors)}
+            />
           )}
         </div>
       )}
-      {addingConnector && <AddConnectorFromMenu onClose={() => setAddingConnector(false)} />}
+      {connectorDialog && (
+        <AddConnectorFromMenu connector={connectorDialog.connector} onClose={() => setConnectorDialog(null)} />
+      )}
       {imageMode && (
         <button
           type="button"

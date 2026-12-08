@@ -202,9 +202,15 @@ export function useMcpApps(
     commit(tabsRef.current.map((tab): AppTab => (covered(tab) ? { ...tab, displayMode: "inline" } : tab)));
   }, [cards, commit]);
 
+  // Text for the composer brings every view out of full screen, so the composer shows.
   const toComposer = useCallback(
-    (text: string): void => setComposer((prev) => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text)),
-    [setComposer],
+    (text: string): void => {
+      setComposer((prev) => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text));
+      if (tabsRef.current.some((tab) => tab.displayMode === "fullscreen")) {
+        commit(tabsRef.current.map((tab): AppTab => ({ ...tab, displayMode: "inline" })));
+      }
+    },
+    [commit, setComposer],
   );
 
   const visible = tabs.filter((tab) => tab.card.conversationId === conversationId);

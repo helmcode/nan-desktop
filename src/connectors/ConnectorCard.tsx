@@ -3,7 +3,9 @@
 // Connectors with automatic authentication are authorized in the browser.
 
 import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ModeSwitch } from "../components/ModeSwitch";
+import { ConfirmDialog } from "../video/ConfirmDialog";
 import { useT } from "../i18n";
 import type { Change, ConnectorView } from "./types";
 import { authorizeMessage, useAuthorize } from "./useAuthorize";
@@ -105,61 +107,56 @@ export function ConnectorCard({
           )}
         </details>
       )}
-      {confirming ? (
-        <div className="connector-confirm" role="group" aria-label={k.delete}>
-          <p>{k.confirmDelete(name)}</p>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirming(false)}>
-            {k.cancel}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-warn btn-sm"
-            onClick={() => {
+      {confirming &&
+        createPortal(
+          <ConfirmDialog
+            title={k.delete}
+            body={k.confirmDelete(name)}
+            confirmLabel={k.confirm}
+            onCancel={() => setConfirming(false)}
+            onConfirm={() => {
               setConfirming(false);
               onChange({ kind: "delete", id });
             }}
+          />,
+          document.body,
+        )}
+      <div className="grant-actions connector-actions">
+        {status.state === "connected" && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onChange({ kind: "refresh_tools", id })}
           >
-            {k.confirm}
+            {k.refresh}
           </button>
-        </div>
-      ) : (
-        <div className="grant-actions connector-actions">
-          {status.state === "connected" && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onChange({ kind: "refresh_tools", id })}
-            >
-              {k.refresh}
-            </button>
-          )}
-          {automatic && authorize.state.kind !== "waiting" && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void authorize.start(id)}>
-              {unauthorized ? c.authorize.authorize : c.authorize.again}
-            </button>
-          )}
-          {connector.enabled && (status.state === "error" || (unauthorized && !automatic)) && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange({ kind: "reconnect", id })}>
-              {k.reconnect}
-            </button>
-          )}
-          {connector.owner && connector.auth !== "none" && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange({ kind: "sign_out", id })}>
-              {k.signOut}
-            </button>
-          )}
-          {connector.owner && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEdit(connector)}>
-              {k.edit}
-            </button>
-          )}
-          {connector.owner && (
-            <button type="button" className="btn btn-ghost btn-warn btn-sm" onClick={() => setConfirming(true)}>
-              {k.delete}
-            </button>
-          )}
-        </div>
-      )}
+        )}
+        {automatic && authorize.state.kind !== "waiting" && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void authorize.start(id)}>
+            {unauthorized ? c.authorize.authorize : c.authorize.again}
+          </button>
+        )}
+        {connector.enabled && (status.state === "error" || (unauthorized && !automatic)) && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange({ kind: "reconnect", id })}>
+            {k.reconnect}
+          </button>
+        )}
+        {connector.owner && connector.auth !== "none" && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange({ kind: "sign_out", id })}>
+            {k.signOut}
+          </button>
+        )}
+        {connector.owner && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEdit(connector)}>
+            {k.edit}
+          </button>
+        )}
+        {connector.owner && (
+          <button type="button" className="btn btn-ghost btn-warn btn-sm" onClick={() => setConfirming(true)}>
+            {k.delete}
+          </button>
+        )}
+      </div>
     </li>
   );
 }

@@ -113,19 +113,6 @@
   cursor: pointer;
 }
 
-.connector-confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.connector-confirm p {
-  flex: 1 1 100%;
-  margin: 0;
-  font-size: 13px;
-}
-
 .connector-dialog {
   width: min(520px, calc(100vw - 32px));
 }

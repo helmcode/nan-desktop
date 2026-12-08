@@ -1,9 +1,10 @@
 // The MCP App views of the conversation, in the preview's place: a tab per
-// view, reload, full screen, close, and each view's frame. Every open view
+// view, reload, full screen (Escape leaves it), close, and each view's frame. Every open view
 // stays mounted (hidden when it is not the active tab) so switching tabs
 // keeps its state. Each view has its own error boundary, so a view that
 // crashes the renderer shows Reload while the other tabs keep working.
 
+import { useEscape } from "../../escapeLayers";
 import { useT } from "../../i18n";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { IconExpand, IconMinus, IconReload, IconX } from "../../icons";
@@ -17,6 +18,10 @@ export function McpAppPanel({ apps }: { apps: McpApps }) {
   const s = t.connectors.apps;
   const active = apps.active;
   const fullscreen = active?.displayMode === "fullscreen";
+  useEscape(fullscreen, (e) => {
+    e.preventDefault();
+    if (active) apps.setDisplayMode(active.card.callId, "inline");
+  });
   return (
     <aside className={`preview-pane mcp-app-panel${fullscreen ? " mcp-app-fullscreen" : ""}`} aria-label={s.region}>
       <header className="preview-header">
