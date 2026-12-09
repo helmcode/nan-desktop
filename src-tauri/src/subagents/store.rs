@@ -236,8 +236,11 @@ fn id_list(run_ids: &[i64]) -> Result<String, rusqlite::Error> {
 /// The history of the conversation is cut at message `from_id` (an edit
 /// replaces it and every later message): the runs whose `subagent_result`
 /// row goes with it are marked delivered, so neither a wake-up nor the
-/// recovery sweep brings back a result the user discarded. Call it before
-/// the rows are deleted, in the same transaction.
+/// recovery sweep brings back a result the user discarded. That includes
+/// a run launched before the cut whose row was stored after it: the edit
+/// discards that result too, while a run of the same kind that ends after
+/// the edit still delivers. Call it before the rows are deleted, in the
+/// same transaction.
 pub fn forget_from(
     conn: &Connection,
     conversation_id: i64,
