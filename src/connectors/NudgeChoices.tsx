@@ -1,8 +1,8 @@
-// The shared parts of the allow suggestions in the chat: the line shown
+// The parts of a connector's allow suggestion in the chat: the line shown
 // once access was granted, the "always" / "only this session" buttons and
 // the dismiss button.
 
-import type { NudgeScope } from "../chat/allowNudge";
+import type { NudgeScope } from "./callCards";
 import { useT } from "../i18n";
 import { IconCheck, IconX } from "../icons";
 
@@ -26,10 +26,10 @@ export function ScopeButtons({
   return (
     <>
       <button type="button" className="btn btn-primary btn-sm" disabled={disabled} onClick={() => onChoose("always")}>
-        {t.nudge.always}
+        {t.connectors.calls.always}
       </button>
       <button type="button" className="btn btn-secondary btn-sm" disabled={disabled} onClick={() => onChoose("session")}>
-        {t.nudge.session}
+        {t.connectors.calls.session}
       </button>
     </>
   );
@@ -38,7 +38,7 @@ export function ScopeButtons({
 export function DismissButton({ onDismiss }: { onDismiss: () => void }) {
   const t = useT();
   return (
-    <button type="button" className="icon-btn" aria-label={t.nudge.dismiss} title={t.nudge.dismiss} onClick={onDismiss}>
+    <button type="button" className="icon-btn" aria-label={t.connectors.calls.dismiss} title={t.connectors.calls.dismiss} onClick={onDismiss}>
       <IconX size={15} />
     </button>
   );

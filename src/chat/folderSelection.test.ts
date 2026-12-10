@@ -13,7 +13,7 @@ import {
 import type { GrantView } from "../types";
 
 function grant(id: string, path: string): GrantView {
-  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", mode: "ask" };
+  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder" };
 }
 
 const FOLDERS = [grant("g1", "/a"), grant("g2", "/b")];

@@ -1,7 +1,7 @@
 // Composer folder picker: which working folders THIS conversation may use.
 // Multi-select (none, some or all; a new conversation starts with none),
 // plus the profile-level actions: add a folder through the native picker,
-// whole-computer mode and Settings. The selection is a renderer preference
+// whole-computer access and Settings. The selection is a renderer preference
 // sent with each message; the Rust core enforces it.
 //
 // `locked` (R24): while the conversation is replying, its turn runs on the

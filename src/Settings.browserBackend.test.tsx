@@ -20,6 +20,7 @@ import type { Locale } from "./i18n/locale";
 import { Settings } from "./Settings";
 import type { SettingsSection } from "./components/UserMenu";
 import { emptyWorkspace } from "./test/workspace";
+import { stubPermission } from "./test/permission";
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
 afterEach(() => {
@@ -50,7 +51,7 @@ async function mount({
   // Each poll reads the next status; the last one repeats.
   let read = 0;
   resetTauri({
-    tools_settings_get: () => ({ tools_allow_run_command: true, browser_mode: "ask", browser_backend: backend }),
+    tools_settings_get: () => ({ tools_allow_run_command: true, browser_backend: backend }),
     tools_set_browser_backend: setBackend,
     extension_status: () =>
       extensionStatus ? extensionStatus(read++) : statuses[Math.min(read++, statuses.length - 1)],
@@ -64,6 +65,7 @@ async function mount({
       <Settings
         profile={{ id: "nan", name: "NaN", has_key: true, key_mask: null }}
         workspace={workspace}
+        permission={stubPermission()}
         voice="ef_dora"
         onVoiceChange={vi.fn()}
         onAskComputerWide={vi.fn()}
@@ -99,8 +101,9 @@ describe("Settings > Browser: where the assistant browses", () => {
     // Nothing about the extension while the built-in browser is chosen.
     expect(statusLine()).toBeNull();
     expect(invokedWith("extension_status")).toEqual([]);
-    // The browser permission moved here, next to the choice it qualifies.
-    expect(within(section as HTMLElement).getByRole("radiogroup", { name: "Webs nuevas" })).toBeTruthy();
+    // The only choice in the section is where the assistant browses.
+    expect(within(section as HTMLElement).getAllByRole("radiogroup")).toHaveLength(1);
+    expect(within(section as HTMLElement).queryByRole("radiogroup", { name: "Webs nuevas" })).toBeNull();
   });
 
   it("switches to Chrome through the core and shows the extension's state", async () => {

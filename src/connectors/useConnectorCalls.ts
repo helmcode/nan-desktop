@@ -12,8 +12,7 @@ import {
   onConnectorCall,
   onConnectorNotice,
 } from "./api";
-import type { NudgeScope } from "../chat/allowNudge";
-import { callsReducer, INITIAL_CALLS, type CallsState, type ConnectorNudge } from "./callCards";
+import { callsReducer, INITIAL_CALLS, type CallsState, type ConnectorNudge, type NudgeScope } from "./callCards";
 
 /** How an allow from the suggestion went: the user can decline the core's
  *  confirmation. */

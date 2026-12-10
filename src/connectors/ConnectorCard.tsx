@@ -4,7 +4,7 @@
 
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ModeSwitch } from "../components/ModeSwitch";
+import { ModeSwitch } from "./ModeSwitch";
 import { ConfirmDialog } from "../video/ConfirmDialog";
 import { useT } from "../i18n";
 import type { Change, ConnectorView } from "./types";

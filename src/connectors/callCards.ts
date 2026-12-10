@@ -15,7 +15,11 @@
 // At NUDGE_THRESHOLD approvals one suggestion shows, once per conversation
 // and connector. Counts and suggestions live in memory only.
 
-import { NUDGE_THRESHOLD, type NudgeScope } from "../chat/allowNudge";
+/** Approvals of one connector in one conversation before its suggestion. */
+export const NUDGE_THRESHOLD = 3;
+
+/** What the suggestion allows: from now on, or until the app quits. */
+export type NudgeScope = "always" | "session";
 
 export type CallStatus = "approval" | "running" | "done" | "error" | "denied" | "interrupted";
 

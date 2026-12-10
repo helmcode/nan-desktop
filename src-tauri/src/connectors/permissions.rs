@@ -88,6 +88,9 @@ pub fn approval_request(
         share: None,
         action_summary: None,
         in_chrome: false,
+        // Connector calls follow their own permission, not "Allow in this
+        // chat".
+        chat_allow: None,
     }
 }
 

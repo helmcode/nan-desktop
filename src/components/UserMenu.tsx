@@ -17,6 +17,7 @@ import { UpdateAction } from "./UpdateAction";
 
 /** One of the sections the Settings surface shows (its sidebar lists them). */
 export type SettingsPane =
+  | "permissions"
   | "account"
   | "folders"
   | "browser"
@@ -26,11 +27,11 @@ export type SettingsPane =
   | "connectors"
   | "links";
 
-/** A section to open: a pane, or null for the first one (Account). */
+/** A section to open: a pane, or null for Account. */
 export type SettingsSection = SettingsPane | null;
 
 /** What an account-menu entry asks for: one of the sections it names, or
- *  null for the first one (Account). */
+ *  null for Account. */
 export type SettingsTarget = Exclude<SettingsPane, "skills" | "connectors"> | null;
 
 /** The newer version the updater found: the same check the banner reads. */

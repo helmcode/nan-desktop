@@ -1,9 +1,9 @@
-// "Preguntar siempre" / "Permitir sin preguntar" radio pair, shared by the
-// folder cards, the whole-computer card and the whole-computer dialog. The
-// allow option carries the warning tone; the core confirms it natively.
+// "Ask every time" / "Allow without asking" radio pair of a connector and
+// of new connectors. The allow option carries the warning tone; the core
+// confirms it natively.
 
-import type { GrantMode } from "../core";
 import { useI18n } from "../i18n";
+import type { PermissionMode } from "./types";
 
 export function ModeSwitch({
   label,
@@ -11,25 +11,22 @@ export function ModeSwitch({
   onChange,
   disabled,
   showLabel = false,
-  describedBy,
 }: {
   label: string;
-  value: GrantMode;
-  onChange: (mode: GrantMode) => void;
+  value: PermissionMode;
+  onChange: (mode: PermissionMode) => void;
   disabled?: boolean;
   showLabel?: boolean;
-  /// Id of a hint that describes the choice (`aria-describedby`).
-  describedBy?: string;
 }) {
   const { t } = useI18n();
-  const options: Array<{ id: GrantMode; text: string }> = [
-    { id: "ask", text: t.settings.folders.modeAsk },
-    { id: "allow", text: t.settings.folders.modeAllow },
+  const options: Array<{ id: PermissionMode; text: string }> = [
+    { id: "ask", text: t.connectors.modeAsk },
+    { id: "allow", text: t.connectors.modeAllow },
   ];
   return (
     <div className="mode-switch-wrap">
       {showLabel && <span className="mode-switch-label">{label}</span>}
-      <div className="mode-switch" role="radiogroup" aria-label={label} aria-describedby={describedBy}>
+      <div className="mode-switch" role="radiogroup" aria-label={label}>
         {options.map((option) => (
           <button
             key={option.id}

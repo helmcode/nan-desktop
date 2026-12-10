@@ -9,9 +9,9 @@
 //! dropping the request makes the MCP client send `notifications/cancelled`
 //! to the server. Every state is also stored on the reply's message row, so
 //! a call cut short by a stop or a quit reopens as interrupted. Results are
-//! untrusted: once one reached the model, the conversation's guarded actions
-//! and other connectors' calls ask again until the user's next message,
-//! whatever the browser mode.
+//! untrusted: once one reached the model, the outside-content guard covers
+//! the conversation and other connectors' calls ask again until the user's
+//! next message.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

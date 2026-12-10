@@ -8,9 +8,8 @@ import { useState } from "react";
 import { useT } from "../i18n";
 import { IconPlug } from "../icons";
 import { cardsAt } from "../browserExtension/extensionMissing";
-import type { NudgeScope } from "../chat/allowNudge";
-import { DismissButton, GrantedLine, ScopeButtons } from "../components/NudgeChoices";
-import { historyAt, type CallEvent, type CallStatus, type ConnectorNudge } from "./callCards";
+import { historyAt, type CallEvent, type CallStatus, type ConnectorNudge, type NudgeScope } from "./callCards";
+import { DismissButton, GrantedLine, ScopeButtons } from "./NudgeChoices";
 import { ConnectorLetter } from "./ConnectorLetter";
 import type { AllowResult, ConnectorCalls } from "./useConnectorCalls";
 import "./connectors.css";
@@ -157,7 +156,7 @@ function NudgeCard({
     setFailed(result === "failed");
   };
   return (
-    <div className="nudge-card" role="group" aria-label={t.nudge.region}>
+    <div className="nudge-card" role="group" aria-label={s.suggestion}>
       <p className="nudge-text">{s.nudge(nudge.connector)}</p>
       {failed && (
         <p className="inline-error" role="alert">

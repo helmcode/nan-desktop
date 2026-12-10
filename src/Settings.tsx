@@ -1,6 +1,5 @@
-// Settings: working folders (with per-grant approval mode), commands, the
-// browser (where it browses, the Chrome extension, its permission), memory,
-// language, voice (hidden this round) and about/sign-out.
+// Settings: permissions (level), working folders, commands, browser backend,
+// memory, language, voice (hidden this round) and about/sign-out.
 // Plain language only; the target user is not technical.
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -10,20 +9,16 @@ import type { SettingsPane, SettingsSection } from "./components/UserMenu";
 import { UpdateAction } from "./components/UpdateAction";
 import { VOICES, folderName, grantErrorLabel, profileTitle } from "./copy";
 import {
-  DEFAULT_GRANT_MODE,
   EXTENSION_STATUS_POLL_MS,
-  NEW_FOLDER_MODE,
   getExtensionStatus,
   isDeclined,
   normalizeBrowserBackend,
-  normalizeGrantMode,
   setBrowserBackend,
-  setBrowserMode,
   type BrowserBackend,
   type ExtensionStatus,
-  type GrantMode,
 } from "./core";
-import { ModeSwitch } from "./components/ModeSwitch";
+import { PermissionsSettings } from "./permissions/PermissionsSettings";
+import type { PermissionLevelState } from "./permissions/usePermissionLevel";
 import { VOICE_UI } from "./flags";
 import { LOCALES, useI18n, type Strings } from "./i18n";
 import { REPORT_ISSUE_URL, REPOSITORY_URL } from "./communityLinks";
@@ -41,11 +36,12 @@ import {
 } from "./icons";
 import { openExternal } from "./Markdown";
 import type { AppInfo, MemoryMode, MemorySettingsView, ProfileView, ToolsSettingsView } from "./types";
-import { foldersStillAsking, type Workspace } from "./workspace";
+import type { Workspace } from "./workspace";
 
 export function Settings({
   profile,
   workspace,
+  permission,
   voice,
   onVoiceChange,
   onAskComputerWide,
@@ -57,6 +53,7 @@ export function Settings({
 }: {
   profile: ProfileView | undefined;
   workspace: Workspace;
+  permission: PermissionLevelState;
   voice: string;
   onVoiceChange: (voice: string) => void;
   onAskComputerWide: () => void;
@@ -70,13 +67,9 @@ export function Settings({
   update?: { version: string; onUpdate: () => Promise<void>; busy: boolean } | null;
 }) {
   const { t, locale, setLocale } = useI18n();
-  // S15: run_command is on by default; the core still asks per action.
+  // run_command is on by default; whether the core asks first depends on the permission level.
   const [runCommand, setRunCommand] = useState(true);
   const [runCommandBusy, setRunCommandBusy] = useState(false);
-  // In-app browser permission mode: ask by default; allow asks natively.
-  const [browserMode, setBrowserModeState] = useState<GrantMode>("ask");
-  const [browserSession, setBrowserSession] = useState(false);
-  const [browserBusy, setBrowserBusy] = useState(false);
   // F5: where the assistant browses, and the Chrome extension's state while
   // the user's Chrome is chosen and the Browser section is open.
   const [browserBackend, setBrowserBackendState] = useState<BrowserBackend>("in_app");
@@ -88,8 +81,8 @@ export function Settings({
   const [backendFailed, setBackendFailed] = useState(false);
   const [memoryMode, setMemoryMode] = useState<MemoryMode>("remote");
   const [memoryBusy, setMemoryBusy] = useState(false);
-  const [newFolderMode, setNewFolderMode] = useState<GrantMode>(NEW_FOLDER_MODE);
   const [version, setVersion] = useState("");
+  const permissionsRef = useRef<HTMLElement | null>(null);
   const foldersRef = useRef<HTMLElement | null>(null);
   const browserRef = useRef<HTMLElement | null>(null);
   const memoryRef = useRef<HTMLElement | null>(null);
@@ -100,8 +93,6 @@ export function Settings({
     invoke<ToolsSettingsView>("tools_settings_get")
       .then((s) => {
         setRunCommand(s.tools_allow_run_command);
-        setBrowserModeState(normalizeGrantMode(s.browser_mode));
-        setBrowserSession(s.browser_session_allow === true);
         setBrowserBackendState(normalizeBrowserBackend(s.browser_backend));
       })
       .catch(() => {});
@@ -117,6 +108,7 @@ export function Settings({
   // Entry from the user menu: bring the requested section into view.
   useEffect(() => {
     const refs: Partial<Record<SettingsPane, RefObject<HTMLElement | null>>> = {
+      permissions: permissionsRef,
       folders: foldersRef,
       browser: browserRef,
       memory: memoryRef,
@@ -169,21 +161,6 @@ export function Settings({
     }
   };
 
-  // The core confirms `allow` natively; a cancel keeps the shown mode.
-  // Choosing `ask` also ends a session allow.
-  const chooseBrowserMode = async (mode: GrantMode): Promise<void> => {
-    setBrowserBusy(true);
-    try {
-      const stored = await setBrowserMode(mode);
-      setBrowserModeState(stored);
-      if (stored === "ask") setBrowserSession(false);
-    } catch {
-      // Declined or failed: nothing changed.
-    } finally {
-      setBrowserBusy(false);
-    }
-  };
-
   // The core confirms the switch to the user's Chrome natively; a cancel
   // keeps the shown choice. Back to the built-in browser needs no confirm.
   const chooseBrowserBackend = async (backend: BrowserBackend): Promise<void> => {
@@ -231,9 +208,6 @@ export function Settings({
   const storeLabel = shownExtension && storeUrl ? storeLinkLabel(b, shownExtension) : null;
   const extensionStatusKind = extensionCheckFailed ? "failed" : (extension?.state ?? "checking");
   const errorText = grantErrorLabel(t, workspace.error);
-  const wideId = workspace.computerWide?.id ?? null;
-  const wideMode = wideId ? (workspace.modes[wideId] ?? DEFAULT_GRANT_MODE) : DEFAULT_GRANT_MODE;
-  const stillAsking = foldersStillAsking(workspace);
 
   return (
     // Round 14 review (F4): every section carries an h1 and CSS shows one at a
@@ -247,27 +221,12 @@ export function Settings({
       </header>
 
       <div className="settings-body">
+        <PermissionsSettings permission={permission} sectionRef={permissionsRef} />
+
         {/* ---- Working folders ------------------------------------------ */}
         <section className="settings-section" aria-labelledby="ws-title" ref={foldersRef}>
           <h1 id="ws-title">{f.title}</h1>
           <p className="section-lede">{f.lede}</p>
-
-          {stillAsking.length > 0 && (
-            <div className="grant-still-asking" role="status">
-              <IconWarning size={16} />
-              <div>
-                <p>{f.stillAsking(stillAsking.length)}</p>
-                <ul>
-                  {stillAsking.map((grant) => (
-                    <li key={grant.id}>
-                      <strong>{folderName(grant.canonical_path)}</strong>{" "}
-                      <code className="grant-path">{grant.canonical_path}</code>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
 
           <ul className="grant-list">
             {workspace.computerWide && (
@@ -277,16 +236,7 @@ export function Settings({
                 </span>
                 <div className="grant-text">
                   <strong>{f.wideTitle}</strong>
-                  <span>{wideMode === "allow" ? f.wideBodyAllow : f.wideBodyAsk}</span>
-                  <ModeSwitch
-                    label={f.wideModeLabel}
-                    value={wideMode}
-                    disabled={workspace.busy}
-                    onChange={(next) => {
-                      if (wideId) void workspace.setMode(wideId, next);
-                    }}
-                  />
-                  {wideMode === "allow" && <span className="grant-mode-hint">{f.modeAllowHint}</span>}
+                  <span>{f.wideBody}</span>
                 </div>
                 <button
                   type="button"
@@ -300,7 +250,6 @@ export function Settings({
             )}
             {workspace.folders.map((grant) => {
               const name = folderName(grant.canonical_path);
-              const mode = workspace.modes[grant.id] ?? DEFAULT_GRANT_MODE;
               return (
                 <li key={grant.id} className="grant-card">
                   <span className="grant-icon">
@@ -312,13 +261,6 @@ export function Settings({
                     <code className="grant-path" title={grant.canonical_path}>
                       {grant.canonical_path}
                     </code>
-                    <ModeSwitch
-                      label={f.modeLabel(name)}
-                      value={mode}
-                      disabled={workspace.busy}
-                      onChange={(next) => void workspace.setMode(grant.id, next)}
-                    />
-                    {mode === "allow" && <span className="grant-mode-hint">{f.modeAllowHint}</span>}
                   </div>
                   <div className="grant-actions">
                     <button
@@ -349,17 +291,10 @@ export function Settings({
           </ul>
 
           <div className="row-actions">
-            <ModeSwitch
-              label={f.newFolderMode}
-              showLabel
-              value={newFolderMode}
-              disabled={workspace.busy || !profile}
-              onChange={setNewFolderMode}
-            />
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => void workspace.addFolder(newFolderMode)}
+              onClick={() => void workspace.pickFolder()}
               disabled={workspace.busy || !profile}
             >
               <IconPlus size={16} />
@@ -464,33 +399,6 @@ export function Settings({
               </ol>
             </div>
           )}
-
-          <div className="browser-mode">
-            <ModeSwitch
-              label={t.settings.browserMode.label}
-              showLabel
-              value={browserMode}
-              describedBy="browser-mode-hint"
-              disabled={browserBusy}
-              onChange={(mode) => void chooseBrowserMode(mode)}
-            />
-            <p id="browser-mode-hint" className={`browser-mode-hint${browserMode === "allow" ? " warn" : ""}`}>
-              {browserMode === "allow" ? t.settings.browserMode.allowHint : t.settings.browserMode.askHint}
-            </p>
-            {browserSession && browserMode === "ask" && (
-              <p className="browser-mode-session" role="status">
-                <span>{t.settings.browserMode.session}</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={browserBusy}
-                  onClick={() => void chooseBrowserMode("ask")}
-                >
-                  {t.settings.browserMode.askAgain}
-                </button>
-              </p>
-            )}
-          </div>
         </section>
 
         {/* ---- Memory --------------------------------------------------- */}
@@ -629,7 +537,7 @@ function CommunityLink({ href, icon, label }: { href: string; icon: ReactNode; l
   );
 }
 
-/// Two-option segmented switch for a grant's approval mode (S13).
+/// A radio card: one choice of a radio group, with its description.
 function ChoiceCard({
   selected,
   disabled,

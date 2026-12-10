@@ -3,7 +3,7 @@
 // the catalog of known services not added yet.
 
 import { useState } from "react";
-import { ModeSwitch } from "../components/ModeSwitch";
+import { ModeSwitch } from "./ModeSwitch";
 import { useT } from "../i18n";
 import { IconArrowLeft, IconPlus } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";

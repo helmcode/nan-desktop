@@ -4,18 +4,6 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 import { BrandLogo, BrandMark } from "./brand";
-import {
-  BROWSER_NUDGE_SHOWN_STORAGE_KEY,
-  decisionTarget,
-  initialNudgeState,
-  loadShownNudges,
-  nudgeFamily,
-  nudgeReducer,
-  countsForNudge,
-  saveShownNudges,
-  type Nudge,
-  type NudgeScope,
-} from "./chat/allowNudge";
 import { approvalsReducer, placeCards, type ApprovalCardState } from "./chat/approvals";
 import { lastProducedTarget, type DeclaredOutput } from "./chat/autoOpen";
 import { rowsForDisplay, titleFromFirstMessage, withConversation } from "./chat/conversationList";
@@ -29,7 +17,6 @@ import {
   type Selections,
 } from "./chat/folderSelection";
 import { stripToolMarkup } from "./chat/toolMarkup";
-import { AllowNudgeCard } from "./components/AllowNudgeCard";
 import { BrowserBar, useBrowserView } from "./components/BrowserBar";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { AttachmentTray, attachProblemText } from "./components/Attachments";
@@ -72,13 +59,7 @@ import {
   onBrowserSiteUsed,
   browsingHostOf,
   onApprovalResolved,
-  onNativeDecision,
-  allowBrowserForSession,
-  setBrowserMode,
-  respondToApproval,
   sendChat,
-  DEFAULT_GRANT_MODE,
-  type GrantMode,
 } from "./core";
 import { onVideoChanged, videoGet, videoList, type Aspect, type VideoAskContext } from "./video/api";
 import { checkLayout, layoutProblems } from "./video/layoutCheck";
@@ -91,7 +72,6 @@ import {
   setExportFixScreen,
   setExportFixSender,
 } from "./video/exportFix";
-import { ModeSwitch } from "./components/ModeSwitch";
 import { useEscape } from "./escapeLayers";
 import { VOICE_UI } from "./flags";
 import { useI18n, useT, type Strings } from "./i18n";
@@ -110,6 +90,7 @@ import {
   IconPanel,
   IconPencil,
   IconPlus,
+  IconShield,
   IconSpeaker,
   IconStop,
   IconTrash,
@@ -121,6 +102,9 @@ import {
 import { Markdown } from "./Markdown";
 import { targetKey, type PreviewTarget } from "./preview/kind";
 import { Settings } from "./Settings";
+import { LevelChip } from "./permissions/LevelChip";
+import { answerAllowInChat, answerApproval } from "./permissions/answerApproval";
+import { usePermissionLevel } from "./permissions/usePermissionLevel";
 import type {
   ChatMessageRow,
   ConversationView,
@@ -290,10 +274,11 @@ const RENAME_MAX_CHARS = 100;
 
 // Round 14 (S2): the Settings surface lists its sections in the sidebar that
 // normally holds the chats, and shows one section at a time. Order is the
-// reading order of the owner's reference; Account comes first because it is
-// where "about" and sign out live.
+// reading order of the owner's reference; Permissions comes first: it decides
+// when the assistant asks. Account follows with "about" and sign out.
 // "links" (Shared links) only shows while shared artifacts are available.
 const SETTINGS_SECTIONS: readonly SettingsPane[] = [
+  "permissions",
   "account",
   "folders",
   "browser",
@@ -304,9 +289,11 @@ const SETTINGS_SECTIONS: readonly SettingsPane[] = [
   "links",
 ];
 
-/// The sidebar text of a Settings section (existing keys, no new copy).
+/// The sidebar text of a Settings section.
 function settingsSectionLabel(t: Strings, section: SettingsPane): string {
   switch (section) {
+    case "permissions":
+      return t.settings.permissions.title;
     case "account":
       return t.userMenu.account;
     case "folders":
@@ -329,6 +316,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
 /// The sidebar glyph of a Settings section (the same icon set as the rail).
 function SettingsSectionIcon({ section }: { section: SettingsPane }) {
   switch (section) {
+    case "permissions":
+      return <IconShield size={16} />;
     case "account":
       return <IconUser size={16} />;
     case "folders":
@@ -737,20 +726,17 @@ function IconDots({ size = 16 }: { size?: number }) {
 // Whole-computer confirmation (the composer folder picker opens it)
 // ---------------------------------------------------------------------------
 
-/// Plain-language warning before the whole-computer mode, with the same
-/// two approval modes as a folder (R22, default ask). Continuing asks the
-/// Rust core, which shows its own native confirmation naming the mode: this
-/// dialog explains, the native one decides (the renderer cannot grant
-/// anything).
+/// Plain-language warning before whole-computer access. Continuing asks
+/// the Rust core, which shows its own native confirmation: this dialog
+/// explains, the native one decides (the renderer cannot grant anything).
 function ComputerWideDialog({
   onCancel,
   onContinue,
 }: {
   onCancel: () => void;
-  onContinue: (mode: GrantMode) => void;
+  onContinue: () => void;
 }) {
   const t = useT();
-  const [mode, setMode] = useState<GrantMode>(DEFAULT_GRANT_MODE);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   // Focus once on open; re-renders of the shell must not steal focus back.
   useEffect(() => {
@@ -781,19 +767,17 @@ function ComputerWideDialog({
         <div id="cw-body">
           <ul className="modal-points">
             <li>{t.computerWide.point1}</li>
-            <li>{mode === "allow" ? t.computerWide.point2Allow : t.computerWide.point2}</li>
+            <li>{t.computerWide.point2}</li>
             <li>{t.computerWide.point3}</li>
             <li>{t.computerWide.point4}</li>
           </ul>
-          <ModeSwitch label={t.computerWide.modeLabel} value={mode} onChange={setMode} />
-          {mode === "allow" && <p className="modal-warn-line">{t.settings.folders.modeAllowHint}</p>}
           <p className="modal-note">{t.computerWide.note}</p>
         </div>
         <div className="modal-actions">
           <button ref={cancelRef} type="button" className="btn btn-ghost" onClick={onCancel}>
             {t.app.cancel}
           </button>
-          <button type="button" className="btn btn-warn-solid" onClick={() => onContinue(mode)}>
+          <button type="button" className="btn btn-warn-solid" onClick={onContinue}>
             {t.computerWide.continue}
           </button>
         </div>
@@ -805,15 +789,17 @@ function ComputerWideDialog({
 function ApprovalCards({
   cards,
   onRespond,
+  onAllowInChat,
 }: {
   cards: ApprovalCardState[] | undefined;
   onRespond: (id: string, granted: boolean) => void;
+  onAllowInChat: (id: string) => void;
 }) {
   if (!cards || cards.length === 0) return null;
   return (
     <>
       {cards.map((card) => (
-        <ApprovalCard key={card.id} card={card} onRespond={onRespond} />
+        <ApprovalCard key={card.id} card={card} onRespond={onRespond} onAllowInChat={onAllowInChat} />
       ))}
     </>
   );
@@ -940,30 +926,12 @@ function ChatShell({
 
   // Inline approval cards (S14) and per-conversation preview pane (S21).
   const [approvals, dispatchApproval] = useReducer(approvalsReducer, [] as ApprovalCardState[]);
+  const permission = usePermissionLevel();
   const [previews, setPreviews] = useState<Map<number, PreviewState>>(() => new Map());
 
   // Per-conversation folder selection (composer picker): none by default.
   const [selections, setSelections] = useState<Selections>(() => loadSelections(realm));
   useEffect(() => saveSelections(selections, realm), [selections, realm]);
-  const selectionsRef = useRef(selections);
-  useEffect(() => {
-    selectionsRef.current = selections;
-  }, [selections]);
-  const workspaceRef = useRef(workspace);
-  useEffect(() => {
-    workspaceRef.current = workspace;
-  });
-
-  // Allow-mode suggestion: one per conversation, remembered across runs.
-  const [nudges, dispatchNudge] = useReducer(nudgeReducer, undefined, () =>
-    initialNudgeState(loadShownNudges(realm), loadShownNudges(realm, BROWSER_NUDGE_SHOWN_STORAGE_KEY)),
-  );
-  useEffect(() => saveShownNudges(nudges.shown, realm), [nudges.shown, realm]);
-  useEffect(
-    () => saveShownNudges(nudges.shownBrowser, realm, BROWSER_NUDGE_SHOWN_STORAGE_KEY),
-    [nudges.shownBrowser, realm],
-  );
-  const countedApprovals = useRef<Set<string>>(new Set());
 
   // Image mode: the composer sends the prompt to `image_generate`. It is a
   // per-conversation setting (round 4): switching chats shows that chat's
@@ -1540,7 +1508,7 @@ function ChatShell({
           }),
         );
       }),
-      // In-app browser allow mode: a one-line "Using <host>" per new site.
+      // The assistant started using a site without a card: one "Using <host>" line per site and conversation.
       onBrowserSiteUsed((used) => {
         dispatchApproval({
           type: "notice",
@@ -1559,86 +1527,12 @@ function ChatShell({
     };
   }, []);
 
-  const respondApproval = useCallback(async (id: string, granted: boolean): Promise<void> => {
-    dispatchApproval({ type: "sending", id });
-    try {
-      await respondToApproval(id, granted);
-      dispatchApproval({ type: "resolved", id, granted });
-    } catch {
-      dispatchApproval({ type: "failed", id });
-    }
+  const respondApproval = useCallback((id: string, granted: boolean): void => {
+    void answerApproval(id, granted, dispatchApproval);
   }, []);
 
-  // Allow-mode suggestion inputs: every answered card counts once (the
-  // card can be resolved both by the answer and by the core's event), and
-  // native decisions (computer-wide) arrive as their own event. Actions
-  // count towards the conversation's SELECTED folders only.
-  const nudgeDecision = useCallback(
-    (conversationId: number, action: string, afterBrowsing: boolean | undefined, path: string | null, granted: boolean): void => {
-      const ws = workspaceRef.current;
-      const selected = selectionFor(selectionsRef.current, conversationId);
-      const folders = ws.folders.filter((grant) => selected.includes(grant.id));
-      dispatchNudge({
-        type: "decision",
-        conversationId,
-        target: decisionTarget(action, afterBrowsing, path, folders, ws.computerWide),
-        granted,
-        anchorIndex: activeConvRef.current === conversationId ? messageCountRef.current : Number.MAX_SAFE_INTEGER,
-      });
-    },
-    [],
-  );
-
-  useEffect(() => {
-    for (const card of approvals) {
-      if (card.status !== "granted" && card.status !== "denied") continue;
-      if (countedApprovals.current.has(card.id)) continue;
-      countedApprovals.current.add(card.id);
-      // A share never counts towards, nor resets, any suggestion family.
-      if (card.conversationId === null || !countsForNudge(card.action)) continue;
-      nudgeDecision(card.conversationId, card.action, card.afterBrowsing, card.cwd ?? card.target, card.status === "granted");
-    }
-  }, [approvals, nudgeDecision]);
-
-  useEffect(() => {
-    const unlisten = onNativeDecision((decision) => {
-      const conversationId = decision.conversation_id ?? activeConvRef.current;
-      if (conversationId !== null && countsForNudge(decision.action)) {
-        nudgeDecision(conversationId, decision.action, decision.after_browsing, decision.path, decision.granted);
-      }
-    });
-    return () => {
-      void unlisten.then((fn) => fn());
-    };
-  }, [nudgeDecision]);
-
-  const allowFromNudge = useCallback(
-    async (nudge: Nudge): Promise<void> => {
-      if (nudge.target.kind !== "folder") return;
-      const conversationId = nudge.conversationId;
-      dispatchNudge({ type: "switching", conversationId });
-      // The core asks for its own native confirmation; trust what it stored.
-      const stored = await workspace.setMode(nudge.target.grantId, "allow");
-      dispatchNudge(stored === "allow" ? { type: "allowed", conversationId } : { type: "dismiss", conversationId });
-    },
-    [workspace],
-  );
-
-  // Browser suggestion: the core confirms natively; a cancel (or any
-  // failure) dismisses the card.
-  const allowBrowserFromNudge = useCallback(async (nudge: Nudge, scope: NudgeScope): Promise<void> => {
-    const conversationId = nudge.conversationId;
-    dispatchNudge({ type: "switching", conversationId, family: "browser" });
-    try {
-      if (scope === "always") {
-        if ((await setBrowserMode("allow")) !== "allow") throw new Error("not stored");
-      } else {
-        await allowBrowserForSession();
-      }
-      dispatchNudge({ type: "allowed", conversationId, family: "browser", scope });
-    } catch {
-      dispatchNudge({ type: "dismiss", conversationId, family: "browser" });
-    }
+  const allowApprovalInChat = useCallback((id: string): void => {
+    void answerAllowInChat(id, dispatchApproval);
   }, []);
 
   // Image event transport: the core persists the row before `done`.
@@ -1862,7 +1756,6 @@ function ChatShell({
         setMessages([]);
       }
       dispatchApproval({ type: "clearConversation", conversationId });
-      dispatchNudge({ type: "clearConversation", conversationId });
       // Its queued and pending files are discarded with it; a send in
       // flight for it never brings its queue back.
       deletedConvsRef.current.add(conversationId);
@@ -2291,7 +2184,7 @@ function ChatShell({
         ...(skillId ? { skillId } : {}),
         ...(continuation ? { continuation: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
-        // Offers the share-by-talking tool (the core still asks per share),
+        // Offers the share-by-talking tool (whether the core asks first depends on the permission level),
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
@@ -2435,18 +2328,18 @@ function ChatShell({
   useEffect(() => {
     const el = messagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, activeDraft, activeActivity, streamingActive, imageGeneratingActive, approvals, nudges.active]);
+  }, [messages, activeDraft, activeActivity, streamingActive, imageGeneratingActive, approvals]);
 
   const confirmComputerWide = useCallback(
-    async (mode: GrantMode): Promise<void> => {
+    async (): Promise<void> => {
       setAskComputerWide(false);
-      await workspace.enableComputerWide(mode);
+      await workspace.enableComputerWide();
     },
     [workspace],
   );
 
-  // Settings opens on a section; `null` asks for the first section
-  // (Account), which is what the menu's own "Settings" entry means.
+  // Settings opens on a section; `null` opens Account, which is what the
+  // menu's own "Settings" entry means.
   const openSettings = useCallback((target: SettingsSection): void => {
     setSettingsSection(target ?? "account");
     setView("settings");
@@ -2952,25 +2845,6 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
-  // The open conversation's allow-mode suggestions (folder and browser),
-  // anchored like the cards.
-  const activeNudges = nudges.active.filter((nudge) => nudge.conversationId === activeConvId);
-  const nudgeCardsAt = (slot: number): ReactNode =>
-    activeNudges
-      .filter((nudge) => Math.min(nudge.anchorIndex, messages.length) === slot)
-      .map((nudge) => (
-        <AllowNudgeCard
-          key={nudgeFamily(nudge.target)}
-          nudge={nudge}
-          folderName={nudge.target.kind === "folder" ? folderName(nudge.target.path) : ""}
-          onAllow={() => void allowFromNudge(nudge)}
-          onAllowBrowser={(scope) => void allowBrowserFromNudge(nudge, scope)}
-          onOpenSettings={() => openSettings("folders")}
-          onDismiss={() =>
-            dispatchNudge({ type: "dismiss", conversationId: nudge.conversationId, family: nudgeFamily(nudge.target) })
-          }
-        />
-      ));
   const chatCardsFor = (slot: number): ReactNode => (
     <>
       <ConnectorCallCards
@@ -3363,6 +3237,7 @@ function ChatShell({
             <Settings
               profile={activeProfile}
               workspace={workspace}
+              permission={permission}
               voice={voice}
               onVoiceChange={setVoice}
               onAskComputerWide={() => setAskComputerWide(true)}
@@ -3436,8 +3311,11 @@ function ChatShell({
                     <p className="empty-title">{t.chat.emptyTitle}</p>
                   </div>
                 )}
-                <ApprovalCards cards={placed.after.get(0)} onRespond={(id, g) => void respondApproval(id, g)} />
-                {messages.length > 0 && nudgeCardsAt(0)}
+                <ApprovalCards
+                  cards={placed.after.get(0)}
+                  onRespond={respondApproval}
+                  onAllowInChat={allowApprovalInChat}
+                />
                 {messages.length > 0 && chatCardsFor(0)}
                 {messages.map((m, index) => (
                   <Fragment key={m.id}>
@@ -3453,14 +3331,17 @@ function ChatShell({
                     </ErrorBoundary>
                     <ApprovalCards
                       cards={placed.after.get(index + 1)}
-                      onRespond={(id, g) => void respondApproval(id, g)}
+                      onRespond={respondApproval}
+                      onAllowInChat={allowApprovalInChat}
                     />
-                    {index + 1 < messages.length && nudgeCardsAt(index + 1)}
                     {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
                 ))}
-                <ApprovalCards cards={placed.tail} onRespond={(id, g) => void respondApproval(id, g)} />
-                {nudgeCardsAt(messages.length)}
+                <ApprovalCards
+                  cards={placed.tail}
+                  onRespond={respondApproval}
+                  onAllowInChat={allowApprovalInChat}
+                />
                 {chatCardsFor(messages.length)}
                 {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}
                 {streamingActive && visibleDraft !== undefined && (
@@ -3742,6 +3623,7 @@ function ChatShell({
                     onOpenSettings={() => openSettings("folders")}
                     locked={streamingActive}
                   />
+                  <LevelChip permission={permission} />
                 </div>
                 <div className="composer-under-end">
                   {!imageMode && !imageEdit.editing && (
@@ -3852,7 +3734,7 @@ function ChatShell({
       </ErrorBoundary>
 
       {askComputerWide && (
-        <ComputerWideDialog onCancel={() => setAskComputerWide(false)} onContinue={(mode) => void confirmComputerWide(mode)} />
+        <ComputerWideDialog onCancel={() => setAskComputerWide(false)} onContinue={() => void confirmComputerWide()} />
       )}
       {/* Stays open if the server turns the feature off mid-share (404), so
           the dialog can say so; the share buttons are gone by then. */}

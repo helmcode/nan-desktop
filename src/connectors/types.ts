@@ -3,10 +3,8 @@
 // use. Secrets only travel renderer → core inside a save request; the core
 // never sends them back.
 
-import type { GrantMode } from "../core";
-
 export type AuthKind = "automatic" | "bearer" | "headers" | "none";
-export type PermissionMode = GrantMode;
+export type PermissionMode = "ask" | "allow";
 export type Origin = "mine" | "shared" | "org";
 export type FailReason = "unreachable" | "credentials_rejected" | "not_mcp" | "missing_credentials" | "other";
 
