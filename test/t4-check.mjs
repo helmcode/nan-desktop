@@ -7,7 +7,7 @@
 //   1. GET /v1/models — 401 without a Bearer; with the mock Bearer, exactly
 //      the 12-model fixture (6 chat + 6 non-chat). The Rust-side filtering of
 //      that same fixture (only the chat-models.json allowlist, in file order,
-//      deepseek-v4-flash first) is pinned by `filter_chat_models` unit tests —
+//      deepseek-v4-flash first) is pinned by `filter_served` unit tests —
 //      run at the end.
 //   2. POST /v1/chat/completions (stream:true) — the byte-level SSE
 //      reassembly + accumulation contract: role-only preamble ignored, 8
@@ -37,7 +37,7 @@ const RESET_URL = `${BASE}/reset`;
 const MOCK_KEY = "sk-test-1234567890abcdef"; // must match mock-chat.mjs / mock-device.mjs
 
 // 6 chat + 6 non-chat — must match mock-chat.mjs and the Rust fixture
-// `full_catalog` in src-tauri/src/chat.rs.
+// `mock_served` in src-tauri/src/models/tests.rs.
 const CHAT_MODELS = [
   "deepseek-v4-flash",
   "glm5.3-flash",

@@ -17,7 +17,7 @@
 //!   under `<app data>/images/attachments/` (inside the asset-protocol scope,
 //!   so the composer chip and the message bubble show a thumbnail) and is
 //!   sent as an OpenAI `image_url` part (data URL) only to a model that
-//!   accepts images ([`crate::chat::ChatModelsConfig::vision`]).
+//!   accepts images ([`crate::models::ModelInfo::vision`]).
 //! - **Documents** (PDF, DOCX, spreadsheets, plain text and code) are staged
 //!   as a private copy outside the asset scope; the renderer reads it back
 //!   once ([`attachment_read`]) and extracts the TEXT with the libraries the
@@ -1133,7 +1133,7 @@ pub fn sync_content(text: &str, records: &[AttachmentRecord]) -> String {
 pub fn route_model(
     selected: &str,
     turn_has_images: bool,
-    config: &crate::chat::ChatModelsConfig,
+    config: &crate::models::ModelCatalog,
 ) -> String {
     if turn_has_images
         && !config.is_vision(selected)
@@ -1150,7 +1150,7 @@ pub fn route_model(
 pub fn route_continuation(
     selected: &str,
     last_reply_model: Option<&str>,
-    config: &crate::chat::ChatModelsConfig,
+    config: &crate::models::ModelCatalog,
 ) -> String {
     match (config.vision_fallback.as_deref(), last_reply_model) {
         (Some(fallback), Some(last)) if last == fallback && !config.is_vision(selected) => {
@@ -2012,8 +2012,7 @@ mod tests {
 
     #[test]
     fn routing_sends_image_turns_of_text_only_models_to_the_vision_fallback() {
-        let config =
-            crate::chat::parse_chat_models_config(include_str!("../chat-models.json")).unwrap();
+        let config = crate::models::parse_catalog(include_str!("../chat-models.json")).unwrap();
         assert_eq!(route_model("glm5.3", true, &config), "glm5.3-flash");
         assert_eq!(route_model("glm5.3", false, &config), "glm5.3");
         assert_eq!(
@@ -2021,7 +2020,7 @@ mod tests {
             "deepseek-v4-flash"
         );
         assert_eq!(route_model("glm5.3-flash", true, &config), "glm5.3-flash");
-        let no_fallback = crate::chat::ChatModelsConfig {
+        let no_fallback = crate::models::ModelCatalog {
             vision_fallback: None,
             ..config
         };
@@ -2252,8 +2251,7 @@ mod tests {
 
     #[test]
     fn continue_keeps_a_routed_image_turn_on_the_vision_model() {
-        let config =
-            crate::chat::parse_chat_models_config(include_str!("../chat-models.json")).unwrap();
+        let config = crate::models::parse_catalog(include_str!("../chat-models.json")).unwrap();
         assert_eq!(
             route_continuation("glm5.3", Some("glm5.3-flash"), &config),
             "glm5.3-flash"
