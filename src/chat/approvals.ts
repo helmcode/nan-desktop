@@ -170,6 +170,17 @@ export function isOpen(card: ApprovalCardState): boolean {
   return card.status === "pending" || card.status === "sending";
 }
 
+/// The conversations with an approval waiting for the user (the sidebar
+/// dot). A card leaves the set when it is answered, expires or is
+/// withdrawn: the core resolves it in every case.
+export function pendingConversationIds(cards: ApprovalCardState[]): Set<number> {
+  const ids = new Set<number>();
+  for (const card of cards) {
+    if (card.conversationId !== null && !card.notice && isOpen(card)) ids.add(card.conversationId);
+  }
+  return ids;
+}
+
 export interface PlacedCards {
   /// Cards to render after the first N messages, keyed by N (0 = before all).
   after: Map<number, ApprovalCardState[]>;

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ApprovalRequest } from "../core";
-import { approvalsReducer, cardFromRequest, isOpen, placeCards, type ApprovalCardState } from "./approvals";
+import {
+  approvalsReducer,
+  cardFromRequest,
+  isOpen,
+  pendingConversationIds,
+  placeCards,
+  type ApprovalCardState,
+} from "./approvals";
 
 // The exact `tools://approval-request` payload the core serializes
 // (src-tauri/src/tools/approvals.rs ApprovalRequest, snake_case).
@@ -201,6 +208,28 @@ describe("placeCards", () => {
     };
     expect(cardFromRequest({ ...base, after_browsing: true }, 0).afterBrowsing).toBe(true);
     expect(cardFromRequest(base, 0).afterBrowsing).toBeUndefined();
+  });
+});
+
+describe("pendingConversationIds (sidebar dot)", () => {
+  it("lists conversations with an open card, and drops answered, resolved and notice cards", () => {
+    let cards: ApprovalCardState[] = [];
+    cards = approvalsReducer(cards, { type: "request", request: req("a", 1), anchorIndex: 0 });
+    cards = approvalsReducer(cards, { type: "request", request: req("b", 2), anchorIndex: null });
+    cards = approvalsReducer(cards, { type: "request", request: req("c", null), anchorIndex: null });
+    expect(pendingConversationIds(cards)).toEqual(new Set([1, 2]));
+    cards = approvalsReducer(cards, { type: "sending", id: "b" });
+    expect(pendingConversationIds(cards)).toEqual(new Set([1, 2]));
+    cards = approvalsReducer(cards, { type: "resolved", id: "b", granted: false });
+    cards = approvalsReducer(cards, {
+      type: "notice",
+      id: "site-used:3:example.com",
+      conversationId: 3,
+      action: "browser_site_used",
+      target: "example.com",
+      anchorIndex: null,
+    });
+    expect(pendingConversationIds(cards)).toEqual(new Set([1]));
   });
 });
 

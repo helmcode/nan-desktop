@@ -18,6 +18,7 @@
     "allow-device-logout",
     "allow-chat-send",
     "allow-chat-stop",
+    "allow-subagents-stop",
     "allow-models-list",
     "allow-conversation-list",
     "allow-conversation-create",

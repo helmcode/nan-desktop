@@ -133,6 +133,7 @@ export const es: Strings = {
     unread: "Respuesta nueva",
     noAccount: "Sin cuenta",
     replying: "Respondiendo",
+    pendingApproval: "Esperando tu aprobación",
   },
   userMenu: {
     open: "Menú de la cuenta",
@@ -1231,5 +1232,13 @@ export const es: Strings = {
     open: "Abrir",
     openLabel: (title: string) => `Abrir ${title} en el navegador`,
     copyLabel: (title: string) => `Copiar el enlace de ${title}`,
+  },
+  subagents: {
+    working: "Subagente trabajando",
+    starting: "Empezando",
+    thinking: "Pensando",
+    runningTool: "Ejecutando",
+    stop: "Detener",
+    stopLabel: (description: string) => `Detener subagente: ${description}`,
   },
 };

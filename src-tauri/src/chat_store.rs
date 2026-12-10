@@ -202,6 +202,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_column(conn, "messages", "shares", "TEXT")?;
     // The edit tables.
     crate::message_edit::migrate(conn)?;
+    // Subagent runs.
+    crate::subagents::store::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
     conn.execute_batch(
@@ -1116,13 +1118,16 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
     })
 }
 
-/// The newest message of a conversation, if any.
+/// The newest message of a conversation, if any (stored subagent results
+/// are not a preview).
 fn last_message(
     conn: &Connection,
     conversation_id: i64,
 ) -> Result<Option<ChatMessageRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 ORDER BY id DESC LIMIT 1"
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND role != '{}'
+         ORDER BY id DESC LIMIT 1",
+        crate::subagents::RESULT_ROLE
     ))?;
     let mut rows = stmt.query_map([conversation_id], map_message_row)?;
     match rows.next() {
@@ -1304,14 +1309,17 @@ pub fn find_by_remote_id(
 }
 
 /// The portable messages of a conversation: complete text rows only (image
-/// rows are device-local, in-progress rows are not final).
+/// rows and subagent results are device-local, in-progress rows are not
+/// final).
 pub fn export_messages(
     conn: &Connection,
     conversation_id: i64,
 ) -> Result<Vec<MessageRecord>, rusqlite::Error> {
     Ok(list_messages(conn, conversation_id)?
         .into_iter()
-        .filter(|row| row.media_path.is_none() && !row.partial)
+        .filter(|row| {
+            row.media_path.is_none() && !row.partial && row.role != crate::subagents::RESULT_ROLE
+        })
         .map(|row| MessageRecord {
             role: row.role,
             // Attachments never travel: their text placeholder does.
@@ -1416,8 +1424,8 @@ pub fn write_remote_conversation(
                 }
             }
             tx.execute(
-                "DELETE FROM messages WHERE conversation_id = ?1 AND media_path IS NULL",
-                [id],
+                "DELETE FROM messages WHERE conversation_id = ?1 AND media_path IS NULL AND role != ?2",
+                rusqlite::params![id, crate::subagents::RESULT_ROLE],
             )?;
             id
         }
@@ -2845,6 +2853,63 @@ mod tests {
             1
         );
         assert_eq!(messages.last().expect("last").sources.len(), 1);
+    }
+
+    #[test]
+    fn write_remote_conversation_keeps_device_local_subagent_results() -> Result<(), String> {
+        let dir = TempDir::new().map_err(|e| e.to_string())?;
+        let conn = open_temp_db(&dir);
+        let record = |role: &str, content: &str, at: &str| MessageRecord {
+            role: role.into(),
+            content: content.into(),
+            model: None,
+            created_at: at.into(),
+            sources: vec![],
+        };
+        let first = vec![record("user", "hola", "2026-10-01T00:00:00.000Z")];
+        let id = write_remote_conversation(
+            &conn,
+            None,
+            "nan",
+            "rid-r",
+            "t",
+            "2026-10-01T00:00:00.000Z",
+            "2026-10-01T00:00:01.000Z",
+            &first,
+        )
+        .map_err(|e| e.to_string())?;
+        let result_row = insert_message(
+            &conn,
+            id,
+            crate::subagents::RESULT_ROLE,
+            "<subagent-result id=\"1\">done</subagent-result>",
+            Some("m"),
+        )
+        .map_err(|e| e.to_string())?;
+        let second = vec![
+            first[0].clone(),
+            record("assistant", "hecho", "2026-10-02T00:00:00.000Z"),
+        ];
+        write_remote_conversation(
+            &conn,
+            Some((id, &seen(&conn, id))),
+            "nan",
+            "rid-r",
+            "t",
+            "2026-10-01T00:00:00.000Z",
+            "2099-10-03T00:00:00.000Z",
+            &second,
+        )
+        .map_err(|e| e.to_string())?;
+        let messages = list_messages(&conn, id).map_err(|e| e.to_string())?;
+        let results: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role == crate::subagents::RESULT_ROLE)
+            .collect();
+        assert_eq!(results.len(), 1, "the result row survives once");
+        assert_eq!(results[0].id, result_row);
+        assert_eq!(messages.len(), 3, "2 remote text rows + the kept result");
+        Ok(())
     }
 
     #[test]

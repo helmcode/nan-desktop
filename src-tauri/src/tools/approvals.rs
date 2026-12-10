@@ -429,6 +429,24 @@ pub(crate) struct AppApprover {
     pub app: AppHandle,
 }
 
+/// Emits `tools://approval-resolved` for one inline request when dropped.
+struct ResolvedOnDrop {
+    app: AppHandle,
+    approval_id: String,
+    granted: bool,
+}
+
+impl Drop for ResolvedOnDrop {
+    fn drop(&mut self) {
+        let approval_id = std::mem::take(&mut self.approval_id);
+        let resolved = ApprovalResolved {
+            approval_id,
+            granted: self.granted,
+        };
+        let _ = self.app.emit("tools://approval-resolved", resolved);
+    }
+}
+
 impl Approver for AppApprover {
     fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send {
         let app = self.app.clone();
@@ -447,19 +465,18 @@ impl Approver for AppApprover {
                 return false;
             };
             request.approval_id = ticket.id.clone();
-            let approval_id = ticket.id.clone();
             if app.emit("tools://approval-request", &request).is_err() {
                 return false;
             }
-            let granted = ticket.wait(PROPOSAL_TTL).await;
-            let _ = app.emit(
-                "tools://approval-resolved",
-                ApprovalResolved {
-                    approval_id,
-                    granted,
-                },
-            );
-            granted
+            // Resolved when answered or expired, and also when this wait is
+            // abandoned (its task was stopped): the card closes either way.
+            let mut resolved = ResolvedOnDrop {
+                app: app.clone(),
+                approval_id: ticket.id.clone(),
+                granted: false,
+            };
+            resolved.granted = ticket.wait(PROPOSAL_TTL).await;
+            resolved.granted
         }
     }
 }
