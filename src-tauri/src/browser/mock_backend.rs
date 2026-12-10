@@ -272,7 +272,13 @@ impl Gates for MockGates {
         Ok(())
     }
 
-    async fn ask(&self, _conversation_id: i64, ask: Ask, page: &url_policy::ParsedUrl) -> bool {
+    async fn ask(
+        &self,
+        _conversation_id: i64,
+        ask: Ask,
+        page: &url_policy::ParsedUrl,
+        _key: Option<ChatAllowKey>,
+    ) -> bool {
         self.asks.borrow_mut().push((ask, page.host.clone()));
         let current = self.current.borrow().clone();
         self.summaries.borrow_mut().push(current);

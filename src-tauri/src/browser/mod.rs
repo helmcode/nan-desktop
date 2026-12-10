@@ -1128,8 +1128,15 @@ trait Gates {
     /// (`event`: `run`, `decide`, `approve` or `deny`). An `Err` refuses
     /// the step: nothing runs that was not recorded.
     fn audit(&self, event: &str, action: &str, host: &str, detail: &str) -> Result<(), String>;
-    /// Show an inline approval card for `page` and wait for the answer.
-    async fn ask(&self, conversation_id: i64, ask: Ask, page: &url_policy::ParsedUrl) -> bool;
+    /// Show an inline approval card for `page` and wait for the answer;
+    /// `key` is the "Allow in this chat" key the card offers, if any.
+    async fn ask(
+        &self,
+        conversation_id: i64,
+        ask: Ask,
+        page: &url_policy::ParsedUrl,
+        key: Option<ChatAllowKey>,
+    ) -> bool;
     /// Tell the chat that the assistant started using `host` without a
     /// card.
     fn site_used(&self, conversation_id: i64, host: &str);
@@ -1221,14 +1228,20 @@ impl Gates for AppGates<'_> {
         crate::tools::audit_browser(self.app, self.profile_id, event, action, host, detail)
     }
 
-    async fn ask(&self, conversation_id: i64, ask: Ask, page: &url_policy::ParsedUrl) -> bool {
+    async fn ask(
+        &self,
+        conversation_id: i64,
+        ask: Ask,
+        page: &url_policy::ParsedUrl,
+        key: Option<ChatAllowKey>,
+    ) -> bool {
         use crate::tools::Approver;
         let summary = self
             .action_summary
             .lock()
             .ok()
             .and_then(|summary| summary.clone());
-        let offer = chat_offer_key(conversation_id, ask, page).map(|key| {
+        let offer = key.map(|key| {
             self.app
                 .state::<crate::tools::ToolsState>()
                 .permissions
@@ -1310,9 +1323,9 @@ fn origin_of(page: &url_policy::ParsedUrl) -> String {
     page.url.origin().ascii_serialization()
 }
 
-/// The "Allow in this chat" key a card offers: only for a step whose risk
-/// can be allowed in a chat (sending or publishing), on the page's origin.
-/// Pure.
+/// The "Allow in this chat" key of a step, checked by the decision and
+/// offered on its card: only for a step whose risk can be allowed in a chat
+/// (sending or publishing), on the page's origin. Pure.
 fn chat_offer_key(
     conversation_id: i64,
     ask: Ask,
@@ -1363,7 +1376,7 @@ async fn browser_decide<B, G: Gates>(
     if decision.runs() {
         return Pass::Free;
     }
-    let granted = gates.ask(conversation_id, ask, page).await;
+    let granted = gates.ask(conversation_id, ask, page, key).await;
     let event = if granted { "approve" } else { "deny" };
     match gates.audit(event, ask.action(), &page.host, &detail) {
         Ok(()) if granted => Pass::Granted,

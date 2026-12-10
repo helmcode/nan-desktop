@@ -385,10 +385,10 @@ impl<H: Host> Drop for Unfinished<'_, H> {
 /// One call: the permission level decides for the tool's risk class, read
 /// from the connector's listing at call time, with the outside-content
 /// guard on when the conversation read outside content or a view made the
-/// call (the decision is audited before anything runs or asks), the card
-/// asks when it says so, the server
-/// is called with a timeout, the conversation is marked as having read
-/// outside content, and the outcome is audited and shown on the card.
+/// call. The decision is audited before anything runs or asks, the card
+/// asks when it says so, the server is called with a timeout, the
+/// conversation is marked as having read outside content, and the outcome
+/// is audited and shown on the card.
 /// Errors go back to the model as `{"ok": false, ...}`.
 pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     connection: &C,
