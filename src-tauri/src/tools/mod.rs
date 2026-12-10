@@ -34,12 +34,15 @@
 //! Audit: every propose/approve/deny/execute outcome is appended to
 //! `tools-audit.log` (paths + summaries only — never file contents).
 
+mod action_scope;
 pub mod approvals;
 pub mod audit;
 pub mod diff;
 pub mod grants;
 pub mod save_skill;
 pub mod share_artifact;
+pub mod show_files;
+use action_scope::ActionScope;
 pub mod trash;
 pub mod website;
 
@@ -1353,29 +1356,14 @@ fn propose_in(
         return Err(rejection);
     }
     let full = load_store(dir)?;
-    // Validate against the conversation's selected grants only; the
-    // protected-removal roots stay the FULL set (an unselected grant root is
-    // still never deletable) plus the session temp folder.
-    let store = match effective_store(&full, state, profile_id, conversation_id).and_then(|store| {
-        with_session_scratch(store, state, profile_id, conversation_id, with_scratch)
-    }) {
-        Ok(store) => store,
+    let scope = match ActionScope::new(full, state, profile_id, conversation_id, with_scratch) {
+        Ok(scope) => scope,
         Err(rejection) => {
             audit_rejection(dir, action, profile_id, &rejection)?;
             return Err(rejection);
         }
     };
-    let mut protect = full;
-    protect.grants.extend(
-        store
-            .grants
-            .iter()
-            .filter(|grant| grant.id.starts_with(SCRATCH_GRANT_PREFIX))
-            .cloned(),
-    );
-    let validated = match validate_action(&store, profile_id, action)
-        .and_then(|validated| reject_protected(dir, &protect, validated))
-    {
+    let validated = match scope.validate(dir, profile_id, action) {
         Ok(validated) => validated,
         Err(rejection) => {
             audit_rejection(dir, action, profile_id, &rejection)?;

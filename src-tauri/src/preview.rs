@@ -138,22 +138,36 @@ fn resolve_preview_file(
     let grant = store
         .grant_by_id(&grant_id)
         .ok_or_else(|| Rejection::new("no_grant", "the grant behind this path is gone"))?;
-    if grants::is_protected(app_data, &canonical) {
+    let len = check_previewable(&grant.canonical_path, raw, &canonical, app_data, home)?;
+    Ok((canonical, len))
+}
+
+/// The preview's checks on a path already resolved under the grant rooted
+/// at `root`: outside the app data folder and the sensitive deny-list,
+/// reached without any symlink, a regular file. Returns its size.
+pub(crate) fn check_previewable(
+    root: &Path,
+    raw: &str,
+    canonical: &Path,
+    app_data: &Path,
+    home: Option<&Path>,
+) -> Result<u64, Rejection> {
+    if grants::is_protected(app_data, canonical) {
         return Err(Rejection::new(
             "scope",
             "the app's own data folder is off limits",
         ));
     }
-    if grants::is_sensitive_write_target(home, &canonical) {
+    if grants::is_sensitive_write_target(home, canonical) {
         return Err(Rejection::new(
             "sensitive",
             "this file is on the sensitive-path deny-list",
         ));
     }
-    reject_symlink_traversal(&grant.canonical_path, Path::new(raw.trim()), &canonical)?;
-    grants::verify_stable(&grant.canonical_path, &canonical)?;
+    reject_symlink_traversal(root, Path::new(raw.trim()), canonical)?;
+    grants::verify_stable(root, canonical)?;
 
-    let meta = std::fs::symlink_metadata(&canonical)
+    let meta = std::fs::symlink_metadata(canonical)
         .map_err(|_| Rejection::new("io", "cannot stat the file"))?;
     if meta.file_type().is_symlink() {
         return Err(Rejection::new("symlink", "refusing to follow a symlink"));
@@ -164,7 +178,7 @@ fn resolve_preview_file(
             "only regular files can be previewed",
         ));
     }
-    Ok((canonical, meta.len()))
+    Ok(meta.len())
 }
 
 /// Read a file for the preview pane. `app_data` and `home` are injected so

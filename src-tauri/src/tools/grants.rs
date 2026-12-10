@@ -453,7 +453,7 @@ pub fn verify_stable(root: &Path, canonical: &Path) -> Result<(), Rejection> {
 /// symlinks: canonicalization cannot see them (there is nothing to
 /// resolve), but `fs::write` follows the chain once the target
 /// materializes, which would land the write outside the grant.
-fn reject_symlink_components(canonical: &Path) -> Result<(), Rejection> {
+pub(crate) fn reject_symlink_components(canonical: &Path) -> Result<(), Rejection> {
     let mut prefix: PathBuf = PathBuf::new();
     for component in canonical.components() {
         prefix.push(component);

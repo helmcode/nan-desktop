@@ -173,6 +173,7 @@ pub const TOOL_NAMES: &[&str] = &[
     crate::video::tool::CREATE,
     crate::video::tool::EDIT,
     crate::tools::share_artifact::TOOL_NAME,
+    crate::tools::show_files::TOOL_NAME,
     "list_files",
     "read_file",
     "write_file",
