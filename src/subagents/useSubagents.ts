@@ -1,7 +1,6 @@
 // The live subagent runs of the open conversation: listens to the core's
 // card events (through api.ts), merges them by run id, drops malformed
-// payloads, and ticks once a second while one of the shown runs is still
-// running. The chat shell remounts per realm, so runs never cross accounts.
+// payloads. The chat shell remounts per realm, so runs never cross accounts.
 //
 // It also reports wake-up turns: when a child settles and no turn is
 // running, the core starts a parent turn by itself
@@ -10,10 +9,9 @@
 // turn with its conversation id.
 //
 // A settled run whose stored result row the open chat has loaded is
-// absorbed: the row is its card from then on, so an edit that deletes the
-// row does not bring the live card back.
+// absorbed, so an edit that deletes the row does not bring the run back.
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { DONE_EVENT, listenPayload, stopSubagent, TURN_STARTED_EVENT, UPDATE_EVENT } from "./api";
 import type { ChatMessageRow } from "../types";
 import { parseDone, parseTurnStarted, parseUpdate, runsReducer, storedRunIds, type SubagentRun } from "./types";
@@ -21,8 +19,6 @@ import { parseDone, parseTurnStarted, parseUpdate, runsReducer, storedRunIds, ty
 export interface SubagentsState {
   /** The open conversation's runs, in start order. */
   runs: SubagentRun[];
-  /** The clock the running cards count from. */
-  now: number;
   stop: (runId: number) => void;
 }
 
@@ -32,7 +28,6 @@ export function useSubagents(
   messages: ReadonlyArray<ChatMessageRow> = [],
 ): SubagentsState {
   const [all, dispatch] = useReducer(runsReducer, [] as SubagentRun[]);
-  const [now, setNow] = useState(() => Date.now());
   const wakeTurn = useRef(onWakeTurn);
   useEffect(() => {
     wakeTurn.current = onWakeTurn;
@@ -72,18 +67,10 @@ export function useSubagents(
     () => all.filter((run) => run.conversationId === conversationId && !run.absorbed),
     [all, conversationId],
   );
-  const ticking = runs.some((run) => run.status === "running");
-
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
 
   const stop = useCallback((runId: number) => {
     void stopSubagent(runId).catch(() => undefined);
   }, []);
 
-  return { runs, now, stop };
+  return { runs, stop };
 }

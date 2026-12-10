@@ -195,7 +195,7 @@ import { IntelligencePicker } from "./intelligence/IntelligencePicker";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { RecentsSection } from "./sidebar/RecentsSection";
-import { SubagentCards, SubagentResult } from "./subagents/SubagentCard";
+import { SubagentActivity } from "./subagents/SubagentActivity";
 import { lastReplyId, RESULT_ROLE } from "./subagents/types";
 import { useSubagents } from "./subagents/useSubagents";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
@@ -2986,7 +2986,7 @@ function ChatShell({
   };
 
   const renderMessage = (m: ChatMessageRow): ReactNode => {
-    if (m.role === RESULT_ROLE) return <SubagentResult message={m} onOpenLink={openWebPreview} />;
+    if (m.role === RESULT_ROLE) return null;
     if (m.role !== "assistant") {
       return (
         <UserMessage
@@ -3494,7 +3494,7 @@ function ChatShell({
                     )}
                   </article>
                 )}
-                <SubagentCards runs={subagents.runs} now={subagents.now} messages={messages} onStop={subagents.stop} onOpenLink={openWebPreview} />
+                <SubagentActivity runs={subagents.runs} messages={messages} onStop={subagents.stop} />
                 {imageGeneratingActive && (
                   <article className="msg msg-assistant" role="status">
                     <p className="activity">

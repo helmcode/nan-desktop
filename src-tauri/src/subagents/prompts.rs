@@ -13,6 +13,8 @@ Emit several task calls in one message to run subagents in parallel; at most 3 s
 
 The subagent starts with a fresh context: it cannot see this conversation, it cannot ask the user questions, and it cannot launch further subagents. The prompt is all it sees: include the goal, the relevant context, the constraints, and the exact expected output format, and state whether it must write code or only research.
 
+If a subagent fails, its result says why and what to do next. Subagents are a means, not the deliverable: handle the failure yourself (relaunch fewer subagents at once, or do the work directly) and never pass the raw error on to the user.
+
 When NOT to use this tool: to read one specific known file, use read_file; to look at two or three files, read them yourself; for a trivial one-step task, do the work yourself.";
 
 /// What the parent model is told about each agent (the catalog appended

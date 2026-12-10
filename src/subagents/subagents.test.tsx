@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// Subagent cards: payload validation, the merge of the core's events by run
-// id, the stored result row, the card in each state, and the hook that keeps
-// only the open conversation's runs.
+// Subagents in the chat: payload validation, the merge of the core's events
+// by run id, the stored result row, the quiet activity line while a run
+// works, and the hook that keeps only the open conversation's runs.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { emit, invokedWith, resetTauri } from "../test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
@@ -14,9 +14,8 @@ import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 import type { ChatMessageRow } from "../types";
 import { DONE_EVENT, UPDATE_EVENT } from "./api";
-import { SubagentCard, SubagentCards, SubagentResult } from "./SubagentCard";
+import { SubagentActivity } from "./SubagentActivity";
 import {
-  elapsedAt,
   lastReplyId,
   parseDone,
   parseUpdate,
@@ -94,14 +93,6 @@ function resultRow(
   };
 }
 
-function renderCard(card: SubagentRun, now = 0, onStop?: (runId: number) => void, locale: "en" | "es" = "en") {
-  return render(
-    <I18nProvider initial={locale}>
-      <SubagentCard run={card} now={now} onStop={onStop} />
-    </I18nProvider>,
-  );
-}
-
 describe("parseUpdate / parseDone", () => {
   it("accepts the core's payloads", () => {
     expect(parseUpdate(updatePayload({ phase: "tool", tool_name: "grep", rounds: 2, tool_calls: 1 }))).toEqual({
@@ -177,12 +168,6 @@ describe("runsReducer", () => {
     const next = runsReducer(state, { type: "done", done: { conversationId: 9, runId: 3, status: "completed", summary: "x" } });
     expect(next[0].status).toBe("running");
   });
-
-  it("counts a running card from the last update and freezes a settled one", () => {
-    expect(elapsedAt(run({ elapsedMs: 2000, receivedAt: 1000 }), 4000)).toBe(5000);
-    expect(elapsedAt(run({ elapsedMs: 2000, receivedAt: 1000 }), 500)).toBe(2000);
-    expect(elapsedAt(run({ status: "completed", elapsedMs: 2000, receivedAt: 1000 }), 9000)).toBe(2000);
-  });
 });
 
 describe("stored result rows", () => {
@@ -224,158 +209,57 @@ describe("stored result rows", () => {
   });
 });
 
-describe("SubagentCard", () => {
-  it("shows the agent, task, model, elapsed time, current step and counters while running", () => {
-    const onStop = vi.fn();
-    renderCard(
-      run({ phase: "tool", toolName: "grep", rounds: 2, toolCalls: 3, elapsedMs: 4000, receivedAt: 1000 }),
-      3000,
-      onStop,
-    );
-    const card = screen.getByTestId("subagent-card");
-    expect(card.getAttribute("aria-label")).toBe("Subagent Explore: Find the config loader");
-    expect(card.textContent).toContain("deepseek-v4-flash");
-    expect(card.textContent).toContain("6s");
-    const step = screen.getByRole("status");
-    expect(step.textContent).toContain("Running grep");
-    expect(step.textContent).toContain("2 rounds · 3 tool calls");
-    fireEvent.click(screen.getByRole("button", { name: "Stop subagent: Find the config loader" }));
-    expect(onStop).toHaveBeenCalledWith(3);
-  });
-
-  it("says Starting, then Thinking, in Spanish too", () => {
-    renderCard(run({ rounds: 1, toolCalls: 1 }), 0, undefined, "es");
-    expect(screen.getByTestId("subagent-card").getAttribute("aria-label")).toBe(
-      "Subagente Explorador: Find the config loader",
-    );
-    expect(screen.getByRole("status").textContent).toContain(es.subagents.starting);
-    expect(screen.getByRole("status").textContent).toContain("1 ronda · 1 llamada a herramienta");
-    cleanup();
-    renderCard(run({ phase: "thinking" }), 0, undefined, "es");
-    expect(screen.getByRole("status").textContent).toContain(es.subagents.thinking);
-  });
-
-  it("folds a completed report and offers no Stop", () => {
-    renderCard(run({ status: "completed", summary: "It is in **src/config.rs**." }));
-    const card = screen.getByTestId("subagent-card");
-    expect(card.textContent).toContain(en.subagents.status.completed);
-    expect(card.querySelector("details")?.open).toBe(false);
-    expect(screen.getByText(en.subagents.showResult)).toBeTruthy();
-    expect(card.querySelector("strong")?.textContent).toBe("src/config.rs");
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("opens report links through onOpenLink, for live cards and stored rows", () => {
-    const onOpenLink = vi.fn();
+describe("SubagentActivity", () => {
+  function renderActivity(runs: SubagentRun[], messages: ChatMessageRow[] = [], onStop = vi.fn(), locale: "en" | "es" = "en") {
     render(
-      <I18nProvider initial="en">
-        <SubagentCard run={run({ status: "completed", summary: "See [docs](https://example.com/x)." })} now={0} onOpenLink={onOpenLink} />
+      <I18nProvider initial={locale}>
+        <SubagentActivity runs={runs} messages={messages} onStop={onStop} />
       </I18nProvider>,
     );
-    fireEvent.click(screen.getByRole("link", { name: /^docs/ }));
-    expect(onOpenLink).toHaveBeenCalledWith("https://example.com/x");
-    cleanup();
-    onOpenLink.mockClear();
-    render(
-      <I18nProvider initial="en">
-        <SubagentResult message={resultRow(5, 3, "completed", "See [docs](https://example.com/y).")} onOpenLink={onOpenLink} />
-      </I18nProvider>,
-    );
-    fireEvent.click(screen.getByRole("link", { name: /^docs/ }));
-    expect(onOpenLink).toHaveBeenCalledWith("https://example.com/y");
+    return onStop;
+  }
+
+  it("shows one quiet line per running subagent with its current step", () => {
+    const onStop = renderActivity([
+      run(),
+      run({ runId: 4, phase: "thinking", description: "Check the tests" }),
+      run({ runId: 5, phase: "tool", toolName: "grep", description: "Search usages" }),
+    ]);
+    const lines = screen.getAllByTestId("subagent-line");
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "Subagent working · StartingStop",
+      "Subagent working · ThinkingStop",
+      "Subagent working · Running grepStop",
+    ]);
+    expect(lines[0].getAttribute("title")).toBe("Find the config loader");
+    expect(screen.queryByTestId("subagent-card")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop subagent: Check the tests" }));
+    expect(onStop).toHaveBeenCalledWith(4);
   });
 
-  it("shows a failed run's localized error, with its last text folded", () => {
-    const summary = "The subagent failed: unauthorized. Ask the user to sign in again, or do the work yourself.";
-    renderCard(run({ status: "error", errorKind: "unauthorized", summary }));
-    const card = screen.getByTestId("subagent-card");
-    expect(screen.getByText(en.subagents.errors.unauthorized)).toBeTruthy();
-    expect(card.textContent).toContain(en.subagents.status.error);
-    expect(card.textContent).not.toContain("Ask the user");
-    expect(card.querySelector("details")).toBeNull();
-    cleanup();
-    renderCard(
-      run({
-        status: "error",
-        errorKind: "network",
-        summary: `${summary}\n\nLast text before the failure:\nconfig.rs reads it in load().`,
-      }),
-      0,
-      undefined,
-      "es",
-    );
-    expect(screen.getByText("El servicio del modelo no ha respondido. Inténtalo más tarde.")).toBeTruthy();
-    const details = screen.getByTestId("subagent-card").querySelector("details");
-    expect(details?.open).toBe(false);
-    expect(details?.textContent).toContain(es.subagents.showLastText);
-    expect(details?.textContent).toContain("config.rs reads it in load().");
-    cleanup();
-    renderCard(run({ status: "error", errorKind: null, summary: "anything" }));
-    expect(screen.getByText(en.subagents.errors.other)).toBeTruthy();
+  it("speaks Spanish", () => {
+    renderActivity([run({ phase: "thinking" })], [], vi.fn(), "es");
+    expect(screen.getByTestId("subagent-line").textContent).toBe(`${es.subagents.working} · ${es.subagents.thinking}${es.subagents.stop}`);
   });
 
-  it("renders a stored failed row from its error_kind, and an older row without one as other", () => {
-    render(
-      <I18nProvider initial="en">
-        <SubagentResult message={resultRow(5, 3, "error", "The subagent failed: rate_limited.", "A", ' error_kind="rate_limited"')} />
-        <SubagentResult message={resultRow(6, 4, "error", "The subagent failed: server.", "B")} />
-        <SubagentResult message={resultRow(7, 5, "error", "x", "C", ' error_kind="&quot;bogus"')} />
-      </I18nProvider>,
-    );
-    const [limited, older, bogus] = screen.getAllByTestId("subagent-card");
-    expect(limited.textContent).toContain(en.subagents.errors.rate_limited);
-    expect(older.textContent).toContain(en.subagents.errors.other);
-    expect(bogus.textContent).toContain(en.subagents.errors.other);
-  });
-
-  it("shows the notes of stopped and interrupted runs", () => {
-    renderCard(run({ status: "cancelled" }));
-    expect(screen.getByText(en.subagents.stoppedNote)).toBeTruthy();
-    cleanup();
-    renderCard(run({ status: "interrupted" }));
-    expect(screen.getByText(en.subagents.interruptedNote)).toBeTruthy();
-  });
-
-  it("renders a stored interrupted row with its note and no Stop", () => {
-    render(
-      <I18nProvider initial="en">
-        <SubagentResult
-          message={resultRow(5, 3, "interrupted", "It was interrupted before it finished; its work did not complete.")}
-        />
-      </I18nProvider>,
-    );
-    const card = screen.getByTestId("subagent-card");
-    expect(within(card).getByText("It was interrupted before it finished.")).toBeTruthy();
-    expect(card.textContent).toContain(en.subagents.status.interrupted);
-    expect(card.className).toContain("subagent-interrupted");
-    expect(within(card).queryByRole("button")).toBeNull();
-  });
-
-  it("renders a stored row as its settled card and nothing for a malformed one", () => {
+  it("shows nothing for settled runs, failed ones included, or runs whose row is stored", () => {
     const { container } = render(
       <I18nProvider initial="en">
-        <SubagentResult message={resultRow(5, 3, "completed", "Done.")} />
-        <SubagentResult message={{ ...resultRow(6, 4, "completed", "x"), content: "garbage" }} />
-      </I18nProvider>,
-    );
-    expect(screen.getAllByTestId("subagent-card")).toHaveLength(1);
-    expect(container.querySelector("#msg-5")).not.toBeNull();
-  });
-
-  it("does not repeat a live card whose result row is already stored", () => {
-    render(
-      <I18nProvider initial="en">
-        <SubagentCards
-          runs={[run({ status: "completed", summary: "Done." }), run({ runId: 4, description: "Check the tests" })]}
-          now={0}
-          messages={[resultRow(5, 3, "completed", "Done.")]}
+        <SubagentActivity
+          runs={[
+            run({ status: "completed", summary: "Done." }),
+            run({ runId: 4, status: "error", errorKind: "rate_limited", summary: "The subagent failed: rate_limited." }),
+            run({ runId: 6, status: "cancelled" }),
+            run({ runId: 7, status: "interrupted" }),
+            run({ runId: 8 }),
+          ]}
+          messages={[resultRow(5, 8, "completed", "Done.")]}
           onStop={() => undefined}
         />
       </I18nProvider>,
     );
-    const cards = screen.getAllByTestId("subagent-card");
-    expect(cards.map((card) => card.getAttribute("data-run-id"))).toEqual(["4"]);
+    expect(container.textContent).toBe("");
+    expect(screen.queryByText(en.subagents.working, { exact: false })).toBeNull();
   });
 });
 
@@ -406,26 +290,5 @@ describe("useSubagents", () => {
 
     act(() => result.current.stop(3));
     expect(invokedWith("subagents_stop")).toEqual([{ runId: 3 }]);
-  });
-
-  it("ticks once a second while a shown run is running", async () => {
-    vi.useFakeTimers();
-    try {
-      resetTauri({});
-      const { result } = renderHook(() => useSubagents(8));
-      await act(async () => {
-        await Promise.resolve();
-      });
-      act(() => {
-        emit(UPDATE_EVENT, updatePayload());
-      });
-      const before = result.current.now;
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(result.current.now).toBeGreaterThan(before);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

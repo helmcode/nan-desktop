@@ -1585,6 +1585,7 @@ pub(crate) async fn run_chat_stream(
         max_rounds: MAX_TOOL_ROUNDS,
         messages: host.compose(traced_history),
         replayed_traces,
+        retry_delays: Vec::new(),
     };
     crate::agent_loop::run(config, host).await;
     commands.disarm();

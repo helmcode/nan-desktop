@@ -1237,33 +1237,12 @@ export const en = {
   },
   // Subagents: one card per background task the assistant delegated.
   subagents: {
-    agents: { explore: "Explore", general: "General", verifier: "Verifier" },
-    cardLabel: (agent: string, description: string) => `Subagent ${agent}: ${description}`,
+    working: "Subagent working",
     starting: "Starting",
     thinking: "Thinking",
     runningTool: "Running",
-    counters: (rounds: number, toolCalls: number) =>
-      `${rounds} ${rounds === 1 ? "round" : "rounds"} · ${toolCalls} ${toolCalls === 1 ? "tool call" : "tool calls"}`,
     stop: "Stop",
     stopLabel: (description: string) => `Stop subagent: ${description}`,
-    status: {
-      running: "Running",
-      completed: "Completed",
-      error: "Failed",
-      cancelled: "Stopped",
-      interrupted: "Interrupted",
-    },
-    showResult: "Show result",
-    errors: {
-      unauthorized: "Your session has expired. Sign in again.",
-      rate_limited: "Your account hit a usage or credit limit. Try again later.",
-      network: "The model service did not answer. Try again later.",
-      unsaved: "It finished, but its result could not be saved.",
-      other: "Something went wrong while it was working.",
-    },
-    showLastText: "Show what it wrote before failing",
-    stoppedNote: "Stopped before it finished. The assistant did not get a result.",
-    interruptedNote: "It was interrupted before it finished.",
   },
 };
 

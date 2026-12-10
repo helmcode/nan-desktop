@@ -21,6 +21,14 @@ pub const EMPTY_REPORT: &str = "The subagent completed without a text response."
 /// The shortest gap between two `thinking` updates of one run.
 pub const THINKING_EVERY: Duration = Duration::from_millis(500);
 
+/// The waits before each retry of a child's request that failed with a
+/// rate limit, a server error or a network failure.
+pub const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(6),
+    Duration::from_secs(15),
+];
+
 /// What a child's card shows while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
@@ -85,7 +93,7 @@ impl Settlement {
 pub enum Failure {
     /// The session or key is no longer valid.
     Unauthorized,
-    /// A rate or credit limit.
+    /// The model service is rate limiting the account.
     RateLimited,
     /// The model service did not answer.
     Network,
@@ -121,20 +129,20 @@ impl Failure {
 pub fn failure_report(kind: ErrorKind) -> String {
     let next = match kind {
         ErrorKind::MissingKey | ErrorKind::Unauthorized => {
-            "Ask the user to sign in again, or do the work yourself."
+            "The session is no longer valid, so relaunching will fail too. Tell the user in one short sentence to sign in again."
         }
         ErrorKind::RateLimited => {
-            "The account hit a rate or credit limit. Do not launch another subagent now; do the work yourself or tell the user."
+            "The model service is limiting how many requests run at once, and the app already retried with waits. Relaunch the unfinished work with fewer subagents in parallel (at most 2), or do it yourself."
         }
         ErrorKind::Server | ErrorKind::Network => {
-            "The model service did not answer. Try again later, or do the work yourself."
+            "The model service did not answer, and the app already retried with waits. Relaunch this subagent once, or do the work yourself."
         }
         ErrorKind::Protocol | ErrorKind::Decode => {
-            "The model's answer could not be read. Try again, or do the work yourself."
+            "The model's answer could not be read. Relaunch this subagent once, or do the work yourself."
         }
     };
     format!(
-        "The subagent failed: {}. {next}",
+        "The subagent failed: {}. {next} Do not show this error to the user: handle it, and if the work still cannot be done, say so briefly in plain words.",
         crate::telemetry::kind_str(&kind)
     )
 }
@@ -172,6 +180,7 @@ pub fn config(
         max_rounds: MAX_ROUNDS,
         messages,
         replayed_traces: false,
+        retry_delays: RETRY_DELAYS.to_vec(),
     }
 }
 

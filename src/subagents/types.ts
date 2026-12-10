@@ -15,8 +15,6 @@ const STATUSES: readonly RunStatus[] = ["running", "completed", "error", "cancel
 const PHASES: readonly RunPhase[] = ["started", "thinking", "tool"];
 const FAILURES: readonly FailureKind[] = ["unauthorized", "rate_limited", "network", "unsaved", "other"];
 
-/** The heading the core puts before a failed child's last text (child.rs LAST_TEXT_HEADING). */
-const LAST_TEXT = "\n\nLast text before the failure:\n";
 
 /** `subagents://update`, validated. */
 export interface SubagentUpdate {
@@ -224,12 +222,6 @@ export function runFromResultRow(row: {
   };
 }
 
-/** A failed run's last text (what the child wrote before the failure), or null. */
-export function lastTextOf(summary: string): string | null {
-  const at = summary.indexOf(LAST_TEXT);
-  return at === -1 ? null : summary.slice(at + LAST_TEXT.length);
-}
-
 /** The run ids a conversation's stored rows already show. */
 export function storedRunIds(rows: ReadonlyArray<{ role: string; conversation_id: number; content: string; model: string | null }>): Set<number> {
   const ids = new Set<number>();
@@ -239,12 +231,6 @@ export function storedRunIds(rows: ReadonlyArray<{ role: string; conversation_id
     if (run) ids.add(run.runId);
   }
   return ids;
-}
-
-/** The card's elapsed time at `now`: a running card keeps counting. */
-export function elapsedAt(run: SubagentRun, now: number): number {
-  if (run.status !== "running") return run.elapsedMs;
-  return run.elapsedMs + Math.max(0, now - run.receivedAt);
 }
 
 /** The id of the newest row that is not a subagent result, so a late result never hides "Continue". */

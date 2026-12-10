@@ -241,6 +241,7 @@ fn config(base: String, max_rounds: usize, replayed_traces: bool) -> Result<Conf
         max_rounds,
         messages: history(true),
         replayed_traces,
+        retry_delays: Vec::new(),
     })
 }
 
@@ -715,6 +716,98 @@ fn a_failure_after_tool_work_keeps_the_reply_unless_unauthorized() -> Result<(),
         }
     );
     Ok(())
+}
+
+/// [`run_scripted`] with waits between retries of a transient failure.
+fn run_retrying(
+    replies: Vec<(u16, String)>,
+    retries: usize,
+) -> Result<(Outcome, Vec<Value>), String> {
+    let (base, requests) = serve(replies)?;
+    let mut config = config(base, 5, false)?;
+    config.retry_delays = vec![Duration::from_millis(1); retries];
+    let (_, outcome) = tauri::async_runtime::block_on(run(config, Fake::default()));
+    Ok((outcome, requests.try_iter().collect()))
+}
+
+#[test]
+fn a_429_or_a_5xx_is_retried_while_waits_are_left() -> Result<(), String> {
+    let replies = vec![
+        (429, String::new()),
+        (503, String::new()),
+        ok(text_reply("done")),
+    ];
+    let (outcome, requests) = run_retrying(replies, 2)?;
+    assert_eq!(requests.len(), 3);
+    assert_eq!(outcome.end, kept(TurnEndReason::Completed));
+    assert_eq!(outcome.text, "done");
+    Ok(())
+}
+
+#[test]
+fn a_transient_failure_past_the_last_wait_fails_with_its_kind() -> Result<(), String> {
+    let replies = vec![(429, String::new()), (429, String::new())];
+    let (outcome, requests) = run_retrying(replies, 1)?;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        outcome.end,
+        End::Failed {
+            reply: None,
+            kind: ErrorKind::RateLimited
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_401_is_never_retried() -> Result<(), String> {
+    let replies = vec![(401, String::new()), ok(text_reply("never"))];
+    let (outcome, requests) = run_retrying(replies, 2)?;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        outcome.end,
+        End::Failed {
+            reply: None,
+            kind: ErrorKind::Unauthorized
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn each_round_gets_its_own_retries() -> Result<(), String> {
+    let replies = vec![
+        (429, String::new()),
+        ok(tools_reply(&[("", "read_file")])),
+        (502, String::new()),
+        ok(text_reply("done")),
+    ];
+    let (outcome, requests) = run_retrying(replies, 1)?;
+    assert_eq!(requests.len(), 4);
+    assert_eq!(outcome.end, kept(TurnEndReason::Completed));
+    Ok(())
+}
+
+#[test]
+fn the_wait_honours_retry_after_within_a_cap() {
+    let delays = [Duration::from_secs(2), Duration::from_secs(5)];
+    let mut used = 0;
+    assert_eq!(
+        retry_wait(&delays, &mut used, None),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        retry_wait(&delays, &mut used, Some(Duration::from_secs(600))),
+        Some(MAX_RETRY_AFTER)
+    );
+    assert_eq!(retry_wait(&delays, &mut used, None), None);
+    let mut used = 0;
+    assert_eq!(
+        retry_wait(&delays, &mut used, Some(Duration::from_secs(1))),
+        Some(Duration::from_secs(2))
+    );
+    assert!(is_transient(429) && is_transient(500) && is_transient(504));
+    assert!(!is_transient(401) && !is_transient(404) && !is_transient(400));
 }
 
 // ---- one round's stream (consume_round) ------------------------------------

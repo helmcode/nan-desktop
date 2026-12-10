@@ -105,6 +105,7 @@ fn the_task_tool_lists_the_agents_and_is_offered_to_the_parent() {
         .as_str()
         .unwrap_or_default();
     assert!(description.contains("Available agents:"));
+    assert!(description.contains("If a subagent fails"));
     for agent in Agent::ALL {
         assert!(description.contains(agent.name()));
     }
@@ -249,13 +250,23 @@ fn run_child(
     replies: Vec<(u16, String)>,
     reply: Result<ToolOutcome, Rejection>,
 ) -> Result<(Settlement, Log, Vec<Value>), String> {
+    run_child_retrying(replies, reply, 0)
+}
+
+/// [`run_child`] with `retries` short waits between retries of a transient
+/// failure.
+fn run_child_retrying(
+    replies: Vec<(u16, String)>,
+    reply: Result<ToolOutcome, Rejection>,
+    retries: usize,
+) -> Result<(Settlement, Log, Vec<Value>), String> {
     let (base, requests) = serve(replies)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .no_proxy()
         .build()
         .map_err(|e| e.to_string())?;
-    let config = child::config(
+    let mut config = child::config(
         client,
         base,
         "test-key".into(),
@@ -267,6 +278,8 @@ fn run_child(
         ],
         child::first_messages("SYSTEM", PROMPT),
     );
+    assert_eq!(config.retry_delays, child::RETRY_DELAYS.to_vec());
+    config.retry_delays = vec![Duration::from_millis(1); retries];
     let log = Arc::new(Mutex::new(Log::default()));
     let io = FakeIo {
         log: Arc::clone(&log),
@@ -411,6 +424,40 @@ fn a_failed_request_settles_as_an_error_with_guidance() -> Result<(), String> {
     assert!(settlement.report.contains("sign in again"));
     assert_eq!(settlement.failure, Some(child::Failure::Unauthorized));
     Ok(())
+}
+
+#[test]
+fn a_rate_limited_request_is_retried_before_the_child_fails() -> Result<(), String> {
+    let replies = vec![(429, String::new()), ok(text_reply("Found it."))];
+    let (settlement, _, requests) = run_child_retrying(replies, read_ok(), 2)?;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(settlement.status, Status::Completed);
+    assert_eq!(settlement.report, "Found it.");
+    Ok(())
+}
+
+#[test]
+fn a_failure_report_tells_the_parent_to_handle_it_not_to_relay_it() {
+    for kind in [
+        ErrorKind::RateLimited,
+        ErrorKind::Server,
+        ErrorKind::Network,
+        ErrorKind::Protocol,
+        ErrorKind::Unauthorized,
+    ] {
+        let report = child::failure_report(kind);
+        assert!(
+            report.contains("Do not show this error to the user"),
+            "{report}"
+        );
+    }
+    let limited = child::failure_report(ErrorKind::RateLimited);
+    assert!(limited.starts_with("The subagent failed: rate_limited."));
+    assert!(limited.contains("already retried"));
+    assert!(limited.contains("at most 2"));
+    assert!(!limited.contains("credit"));
+    let server = child::failure_report(ErrorKind::Server);
+    assert!(server.contains("already retried"));
 }
 
 #[test]

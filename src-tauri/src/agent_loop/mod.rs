@@ -14,6 +14,7 @@
 //! asked for them.
 
 use std::future::Future;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -44,6 +45,39 @@ pub struct Config {
     /// Whether `messages` replays earlier tool traces: a 400 on round 0 is
     /// first retried without them.
     pub replayed_traces: bool,
+    /// The waits before each retry of a request that failed with a
+    /// transient error (a 429, a 5xx or a transport failure), per round.
+    /// Empty: a transient error fails the run at once.
+    pub retry_delays: Vec<Duration>,
+}
+
+/// The longest a `Retry-After` header can make a retry wait.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Whether a status is worth retrying unchanged: rate limited or a server
+/// error.
+fn is_transient(status: u16) -> bool {
+    status == 429 || (500..600).contains(&status)
+}
+
+/// The wait before the next retry, or `None` when no retry is left. A
+/// `Retry-After` longer than the planned wait is honoured up to
+/// [`MAX_RETRY_AFTER`].
+fn retry_wait(
+    delays: &[Duration],
+    used: &mut usize,
+    retry_after: Option<Duration>,
+) -> Option<Duration> {
+    let delay = *delays.get(*used)?;
+    *used += 1;
+    Some(retry_after.map_or(delay, |after| after.min(MAX_RETRY_AFTER).max(delay)))
+}
+
+/// A `Retry-After` header given in seconds.
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
+    let seconds = value.to_str().ok()?.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds))
 }
 
 /// What a tool call returned to the model.
@@ -154,6 +188,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         max_rounds,
         mut messages,
         replayed_traces,
+        retry_delays,
     } = config;
     // Where the history ends and this reply's own tool rounds begin.
     let mut prefix_len = messages.len();
@@ -178,6 +213,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         // The last round offers no tools: the model must answer in text.
         let final_round = round == max_rounds;
         let mut offer_tools = !final_round && !offered_tools.is_empty();
+        let mut retries_used = 0;
         host.before_round(&mut messages);
         // A 400 is retried (see `turn::retry_after_400`): first without the
         // replayed traces (round 0), then without tools (a server without
@@ -199,6 +235,10 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
             {
                 Ok(response) => response,
                 Err(err) => {
+                    if let Some(wait) = retry_wait(&retry_delays, &mut retries_used, None) {
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
                     failed = Some(err);
                     break 'rounds;
                 }
@@ -211,6 +251,13 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
             }
             if status != 400 {
                 if !(200..300).contains(&status) {
+                    if is_transient(status) {
+                        let after = retry_after(&response);
+                        if let Some(wait) = retry_wait(&retry_delays, &mut retries_used, after) {
+                            tokio::time::sleep(wait).await;
+                            continue;
+                        }
+                    }
                     failed = Some(chat::classify_chat_status(status));
                     break 'rounds;
                 }
