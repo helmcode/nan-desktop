@@ -880,7 +880,7 @@ export const en = {
     useLabel: (title: string) => `Use "${title}" in the chat`,
     connected: "Connected",
     disconnected: "Disconnected",
-    connectedLabel: (state: string, title: string) => `${state}: ${title}`,
+    connectedLabel: (title: string) => `Connected: ${title}`,
     connectedHint: "The assistant won't see this skill on its own. You can still use it from the chat.",
     connectedError: "Could not change the switch. Try again.",
     edit: "Edit",
@@ -915,14 +915,21 @@ export const en = {
     importFolder: "Import folder",
     importZip: "Import zip",
     imported: (title: string) => `Imported "${title}".`,
+    importing: "Importing…",
     ignoredFiles: (n: number) =>
       n === 1
         ? "1 entry of the folder does not fit a skill (a link or an unsupported file). It is kept as it is, but the app does not use or share it."
         : `${n} entries of the folder do not fit a skill (links or unsupported files). They are kept as they are, but the app does not use or share them.`,
-    migrationFailed: "This skill could not be moved to the new folder format. It still works, but cannot be edited.",
+    migrationFailed:
+      "This skill could not be moved to the new folder format. It still works, read-only, and the assistant does not pick it on its own. To change it, duplicate it as a new skill, or delete it.",
+    duplicateAsNew: "Duplicate as new skill",
+    duplicateLabel: (title: string) => `Duplicate "${title}" as a new skill`,
     unreadableTitle: "Could not be read",
-    unreadableHint: "These skills could not be read. Delete them, or fix their folder and open Skills again.",
-    unownedFolder: "This folder is not a skill of the app. NaN leaves it as it is.",
+    unreadableHint:
+      "These could not be read. Delete a damaged skill here, or fix its folder and open Skills again. Folders that are not skills of the app stay as they are.",
+    unreadableReason: "Its SKILL.md or app data is damaged or missing.",
+    unnamedSkill: "Unnamed skill",
+    unownedFolder: "This folder is not a skill of the app. NaN leaves it as it is. To use it, import it with Import folder.",
     save: "Save skill",
     saving: "Saving…",
     cancel: "Cancel",
@@ -954,8 +961,17 @@ export const en = {
       contentMismatch: (name: string) => `${name} is not the kind of file its name says, so it was refused.`,
       notShareable: "Only skills whose files are text references can be shared with your team. Remove the other files first.",
       archiveInvalid: "That zip could not be read. It may be damaged or protected with a password.",
-      otherFileTooLarge: (name: string) => `${name} is too large (256 KB for text files, 2 MB for images).`,
-      importTooLarge: "The skill is too large (100 files and 8 MB at most).",
+      folderFileTooLarge: (path: string, text: string, image: string) =>
+        `${path} is too large (${text} for text files, ${image} for images).`,
+      skillMdTooLarge: (size: string) => `SKILL.md is too large (${size} at most).`,
+      folderTooManyFiles: (max: number) => `A skill can have up to ${max} files.`,
+      folderTooLarge: (size: string) => `The skill is too large (${size} at most with all its files).`,
+      folderNotAllowed: (path: string, depth: number) =>
+        `${path} is not allowed in a skill. Only SKILL.md and files in references/, scripts/ and assets/ are, at most ${depth} levels deep.`,
+      folderExtensions: (references: string, scripts: string, assets: string) =>
+        `Allowed files: references/ (${references}), scripts/ (${scripts}), assets/ (${assets}).`,
+      noSkillMd: "The folder has no SKILL.md with a name and description header.",
+      nameInvalid: "The name in SKILL.md must use lowercase letters, digits and hyphens.",
       frontMatterInvalid: "The SKILL.md header could not be read. Check its name and description lines.",
       generic: "Could not save the skill. Try again.",
       load: "Could not load your skills. Try again.",
@@ -1017,6 +1033,7 @@ export const en = {
       view: "View",
       viewLabel: (title: string) => `View "${title}"`,
       use: "Use",
+      downloading: "Downloading…",
       useLabel: (title: string) => `Use "${title}" in the chat`,
       stopUsing: "Stop using",
       stopUsingLabel: (title: string) => `Stop using "${title}"`,

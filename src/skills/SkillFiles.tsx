@@ -7,7 +7,7 @@ import { useState } from "react";
 import { useT } from "../i18n";
 import { IconFile, IconPlus, IconX } from "../icons";
 import { addSkillFiles, removeSkillFile } from "./api";
-import { formatBytes, skillErrorText, type Skill } from "./skills";
+import { folderErrorText, formatBytes, type Skill } from "./skills";
 
 export function SkillFiles({ skill, onUpdated }: { skill: Skill; onUpdated: (skill: Skill) => void }) {
   const t = useT();
@@ -25,7 +25,7 @@ export function SkillFiles({ skill, onUpdated }: { skill: Skill; onUpdated: (ski
       const updated = await job();
       if (updated) onUpdated(updated);
     } catch (err) {
-      setError(skillErrorText(t, err));
+      setError(folderErrorText(t, err));
     } finally {
       setBusy(false);
     }

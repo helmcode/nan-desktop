@@ -100,12 +100,25 @@ describe("The connected switch", () => {
   it("explains a disconnected skill can still be used from the chat", () => {
     resetTauri({ skills_unreadable: () => [] });
     renderView([skill(false)], "es");
-    const toggle = screen.getByRole("switch", { name: "Desconectada: Weekly" }) as HTMLInputElement;
+    const toggle = screen.getByRole("switch", { name: "Conectada: Weekly" }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Desconectada")).toBeTruthy();
-    expect(
-      screen.getByText("El asistente no verá esta skill por su cuenta. Puedes seguir usándola desde el chat."),
-    ).toBeTruthy();
+    const hint = screen.getByText("El asistente no verá esta skill por su cuenta. Puedes seguir usándola desde el chat.");
+    expect(toggle.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(hint.id).not.toBe("");
+  });
+
+  it("keeps the same accessible name in both states, with the state in aria-checked only", async () => {
+    resetTauri({ skills_set_connected: () => null, skills_unreadable: () => [] });
+    renderView([skill(true)]);
+    const toggle = screen.getByRole("switch", { name: "Connected: Weekly" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(toggle.getAttribute("aria-describedby")).toBeNull();
+    cleanup();
+    renderView([skill(false)]);
+    const off = screen.getByRole("switch", { name: "Connected: Weekly" });
+    expect(off.getAttribute("aria-checked")).toBe("false");
   });
 
   it("keeps the switch as it was when the core refuses", async () => {

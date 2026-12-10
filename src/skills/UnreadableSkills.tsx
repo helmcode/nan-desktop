@@ -1,16 +1,16 @@
 // Skills the core cannot read (a damaged SKILL.md or sidecar, a record that
-// does not parse), each with why and a two-step Delete that removes what is
-// left of it, and folders no skill owns, shown for information only.
+// does not parse), each with one reason and a two-step Delete that removes
+// what is left of it, and folders no skill owns, shown for information
+// only.
 
 import { useState } from "react";
 import { useT } from "../i18n";
 import { IconTrash } from "../icons";
-import { deleteSkill, skillErrorText, type UnreadableSkill } from "./skills";
+import { deleteSkill, type UnreadableSkill } from "./skills";
 import { useArmedDelete } from "./useArmedDelete";
 
 export function UnreadableSkills({ skills, onDeleted }: { skills: UnreadableSkill[]; onDeleted: () => void }) {
-  const t = useT();
-  const s = t.skills;
+  const s = useT().skills;
   const [error, setError] = useState("");
   const armedDelete = useArmedDelete();
   if (skills.length === 0) return null;
@@ -31,7 +31,7 @@ export function UnreadableSkills({ skills, onDeleted }: { skills: UnreadableSkil
       <p className="skill-hint">{s.unreadableHint}</p>
       <ul className="grant-list" aria-label={s.unreadableTitle}>
         {skills.map((skill) => {
-          const label = skill.name ?? skill.id ?? "";
+          const label = skill.name ?? s.unnamedSkill;
           const id = skill.id;
           const armed = id !== null && armedDelete.isArmed(id);
           return (
@@ -39,7 +39,7 @@ export function UnreadableSkills({ skills, onDeleted }: { skills: UnreadableSkil
               <div className="skill-text">
                 <p className="skill-title">{label}</p>
                 <p className="skill-share-note">
-                  {id === null ? s.unownedFolder : `${s.unreadableTitle}: ${skillErrorText(t, skill.reason)}`}
+                  {id === null ? s.unownedFolder : s.unreadableReason}
                 </p>
               </div>
               {id !== null && (

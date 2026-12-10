@@ -580,6 +580,38 @@ describe("Use and Stop using a team skill", () => {
     expect(within(list).getByRole("button", { name: 'Use "Alpha" in the chat' })).toBeTruthy();
   });
 
+  it("Use says it is downloading while the bundle is fetched and put in use", async () => {
+    let answer: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let useCommand: (args: Record<string, unknown> | undefined) => unknown = () => null;
+    const { core } = setup({
+      rows,
+      core: {
+        skills_team_use: async (args) => {
+          await held;
+          return useCommand(args);
+        },
+      },
+    });
+    useCommand = core.handlers.skills_team_use;
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    const button = await screen.findByRole("button", { name: 'Use "Alpha" in the chat' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+    expect(button.textContent).toBe("Downloading…");
+    await act(async () => {
+      answer();
+      await held;
+    });
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+  });
+
   it("Use puts the skill in use for the picker; Stop using takes it out and removes its bundle", async () => {
     const { core } = setup({ rows, skills: [weekly()] });
     renderApp();

@@ -25,7 +25,7 @@ import {
   deleteSkill,
   draftFromSkill,
   emptyDraft,
-  importErrorText,
+  folderErrorText,
   resolvedTitle,
   skillErrorText,
   updateSkill,
@@ -148,6 +148,7 @@ export function SkillsView({
   const armedDelete = useArmedDelete();
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
+  const [importing, setImporting] = useState<ImportSource | null>(null);
   const [sharing, setSharing] = useState<{ skill: Skill; mode: ShareMode; state: ShareState } | null>(null);
   const showTabs = !form && team !== null;
   const activeTab: Tab = showTabs ? tab : "mine";
@@ -185,6 +186,8 @@ export function SkillsView({
   };
 
   const runImport = async (source: ImportSource): Promise<void> => {
+    if (importing) return;
+    setImporting(source);
     setListError("");
     setNotice("");
     try {
@@ -193,7 +196,9 @@ export function SkillsView({
       onSaved(imported);
       setNotice(s.imported(imported.title));
     } catch (err) {
-      setListError(importErrorText(t, err));
+      setListError(folderErrorText(t, err));
+    } finally {
+      setImporting(null);
     }
   };
 
@@ -277,12 +282,12 @@ export function SkillsView({
                   <IconPlus size={16} />
                   {s.create}
                 </button>
-                <ImportButtons onImport={runImport} />
+                <ImportButtons importing={importing} onImport={runImport} />
               </div>
             ) : (
               <>
                 <div className="skills-toolbar">
-                  <ImportButtons onImport={runImport} />
+                  <ImportButtons importing={importing} onImport={runImport} />
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onFormChange(emptyDraft())}>
                     <IconPlus size={16} />
                     {s.newSkill}
@@ -296,7 +301,11 @@ export function SkillsView({
                 <ul className="grant-list skills-list" aria-label={s.title}>
                   {skills.map((skill) => {
                     const armed = armedDelete.isArmed(skill.id);
-                    const state: ShareState | null = team?.sharing ? shareStateFor(skill, team.state.view) : null;
+                    // A record that could not move into a folder is read-only:
+                    // no Edit, no Share, no Connected switch.
+                    const readOnly = Boolean(skill.migration_failed);
+                    const state: ShareState | null =
+                      team?.sharing && !readOnly ? shareStateFor(skill, team.state.view) : null;
                     const canShare = state !== null && state.kind === "local";
                     const canReshare = state !== null && state.kind !== "local" && state.edited;
                     // People sharing needs no review: who can see it changes
@@ -305,7 +314,7 @@ export function SkillsView({
                       state !== null && state.kind === "approved" && state.audience === "people" && !state.edited;
                     // Round 15 (F3): on Helmcode the action is always visible;
                     // with the org flag off it is disabled and says why.
-                    const shareOff = team !== null && team.sharing === false;
+                    const shareOff = team !== null && team.sharing === false && !readOnly;
                     return (
                       <li key={skill.id} className="grant-card skill-card">
                         <div className="skill-text">
@@ -325,12 +334,8 @@ export function SkillsView({
                             </p>
                           )}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
-                          {skill.migration_failed && (
-                            <p className="skill-share-note">
-                              {s.migrationFailed} {skillErrorText(t, skill.migration_failed)}
-                            </p>
-                          )}
-                          {!skill.migration_failed && (
+                          {readOnly && <p className="skill-share-note">{s.migrationFailed}</p>}
+                          {!readOnly && (
                             <ConnectedSwitch
                               id={skill.id}
                               title={skill.title}
@@ -386,7 +391,16 @@ export function SkillsView({
                               {s.team.share}
                             </button>
                           )}
-                          {!skill.migration_failed && (
+                          {readOnly ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.duplicateLabel(skill.title)}
+                              onClick={() => onFormChange({ ...draftFromSkill(skill), id: null })}
+                            >
+                              {s.duplicateAsNew}
+                            </button>
+                          ) : (
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
@@ -1018,6 +1032,7 @@ function TeamPanel({
   const [viewing, setViewing] = useState<{ meta: TeamMeta; skill: TeamSkill } | null>(null);
   const [problem, setProblem] = useState<TeamProblem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [duplicateError, setDuplicateError] = useState("");
   const library = teamLibrary(team.state.view);
   const syncProblem = team.state.problem;
@@ -1057,6 +1072,15 @@ function TeamPanel({
   /** "Use": a skill not in use yet is downloaded and put in use first;
    *  either way it is turned on in the chat. */
   const use = async (meta: TeamMeta): Promise<void> => {
+    setDownloadingId(meta.id);
+    try {
+      await startUsing(meta);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const startUsing = async (meta: TeamMeta): Promise<void> => {
     if (isAdopted(team.state.view, meta.id)) {
       if (await load(meta)) onUseTeam(meta);
       return;
@@ -1134,10 +1158,11 @@ function TeamPanel({
         type="button"
         className="btn btn-primary btn-sm"
         aria-label={s.useLabel(meta.title)}
+        aria-busy={downloadingId === meta.id}
         disabled={busyId === meta.id}
         onClick={() => void use(meta)}
       >
-        {s.use}
+        {downloadingId === meta.id ? s.downloading : s.use}
       </button>
       {isAdopted(team.state.view, meta.id) && (
         <button
@@ -1306,16 +1331,34 @@ function TeamPanel({
 // ------------------------------------------------------------- the form --
 
 /** "Import folder" and "Import zip": the core opens the native dialog. */
-function ImportButtons({ onImport }: { onImport: (source: ImportSource) => Promise<void> }) {
+/** "Import folder" and "Import zip". While an import runs both say they
+ *  are busy and ignore clicks, and the one pressed reads "Importing…". */
+function ImportButtons({
+  importing,
+  onImport,
+}: {
+  importing: ImportSource | null;
+  onImport: (source: ImportSource) => Promise<void>;
+}) {
   const s = useT().skills;
+  const sources: Array<{ source: ImportSource; label: string }> = [
+    { source: "folder", label: s.importFolder },
+    { source: "zip", label: s.importZip },
+  ];
   return (
     <>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={() => void onImport("folder")}>
-        {s.importFolder}
-      </button>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={() => void onImport("zip")}>
-        {s.importZip}
-      </button>
+      {sources.map(({ source, label }) => (
+        <button
+          key={source}
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={label}
+          aria-busy={importing !== null}
+          onClick={() => void onImport(source)}
+        >
+          {importing === source ? s.importing : label}
+        </button>
+      ))}
     </>
   );
 }

@@ -872,7 +872,7 @@ export const es: Strings = {
     useLabel: (title: string) => `Usar «${title}» en el chat`,
     connected: "Conectada",
     disconnected: "Desconectada",
-    connectedLabel: (state: string, title: string) => `${state}: ${title}`,
+    connectedLabel: (title: string) => `Conectada: ${title}`,
     connectedHint: "El asistente no verá esta skill por su cuenta. Puedes seguir usándola desde el chat.",
     connectedError: "No se ha podido cambiar el interruptor. Inténtalo de nuevo.",
     edit: "Editar",
@@ -906,15 +906,22 @@ export const es: Strings = {
     addOtherFiles: "Añadir archivos",
     importFolder: "Importar carpeta",
     importZip: "Importar zip",
-    imported: (title: string) => `Se ha importado "${title}".`,
+    imported: (title: string) => `Se ha importado «${title}».`,
+    importing: "Importando…",
     ignoredFiles: (n: number) =>
       n === 1
         ? "1 elemento de la carpeta no encaja en una skill (un enlace o un archivo no admitido). Se conserva tal cual, pero la app no lo usa ni lo comparte."
         : `${n} elementos de la carpeta no encajan en una skill (enlaces o archivos no admitidos). Se conservan tal cual, pero la app no los usa ni los comparte.`,
-    migrationFailed: "Esta skill no se ha podido pasar al nuevo formato de carpeta. Sigue funcionando, pero no se puede editar.",
+    migrationFailed:
+      "Esta skill no se ha podido pasar al nuevo formato de carpeta. Sigue funcionando, solo para leer, y el asistente no la elige por su cuenta. Para cambiarla, duplícala como skill nueva o bórrala.",
+    duplicateAsNew: "Duplicar como skill nueva",
+    duplicateLabel: (title: string) => `Duplicar «${title}» como skill nueva`,
     unreadableTitle: "No se ha podido leer",
-    unreadableHint: "Estas skills no se han podido leer. Bórralas, o arregla su carpeta y vuelve a abrir Skills.",
-    unownedFolder: "Esta carpeta no es una skill de la app. NaN la deja como está.",
+    unreadableHint:
+      "No se han podido leer. Borra aquí una skill dañada, o arregla su carpeta y vuelve a abrir Skills. Las carpetas que no son skills de la app se quedan como están.",
+    unreadableReason: "Su SKILL.md o sus datos de la app están dañados o no están.",
+    unnamedSkill: "Skill sin nombre",
+    unownedFolder: "Esta carpeta no es una skill de la app. NaN la deja como está. Para usarla, impórtala con «Importar carpeta».",
     save: "Guardar skill",
     saving: "Guardando…",
     cancel: "Cancelar",
@@ -946,8 +953,17 @@ export const es: Strings = {
       contentMismatch: (name: string) => `${name} no es el tipo de archivo que dice su nombre, así que se ha rechazado.`,
       notShareable: "Solo se pueden compartir con tu equipo las skills cuyos archivos son referencias de texto. Quita antes los otros archivos.",
       archiveInvalid: "No se ha podido leer ese zip. Puede que esté dañado o protegido con contraseña.",
-      otherFileTooLarge: (name: string) => `${name} es demasiado grande (256 KB para archivos de texto, 2 MB para imágenes).`,
-      importTooLarge: "La skill es demasiado grande (100 archivos y 8 MB como máximo).",
+      folderFileTooLarge: (path: string, text: string, image: string) =>
+        `${path} es demasiado grande (${text} para archivos de texto, ${image} para imágenes).`,
+      skillMdTooLarge: (size: string) => `SKILL.md es demasiado grande (${size} como máximo).`,
+      folderTooManyFiles: (max: number) => `Una skill puede tener hasta ${max} archivos.`,
+      folderTooLarge: (size: string) => `La skill es demasiado grande (${size} como máximo con todos sus archivos).`,
+      folderNotAllowed: (path: string, depth: number) =>
+        `${path} no puede ir en una skill. Solo se admiten SKILL.md y archivos dentro de references/, scripts/ y assets/, con ${depth} niveles como máximo.`,
+      folderExtensions: (references: string, scripts: string, assets: string) =>
+        `Archivos admitidos: references/ (${references}), scripts/ (${scripts}), assets/ (${assets}).`,
+      noSkillMd: "La carpeta no tiene un SKILL.md con una cabecera de name y description.",
+      nameInvalid: "El name de SKILL.md solo puede llevar minúsculas, números y guiones.",
       frontMatterInvalid: "No se ha podido leer la cabecera de SKILL.md. Revisa las líneas de name y description.",
       generic: "No se ha podido guardar la skill. Vuelve a intentarlo.",
       load: "No se han podido cargar tus skills. Vuelve a intentarlo.",
@@ -1010,6 +1026,7 @@ export const es: Strings = {
       view: "Ver",
       viewLabel: (title: string) => `Ver «${title}»`,
       use: "Usar",
+      downloading: "Descargando…",
       useLabel: (title: string) => `Usar «${title}» en el chat`,
       stopUsing: "Dejar de usar",
       stopUsingLabel: (title: string) => `Dejar de usar «${title}»`,
