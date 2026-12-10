@@ -12,6 +12,7 @@ import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, Ico
 import { importSkill, type ImportSource } from "./api";
 import { SkillFiles } from "./SkillFiles";
 import { UnreadableSkills } from "./UnreadableSkills";
+import { useArmedDelete } from "./useArmedDelete";
 import { useUnreadableSkills } from "./useUnreadableSkills";
 import {
   REFERENCE_ACCEPT,
@@ -78,7 +79,7 @@ export type SkillsViewProps = {
   onFormChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
   /** A skill changed outside the form (files added or removed). */
-  onUpdated?: (skill: Skill) => void;
+  onUpdated: (skill: Skill) => void;
   onDeleted: (id: string) => void;
   onUse: (skill: Skill) => void;
   onBack: () => void;
@@ -129,7 +130,7 @@ export function SkillsView({
   form,
   onFormChange,
   onSaved,
-  onUpdated = () => {},
+  onUpdated,
   onDeleted,
   onUse,
   onBack,
@@ -138,7 +139,7 @@ export function SkillsView({
   const t = useT();
   const s = t.skills;
   const [tab, setTab] = useState<Tab>("mine");
-  const [armedId, setArmedId] = useState<string | null>(null);
+  const armedDelete = useArmedDelete();
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
   const [sharing, setSharing] = useState<{ skill: Skill; mode: ShareMode; state: ShareState } | null>(null);
@@ -162,11 +163,7 @@ export function SkillsView({
   });
 
   const remove = async (skill: Skill): Promise<void> => {
-    if (armedId !== skill.id) {
-      setArmedId(skill.id);
-      return;
-    }
-    setArmedId(null);
+    if (!armedDelete.confirm(skill.id)) return;
     try {
       await deleteSkill(skill.id);
       setListError("");
@@ -292,7 +289,7 @@ export function SkillsView({
                 )}
                 <ul className="grant-list skills-list" aria-label={s.title}>
                   {skills.map((skill) => {
-                    const armed = armedId === skill.id;
+                    const armed = armedDelete.isArmed(skill.id);
                     const state: ShareState | null = team?.sharing ? shareStateFor(skill, team.state.view) : null;
                     const canShare = state !== null && state.kind === "local";
                     const canReshare = state !== null && state.kind !== "local" && state.edited;
@@ -391,7 +388,7 @@ export function SkillsView({
                             className={`btn btn-sm ${armed ? "btn-danger" : "btn-ghost"}`}
                             aria-label={armed ? s.deleteArmedLabel(skill.title) : s.deleteLabel(skill.title)}
                             onClick={() => void remove(skill)}
-                            onBlur={() => armed && setArmedId(null)}
+                            onBlur={() => armed && armedDelete.disarm()}
                           >
                             {armed ? s.deleteArmed : <IconTrash size={14} />}
                           </button>

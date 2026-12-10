@@ -85,7 +85,7 @@ pub struct LocalSkill {
     pub connected: bool,
     pub files: Vec<FileEntry>,
     /// Entries of the folder that do not fit the layout: never read or
-    /// shared, and left out when the skill is written again.
+    /// shared, and kept as they are when the skill is written again.
     pub ignored: Vec<String>,
     /// Set on a single-file record that could not be moved into a folder:
     /// it is served read-only from that record.
@@ -321,16 +321,18 @@ fn scan(root: &Path) -> Result<Index, SkillError> {
     }
     let mut index = Index::default();
     let mut seen = HashSet::new();
-    walk(root, "", Path::new(""), 0, &mut index, &mut seen)?;
+    walk(root, "", 0, &mut index, &mut seen)?;
     index.files.sort_by(|a, b| a.path.cmp(&b.path));
     index.ignored.sort();
     Ok(index)
 }
 
+/// Index the entries of `dir`, the folder at `prefix` inside the skill
+/// folder (`""` for the root). Only folders whose names are valid segments
+/// are walked, so `prefix` is also their path relative to the root.
 fn walk(
     dir: &Path,
     prefix: &str,
-    rel_dir: &Path,
     depth: usize,
     index: &mut Index,
     seen: &mut HashSet<String>,
@@ -349,7 +351,7 @@ fn walk(
         } else {
             format!("{prefix}/{name}")
         };
-        let rel_path = rel_dir.join(&raw);
+        let rel_path = Path::new(prefix).join(&raw);
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
             index.ignore(rel, rel_path);
             continue;
@@ -360,7 +362,7 @@ fn walk(
             let inside = depth + 2 <= layout::MAX_SEGMENTS
                 && raw.to_str().is_some_and(layout::is_valid_segment)
                 && (depth > 0 || layout::ROOTS.contains(&rel.as_str()));
-            if !inside || walk(&entry.path(), &rel, &rel_path, depth + 1, index, seen).is_err() {
+            if !inside || walk(&entry.path(), &rel, depth + 1, index, seen).is_err() {
                 index.ignore(format!("{rel}/"), rel_path);
             }
             continue;
@@ -406,24 +408,15 @@ pub struct SkillMdExtras {
     pub disable_model_invocation: bool,
 }
 
-/// The front matter of SKILL.md, without BOM and with `\n` line ends.
-fn front_matter(text: &str) -> String {
-    let text = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n");
-    text.strip_prefix("---\n")
-        .and_then(|rest| rest.find("\n---").and_then(|end| rest.get(..end)))
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// Read `metadata.title` and `disable-model-invocation` from SKILL.md's
 /// front matter. Anything it cannot read is left at its default.
 pub fn skill_md_extras(text: &str) -> SkillMdExtras {
     let mut extras = SkillMdExtras::default();
     let mut in_metadata = false;
-    for line in front_matter(text).lines() {
+    let front = super::split_skill_md(text)
+        .map(|(front, _)| front)
+        .unwrap_or_default();
+    for line in front.lines() {
         let indented = line.starts_with([' ', '\t']);
         let Some((key, value)) = line.split_once(':') else {
             continue;
@@ -461,7 +454,10 @@ pub fn kept_front_matter(text: &str) -> KeptFrontMatter {
     let mut in_metadata = false;
     let mut child_indent: Option<usize> = None;
     let mut keep_child = false;
-    for line in front_matter(text).lines() {
+    let front = super::split_skill_md(text)
+        .map(|(front, _)| front)
+        .unwrap_or_default();
+    for line in front.lines() {
         // A blank line belongs to the key above it.
         if line.trim().is_empty() {
             if keep_top {
@@ -497,16 +493,6 @@ pub fn kept_front_matter(text: &str) -> KeptFrontMatter {
         }
     }
     kept
-}
-
-/// The instructions inside a stored body: the body without the
-/// [`BODY_ORDER_HEADING`] the store writes in front of the form's text.
-fn instructions_of(body: &str) -> String {
-    let body = body.trim();
-    body.strip_prefix(BODY_ORDER_HEADING)
-        .map(str::trim_start)
-        .unwrap_or(body)
-        .to_string()
 }
 
 /// A skill folder read from disk.
@@ -551,7 +537,7 @@ fn load(dir: &Path, sidecar: Sidecar) -> Result<Loaded, SkillError> {
         name: sidecar.dir.clone(),
         title: extras.title.unwrap_or_else(|| sidecar.dir.clone()),
         description,
-        instructions: instructions_of(&body),
+        instructions: super::without_order_heading(&body).to_string(),
         references: Vec::new(),
         created_at: sidecar.created_at,
         updated_at: sidecar.updated_at,
@@ -1537,7 +1523,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), SkillError> {
         let shared = sidecars(dir)
             .iter()
             .any(|other| other.id != id && other.dir == sidecar.dir);
-        if !shared && std::fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
+        if !shared && is_folder(&root) {
             std::fs::remove_dir_all(&root).map_err(io)?;
         }
     }
@@ -1551,7 +1537,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), SkillError> {
 }
 
 #[cfg(test)]
-/// Every local skill as the context block and the team code use it.
+/// Test helper: [`list_local`] without the folder details.
 pub fn list(dir: &Path) -> Result<Vec<Skill>, SkillError> {
     Ok(list_local(dir)?
         .into_iter()
@@ -1564,14 +1550,25 @@ pub fn get(dir: &Path, id: &str) -> Result<Skill, SkillError> {
     get_local(dir, id).map(|local| local.skill)
 }
 
+/// A local skill as the team library carries it. A skill with files the
+/// form does not edit (scripts, assets, other references) is
+/// `NotShareable`.
+pub fn bundle_local(dir: &Path, id: &str) -> Result<Skill, SkillError> {
+    let local = get_local(dir, id)?;
+    if !local.files.is_empty() {
+        return Err(SkillError::NotShareable);
+    }
+    Ok(local.skill)
+}
+
 #[cfg(test)]
-/// [`create_local`] without the folder details.
+/// Test helper: [`create_local`] without the folder details.
 pub fn create_at(dir: &Path, input: &SkillInput, now: i64) -> Result<Skill, SkillError> {
     create_local(dir, input, now).map(|local| local.skill)
 }
 
 #[cfg(test)]
-/// [`update_local`] without the folder details.
+/// Test helper: [`update_local`] without the folder details.
 pub fn update_at(dir: &Path, id: &str, input: &SkillInput, now: i64) -> Result<Skill, SkillError> {
     update_local(dir, id, input, now).map(|local| local.skill)
 }
@@ -1635,7 +1632,7 @@ pub fn import_files(
 /// Add picked files (`(file name, bytes)`) to a skill: each goes to the
 /// root folder its extension belongs to, under a name the layout accepts.
 /// The user's own files are not quarantined.
-pub fn add_files_at(
+pub fn add_files_local(
     dir: &Path,
     id: &str,
     picked: Vec<(String, Vec<u8>)>,
@@ -1661,24 +1658,11 @@ pub fn add_files_at(
             bytes,
         });
     }
-    let sidecar = Sidecar {
-        updated_at: now,
-        ..current.sidecar.clone()
-    };
-    let quarantined = quarantined_paths(&current.root, &current.all);
-    commit(
-        dir,
-        &sidecar,
-        Some(&current.sidecar.dir),
-        &files,
-        &quarantined,
-        &current.carry,
-    )?;
-    load_by_id(dir, id).map(local)
+    rewrite(dir, &current, &files, &current.all, now)
 }
 
 /// Remove one file (never SKILL.md) from a skill.
-pub fn remove_file_at(
+pub fn remove_file_local(
     dir: &Path,
     id: &str,
     path: &str,
@@ -1702,20 +1686,33 @@ pub fn remove_file_at(
         .cloned()
         .collect();
     let files = read_entries(&current.root, &kept)?;
+    rewrite(dir, &current, &files, &kept, now)
+}
+
+/// Write `files` as the new folder of the skill `current` at `now` (unix
+/// ms), keeping its name, its entries outside the layout and the quarantine
+/// attribute of the entries in `quarantine_from` that carry it.
+fn rewrite(
+    dir: &Path,
+    current: &Loaded,
+    files: &[BundleFile],
+    quarantine_from: &[FileEntry],
+    now: i64,
+) -> Result<LocalSkill, SkillError> {
     let sidecar = Sidecar {
         updated_at: now,
         ..current.sidecar.clone()
     };
-    let quarantined = quarantined_paths(&current.root, &kept);
+    let quarantined = quarantined_paths(&current.root, quarantine_from);
     commit(
         dir,
         &sidecar,
         Some(&current.sidecar.dir),
-        &files,
+        files,
         &quarantined,
         &current.carry,
     )?;
-    load_by_id(dir, id).map(local)
+    load_by_id(dir, &sidecar.id).map(local)
 }
 
 #[cfg(test)]
@@ -2127,7 +2124,7 @@ mod tests {
         let created =
             create_local(&dir, &input("Report", vec![reference("a.md", "A")]), 1).unwrap();
         let id = created.skill.id.clone();
-        let added = add_files_at(
+        let added = add_files_local(
             &dir,
             &id,
             vec![
@@ -2167,28 +2164,54 @@ mod tests {
             b"print(1)\n"
         );
 
-        let removed = remove_file_at(&dir, &id, "scripts/build.py", 4).unwrap();
+        let removed = remove_file_local(&dir, &id, "scripts/build.py", 4).unwrap();
         assert_eq!(removed.files.len(), 2);
         assert!(!dir.join("weekly/scripts").exists());
         assert_eq!(
-            remove_file_at(&dir, &id, SKILL_MD, 5),
+            remove_file_local(&dir, &id, SKILL_MD, 5),
             Err(SkillError::PathInvalid {
                 path: SKILL_MD.into()
             })
         );
         assert_eq!(
-            remove_file_at(&dir, &id, "scripts/none.py", 5),
+            remove_file_local(&dir, &id, "scripts/none.py", 5),
             Err(SkillError::NotFound)
         );
         assert!(matches!(
-            add_files_at(&dir, &id, vec![("run.exe".into(), b"MZ".to_vec())], 5),
+            add_files_local(&dir, &id, vec![("run.exe".into(), b"MZ".to_vec())], 5),
             Err(SkillError::ExtensionNotAllowed { .. })
         ));
         assert!(matches!(
-            add_files_at(&dir, &id, vec![("logo.png".into(), b"MZ\0\0".to_vec())], 5),
+            add_files_local(&dir, &id, vec![("logo.png".into(), b"MZ\0\0".to_vec())], 5),
             Err(SkillError::ContentMismatch { .. })
         ));
         assert_eq!(get_local(&dir, &id).unwrap(), removed);
+    }
+
+    #[test]
+    fn only_a_skill_without_other_files_bundles() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("skills");
+        let text = create_local(&dir, &input("Text", vec![reference("a.md", "A")]), 1).unwrap();
+        let skill = bundle_local(&dir, &text.skill.id).unwrap();
+        assert_eq!(skill, text.skill);
+        assert_eq!(
+            super::super::wire_bundle_as(&skill, None).unwrap(),
+            super::super::wire_bundle_as(&get(&dir, &text.skill.id).unwrap(), None).unwrap()
+        );
+
+        let script = create_local(&dir, &input("Script", vec![]), 2).unwrap();
+        add_files_local(
+            &dir,
+            &script.skill.id,
+            vec![("build.py".into(), b"print(1)\n".to_vec())],
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            bundle_local(&dir, &script.skill.id),
+            Err(SkillError::NotShareable)
+        );
     }
 
     #[test]
@@ -2298,7 +2321,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_three_reads_files_by_relative_path() {
+    fn reads_files_by_relative_path() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("skills");
         let created = create_local(&dir, &input("Read", vec![reference("a.md", "A")]), 1).unwrap();
@@ -2483,7 +2506,7 @@ mod tests {
             std::fs::read_to_string(dir.join("project/scripts/tool.rb")).unwrap(),
             "puts 1"
         );
-        let added = add_files_at(
+        let added = add_files_local(
             &dir,
             &id,
             vec![("run.py".into(), b"print(1)\n".to_vec())],
@@ -2566,7 +2589,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("skills");
         let created = create_local(&dir, &input("Mine", vec![]), 1).unwrap();
-        add_files_at(
+        add_files_local(
             &dir,
             &created.skill.id,
             vec![("run.py".into(), b"print(1)\n".to_vec())],

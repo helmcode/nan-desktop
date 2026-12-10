@@ -32,7 +32,7 @@ export type Skill = {
   /** Entries of the folder that do not fit the layout: never read or shared. */
   ignored?: string[];
   /** A record the core could not move into a folder: served read-only. */
-  migration_failed?: { code: string; path?: string };
+  migration_failed?: CoreError;
 };
 
 /** A skill the core knows of but cannot read (it can only be deleted), or a
@@ -41,7 +41,7 @@ export type UnreadableSkill = {
   id: string | null;
   /** The folder name, when the core knows it. */
   name: string | null;
-  reason: { code: string; path?: string };
+  reason: CoreError;
 };
 
 export type SkillInput = {
@@ -375,7 +375,7 @@ export async function addReferenceFiles(
 // --------------------------------------------------------------- errors --
 
 /** The core's refusal shape `{ code, path? }`, or a local `{ code, name }`. */
-type CoreError = { code: string; path?: string; name?: string };
+export type CoreError = { code: string; path?: string; name?: string };
 
 function asCoreError(err: unknown): CoreError | null {
   if (err && typeof err === "object" && typeof (err as CoreError).code === "string") return err as CoreError;

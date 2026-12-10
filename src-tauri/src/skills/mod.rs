@@ -528,12 +528,18 @@ pub fn skill_md(name: &str, description: &str, instructions: &str) -> String {
 /// [`BODY_ORDER_HEADING`]. A body that already carries the heading is not
 /// wrapped twice, so a bundle regenerated from its own parse is byte-identical.
 pub(crate) fn ordered_body(instructions: &str) -> String {
-    let body = instructions.trim();
-    let body = match body.strip_prefix(BODY_ORDER_HEADING) {
-        Some(rest) => rest.trim_start(),
-        None => body,
-    };
-    format!("{BODY_ORDER_HEADING}\n\n{body}")
+    format!(
+        "{BODY_ORDER_HEADING}\n\n{}",
+        without_order_heading(instructions)
+    )
+}
+
+/// `body` trimmed and without a leading [`BODY_ORDER_HEADING`]: the
+/// instructions the user wrote.
+pub(crate) fn without_order_heading(body: &str) -> &str {
+    let body = body.trim();
+    body.strip_prefix(BODY_ORDER_HEADING)
+        .map_or(body, str::trim_start)
 }
 
 /// The SKILL.md generated for a stored skill: the same frontmatter writer
@@ -1143,6 +1149,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+// Test helpers: the store's form functions without the folder details.
 #[cfg(test)]
 pub use store::{create_at, list, update_at};
 pub use store::{delete, get};
@@ -1233,11 +1240,8 @@ pub async fn skills_bundle(
     name: Option<String>,
 ) -> Result<WireBundle, SkillError> {
     let dir = skills_dir(&app)?;
-    let local = store::blocking(move || store::get_local(&dir, &id)).await?;
-    if !local.files.is_empty() {
-        return Err(SkillError::NotShareable);
-    }
-    wire_bundle_as(&local.skill, name.as_deref())
+    let skill = store::blocking(move || store::bundle_local(&dir, &id)).await?;
+    wire_bundle_as(&skill, name.as_deref())
 }
 
 /// The validated canonical bundle of `skill` and its hash, with the

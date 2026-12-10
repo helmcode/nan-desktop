@@ -67,6 +67,22 @@ pub fn read_folder(root: &Path) -> Result<Vec<BundleFile>, SkillError> {
     Ok(files)
 }
 
+/// The bytes of the plain file at `path` (`rel` names it in errors), read
+/// up to the binary cap and added to the running `total`. A symlink or
+/// anything else that is not a plain file is refused.
+fn read_regular_file(path: &Path, rel: &str, total: &mut usize) -> Result<Vec<u8>, SkillError> {
+    let meta = std::fs::symlink_metadata(path).map_err(io)?;
+    if !meta.is_file() {
+        return Err(SkillError::PathInvalid {
+            path: rel.to_string(),
+        });
+    }
+    let file = std::fs::File::open(path).map_err(io)?;
+    let bytes = read_capped(file, layout::MAX_BINARY_BYTES, rel)?;
+    count(total, bytes.len())?;
+    Ok(bytes)
+}
+
 fn walk_folder(
     dir: &Path,
     prefix: &str,
@@ -102,15 +118,15 @@ fn walk_folder(
         if out.len() >= layout::MAX_FILES {
             return Err(SkillError::TooManyFiles);
         }
-        let file = std::fs::File::open(entry.path()).map_err(io)?;
-        let bytes = read_capped(file, layout::MAX_BINARY_BYTES, &rel)?;
-        count(total, bytes.len())?;
+        let bytes = read_regular_file(&entry.path(), &rel, total)?;
         out.push(BundleFile { path: rel, bytes });
     }
     Ok(())
 }
 
 /// Whether a raw zip entry name could write outside the skill folder.
+/// The archive is refused on such a name even when the entry is junk or a
+/// folder, which [`read_zip`] skips and [`layout::check_files`] never sees.
 fn escapes(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     raw.starts_with('/')
@@ -202,13 +218,7 @@ fn read_picked(paths: &[std::path::PathBuf]) -> Result<Vec<(String, Vec<u8>)>, S
                 .ok_or_else(|| SkillError::PathInvalid {
                     path: path.display().to_string(),
                 })?;
-            let meta = std::fs::symlink_metadata(path).map_err(io)?;
-            if !meta.is_file() {
-                return Err(SkillError::PathInvalid { path: name });
-            }
-            let file = std::fs::File::open(path).map_err(io)?;
-            let bytes = read_capped(file, layout::MAX_BINARY_BYTES, &name)?;
-            count(&mut total, bytes.len())?;
+            let bytes = read_regular_file(path, &name, &mut total)?;
             Ok((name, bytes))
         })
         .collect()
@@ -263,7 +273,7 @@ pub async fn skills_add_files(
             return Ok(None);
         }
         let picked = read_picked(&paths)?;
-        store::add_files_at(&dir, &request.id, picked, now_millis()).map(Some)
+        store::add_files_local(&dir, &request.id, picked, now_millis()).map(Some)
     })
     .await
 }
@@ -275,8 +285,10 @@ pub async fn skills_remove_file(
     request: RemoveFileRequest,
 ) -> Result<LocalSkill, SkillError> {
     let dir = skills_dir(&app)?;
-    store::blocking(move || store::remove_file_at(&dir, &request.id, &request.path, now_millis()))
-        .await
+    store::blocking(move || {
+        store::remove_file_local(&dir, &request.id, &request.path, now_millis())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -287,9 +299,7 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::*;
-
-    const SKILL_TEXT: &str =
-        "---\nname: weekly\ndescription: \"Writes it. Use when: weekly.\"\n---\n\nStep one.\n";
+    use crate::skills::layout::tests::SKILL_TEXT;
 
     enum Entry<'a> {
         File(&'a str, &'a [u8]),

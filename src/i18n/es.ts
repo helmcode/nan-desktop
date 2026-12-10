@@ -903,8 +903,8 @@ export const es: Strings = {
     imported: (title: string) => `Se ha importado "${title}".`,
     ignoredFiles: (n: number) =>
       n === 1
-        ? "1 elemento de la carpeta no encaja en una skill (un enlace o un archivo no admitido). No se usa ni se comparte, y al guardar se quita."
-        : `${n} elementos de la carpeta no encajan en una skill (enlaces o archivos no admitidos). No se usan ni se comparten, y al guardar se quitan.`,
+        ? "1 elemento de la carpeta no encaja en una skill (un enlace o un archivo no admitido). Se conserva tal cual, pero la app no lo usa ni lo comparte."
+        : `${n} elementos de la carpeta no encajan en una skill (enlaces o archivos no admitidos). Se conservan tal cual, pero la app no los usa ni los comparte.`,
     migrationFailed: "Esta skill no se ha podido pasar al nuevo formato de carpeta. Sigue funcionando, pero no se puede editar.",
     unreadableTitle: "No se ha podido leer",
     unreadableHint: "Estas skills no se han podido leer. Bórralas, o arregla su carpeta y vuelve a abrir Skills.",

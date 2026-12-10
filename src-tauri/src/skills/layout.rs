@@ -168,7 +168,8 @@ pub fn check_path(path: &str) -> Result<Kind, SkillError> {
 
 /// Check one file: its path, then its bytes. Text is UTF-8 without BOM or
 /// NUL and carries no credential; a binary file starts and ends the way its
-/// format does and hides no zip. A program signature is refused anywhere.
+/// format does and hides no zip. A file that starts with a program
+/// signature and also holds a NUL byte is refused whatever its path.
 pub fn check_file(path: &str, bytes: &[u8]) -> Result<Kind, SkillError> {
     let kind = check_path(path)?;
     let mismatch = || SkillError::ContentMismatch {
@@ -534,6 +535,16 @@ pub(crate) mod tests {
         assert_eq!(addable_folder("Makefile"), None);
         for ext in ADDABLE_EXTENSIONS {
             assert!(addable_folder(&format!("a.{ext}")).is_some(), "{ext}");
+        }
+        let known = TEXT_EXTENSIONS
+            .iter()
+            .chain(&SCRIPT_EXTENSIONS)
+            .chain(&ASSET_TEXT_EXTENSIONS)
+            .chain(&IMAGE_EXTENSIONS);
+        for ext in known {
+            if addable_folder(&format!("a.{ext}")).is_some() {
+                assert!(ADDABLE_EXTENSIONS.contains(ext), "{ext}");
+            }
         }
     }
 

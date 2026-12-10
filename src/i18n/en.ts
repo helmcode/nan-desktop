@@ -911,8 +911,8 @@ export const en = {
     imported: (title: string) => `Imported "${title}".`,
     ignoredFiles: (n: number) =>
       n === 1
-        ? "1 entry of the folder does not fit a skill (a link or an unsupported file). It is not used or shared, and saving removes it."
-        : `${n} entries of the folder do not fit a skill (links or unsupported files). They are not used or shared, and saving removes them.`,
+        ? "1 entry of the folder does not fit a skill (a link or an unsupported file). It is kept as it is, but the app does not use or share it."
+        : `${n} entries of the folder do not fit a skill (links or unsupported files). They are kept as they are, but the app does not use or share them.`,
     migrationFailed: "This skill could not be moved to the new folder format. It still works, but cannot be edited.",
     unreadableTitle: "Could not be read",
     unreadableHint: "These skills could not be read. Delete them, or fix their folder and open Skills again.",

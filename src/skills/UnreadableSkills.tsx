@@ -6,20 +6,17 @@ import { useState } from "react";
 import { useT } from "../i18n";
 import { IconTrash } from "../icons";
 import { deleteSkill, skillErrorText, type UnreadableSkill } from "./skills";
+import { useArmedDelete } from "./useArmedDelete";
 
 export function UnreadableSkills({ skills, onDeleted }: { skills: UnreadableSkill[]; onDeleted: () => void }) {
   const t = useT();
   const s = t.skills;
   const [error, setError] = useState("");
-  const [armedId, setArmedId] = useState<string | null>(null);
+  const armedDelete = useArmedDelete();
   if (skills.length === 0) return null;
 
   const remove = async (id: string): Promise<void> => {
-    if (armedId !== id) {
-      setArmedId(id);
-      return;
-    }
-    setArmedId(null);
+    if (!armedDelete.confirm(id)) return;
     setError("");
     try {
       await deleteSkill(id);
@@ -36,7 +33,7 @@ export function UnreadableSkills({ skills, onDeleted }: { skills: UnreadableSkil
         {skills.map((skill) => {
           const label = skill.name ?? skill.id ?? "";
           const id = skill.id;
-          const armed = id !== null && armedId === id;
+          const armed = id !== null && armedDelete.isArmed(id);
           return (
             <li key={id ?? `folder:${label}`} className="grant-card skill-card" data-reason={skill.reason.code}>
               <div className="skill-text">
@@ -52,7 +49,7 @@ export function UnreadableSkills({ skills, onDeleted }: { skills: UnreadableSkil
                     className={`btn btn-sm ${armed ? "btn-danger" : "btn-ghost"}`}
                     aria-label={armed ? s.deleteArmedLabel(label) : s.deleteLabel(label)}
                     onClick={() => void remove(id)}
-                    onBlur={() => armed && setArmedId(null)}
+                    onBlur={() => armed && armedDelete.disarm()}
                   >
                     {armed ? s.deleteArmed : <IconTrash size={14} />}
                   </button>
