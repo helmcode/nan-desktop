@@ -13,7 +13,7 @@ pub enum PermissionLevel {
     Ask,
     /// Works on its own inside the user's folders and connectors; asks
     /// before deleting, moving, sharing, sending or publishing, before
-    /// connector tools that can change or delete data, and after reading
+    /// connector tools their server marks destructive, and after reading
     /// outside content in the current task.
     #[default]
     Automatic,

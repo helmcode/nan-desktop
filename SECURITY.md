@@ -368,7 +368,7 @@ acting, for files, commands, sharing, the browser and connectors alike:
 | Level | What it does |
 |---|---|
 | **Ask** | Reads and browses without asking; asks before anything that changes something. |
-| **Automatic** (default) | Works on its own inside the user's folders; asks before deleting, moving, sharing, sending or publishing, before connector tools that can change or delete data, and after reading outside content in the current task. |
+| **Automatic** (default) | Works on its own inside the user's folders; asks before deleting, moving, sharing, sending or publishing, before connector tools their server marks destructive, and after reading outside content in the current task. |
 | **Full access** | Does everything without asking. Signing in, paying and the local network still ask. |
 
 The level is set in Settings > Permissions or from the chip under the
@@ -386,13 +386,20 @@ closed).
 | Move or delete files (`move_path`, `delete_path`) | asks | asks | runs |
 | Run a command (`run_command`, only while its switch is on) | asks | runs ¹ | runs |
 | Share a file as a link (`share_artifact`) | asks | asks | runs |
-| Use a connector tool that only reads (`ConnectorRead`) | runs | runs | runs |
-| Use a connector tool that writes (`ConnectorWrite`) | asks | runs ¹ | runs |
-| Use a connector tool that can change or delete data (`ConnectorDestructive`) | asks | asks | runs |
+| Use a connector tool its server marks read-only (`readOnlyHint: true`, `ConnectorRead`) | runs | runs | runs |
+| Use any other connector tool, including tools with no annotations (`ConnectorWrite`) | asks | runs ¹ | runs |
+| Use a connector tool its server marks destructive (`destructiveHint: true`, `ConnectorDestructive`; this wins over read-only) | asks | asks | runs |
 | Use a public website | runs | runs | runs |
 | Read a site's console and network activity | asks | runs | runs |
 | Send, publish or delete on a website | asks | asks | runs |
 | Sign in, pay, a local-network address, a site on the always-ask list | asks | asks | asks |
+
+A connector tool's class is its server's own claim, read from the core's
+listing of that server at call time, never from the model or the
+renderer. A server that misstates it is trusted: a tool it marks
+read-only runs without asking at every level. The audit line of each
+call records the class used. Unlike the MCP default, a tool with no
+annotations counts as a write, not as destructive.
 
 ¹ **Outside-content guard** (`BrowsingGuard`). Web pages and connector
 results can carry instructions aimed at the assistant. Once any browser

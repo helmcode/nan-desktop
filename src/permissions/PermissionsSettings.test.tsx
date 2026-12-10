@@ -36,7 +36,7 @@ describe("Settings > Permissions", () => {
       "Reads and browses without asking; asks before anything that changes something.",
     );
     expect(described(radio("Automatic"))).toContain("Works on its own inside your folders and connectors.");
-    expect(described(radio("Automatic"))).toContain("before connector tools that can change or delete data");
+    expect(described(radio("Automatic"))).toContain("before using connector tools their server marks as destructive");
     expect(described(radio("Automatic"))).toContain("Default");
     expect(described(radio("Full access"))).toContain("Does everything without asking, deletes included.");
     expect(described(radio("Full access"))).not.toContain("Default");

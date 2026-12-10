@@ -345,7 +345,7 @@ export const es: Strings = {
       },
       automatic: {
         title: "Automático",
-        body: "Trabaja por su cuenta en tus carpetas y conectores. Pregunta antes de borrar, antes de enviar o publicar algo fuera, antes de usar herramientas de conectores que pueden cambiar o borrar datos y después de leer páginas web o resultados de conectores.",
+        body: "Trabaja por su cuenta en tus carpetas y conectores. Pregunta antes de borrar, antes de enviar o publicar algo fuera, antes de usar herramientas de conectores que su servidor marca como destructivas y después de leer páginas web o resultados de conectores.",
       },
       full: {
         title: "Acceso total",

@@ -1119,6 +1119,7 @@ mod tests {
             .and_then(|request| request.chat_allow.clone())
             .unwrap();
         assert_eq!(offer.key.resource, "aaaaaaaa11@mcp.example.com/search");
+        assert_eq!(offer.key.conversation_id, 4);
         // What the broker does when the user answers "Allow in this chat".
         host.permissions.chat_allows.commit(offer, || true).unwrap();
         host.permissions.browsed.mark(4);
@@ -1143,6 +1144,21 @@ mod tests {
         call(&connection, &offered(Risk::ConnectorDestructive));
         let last = approver.asked.lock().unwrap().last().cloned().unwrap();
         assert!(last.chat_allow.is_none());
+        assert_eq!(asked(), 4);
+        // The same tool in another conversation asks.
+        let elsewhere = CallInput {
+            conversation_id: 5,
+            ..input
+        };
+        tauri::async_runtime::block_on(run_call(
+            &connection,
+            &approver,
+            &host,
+            Some(dir.path()),
+            &search,
+            &elsewhere,
+        ));
+        assert_eq!(asked(), 5);
     }
 
     #[test]

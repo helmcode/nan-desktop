@@ -344,7 +344,7 @@ export const en = {
       },
       automatic: {
         title: "Automatic",
-        body: "Works on its own inside your folders and connectors. Asks before deleting, before sending or publishing anything outside, before connector tools that can change or delete data, and after reading web pages or connector results.",
+        body: "Works on its own inside your folders and connectors. Asks before deleting, before sending or publishing anything outside, before using connector tools their server marks as destructive, and after reading web pages or connector results.",
       },
       full: {
         title: "Full access",
