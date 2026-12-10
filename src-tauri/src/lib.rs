@@ -441,6 +441,7 @@ pub fn run() {
             skills::import::skills_import,
             skills::import::skills_add_files,
             skills::import::skills_remove_file,
+            skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
             skills_team::skills_team_cache_load,
             skills_team::skills_team_cache_store_list,

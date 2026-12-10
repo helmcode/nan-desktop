@@ -1300,6 +1300,7 @@ fn browser_approval_request(
         permanent: false,
         expires_in_secs: crate::tools::PROPOSAL_TTL.as_secs(),
         after_browsing: false,
+        after_skill: false,
         share: None,
         action_summary: action_summary.map(str::to_string),
         in_chrome,

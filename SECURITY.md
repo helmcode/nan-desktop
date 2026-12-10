@@ -391,15 +391,22 @@ closed).
 | Send, publish or delete on a website | asks | asks | runs |
 | Sign in, pay, a local-network address, a site on the always-ask list | asks | asks | asks |
 
-¹ **Outside-content guard** (`BrowsingGuard`). Web pages can carry
-instructions aimed at the assistant. Once any browser result has been fed
-to the model in a conversation (a failed browser call counts too), file
-changes and commands of that conversation ask in Automatic until the user
-sends their next message there (a "Continue" does not end it; the guard
-ends only once the new message has been saved). Reads stay free. In Ask
-those actions already ask; in Full access the guard is off. The card (or
-the native dialog under a computer-wide grant) says it asks because the
-assistant visited web pages in this task, and the audit line says so too.
+¹ **Outside-content guard** (`BrowsingGuard`). Web pages and skills
+written by other people can carry instructions aimed at the assistant. Two
+things mark a conversation: a browser result fed to the model (a failed
+browser call counts too), and the model loading, with `load_skill`, a
+team skill the user did not write or a file of one. These do not mark it:
+the instructions of a skill the user picked for the message (reading one
+of its files with `load_skill` does mark), the user's own skills (local,
+or shared to the team by the user), and a loaded skill repeated in later
+requests of the conversation. Once marked, file changes and commands of
+that conversation ask in Automatic until the user sends their next
+message there (a "Continue" does not end it; the guard ends only once the
+new message has been saved). Reads stay free. In Ask those actions already
+ask; in Full access the guard is off. The card (or the native dialog under
+a computer-wide grant) says it asks because the assistant read outside
+content in this task, naming web pages or a skill someone else wrote, and
+the audit line says so too.
 The guard is held in memory only and ends when the conversation is deleted
 or the account switches; it fails closed (an unreadable state counts as
 "browsed"). Browser specifics: [In-app browser](#in-app-browser).

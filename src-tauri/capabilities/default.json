@@ -37,6 +37,7 @@
     "allow-skills-import",
     "allow-skills-add-files",
     "allow-skills-remove-file",
+    "allow-skills-set-connected",
     "allow-skills-team-request",
     "allow-skills-team-cache-load",
     "allow-skills-team-cache-store-list",

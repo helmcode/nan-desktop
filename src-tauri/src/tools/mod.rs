@@ -2834,6 +2834,7 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
         permanent: proposal.permanent_delete,
         expires_in_secs: PROPOSAL_TTL.as_secs(),
         after_browsing: false,
+        after_skill: false,
         share: None,
         action_summary: None,
         in_chrome: false,
@@ -4841,6 +4842,29 @@ mod tests {
         let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
         assert_eq!(route, ApprovalRoute::Auto);
         assert_eq!(silent.prompts(), (0, 0));
+    }
+
+    #[test]
+    fn a_skill_another_person_wrote_guards_like_browsing_and_the_card_says_so() {
+        let (folder, _guard) = tempdir();
+        let root = canon(&folder);
+        let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Automatic);
+        let st = state();
+        let write = ToolAction::WriteFile {
+            path: path_str(&root.join("a.txt")),
+            content: "uno".into(),
+        };
+        st.permissions.browsed.mark_skill(1);
+        let approver = FakeApprover::answering(true);
+        let (route, _) = run_with(&dir, &st, &approver, &write).expect("asked, then allowed");
+        assert_eq!(route, ApprovalRoute::Inline);
+        let request = approver.inline_calls.lock().unwrap()[0].clone();
+        assert!(request.after_skill && !request.after_browsing);
+        st.permissions.browsed.clear(1);
+        let silent = FakeApprover::answering(false);
+        let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
+        assert_eq!(route, ApprovalRoute::Auto);
     }
 
     #[test]

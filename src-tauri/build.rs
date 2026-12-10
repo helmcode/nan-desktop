@@ -37,6 +37,7 @@ const APP_COMMANDS: &[&str] = &[
     "skills_import",
     "skills_add_files",
     "skills_remove_file",
+    "skills_set_connected",
     "skills_team_request",
     "skills_team_cache_load",
     "skills_team_cache_store_list",

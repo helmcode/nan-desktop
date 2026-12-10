@@ -1536,6 +1536,18 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), SkillError> {
     Ok(())
 }
 
+/// Turn the model's view of a skill on or off. Only the sidecar changes:
+/// SKILL.md, the folder and the bundle hash stay as they are.
+pub fn set_connected(dir: &Path, id: &str, connected: bool) -> Result<(), SkillError> {
+    let _guard = lock();
+    let mut sidecar = read_sidecar(dir, id)?;
+    if sidecar.connected != connected {
+        sidecar.connected = connected;
+        write_sidecar(dir, &sidecar)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 /// Test helper: [`list_local`] without the folder details.
 pub fn list(dir: &Path) -> Result<Vec<Skill>, SkillError> {
@@ -1545,7 +1557,8 @@ pub fn list(dir: &Path) -> Result<Vec<Skill>, SkillError> {
         .collect())
 }
 
-/// One local skill as the context block uses it.
+#[cfg(test)]
+/// Test helper: one local skill without the folder details.
 pub fn get(dir: &Path, id: &str) -> Result<Skill, SkillError> {
     get_local(dir, id).map(|local| local.skill)
 }
@@ -1724,7 +1737,6 @@ pub fn files(dir: &Path, id: &str) -> Result<Vec<FileEntry>, SkillError> {
     load_by_id(dir, id).map(|loaded| loaded.all)
 }
 
-#[cfg(test)]
 /// The bytes of one file of a skill, by its path inside the folder. The
 /// path must be one the folder's index holds; the bytes are checked
 /// against the layout rules before they are returned.
@@ -2610,6 +2622,26 @@ mod tests {
             taken
                 .iter()
                 .all(|name| super::super::layout::is_valid_segment(name))
+        );
+    }
+
+    #[test]
+    fn toggling_connected_changes_only_the_sidecar() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("skills");
+        let created = create_local(&dir, &input("Informe", vec![]), 1).unwrap();
+        let id = created.skill.id.clone();
+        let md = std::fs::read(dir.join("informe/SKILL.md")).unwrap();
+        let bundle = super::super::bundle_files(&get(&dir, &id).unwrap());
+        set_connected(&dir, &id, false).unwrap();
+        assert!(!get_local(&dir, &id).unwrap().connected);
+        assert_eq!(std::fs::read(dir.join("informe/SKILL.md")).unwrap(), md);
+        assert_eq!(super::super::bundle_files(&get(&dir, &id).unwrap()), bundle);
+        set_connected(&dir, &id, true).unwrap();
+        assert!(get_local(&dir, &id).unwrap().connected);
+        assert_eq!(
+            set_connected(&dir, "0123456789abcdef0123456789abcdef", false),
+            Err(SkillError::NotFound)
         );
     }
 }
