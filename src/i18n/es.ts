@@ -913,13 +913,13 @@ export const es: Strings = {
         ? "1 elemento de la carpeta no encaja en una skill (un enlace o un archivo no admitido). Se conserva tal cual, pero la app no lo usa ni lo comparte."
         : `${n} elementos de la carpeta no encajan en una skill (enlaces o archivos no admitidos). Se conservan tal cual, pero la app no los usa ni los comparte.`,
     migrationFailed:
-      "Esta skill no se ha podido pasar al nuevo formato de carpeta. Sigue funcionando, solo para leer, y el asistente no la elige por su cuenta. Para cambiarla, duplícala como skill nueva o bórrala.",
+      "Esta skill no se ha podido pasar al nuevo formato de carpeta. Sigue funcionando en modo de solo lectura, y el asistente no la elige por su cuenta. Para cambiarla, duplícala como skill nueva o bórrala.",
     duplicateAsNew: "Duplicar como skill nueva",
     duplicateLabel: (title: string) => `Duplicar «${title}» como skill nueva`,
     unreadableTitle: "No se ha podido leer",
     unreadableHint:
       "No se han podido leer. Borra aquí una skill dañada, o arregla su carpeta y vuelve a abrir Skills. Las carpetas que no son skills de la app se quedan como están.",
-    unreadableReason: "Su SKILL.md o sus datos de la app están dañados o no están.",
+    unreadableReason: "Su SKILL.md o sus datos de la app están dañados o faltan.",
     unnamedSkill: "Skill sin nombre",
     unownedFolder: "Esta carpeta no es una skill de la app. NaN la deja como está. Para usarla, impórtala con «Importar carpeta».",
     save: "Guardar skill",
@@ -963,7 +963,7 @@ export const es: Strings = {
       folderExtensions: (references: string, scripts: string, assets: string) =>
         `Archivos admitidos: references/ (${references}), scripts/ (${scripts}), assets/ (${assets}).`,
       noSkillMd: "La carpeta no tiene un SKILL.md con una cabecera de name y description.",
-      nameInvalid: "El name de SKILL.md solo puede llevar minúsculas, números y guiones.",
+      nameInvalid: "El campo name de SKILL.md solo puede llevar minúsculas, números y guiones.",
       frontMatterInvalid: "No se ha podido leer la cabecera de SKILL.md. Revisa las líneas de name y description.",
       generic: "No se ha podido guardar la skill. Vuelve a intentarlo.",
       load: "No se han podido cargar tus skills. Vuelve a intentarlo.",
