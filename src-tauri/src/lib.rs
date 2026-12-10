@@ -449,6 +449,8 @@ pub fn run() {
             skills_team::skills_team_cache_get,
             skills_team::skills_team_cache_clear,
             skills_team::skills_team_link,
+            skills_team::skills_team_use,
+            skills_team::skills_team_stop_using,
             artifacts::artifacts_request,
             artifacts::artifact_share,
             notifications::notify_unseen,

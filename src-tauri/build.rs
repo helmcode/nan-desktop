@@ -45,6 +45,8 @@ const APP_COMMANDS: &[&str] = &[
     "skills_team_cache_get",
     "skills_team_cache_clear",
     "skills_team_link",
+    "skills_team_use",
+    "skills_team_stop_using",
     "artifacts_request",
     "artifact_share",
     "notify_unseen",

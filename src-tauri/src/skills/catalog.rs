@@ -686,7 +686,12 @@ mod tests {
             status: skills_team::APPROVED.into(),
             ..Default::default()
         };
-        skills_team::store_list(&team_dir, None, vec![meta]).unwrap();
+        skills_team::store_list(&team_dir, None, vec![meta.clone()]).unwrap();
+        let files = vec![crate::skills::WireFile {
+            path: crate::skills::SKILL_MD.into(),
+            content: crate::skills::skill_md("weekly", "Weekly report", "Use bullets."),
+        }];
+        skills_team::adopt(&team_dir, skills_team::WireSkill { meta, files }).unwrap();
 
         set_connected_in(root, &id, false).unwrap();
         assert!(!store::get_local(&skills_dir, &id).unwrap().connected);

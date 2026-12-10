@@ -3714,7 +3714,7 @@ mod tests {
             ..Default::default()
         };
         skills_team::store_list(&cache, None, vec![meta.clone()]).unwrap();
-        skills_team::put(
+        skills_team::adopt(
             &cache,
             skills_team::WireSkill {
                 meta,

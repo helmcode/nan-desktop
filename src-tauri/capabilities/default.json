@@ -38,6 +38,8 @@
     "allow-skills-add-files",
     "allow-skills-remove-file",
     "allow-skills-set-connected",
+    "allow-skills-team-use",
+    "allow-skills-team-stop-using",
     "allow-skills-team-request",
     "allow-skills-team-cache-load",
     "allow-skills-team-cache-store-list",

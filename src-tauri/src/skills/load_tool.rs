@@ -506,7 +506,7 @@ mod tests {
             ..Default::default()
         };
         skills_team::store_list(&team, None, vec![meta.clone()]).unwrap();
-        skills_team::put(
+        skills_team::adopt(
             &team,
             skills_team::WireSkill {
                 meta,

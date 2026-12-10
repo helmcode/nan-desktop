@@ -42,6 +42,7 @@ pub mod save_tool;
 pub mod session;
 pub mod store;
 pub mod team;
+pub mod team_folder;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
