@@ -1,11 +1,14 @@
 // Settings → Connectors: the default mode for new connectors, the warning
-// when too many tools are on, "Add connector" and the "My connectors" cards.
+// when too many tools are on, "Add connector", the "My connectors" cards and
+// the catalog of known services not added yet.
 
 import { useState } from "react";
 import { ModeSwitch } from "../components/ModeSwitch";
 import { useT } from "../i18n";
 import { IconArrowLeft, IconPlus } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
+import { CatalogList } from "./CatalogList";
+import { catalogForm, notAdded } from "./catalog";
 import { ConnectorCard } from "./ConnectorCard";
 import { EMPTY_FORM, formFor, overToolLimit, type ConnectorForm, type TestResult } from "./types";
 import { useConnectors } from "./useConnectors";
@@ -82,6 +85,9 @@ export function ConnectorsSettings({ onBack }: { onBack: () => void }) {
               />
             ))}
           </ul>
+        )}
+        {snapshot && (
+          <CatalogList entries={notAdded(snapshot.connectors)} onPick={(entry) => setForm(catalogForm(entry))} />
         )}
       </div>
       {form && (

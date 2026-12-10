@@ -227,4 +227,16 @@ describe("ConnectorsSettings", () => {
     renderSection();
     expect(await screen.findByText("Could not load your connectors. Try again in a moment.")).toBeTruthy();
   });
+
+  it("offers the catalog's services, with the address filled in", async () => {
+    renderSection();
+    const list = await screen.findByRole("list", { name: "Available connectors" });
+    const notion = within(list).getByText("Notion").closest("li") as HTMLElement;
+    fireEvent.click(within(notion).getByRole("button", { name: "Connect Notion" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add connector" });
+    expect((within(dialog).getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Notion");
+    expect((within(dialog).getByRole("textbox", { name: /Server URL/ }) as HTMLInputElement).value).toBe(
+      "https://mcp.notion.com/mcp",
+    );
+  });
 });

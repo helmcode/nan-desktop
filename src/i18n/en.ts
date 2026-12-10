@@ -2,6 +2,8 @@
 // in es.ts; components never hard-code copy. Rules: minimalist, plain
 // language, and never an em dash.
 
+import type { CatalogKey } from "../connectors/catalog";
+
 export const en = {
   crash: {
     title: "Something went wrong",
@@ -1245,6 +1247,33 @@ export const en = {
     add: "Add connector",
     mine: "My connectors",
     empty: "You have no connectors yet.",
+    catalog: {
+      title: "Available connectors",
+      lede: "Services with their server address ready. Pick one and authorize it.",
+      by: (publisher: string) => `By ${publisher}`,
+      connect: (name: string) => `Connect ${name}`,
+      connectShort: "Connect",
+      automatic: "Automatic sign-in",
+      ownClient: "Needs your own client ID",
+      ownClientHint: "Create an OAuth client with this service and paste its client ID when asked.",
+      about: {
+        gmail: "Draft replies, summarize threads and search your inbox",
+        drive: "Search, read and upload files",
+        calendar: "Manage your schedule and coordinate meetings",
+        sheets: "Read, analyze and update your spreadsheets",
+        docs: "Edit, comment on and summarize your documents",
+        slack: "Send messages, create canvases and fetch Slack data",
+        canva: "Search, create, autofill and export Canva designs",
+        notion: "Search and update your Notion workspace",
+        atlassian: "Search, read and update Jira and Confluence",
+        supabase: "Manage databases, authentication and storage",
+        elevenlabs: "Manage your ElevenLabs voice agents",
+        hubspot: "CRM context for every answer and action",
+        vidiq: "Research and create for YouTube, Instagram and TikTok",
+        linear: "Manage issues, projects and team workflows",
+        vercel: "Analyze, debug and manage projects and deployments",
+      } satisfies Record<CatalogKey, string>,
+    },
     defaultMode: "New connectors",
     loadFailed: "Could not load your connectors. Try again in a moment.",
     actionFailed: "That did not work. Try again in a moment.",
