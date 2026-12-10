@@ -59,10 +59,10 @@ mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
 mod realm;
-// Local skills (T14/S1): store, bundle validation and the context block.
+// Skills: local store, bundle validation, the context block, the team
+// library and the save_chat_as_skill tool.
 mod skills;
-// Shared skills (S4): org library API passthrough + offline team cache.
-mod skills_team;
+use skills::team as skills_team;
 // Incremental SSE parser shared by the streaming chat surface.
 mod sse;
 mod stt;

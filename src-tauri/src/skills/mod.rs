@@ -33,6 +33,9 @@
 //! `chat::tests::activating_a_skill_cannot_change_tools_permissions_or_model`
 //! pins that.
 
+pub mod save_tool;
+pub mod team;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -77,7 +80,7 @@ pub const BODY_ORDER_HEADING: &str = "## Working order";
 /// phrases (the description is the user's text); it only keeps the result on
 /// one physical line inside [`MAX_DESCRIPTION_CHARS`]. This is the copy
 /// contract for the form in `src/skills`, which reads it as a literal, and
-/// for the `save_chat_as_skill` guidance (`tools::save_skill::GUIDANCE`
+/// for the `save_chat_as_skill` guidance (`save_tool::GUIDANCE`
 /// repeats it verbatim; a test pins the two together).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DESCRIPTION_GUIDE: &str = "Say what it does, then when to use it, with the \
