@@ -1,4 +1,5 @@
-// The "Connectors" entry of the composer's "+" menu. It expands into the
+// The "Connectors" entry of the composer's "+" menu. It opens a submenu
+// beside the menu (click, Enter or Arrow Right; Arrow Left goes back) with the
 // visible connectors, each with a switch to use it in chats and a status
 // shortcut when it needs attention (Authorize, for automatic connectors
 // that need it), then "Add connector" and "Manage connectors". The list
@@ -6,7 +7,7 @@
 // dialog over the whole window, which stays open once the menu closes.
 
 import { createPortal } from "react-dom";
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useT } from "../i18n";
 import { IconChevronDown, IconPlug, IconPlus, IconGear } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
@@ -24,40 +25,91 @@ interface MenuActions {
 
 export function ConnectorsSubmenu({ onAdd, onAuthorize, onManage }: MenuActions) {
   const t = useT();
-  const [expanded, setExpanded] = useState(false);
+  // How the submenu is open: by pointer, or by keyboard, which moves focus into it.
+  const [open, setOpen] = useState<"pointer" | "keyboard" | null>(null);
+  const entryRef = useRef<HTMLButtonElement | null>(null);
+  const back = (): void => {
+    setOpen(null);
+    entryRef.current?.focus();
+  };
   return (
-    <>
+    <div className="connector-submenu">
       <button
+        ref={entryRef}
         type="button"
         role="menuitem"
-        className={`composer-add-item${expanded ? " active" : ""}`}
+        className={`composer-add-item${open ? " active" : ""}`}
         aria-haspopup="menu"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((open) => !open)}
+        aria-expanded={open !== null}
+        onClick={() => setOpen((current) => (current ? null : "pointer"))}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowRight") return;
+          e.preventDefault();
+          setOpen("keyboard");
+        }}
       >
         <IconPlug size={18} />
         <span className="connector-menu-grow">{t.connectors.title}</span>
-        <IconChevronDown size={14} />
+        <IconChevronDown size={14} className="connector-submenu-chevron" />
       </button>
-      {expanded && <ConnectorList onAdd={onAdd} onAuthorize={onAuthorize} onManage={onManage} />}
-    </>
+      {open && (
+        <ConnectorList
+          focusFirst={open === "keyboard"}
+          onBack={back}
+          onAdd={onAdd}
+          onAuthorize={onAuthorize}
+          onManage={onManage}
+        />
+      )}
+    </div>
   );
 }
 
-function ConnectorList({ onAdd, onAuthorize, onManage }: MenuActions) {
+/** Arrow Up and Down move through the submenu's items; Arrow Left goes back to its entry. */
+function submenuKeys(onBack: () => void) {
+  return (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      onBack();
+      return;
+    }
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    const at = items.findIndex((b) => b === document.activeElement);
+    items[(at + step + items.length) % items.length]?.focus();
+  };
+}
+
+function ConnectorList({
+  focusFirst,
+  onBack,
+  onAdd,
+  onAuthorize,
+  onManage,
+}: MenuActions & { focusFirst: boolean; onBack: () => void }) {
   const t = useT();
   const c = t.connectors;
   const m = c.menu;
   const { snapshot, failed, change } = useConnectors();
   const connectors = snapshot?.connectors ?? [];
   return (
-    <div className="connector-menu" role="menu" aria-label={c.title}>
+    <div
+      className="connector-menu connector-flyout"
+      role="menu"
+      aria-label={c.title}
+      onKeyDown={submenuKeys(onBack)}
+    >
       {failed && !snapshot && <p className="connector-menu-note">{c.loadFailed}</p>}
       {snapshot && connectors.length === 0 && <p className="connector-menu-note">{c.empty}</p>}
-      {connectors.map((connector) => (
+      {connectors.map((connector, index) => (
         <ConnectorRow
           key={connector.id}
           connector={connector}
+          autoFocus={focusFirst && index === 0}
           onToggle={() => void change({ kind: "set_enabled", id: connector.id, enabled: !connector.enabled })}
           onAuthorize={() => onAuthorize(connector)}
           onManage={onManage}
@@ -69,7 +121,13 @@ function ConnectorList({ onAdd, onAuthorize, onManage }: MenuActions) {
         </p>
       )}
       <div className="connector-menu-sep" role="separator" />
-      <button type="button" role="menuitem" className="composer-add-item" onClick={onAdd}>
+      <button
+        type="button"
+        role="menuitem"
+        className="composer-add-item"
+        autoFocus={focusFirst && snapshot !== null && connectors.length === 0}
+        onClick={onAdd}
+      >
         <IconPlus size={18} />
         <span>{c.add}</span>
       </button>
@@ -83,11 +141,13 @@ function ConnectorList({ onAdd, onAuthorize, onManage }: MenuActions) {
 
 function ConnectorRow({
   connector,
+  autoFocus,
   onToggle,
   onAuthorize,
   onManage,
 }: {
   connector: ConnectorView;
+  autoFocus: boolean;
   onToggle: () => void;
   onAuthorize: () => void;
   onManage: () => void;
@@ -110,6 +170,7 @@ function ConnectorRow({
         role="menuitemcheckbox"
         aria-checked={connector.enabled}
         className="composer-add-item"
+        autoFocus={autoFocus}
         onClick={onToggle}
       >
         <ConnectorLetter name={connector.name} />

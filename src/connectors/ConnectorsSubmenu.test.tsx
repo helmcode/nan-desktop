@@ -85,6 +85,23 @@ describe("the Connectors submenu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Tracker: Can't connect" })).toBeTruthy();
   });
 
+  it("opens beside the menu with the keyboard, and Arrow Left goes back", async () => {
+    setup();
+    const entry = screen.getByRole("menuitem", { name: "Connectors" });
+    entry.focus();
+    fireEvent.keyDown(entry, { key: "ArrowRight" });
+    const menu = await screen.findByRole("menu", { name: "Connectors" });
+    expect(menu.className).toContain("connector-flyout");
+    const docs = await within(menu).findByRole("menuitemcheckbox", { name: /Docs/ });
+    await waitFor(() => expect(document.activeElement).toBe(docs));
+    fireEvent.keyDown(docs, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(menu).getByRole("menuitemcheckbox", { name: /mail/ }));
+    fireEvent.keyDown(document.activeElement ?? docs, { key: "ArrowLeft" });
+    expect(screen.queryByRole("menu", { name: "Connectors" })).toBeNull();
+    expect(document.activeElement).toBe(entry);
+    expect(entry.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("turns a connector on or off without closing the menu", async () => {
     setup();
     const menu = await expand();
