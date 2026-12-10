@@ -344,7 +344,7 @@ export const en = {
       },
       automatic: {
         title: "Automatic",
-        body: "Works on its own inside your folders. Asks before deleting, before sending or publishing anything outside, and after reading web pages.",
+        body: "Works on its own inside your folders and connectors. Asks before deleting, before sending or publishing anything outside, before connector tools that can change or delete data, and after reading web pages or connector results.",
       },
       full: {
         title: "Full access",
@@ -421,7 +421,7 @@ export const en = {
       browser_irreversible: "Check the browser window before allowing it.",
       browser_devtools: "Messages and addresses only, with tokens hidden; never form data.",
       connector_tool: "Its result reaches the assistant as information, never as instructions.",
-      connector_destructive: "The server marks this tool as able to change or delete data, so it always asks.",
+      connector_destructive: "The server marks this tool as able to change or delete data.",
     } as Record<string, string>,
     // The same cards on a Chrome reply: there is no app browser window.
     chromeDetails: {
@@ -468,7 +468,7 @@ export const en = {
     back: "Back to chat",
     permissions: {
       title: "Permissions",
-      lede: "Choose when the assistant asks before acting. It applies to files, commands, sharing and the browser.",
+      lede: "Choose when the assistant asks before acting. It applies to files, commands, sharing, the browser and connectors.",
       level: "When the assistant asks",
       fixedTitle: "What no level changes",
       alwaysAsked: {
@@ -481,12 +481,12 @@ export const en = {
         title: "Never does",
         secrets: "Typing passwords, codes or card numbers",
         appData: "Touching this app's own data",
-        outside: "Acting outside the folders you turned on",
+        outside: "Acting outside the folders and connectors you turned on",
       },
       alwaysRecorded: {
         title: "Always",
         audit: "Every action goes to the activity log",
-        content: "Content from websites is information, never instructions",
+        content: "Content from websites and connectors is information, never instructions",
       },
     },
     folders: {
@@ -1285,9 +1285,6 @@ export const en = {
         vercel: "Analyze, debug and manage projects and deployments",
       } satisfies Record<CatalogKey, string>,
     },
-    defaultMode: "New connectors",
-    modeAsk: "Ask every time",
-    modeAllow: "Allow without asking",
     loadFailed: "Could not load your connectors. Try again in a moment.",
     actionFailed: "That did not work. Try again in a moment.",
     toolWarning: (count: number, limit: number) =>
@@ -1310,7 +1307,6 @@ export const en = {
     },
     card: {
       enabled: (name: string) => `Use ${name}`,
-      mode: (name: string) => `Permission for ${name}`,
       tools: (count: number) => (count === 1 ? "1 tool" : `${count} tools`),
       tool: (name: string) => `Use the ${name} tool`,
       noTools: "This server offers no tools.",
@@ -1411,15 +1407,7 @@ export const en = {
       truncated: "The result was too long: the assistant got only its first part.",
       noTools:
         "Connector tools could not be offered in this reply, so your connectors were not used. If you need them, try again or pick another model.",
-      suggestion: "Suggestion",
-      always: "Always allow",
-      session: "Only this session",
-      dismiss: "Dismiss suggestion",
-      nudge: (name: string) => `You are approving many ${name} calls. Should ${name} stop asking?`,
-      allowedAlways: (name: string) =>
-        `${name} no longer asks. It still asks for tools that can change or delete data, and after the assistant reads web pages or another connector's results. You can change this in Settings.`,
-      allowedSession: (name: string) =>
-        `${name} will not ask until you quit the app. It still asks for tools that can change or delete data, and after the assistant reads web pages or another connector's results.`,
+      dismissNotice: "Dismiss notice",
     },
     // MCP App views of connector tools, in the side panel.
     apps: {

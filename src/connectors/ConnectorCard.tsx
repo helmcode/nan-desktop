@@ -1,10 +1,9 @@
-// One connector of "My connectors": its status, the on/off switch, the
-// permission mode, its tools and the actions on it. Delete asks first.
-// Connectors with automatic authentication are authorized in the browser.
+// One connector of "My connectors": its status, the on/off switch, its
+// tools and the actions on it. Delete asks first. Connectors with
+// automatic authentication are authorized in the browser.
 
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ModeSwitch } from "./ModeSwitch";
 import { ConfirmDialog } from "../video/ConfirmDialog";
 import { useT } from "../i18n";
 import type { Change, ConnectorView } from "./types";
@@ -79,11 +78,6 @@ export function ConnectorCard({
           </p>
         )
       )}
-      <ModeSwitch
-        label={k.mode(name)}
-        value={connector.permission_mode}
-        onChange={(mode) => onChange({ kind: "set_mode", id, mode })}
-      />
       {status.state === "connected" && (
         <details className="connector-tools">
           <summary>{k.tools(enabledTools)}</summary>

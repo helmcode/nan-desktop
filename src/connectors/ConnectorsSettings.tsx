@@ -1,9 +1,8 @@
-// Settings → Connectors: the default mode for new connectors, the warning
-// when too many tools are on, "Add connector", the "My connectors" cards and
-// the catalog of known services not added yet.
+// Settings → Connectors: the warning when too many tools are on,
+// "Add connector", the "My connectors" cards and the catalog of known
+// services not added yet.
 
 import { useState } from "react";
-import { ModeSwitch } from "./ModeSwitch";
 import { useT } from "../i18n";
 import { IconArrowLeft, IconPlus } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
@@ -75,14 +74,6 @@ export function ConnectorsSettings({ onBack }: { onBack: () => void }) {
             <IconPlus size={16} />
             {c.add}
           </button>
-          {snapshot && (
-            <ModeSwitch
-              label={c.defaultMode}
-              showLabel
-              value={snapshot.default_mode}
-              onChange={(mode) => void change({ kind: "set_default_mode", mode })}
-            />
-          )}
         </div>
         {failed && (
           <p className="inline-error" role="alert">

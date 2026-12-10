@@ -74,22 +74,28 @@ describe("ConnectorsSettings", () => {
     );
   });
 
-  it("sends switch, mode, tool, refresh and sign out changes", async () => {
+  it("sends switch, tool, refresh and sign out changes", async () => {
     renderSection();
     const docs = await card();
     fireEvent.click(within(docs).getByRole("switch", { name: "Use Docs" }));
-    fireEvent.click(within(docs).getByRole("radio", { name: "Allow without asking" }));
     fireEvent.click(within(docs).getByRole("switch", { name: "Use the fetch tool" }));
     fireEvent.click(within(docs).getByRole("button", { name: "Refresh tools" }));
     fireEvent.click(within(docs).getByRole("button", { name: "Sign out" }));
-    await waitFor(() => expect(invokedWith("connectors_change")).toHaveLength(5));
+    await waitFor(() => expect(invokedWith("connectors_change")).toHaveLength(4));
     expect(invokedWith("connectors_change").map((args) => args?.change)).toEqual([
       { kind: "set_enabled", id: "c1", enabled: false },
-      { kind: "set_mode", id: "c1", mode: "allow" },
       { kind: "set_tool", id: "c1", tool: "fetch", enabled: true },
       { kind: "refresh_tools", id: "c1" },
       { kind: "sign_out", id: "c1" },
     ]);
+  });
+
+  it("shows no permission selector", async () => {
+    renderSection();
+    const docs = await card();
+    expect(within(docs).queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
   });
 
   it("asks before deleting in a dialog that Escape and Cancel dismiss", async () => {
@@ -112,17 +118,6 @@ describe("ConnectorsSettings", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() => expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "delete", id: "c1" } }]));
-  });
-
-  it("sets the default mode for new connectors", async () => {
-    renderSection();
-    const group = await screen.findByRole("radiogroup", {
-      name: "New connectors",
-    });
-    fireEvent.click(within(group).getByRole("radio", { name: "Allow without asking" }));
-    await waitFor(() =>
-      expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "set_default_mode", mode: "allow" } }]),
-    );
   });
 
   it("warns above the tool limit", async () => {

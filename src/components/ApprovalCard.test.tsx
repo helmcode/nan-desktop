@@ -240,7 +240,8 @@ describe("ApprovalCard (S14)", () => {
     cleanup();
     renderCard({ action: "connector_destructive", target: "Docs · delete_page", diffPreview });
     expect(screen.getByText("Use a connector tool that can change or delete data")).toBeTruthy();
-    expect(screen.getByText(/always asks/)).toBeTruthy();
+    expect(screen.getByText("The server marks this tool as able to change or delete data.")).toBeTruthy();
+    expect(screen.queryByText(/always asks/)).toBeNull();
     expect(permissionCard().className).toContain("danger");
   });
 });

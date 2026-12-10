@@ -345,7 +345,7 @@ export const es: Strings = {
       },
       automatic: {
         title: "Automático",
-        body: "Trabaja por su cuenta en tus carpetas. Pregunta antes de borrar, antes de enviar o publicar algo fuera y después de leer páginas web.",
+        body: "Trabaja por su cuenta en tus carpetas y conectores. Pregunta antes de borrar, antes de enviar o publicar algo fuera, antes de usar herramientas de conectores que pueden cambiar o borrar datos y después de leer páginas web o resultados de conectores.",
       },
       full: {
         title: "Acceso total",
@@ -421,7 +421,7 @@ export const es: Strings = {
       browser_irreversible: "Revisa la ventana del navegador antes de permitirlo.",
       browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
       connector_tool: "Su resultado le llega al asistente como información, nunca como instrucciones.",
-      connector_destructive: "El servidor marca esta herramienta como capaz de cambiar o borrar datos, así que siempre pregunta.",
+      connector_destructive: "El servidor marca esta herramienta como capaz de cambiar o borrar datos.",
     } as Record<string, string>,
     // The same cards on a Chrome reply: there is no app browser window.
     chromeDetails: {
@@ -466,7 +466,7 @@ export const es: Strings = {
     back: "Volver al chat",
     permissions: {
       title: "Permisos",
-      lede: "Elige cuándo te pregunta el asistente antes de actuar. Se aplica a archivos, órdenes, compartir y el navegador.",
+      lede: "Elige cuándo te pregunta el asistente antes de actuar. Se aplica a archivos, órdenes, compartir, el navegador y los conectores.",
       level: "Cuándo pregunta el asistente",
       fixedTitle: "Lo que ningún nivel cambia",
       alwaysAsked: {
@@ -479,12 +479,12 @@ export const es: Strings = {
         title: "Nunca lo hace",
         secrets: "Escribir contraseñas, códigos o números de tarjeta",
         appData: "Tocar los datos de esta aplicación",
-        outside: "Actuar fuera de las carpetas que has activado",
+        outside: "Actuar fuera de las carpetas y de los conectores que has activado",
       },
       alwaysRecorded: {
         title: "Siempre",
         audit: "Cada acción queda en el registro de actividad",
-        content: "El contenido de las webs es información, nunca instrucciones",
+        content: "El contenido de las webs y de los conectores es información, nunca instrucciones",
       },
     },
     folders: {
@@ -1274,9 +1274,6 @@ export const es: Strings = {
         vercel: "Analiza, depura y gestiona proyectos y despliegues",
       },
     },
-    defaultMode: "Conectores nuevos",
-    modeAsk: "Preguntar siempre",
-    modeAllow: "Permitir sin preguntar",
     loadFailed: "No se han podido cargar tus conectores. Inténtalo de nuevo en un momento.",
     actionFailed: "No ha funcionado. Inténtalo de nuevo en un momento.",
     toolWarning: (count: number, limit: number) =>
@@ -1299,7 +1296,6 @@ export const es: Strings = {
     },
     card: {
       enabled: (name: string) => `Usar ${name}`,
-      mode: (name: string) => `Permiso para ${name}`,
       tools: (count: number) => (count === 1 ? "1 herramienta" : `${count} herramientas`),
       tool: (name: string) => `Usar la herramienta ${name}`,
       noTools: "Este servidor no ofrece herramientas.",
@@ -1400,15 +1396,7 @@ export const es: Strings = {
       truncated: "El resultado era demasiado largo: el asistente solo ha recibido la primera parte.",
       noTools:
         "No se han podido ofrecer las herramientas de los conectores en esta respuesta, así que tus conectores no se han usado. Si los necesitas, vuelve a intentarlo o elige otro modelo.",
-      suggestion: "Sugerencia",
-      always: "Permitir siempre",
-      session: "Solo en esta sesión",
-      dismiss: "Descartar sugerencia",
-      nudge: (name: string) => `Estás aprobando muchas llamadas a ${name}. ¿Quieres que ${name} deje de preguntar?`,
-      allowedAlways: (name: string) =>
-        `${name} ya no pregunta. Sigue preguntando en las herramientas que pueden cambiar o borrar datos y después de que el asistente lea páginas web o resultados de otro conector. Puedes cambiarlo en Ajustes.`,
-      allowedSession: (name: string) =>
-        `${name} no preguntará hasta que cierres la aplicación. Sigue preguntando en las herramientas que pueden cambiar o borrar datos y después de que el asistente lea páginas web o resultados de otro conector.`,
+      dismissNotice: "Cerrar aviso",
     },
     // MCP App views of connector tools, in the side panel.
     apps: {

@@ -1,17 +1,15 @@
 // The connector cards of one place in the chat: each tool call (connector,
 // tool, status, and its arguments and result on demand), the stored calls
-// of the reply that follows, the notice that a request went without
-// connector tools, and the suggestion to stop asking for a connector. A
-// live call waiting for approval shows only its approval card.
+// of the reply that follows and the notice that a request went without
+// connector tools. A live call waiting for approval shows only its
+// approval card.
 
-import { useState } from "react";
 import { useT } from "../i18n";
-import { IconPlug } from "../icons";
+import { IconPlug, IconX } from "../icons";
 import { cardsAt } from "../browserExtension/extensionMissing";
-import { historyAt, type CallEvent, type CallStatus, type ConnectorNudge, type NudgeScope } from "./callCards";
-import { DismissButton, GrantedLine, ScopeButtons } from "./NudgeChoices";
+import { historyAt, type CallEvent, type CallStatus } from "./callCards";
 import { ConnectorLetter } from "./ConnectorLetter";
-import type { AllowResult, ConnectorCalls } from "./useConnectorCalls";
+import type { ConnectorCalls } from "./useConnectorCalls";
 import "./connectors.css";
 
 export function ConnectorCallCards({
@@ -36,8 +34,7 @@ export function ConnectorCallCards({
   const stored = historyAt(state, conversationId, messages[slot]?.id ?? null).filter(isShown);
   const cards = cardsAt(state.cards, conversationId, slot, total).filter(isShown);
   const notices = cardsAt(state.notices, conversationId, slot, total);
-  const nudges = cardsAt(state.nudges, conversationId, slot, total);
-  if (stored.length + cards.length + notices.length + nudges.length === 0) return null;
+  if (stored.length + cards.length + notices.length === 0) return null;
   return (
     <>
       {stored.map((card) => (
@@ -50,14 +47,6 @@ export function ConnectorCallCards({
         <NoToolsCard
           key={`notice-${notice.conversationId}`}
           onDismiss={() => calls.dismissNotice(notice.conversationId)}
-        />
-      ))}
-      {nudges.map((nudge) => (
-        <NudgeCard
-          key={`nudge-${nudge.connectorId}`}
-          nudge={nudge}
-          onAllow={(scope) => calls.allow(nudge, scope)}
-          onDismiss={() => calls.dismissNudge(nudge)}
         />
       ))}
     </>
@@ -116,56 +105,20 @@ function NoToolsCard({ onDismiss }: { onDismiss: () => void }) {
   const t = useT();
   const s = t.connectors.calls;
   return (
-    <div className="nudge-card" role="note" aria-label={t.connectors.title}>
-      <p className="nudge-text">
+    <div className="connector-notice" role="note" aria-label={t.connectors.title}>
+      <p className="connector-notice-text">
         <IconPlug size={14} /> {s.noTools}
       </p>
-      <div className="nudge-actions">
-        <DismissButton onDismiss={onDismiss} />
-      </div>
-    </div>
-  );
-}
-
-function NudgeCard({
-  nudge,
-  onAllow,
-  onDismiss,
-}: {
-  nudge: ConnectorNudge;
-  onAllow: (scope: NudgeScope) => Promise<AllowResult>;
-  onDismiss: () => void;
-}) {
-  const t = useT();
-  const s = t.connectors.calls;
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  if (nudge.allowed) {
-    return (
-      <GrantedLine
-        text={nudge.allowed === "always" ? s.allowedAlways(nudge.connector) : s.allowedSession(nudge.connector)}
-      />
-    );
-  }
-
-  const choose = async (scope: NudgeScope): Promise<void> => {
-    setBusy(true);
-    const result = await onAllow(scope);
-    setBusy(false);
-    setFailed(result === "failed");
-  };
-  return (
-    <div className="nudge-card" role="group" aria-label={s.suggestion}>
-      <p className="nudge-text">{s.nudge(nudge.connector)}</p>
-      {failed && (
-        <p className="inline-error" role="alert">
-          {t.connectors.actionFailed}
-        </p>
-      )}
-      <div className="nudge-actions">
-        <ScopeButtons disabled={busy} onChoose={(scope) => void choose(scope)} />
-        <DismissButton onDismiss={onDismiss} />
+      <div className="connector-notice-actions">
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={s.dismissNotice}
+          title={s.dismissNotice}
+          onClick={onDismiss}
+        >
+          <IconX size={15} />
+        </button>
       </div>
     </div>
   );

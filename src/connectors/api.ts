@@ -24,8 +24,6 @@ export const CONNECTOR_CALL_EVENT = "connectors://call";
 export const CONNECTOR_NOTICE_EVENT = "connectors://notice";
 /** The chat events that end a reply. */
 export const CHAT_END_EVENTS = ["chat://done", "chat://stopped", "chat://error"] as const;
-/** The core's answer when the user declined a change's confirmation. */
-export const CHANGE_DECLINED = "declined";
 
 export function listConnectors(): Promise<Snapshot> {
   return invoke<Snapshot>("connectors_list");
@@ -35,7 +33,6 @@ export function saveConnector(request: SaveRequest): Promise<SaveOutcome> {
   return invoke<SaveOutcome>("connectors_save", { request });
 }
 
-/** Rejects with `CHANGE_DECLINED` when the user declined its confirmation. */
 export function changeConnectors(change: Change): Promise<Snapshot> {
   return invoke<Snapshot>("connectors_change", { change });
 }
@@ -49,10 +46,6 @@ export function authorizeConnector(id: string): Promise<AuthorizeOutcome> {
 /** Stops waiting for the browser; `authorizeConnector` then resolves as cancelled. */
 export function cancelAuthorization(id: string): Promise<void> {
   return invoke<void>("connectors_authorize_cancel", { request: { id } });
-}
-
-export function isDeclined(error: unknown): boolean {
-  return error === CHANGE_DECLINED;
 }
 
 /** The stored connector calls of a conversation's replies. */

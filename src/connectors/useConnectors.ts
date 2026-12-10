@@ -1,9 +1,8 @@
 // The Connectors section's state: the core's snapshot, kept fresh by the
 // core's change event. Responses that arrive after a newer one are dropped.
-// A change the user declined in the core's confirmation is not a failure.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { changeConnectors, isDeclined, listConnectors, onConnectorsChanged, saveConnector } from "./api";
+import { changeConnectors, listConnectors, onConnectorsChanged, saveConnector } from "./api";
 import type { Change, SaveOutcome, SaveRequest, Snapshot } from "./types";
 
 export interface ConnectorsState {
@@ -29,7 +28,7 @@ export function useConnectors(): ConnectorsState {
       }
       return true;
     } catch (error) {
-      if (ticket === seq.current && !isDeclined(error)) setFailed(true);
+      if (ticket === seq.current) setFailed(true);
       return false;
     }
   }, []);

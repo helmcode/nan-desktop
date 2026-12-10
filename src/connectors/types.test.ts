@@ -20,7 +20,6 @@ const view: ConnectorView = {
   header_names: ["X-Api-Key"],
   oauth: {},
   enabled: true,
-  permission_mode: "ask",
   status: { state: "connected" },
   tools: [],
 };
@@ -171,7 +170,6 @@ describe("overToolLimit", () => {
   it("warns only above the limit", () => {
     const snapshot: Snapshot = {
       connectors: [],
-      default_mode: "ask",
       enabled_tools: 40,
       tool_warning_limit: 40,
     };

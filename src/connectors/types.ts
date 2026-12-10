@@ -4,7 +4,6 @@
 // never sends them back.
 
 export type AuthKind = "automatic" | "bearer" | "headers" | "none";
-export type PermissionMode = "ask" | "allow";
 export type Origin = "mine" | "shared" | "org";
 export type FailReason = "unreachable" | "credentials_rejected" | "not_mcp" | "missing_credentials" | "other";
 
@@ -37,14 +36,12 @@ export interface ConnectorView {
   header_names: string[];
   oauth: OAuthView;
   enabled: boolean;
-  permission_mode: PermissionMode;
   status: ConnectorStatus;
   tools: ToolView[];
 }
 
 export interface Snapshot {
   connectors: ConnectorView[];
-  default_mode: PermissionMode;
   enabled_tools: number;
   tool_warning_limit: number;
 }
@@ -104,10 +101,7 @@ export interface SaveRequest {
 
 export type Change =
   | { kind: "set_enabled"; id: string; enabled: boolean }
-  | { kind: "set_mode"; id: string; mode: PermissionMode }
-  | { kind: "allow_for_session"; id: string }
   | { kind: "set_tool"; id: string; tool: string; enabled: boolean }
-  | { kind: "set_default_mode"; mode: PermissionMode }
   | { kind: "reconnect"; id: string }
   | { kind: "refresh_tools"; id: string }
   | { kind: "sign_out"; id: string }

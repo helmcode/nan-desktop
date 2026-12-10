@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-// Connector call cards, the no-tools notice and the connector suggestion,
-// fed by the core's events.
+// Connector call cards and the no-tools notice, fed by the core's events.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
@@ -11,27 +10,15 @@ import { I18nProvider } from "../i18n";
 import { emit, invokedWith, resetTauri } from "../test/tauriMock";
 import { CONNECTOR_CALL_EVENT, CONNECTOR_NOTICE_EVENT } from "./api";
 import { ConnectorCallCards } from "./ConnectorCallCards";
-import { snapshot } from "./testData";
 import { useConnectorCalls } from "./useConnectorCalls";
 
-let changeFails = false;
-let declines = false;
 let history: unknown[] = [];
 let opened: string[] = [];
 
 beforeEach(() => {
-  changeFails = false;
-  declines = false;
   history = [];
   opened = [];
-  resetTauri({
-    connectors_change: () => {
-      if (declines) return Promise.reject("declined");
-      if (changeFails) throw new Error("refused");
-      return snapshot();
-    },
-    connectors_call_history: () => history,
-  });
+  resetTauri({ connectors_call_history: () => history });
 });
 
 afterEach(cleanup);
@@ -72,7 +59,6 @@ function call(callId: string, status: string, patch: Record<string, unknown> = {
       connector: "Docs",
       tool: "search",
       status,
-      destructive: false,
       arguments: '{\n  "q": "invoices"\n}',
       result: null,
       truncated: false,
@@ -132,8 +118,21 @@ describe("connector call cards", () => {
     act(() => emit(CONNECTOR_NOTICE_EVENT, { conversation_id: 4, kind: "no_tools" }));
     act(() => emit(CONNECTOR_NOTICE_EVENT, { conversation_id: 4, kind: "no_tools" }));
     expect(screen.getAllByText(/could not be offered/)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss suggestion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
     expect(screen.queryByText(/could not be offered/)).toBeNull();
+  });
+
+  it("never suggests anything after approved calls", () => {
+    renderChat();
+    for (const id of ["a", "b", "c"]) {
+      call(id, "approval");
+      call(id, "running");
+      call(id, "done");
+    }
+    expect(screen.getAllByText("search · Docs")).toHaveLength(3);
+    expect(screen.queryByText(/approving many/i)).toBeNull();
+    expect(screen.queryAllByRole("button", { name: /allow/i })).toHaveLength(0);
+    expect(document.querySelector(".connector-notice")).toBeNull();
   });
 
   it("ends a running call as interrupted when the reply stops", () => {
@@ -156,7 +155,6 @@ describe("connector call cards", () => {
             connector: "Docs",
             tool: "fetch",
             status: "done",
-            destructive: false,
             arguments: "{}",
             result: "stored result",
             truncated: false,
@@ -169,48 +167,5 @@ describe("connector call cards", () => {
     expect(invokedWith("connectors_call_history")).toEqual([{ request: { conversation_id: 4 } }]);
     fireEvent.click(screen.getByText("fetch · Docs"));
     expect(screen.getByText("stored result")).toBeTruthy();
-  });
-});
-
-describe("the connector suggestion", () => {
-  function suggest(): void {
-    renderChat();
-    for (const id of ["a", "b", "c"]) {
-      call(id, "approval");
-      call(id, "running");
-    }
-  }
-
-  it("allows the connector for good", async () => {
-    suggest();
-    expect(screen.getByText(/approving many Docs calls/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
-    await screen.findByText(/Docs no longer asks/);
-    expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "set_mode", id: "c1", mode: "allow" } }]);
-  });
-
-  it("allows the connector for this session", async () => {
-    suggest();
-    fireEvent.click(screen.getByRole("button", { name: "Only this session" }));
-    await screen.findByText(/Docs will not ask until you quit the app/);
-    expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "allow_for_session", id: "c1" } }]);
-  });
-
-  it("stays open without an error when the user declines the confirmation", async () => {
-    declines = true;
-    suggest();
-    fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
-    await waitFor(() => expect(invokedWith("connectors_change")).toHaveLength(1));
-    await act(async () => undefined);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("button", { name: "Always allow" })).not.toHaveProperty("disabled", true);
-  });
-
-  it("stays open and says so when the change fails", async () => {
-    changeFails = true;
-    suggest();
-    fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Always allow" })).toBeTruthy();
   });
 });

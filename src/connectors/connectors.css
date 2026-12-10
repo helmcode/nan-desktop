@@ -419,9 +419,8 @@
   font-size: 0.75rem;
 }
 
-/* Connector suggestion and notice cards: quieter than an approval card (no
-   decision is pending), same geometry. */
-.nudge-card {
+/* Connector notice card in the chat (a reply went without connector tools). */
+.connector-notice {
   display: flex;
   align-items: center;
   gap: 0.8rem;
@@ -431,7 +430,7 @@
   border-radius: var(--radius-lg);
 }
 
-.nudge-text {
+.connector-notice-text {
   flex: 1;
   min-width: 0;
   margin: 0;
@@ -439,49 +438,9 @@
   line-height: 1.45;
 }
 
-.nudge-actions {
+.connector-notice-actions {
   flex: none;
   display: flex;
   align-items: center;
   gap: 0.3rem;
-}
-
-/* The per-connector permission selector. */
-.mode-switch-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.4rem;
-}
-
-.mode-switch-label {
-  font-size: 0.85rem;
-  color: var(--text-2);
-}
-
-.mode-switch {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background-color: var(--surface-2);
-}
-
-.mode-option {
-  padding: 0.25rem 0.75rem;
-  border: none;
-  border-radius: 999px;
-  background: none;
-  font-size: 0.8rem;
-  color: var(--text-2);
-}
-
-.mode-option.selected {
-  background-color: var(--surface-3);
-  color: var(--text);
-}
-
-.mode-option.allow.selected {
-  background-color: var(--warn-soft);
-  color: var(--warn);
 }

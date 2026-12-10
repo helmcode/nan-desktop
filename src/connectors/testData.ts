@@ -13,7 +13,6 @@ export function connector(patch: Partial<ConnectorView> = {}): ConnectorView {
     header_names: [],
     oauth: {},
     enabled: true,
-    permission_mode: "ask",
     status: { state: "connected" },
     tools: [
       {
@@ -31,7 +30,6 @@ export function connector(patch: Partial<ConnectorView> = {}): ConnectorView {
 export function snapshot(patch: Partial<Snapshot> = {}): Snapshot {
   return {
     connectors: [connector()],
-    default_mode: "ask",
     enabled_tools: 1,
     tool_warning_limit: 40,
     ...patch,

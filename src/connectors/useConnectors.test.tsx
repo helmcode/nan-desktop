@@ -36,7 +36,7 @@ describe("useConnectors", () => {
     });
     const { result } = renderHook(() => useConnectors());
     await act(async () => {
-      await result.current.change({ kind: "set_default_mode", mode: "allow" });
+      await result.current.change({ kind: "set_enabled", id: "c1", enabled: false });
     });
     expect(result.current.snapshot?.enabled_tools).toBe(9);
     await act(async () => release(snapshot({ enabled_tools: 1 })));
@@ -59,21 +59,6 @@ describe("useConnectors", () => {
     expect(ok).toBe(false);
     expect(result.current.failed).toBe(true);
     expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "delete", id: "c1" } }]);
-  });
-
-  it("does not report a change the user declined as a failure", async () => {
-    resetTauri({
-      connectors_list: () => snapshot(),
-      connectors_change: () => Promise.reject("declined"),
-    });
-    const { result } = renderHook(() => useConnectors());
-    await waitFor(() => expect(result.current.snapshot).not.toBeNull());
-    let ok = true;
-    await act(async () => {
-      ok = await result.current.change({ kind: "set_mode", id: "c1", mode: "allow" });
-    });
-    expect(ok).toBe(false);
-    expect(result.current.failed).toBe(false);
   });
 
   it("stops listening when unmounted", async () => {
