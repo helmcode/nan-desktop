@@ -59,8 +59,7 @@ always shows its own confirmation card with the file, the recipients and the exp
 (asking twice is noise). If they decline, do not retry.\n\
 - After a successful call, give the user the link from the tool result and say who can \
 open it and when it expires. If the tool refuses the file (for example it may contain a \
-password or key), end your reply with the file's absolute path on its own line and tell \
-the user to share it by hand with the Share button on that file.";
+password or key), do not retry and do what the tool result says.";
 
 /// Appended to the system prompt instead of [`GUIDANCE`] when the account
 /// could have shared links with another plan (community paywall): no tool
@@ -318,10 +317,15 @@ impl ShareFailure {
     }
 }
 
-const SHARE_BY_HAND: &str = "Do not retry. End your reply with the file's absolute \
-     path on its own line (so the app shows the file with its Share button) and tell \
-     the user they can share it by hand from that Share button, where they can review it \
-     first.";
+const SHARE_BY_HAND: &str = "Do not retry. Tell the user they can share it by hand \
+     from the Share button on that file, where they can review it first.";
+
+/// [`SHARE_BY_HAND`] when `show_files` is offered: the file may not be on the
+/// reply yet, so the model shows it first.
+const SHOW_TO_SHARE: &str = "Do not retry. Call show_files with the file so it appears \
+     under your reply with its Share button, then tell the user they can share it by \
+     hand from there, where they can review it first. If show_files cannot show it, tell \
+     the user it was not shared and why, without mentioning a Share button.";
 
 /// A core refusal before anything was uploaded.
 fn refusal(err: &ArtifactError) -> ShareFailure {
@@ -678,6 +682,18 @@ pub struct ShareTurn {
     pub links: Vec<SharedLink>,
     asks: u8,
     declined: bool,
+    /// `show_files` is offered this reply (a workspace is open).
+    show_files: bool,
+}
+
+impl ShareTurn {
+    /// A reply's share state; `show_files` says whether that tool is offered.
+    pub fn new(show_files: bool) -> Self {
+        Self {
+            show_files,
+            ..Self::default()
+        }
+    }
 }
 
 /// Whether a `share_artifact` call may run now. Pure.
@@ -715,7 +731,13 @@ pub fn record(turn: &mut ShareTurn, result: &Result<SharedLink, ShareFailure>) -
     if let Ok(link) = result {
         turn.links.push(link.clone());
     }
-    result_for_model(result)
+    match result {
+        Err(failure) if turn.show_files => result_for_model(&Err(ShareFailure {
+            code: failure.code.clone(),
+            message: failure.message.replace(SHARE_BY_HAND, SHOW_TO_SHARE),
+        })),
+        _ => result_for_model(result),
+    }
 }
 
 /// The store a model share reads from: the conversation's effective grants
@@ -1165,10 +1187,27 @@ mod tests {
     fn a_refusal_asks_the_model_to_surface_the_file_chip() {
         for err in [ArtifactError::PossibleSecret, ArtifactError::TooLarge] {
             let text = result_for_model(&Err(refusal(&err)));
-            assert!(text.contains("absolute path on its own line"), "{text}");
+            assert!(text.contains("share it by hand"), "{text}");
             assert!(text.contains("Share button"), "{text}");
         }
-        assert!(GUIDANCE.contains("absolute path on its own line"));
+        // Offered with or without a workspace: never names a workspace-only tool.
+        for text in [GUIDANCE, SHARE_BY_HAND] {
+            assert!(!text.contains("show_files") && !text.contains("on its own line"));
+        }
+        // The refusal the model gets depends on whether show_files is offered.
+        for (show_files, needle) in [(false, SHARE_BY_HAND), (true, SHOW_TO_SHARE)] {
+            for err in [ArtifactError::PossibleSecret, ArtifactError::TooLarge] {
+                let mut turn = ShareTurn::new(show_files);
+                let text = record(&mut turn, &Err(refusal(&err)));
+                assert!(text.contains(needle), "{show_files}: {text}");
+            }
+        }
+        let mut turn = ShareTurn::new(true);
+        let text = record(&mut turn, &Err(refusal(&ArtifactError::PossibleSecret)));
+        assert!(
+            text.contains("Call show_files with the file") && !text.contains(SHARE_BY_HAND),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1193,7 +1232,7 @@ mod tests {
             "public",
             "emails",
             "always shows its own confirmation card",
-            "Share button",
+            "do what the tool result says",
             "Never invent addresses",
             "Do not ask the user to confirm in the chat",
             "ask who before sharing",

@@ -419,6 +419,7 @@ pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json:
     defs.extend(crate::video::tool::tool_definitions());
     if let Some(workspace) = workspace {
         defs.extend(file_tool_definitions(workspace.run_command));
+        defs.push(tools::show_files::tool_definition());
     }
     defs
 }
@@ -446,8 +447,7 @@ pub fn offered_tool_definitions(
 
 /// How the assistant must work with tools (round 3). The owner's session
 /// showed the model narrating intentions ("now I'll create…") several
-/// times without acting, and a final answer that never said where the
-/// files landed.
+/// times without acting.
 pub const ASSISTANT_RULES: &str = "How you work:\n\
 - Act, don't announce. When a task needs a tool, call it right away instead of \
 describing what you are about to do. Never end a reply promising future work \
@@ -456,8 +456,6 @@ left and why.\n\
 - Prefer one command that does the whole job (for example \
 `mkdir -p /abs/folder && cd /abs/folder && …`) over many small steps.\n\
 - Only report actions whose tool result succeeded; if one failed, say so.\n\
-- When you created or changed files, end your reply with the absolute path of \
-every one of them, each on its own line, so the user can open them.\n\
 - To create an image, call generate_image: it appears in the chat by itself. \
 To also save it as a file, pass save_path: it only works inside the user's \
 working folders; for any other place, ask the user to add that folder first.";
@@ -575,7 +573,8 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
          Workspace folders:\n{folders}\n\
          Always use absolute paths. Depending on the folder's settings an action runs \
          directly or is shown to the user for approval first; if they decline, do not \
-         retry, ask them how to proceed.{commands}"
+         retry, ask them how to proceed.{commands}\n{}",
+        tools::show_files::GUIDANCE
     )
 }
 
@@ -1604,7 +1603,9 @@ async fn run_chat_stream(
     let mut artifacts: Vec<chat_store::Artifact> = Vec::new();
     // This reply's shares: the links created (cards under the reply) and
     // the approval-fatigue state (stops after a "no" or 3 questions).
-    let mut shares = tools::share_artifact::ShareTurn::default();
+    let mut shares = tools::share_artifact::ShareTurn::new(workspace.is_some());
+    // How many chips `show_files` added this reply (capped per reply).
+    let mut shown_files = 0;
     let mut failed: Option<ErrorKind> = None;
     let mut ended: Option<TurnEndReason> = None;
     // This turn's tool exchange (device-local, replayed by later turns).
@@ -1789,6 +1790,18 @@ async fn run_chat_stream(
                     .await;
                     screenshots.extend(run.image);
                     (run.content, Vec::new(), Vec::new())
+                } else if call.name == tools::show_files::TOOL_NAME {
+                    let job = tools::show_files::Job::new(
+                        &dir,
+                        &profile_id,
+                        conversation_id,
+                        &call.arguments,
+                        &artifacts,
+                        shown_files,
+                    );
+                    let done = tools::show_files::run_model_show(&app, job).await;
+                    shown_files = done.shown;
+                    (done.content, done.added, Vec::new())
                 } else {
                     run_tool_call(
                         &app,
@@ -2492,7 +2505,7 @@ async fn run_tool_call(
     }
 }
 
-fn invalid_call(message: &str) -> String {
+pub(crate) fn invalid_call(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": "invalid_call", "message": message }).to_string()
 }
 
@@ -3364,7 +3377,8 @@ mod tests {
                 "write_file",
                 "replace_file",
                 "move_path",
-                "delete_path"
+                "delete_path",
+                "show_files"
             ]
         );
         let ws = tools::Workspace {
@@ -3901,7 +3915,7 @@ mod tests {
         let bare = system_prompt(None);
         assert!(bare.contains("Act, don't announce"));
         assert!(bare.contains("Never end a reply promising future work"));
-        assert!(bare.contains("absolute path of every one of them"));
+        assert!(!bare.contains("each on its own line"));
         assert!(bare.contains("mkdir -p /abs/folder && cd /abs/folder"));
         assert!(bare.contains("generate_image"));
         // Round 15 (F4): the distill-the-chat rule rides on every reply.
