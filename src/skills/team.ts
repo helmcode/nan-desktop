@@ -103,6 +103,8 @@ export type CacheView = {
   skills: TeamMeta[];
   cached: Record<string, unknown>;
   links: Record<string, ShareLink>;
+  /** Team skills the user turned off for the model (absent: none). */
+  disconnected?: string[];
 };
 
 /** A cached team skill (View, Use, Duplicate). */

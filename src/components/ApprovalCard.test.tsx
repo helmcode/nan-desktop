@@ -217,10 +217,17 @@ describe("ApprovalCard (S14)", () => {
 
   it("says why it asks when only the browsing protection made it ask", () => {
     renderCard({ action: "write_file", target: "/Users/ana/a.txt", afterBrowsing: true });
-    expect(screen.getByText("Asked because the assistant visited web pages in this task.")).toBeTruthy();
+    expect(screen.getByText("Asked because the assistant read outside content in this task (web pages).")).toBeTruthy();
     cleanup();
     renderCard({ action: "write_file", target: "/Users/ana/a.txt" });
-    expect(screen.queryByText(/visited web pages/)).toBeNull();
+    expect(screen.queryByText(/outside content/)).toBeNull();
+  });
+
+  it("says a skill someone else wrote made it ask", () => {
+    renderCard({ action: "write_file", target: "/Users/ana/a.txt", afterSkill: true });
+    expect(
+      screen.getByText("Asked because the assistant read outside content in this task (a skill someone else wrote)."),
+    ).toBeTruthy();
   });
 });
 

@@ -10,6 +10,8 @@ import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
 import { importSkill, type ImportSource } from "./api";
+import { isTeamConnected, withTeamConnected } from "./connected";
+import { ConnectedSwitch } from "./ConnectedSwitch";
 import { SkillFiles } from "./SkillFiles";
 import { UnreadableSkills } from "./UnreadableSkills";
 import { useArmedDelete } from "./useArmedDelete";
@@ -323,6 +325,14 @@ export function SkillsView({
                             <p className="skill-share-note">
                               {s.migrationFailed} {skillErrorText(t, skill.migration_failed)}
                             </p>
+                          )}
+                          {!skill.migration_failed && (
+                            <ConnectedSwitch
+                              id={skill.id}
+                              title={skill.title}
+                              connected={skill.connected !== false}
+                              onChanged={(connected) => onUpdated({ ...skill, connected })}
+                            />
                           )}
                         </div>
                         <div className="grant-actions">
@@ -1215,6 +1225,16 @@ function TeamPanel({
                     {provenanceFor(s, meta)}
                     {date && ` · ${s.updated(date)}`}
                   </p>
+                  {!preparing && (
+                    <ConnectedSwitch
+                      id={`team:${meta.id}`}
+                      title={meta.title}
+                      connected={isTeamConnected(team.state.view, meta.id)}
+                      onChanged={(on) =>
+                        team.onState({ ...team.state, view: withTeamConnected(team.state.view, meta.id, on) })
+                      }
+                    />
+                  )}
                 </div>
                 <div className="grant-actions">
                   <button

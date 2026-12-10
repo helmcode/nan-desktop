@@ -173,6 +173,7 @@ export function ApprovalCard({
         {detail && <span className="approval-detail">{detail}</span>}
         {card.share && <ShareDetails share={card.share} />}
         {card.afterBrowsing && <span className="approval-detail">{t.approval.afterBrowsing}</span>}
+        {card.afterSkill && <span className="approval-detail">{t.approval.afterSkill}</span>}
         {card.permanent && <span className="approval-permanent">{t.approval.permanent}</span>}
         {card.diffPreview && (
           <details className="approval-diff">
