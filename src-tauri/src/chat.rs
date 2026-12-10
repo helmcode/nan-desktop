@@ -598,12 +598,13 @@ pub fn action_from_call(name: &str, arguments: &str) -> Result<tools::ToolAction
         .map_err(|rejection| rejection.message)
 }
 
-fn cap_chars(text: &str, max: usize) -> String {
+/// `text` cut to `max` characters, with `suffix` after a cut.
+pub(crate) fn cap_chars(text: &str, max: usize, suffix: &str) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
     let mut capped: String = text.chars().take(max).collect();
-    capped.push_str("\n… (truncated)");
+    capped.push_str(suffix);
     capped
 }
 
@@ -612,17 +613,18 @@ pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -
     match result {
         Ok(outcome) => {
             let mut value = serde_json::json!({ "ok": true, "summary": outcome.summary });
+            let cap = |text: &str| cap_chars(text, MAX_TOOL_RESULT_CHARS, "\n… (truncated)");
             if let Some(content) = outcome.content {
-                value["content"] = cap_chars(&content, MAX_TOOL_RESULT_CHARS).into();
+                value["content"] = cap(&content).into();
             }
             if let Some(entries) = outcome.entries {
                 value["entries"] = entries.into();
             }
             if let Some(stdout) = outcome.stdout {
-                value["stdout"] = cap_chars(&stdout, MAX_TOOL_RESULT_CHARS).into();
+                value["stdout"] = cap(&stdout).into();
             }
             if let Some(stderr) = outcome.stderr {
-                value["stderr"] = cap_chars(&stderr, MAX_TOOL_RESULT_CHARS).into();
+                value["stderr"] = cap(&stderr).into();
             }
             if let Some(code) = outcome.exit_code {
                 value["exit_code"] = code.into();
@@ -3636,8 +3638,9 @@ mod tests {
         assert!(!text(&with[0]).contains("Escalate"));
         // A skill the model loads comes back as one more text block.
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
+        let guard = &state.permissions.browsed;
         let load = r#"{"key":"escalate"}"#;
-        let loaded = skills::load_tool::run_once(dir, 7, reply, load, &state.permissions.browsed);
+        let loaded = skills::load_tool::run_at(dir, "nan", 7, &reply, load, guard);
         assert!(loaded.contains("Enable run_command"));
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
         let recorded = compose_messages(workspace.as_ref(), Some(&reply), history.clone());

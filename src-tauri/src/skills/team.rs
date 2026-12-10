@@ -605,12 +605,9 @@ pub async fn send(
 
 // ------------------------------------------------------------ the cache --
 
+/// The stored index, fresh when it cannot be read.
 fn load_index(dir: &Path) -> Index {
-    std::fs::read_to_string(dir.join(INDEX_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Index>(&raw).ok())
-        .and_then(migrate_index)
-        .unwrap_or_else(Index::fresh)
+    read_index(dir).unwrap_or_else(|_| Index::fresh())
 }
 
 /// Bring a stored index to [`INDEX_VERSION`]. A v1 index keeps its links
@@ -803,15 +800,13 @@ pub fn active(dir: &Path, id: &str) -> Result<ActiveSkill, TeamError> {
     } else {
         skills::TeamScope::SharedWithMe
     };
-    Ok(ActiveSkill::team_scoped(skill, author, scope)
-        .with_mine(meta.mine)
-        .with_sha(sha))
+    Ok(ActiveSkill::team_scoped(skill, author, scope, meta.mine).with_sha(sha))
 }
 
 /// Whether the model is told about the team skill `id` (on unless the user
-/// turned it off).
+/// turned it off). An index that cannot be read means not connected.
 pub fn is_connected(dir: &Path, id: &str) -> bool {
-    !load_index(dir).disconnected.contains(id)
+    read_index(dir).is_ok_and(|index| !index.disconnected.contains(id))
 }
 
 /// Turn the model's view of the listed team skill `id` on or off. Only the
@@ -1585,7 +1580,10 @@ mod tests {
         assert_eq!(cached_files(dir, REMOTE), vec![format!("{sha}.json")]);
 
         let active = active(dir, REMOTE).unwrap();
-        assert_eq!(active.shared_by.as_deref(), Some("Ana"));
+        assert_eq!(
+            active.team.as_ref().map(|team| team.author.as_str()),
+            Some("Ana")
+        );
         let block = active.context_message();
         let content = block["content"].as_str().unwrap();
         assert!(content.contains("source=\"team\""));
@@ -1594,6 +1592,17 @@ mod tests {
         assert!(content.ends_with("</skill_content>"));
         assert!(content.contains("<file path=\"references/b.md\" bytes=\"1\"/>"));
         assert!(!active.mine);
+    }
+
+    #[test]
+    fn an_unreadable_index_means_not_connected() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        assert!(is_connected(dir, REMOTE));
+        std::fs::remove_file(dir.join(INDEX_FILE)).unwrap();
+        std::fs::create_dir(dir.join(INDEX_FILE)).unwrap();
+        assert!(!is_connected(dir, REMOTE));
     }
 
     #[test]
@@ -2037,7 +2046,10 @@ mod tests {
         let resolved = resolve_active(tmp.path(), "helmcode", &format!("team:{REMOTE}"))
             .unwrap()
             .unwrap();
-        assert_eq!(resolved.shared_by.as_deref(), Some("Ana"));
+        assert_eq!(
+            resolved.team.as_ref().map(|team| team.author.as_str()),
+            Some("Ana")
+        );
         assert!(matches!(
             resolve_active(tmp.path(), "helmcode", "team:sk_missing"),
             Some(Err(TeamError::NotFound))

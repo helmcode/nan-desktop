@@ -53,7 +53,6 @@ pub struct LoadRecord {
 
 impl LoadRecord {
     pub fn of(skill: &ActiveSkill) -> Self {
-        let outside = skill.is_team() && !skill.mine;
         LoadRecord {
             key: skill.key.clone(),
             origin: if skill.is_team() {
@@ -63,7 +62,11 @@ impl LoadRecord {
             }
             .to_string(),
             skill_id: skill.skill.id.clone(),
-            sha: if outside { skill.sha.clone() } else { None },
+            sha: if skill.is_outside() {
+                skill.sha.clone()
+            } else {
+                None
+            },
         }
     }
 
@@ -331,7 +334,13 @@ mod tests {
     fn team(id: &str, name: &str, on: bool, sha: &str, scope: TeamScope) -> Candidate {
         let local = candidate(id, name, on, false).skill.skill;
         Candidate {
-            skill: ActiveSkill::team_scoped(local, "Ana".into(), scope).with_sha(sha.into()),
+            skill: ActiveSkill::team_scoped(
+                local,
+                "Ana".into(),
+                scope,
+                scope == TeamScope::OwnPeople,
+            )
+            .with_sha(sha.into()),
             connected: on,
         }
     }

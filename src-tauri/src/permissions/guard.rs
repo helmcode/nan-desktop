@@ -6,10 +6,14 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-/// The running app's guarded conversations. Lives in `ToolsState`.
+/// The running app's guarded conversations: those fed web pages and those
+/// fed a skill, or a file of one, that the user did not write. Lives in
+/// `ToolsState`.
 #[derive(Default)]
 pub struct BrowsingGuard {
+    /// Conversations fed a web page.
     browsed: Mutex<HashSet<i64>>,
+    /// Conversations fed a skill, or a file of one, the user did not write.
     skills: Mutex<HashSet<i64>>,
 }
 

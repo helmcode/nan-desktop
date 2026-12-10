@@ -74,7 +74,7 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
     let skill = if target.is_team() {
         let dir = stores.team_dir.ok_or(GONE)?;
         let skill = skills_team::active(dir, id).map_err(|_| GONE)?;
-        if picked.is_none() && !catalog::connected(skills_team::is_connected(dir, id)) {
+        if picked.is_none() && !catalog::connected(skills_team::is_connected(dir, id), true) {
             return Err(NOT_PERMITTED);
         }
         skill
@@ -114,11 +114,14 @@ fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String,
     }
 }
 
-/// `text` cut to [`MAX_FILE_CHARS`] characters, and whether it was cut.
-fn cap(text: String) -> (String, bool) {
-    match text.char_indices().nth(MAX_FILE_CHARS) {
-        Some((end, _)) => (text.get(..end).unwrap_or_default().to_string(), true),
-        None => (text, false),
+/// The result for the file `path` of `skill`: its block, cut to
+/// [`MAX_FILE_CHARS`] characters with [`TRUNCATED`] after it when longer.
+fn file_result(skill: &ActiveSkill, path: &str, text: &str) -> String {
+    let start = crate::chat::cap_chars(text, MAX_FILE_CHARS, "");
+    if start.len() < text.len() {
+        format!("{}\n{TRUNCATED}", skill.file_block(path, &start))
+    } else {
+        skill.file_block(path, text)
     }
 }
 
@@ -137,50 +140,39 @@ pub async fn run_in(app: &AppHandle, call: Call) -> String {
     let app = app.clone();
     store::blocking(move || {
         let state = app.state::<crate::tools::ToolsState>();
-        Ok(run_at(&call, &state.permissions.browsed))
+        Ok(run_at(
+            &call.realm_dir,
+            &call.profile_id,
+            call.conversation_id,
+            &call.reply,
+            &call.arguments,
+            &state.permissions.browsed,
+        ))
     })
     .await
     .unwrap_or_else(|_| GONE.to_string())
 }
 
-/// [`run`] with the stores of `call.realm_dir` and its database.
-pub fn run_at(call: &Call, guard: &BrowsingGuard) -> String {
-    let Ok(conn) = crate::chat_store::open_db(&call.realm_dir) else {
+/// [`run`] with the stores of `realm_dir` for `profile_id` and its
+/// database.
+pub fn run_at(
+    realm_dir: &Path,
+    profile_id: &str,
+    conversation_id: i64,
+    reply: &ReplySkills,
+    arguments: &str,
+    guard: &BrowsingGuard,
+) -> String {
+    let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
         return GONE.to_string();
     };
-    let skills_dir = skills_dir_in(&call.realm_dir);
-    let team_dir = catalog::team_dir(&call.realm_dir, &call.profile_id);
+    let skills_dir = skills_dir_in(realm_dir);
+    let team_dir = catalog::team_dir(realm_dir, profile_id);
     let stores = Stores {
         skills_dir: &skills_dir,
         team_dir: team_dir.as_deref(),
     };
-    run(
-        &stores,
-        &conn,
-        guard,
-        call.conversation_id,
-        &call.reply,
-        &call.arguments,
-    )
-}
-
-/// [`run_at`] for one call of the `nan` profile in `realm_dir`.
-#[cfg(test)]
-pub fn run_once(
-    realm_dir: &Path,
-    conversation_id: i64,
-    reply: ReplySkills,
-    arguments: &str,
-    guard: &BrowsingGuard,
-) -> String {
-    let call = Call {
-        realm_dir: realm_dir.to_path_buf(),
-        profile_id: "nan".into(),
-        conversation_id,
-        reply: Arc::new(reply),
-        arguments: arguments.into(),
-    };
-    run_at(&call, guard)
+    run(&stores, &conn, guard, conversation_id, reply, arguments)
 }
 
 /// Run one `load_skill` call and return the tool result.
@@ -204,27 +196,15 @@ pub fn run(
             return refusal.to_string();
         }
     };
-    let outside = skill.is_team() && !skill.mine;
-    match args.file.as_deref().filter(|file| !file.is_empty()) {
+    let (result, read) = match args.file.as_deref().filter(|file| !file.is_empty()) {
         Some(path) => match read_text(stores, &skill, path) {
-            Ok(text) => {
-                if outside {
-                    guard.mark_skill(conversation_id);
-                }
-                match cap(text) {
-                    (text, false) => skill.file_block(path, &text),
-                    (start, true) => format!("{}\n{TRUNCATED}", skill.file_block(path, &start)),
-                }
-            }
-            Err(refusal) => refusal.to_string(),
+            Ok(text) => (file_result(&skill, path, &text), true),
+            Err(refusal) => (refusal.to_string(), false),
         },
         None if reply.is_loaded(&skill.key) => {
-            format!("{ALREADY_LOADED}\n{}", skill.resources())
+            (format!("{ALREADY_LOADED}\n{}", skill.resources()), false)
         }
         None => {
-            if outside {
-                guard.mark_skill(conversation_id);
-            }
             let is_picked = reply
                 .forced
                 .as_ref()
@@ -233,9 +213,13 @@ pub fn run(
                 let _ = session::record(conn, conversation_id, &skill);
             }
             reply.mark_loaded(&skill.key);
-            skill.block(false)
+            (skill.block(false), true)
         }
+    };
+    if read && skill.is_outside() {
+        guard.mark_skill(conversation_id);
     }
+    result
 }
 
 #[cfg(test)]
