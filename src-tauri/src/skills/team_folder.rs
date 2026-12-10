@@ -252,6 +252,7 @@ mod tests {
         write(&skill_dir, &sha, &bundle).unwrap();
         for file in &bundle {
             let path = skill_dir.join(&sha).join(&file.path);
+            assert!(path.is_file(), "{}", file.path);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
