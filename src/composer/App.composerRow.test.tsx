@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The composer: a box with only the message and Send, and under it, outside
-// the box, the + and the working folder on the left and the intelligence
-// level on the right. The box starts one line tall and grows with its text.
+// the box, the +, the working folder and the permission level on the left
+// and the intelligence level on the right. The box starts one line tall and grows with its text.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -25,6 +25,7 @@ function setup() {
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
+    permissions_get_level: () => "automatic",
     tts_stop: () => undefined,
     skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
@@ -60,6 +61,15 @@ describe("one-row composer", () => {
     expect(start.contains(plus) && start.contains(folder)).toBe(true);
     expect(plus.compareDocumentPosition(folder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(end.contains(level)).toBe(true);
+  });
+
+  it("puts the permission level to the right of the working folder", async () => {
+    setup();
+    const chip = await screen.findByRole("button", { name: "Permission level: Automatic" });
+    const folder = screen.getByTitle("Where the assistant can work");
+    const start = document.querySelector(".composer-under-start") as HTMLElement;
+    expect(start.contains(chip)).toBe(true);
+    expect(folder.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("grows the message box with its text", async () => {

@@ -371,8 +371,8 @@ acting, for files, commands, sharing and the browser alike:
 | **Automatic** (default) | Works on its own inside the user's folders; asks before deleting, moving, sharing, sending or publishing, and after reading outside content in the current task. |
 | **Full access** | Does everything without asking. Signing in, paying and the local network still ask. |
 
-The level is set in Settings > Permissions or from the chip next to the
-composer's "+" button; both are views of the same stored value.
+The level is set in Settings > Permissions or from the chip under the
+composer, next to the working folder; both are views of the same stored value.
 
 **Decision table.** The core gives every action a risk class and decides
 with one pure function (`permissions::decide`), unit-tested cell by cell.

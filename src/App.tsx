@@ -3589,7 +3589,6 @@ function ChatShell({
                       onToggleImage={toggleImageMode}
                     />
                   )}
-                  <LevelChip permission={permission} />
                   <FolderPicker
                     workspace={workspace}
                     selected={selectedFolders}
@@ -3598,6 +3597,7 @@ function ChatShell({
                     onOpenSettings={() => openSettings("folders")}
                     locked={streamingActive}
                   />
+                  <LevelChip permission={permission} />
                 </div>
                 <div className="composer-under-end">
                   {!imageMode && !imageEdit.editing && (
