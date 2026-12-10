@@ -1018,6 +1018,8 @@ export const en = {
       viewLabel: (title: string) => `View "${title}"`,
       use: "Use",
       useLabel: (title: string) => `Use "${title}" in the chat`,
+      stopUsing: "Stop using",
+      stopUsingLabel: (title: string) => `Stop using "${title}"`,
       duplicate: "Duplicate in my skills",
       duplicateLabel: (title: string) => `Duplicate "${title}" in my skills`,
       duplicated: (title: string) => `"${title}" is now in your skills. You can edit it.`,

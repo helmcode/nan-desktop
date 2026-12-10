@@ -1011,6 +1011,8 @@ export const es: Strings = {
       viewLabel: (title: string) => `Ver «${title}»`,
       use: "Usar",
       useLabel: (title: string) => `Usar «${title}» en el chat`,
+      stopUsing: "Dejar de usar",
+      stopUsingLabel: (title: string) => `Dejar de usar «${title}»`,
       duplicate: "Duplicar en mis skills",
       duplicateLabel: (title: string) => `Duplicar «${title}» en mis skills`,
       duplicated: (title: string) => `«${title}» ya está en tus skills. Puedes editarla.`,

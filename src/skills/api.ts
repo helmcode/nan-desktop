@@ -1,10 +1,12 @@
 // IPC for skill folders: import a whole skill from a folder or a zip, add
 // or remove the files the skill form does not edit, and list the skills the
 // core cannot read. The native dialogs
-// open in the core; `null` means the user closed the dialog.
+// open in the core; `null` means the user closed the dialog. Also "Use" and
+// "Stop using" on a team skill.
 
 import { invoke } from "@tauri-apps/api/core";
 import type { Skill, UnreadableSkill } from "./skills";
+import type { CacheView, WireSkill } from "./team";
 
 export type ImportSource = "folder" | "zip";
 
@@ -28,4 +30,16 @@ export function setSkillConnected(id: string, connected: boolean): Promise<void>
 
 export function listUnreadableSkills(): Promise<UnreadableSkill[]> {
   return invoke<UnreadableSkill[]>("skills_unreadable");
+}
+
+/** "Use" on a team skill: the core caches its fetched bundle as a folder
+ *  and records it as in use. */
+export function startUsingTeamSkill(profileId: string, skill: WireSkill): Promise<CacheView> {
+  return invoke<CacheView>("skills_team_use", { request: { profile_id: profileId, skill } });
+}
+
+/** "Stop using" a team skill: the core forgets it is in use and removes its
+ *  cached folder and its switch state. */
+export function stopUsingTeamSkill(profileId: string, id: string): Promise<CacheView> {
+  return invoke<CacheView>("skills_team_stop_using", { request: { profile_id: profileId, id } });
 }

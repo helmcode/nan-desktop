@@ -9,7 +9,7 @@ import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
-import { importSkill, type ImportSource } from "./api";
+import { importSkill, stopUsingTeamSkill, type ImportSource } from "./api";
 import { isTeamConnected, withTeamConnected } from "./connected";
 import { ConnectedSwitch } from "./ConnectedSwitch";
 import { SkillFiles } from "./SkillFiles";
@@ -33,11 +33,14 @@ import {
   type SkillDraft,
 } from "./skills";
 import {
+  adoptTeamSkill,
   fetchPeople,
   filterPeople,
   peopleComplete,
+  isAdopted,
   isBundleCached,
   loadTeamSkill,
+  problemForError,
   MAX_RECIPIENTS,
   MAX_SHARED_TITLE_CHARS,
   ownTeamSkillForEdit,
@@ -65,7 +68,8 @@ export type TeamProps = {
   state: TeamState;
   onState: (state: TeamState) => void;
   onRetry: () => void;
-  /** Turn a team skill on in the chat (its bundle is cached first). */
+  /** Turn a team skill on in the chat (it is put in use and its bundle
+   *  cached first). */
   onUse: (meta: TeamMeta) => void;
   /** The session-expired flow. */
   onSignIn: () => void;
@@ -1039,7 +1043,7 @@ function TeamPanel({
       return null;
     }
     const { view } = team.state;
-    if (!(meta.id in view.cached)) {
+    if (isAdopted(view, meta.id) && !(meta.id in view.cached)) {
       team.onState({ ...team.state, view: { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } } });
     }
     return result.skill;
@@ -1050,8 +1054,38 @@ function TeamPanel({
     if (skill) setViewing({ meta, skill });
   };
 
+  /** "Use": a skill not in use yet is downloaded and put in use first;
+   *  either way it is turned on in the chat. */
   const use = async (meta: TeamMeta): Promise<void> => {
-    if (await load(meta)) onUseTeam(meta);
+    if (isAdopted(team.state.view, meta.id)) {
+      if (await load(meta)) onUseTeam(meta);
+      return;
+    }
+    setBusyId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    const result = await adoptTeamSkill(team.profileId, meta.id);
+    setBusyId(null);
+    if ("problem" in result) {
+      setProblem(result.problem);
+      return;
+    }
+    team.onState({ ...team.state, view: result.view });
+    onUseTeam(meta);
+  };
+
+  const stopUsing = async (meta: TeamMeta): Promise<void> => {
+    setBusyId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    try {
+      const view = await stopUsingTeamSkill(team.profileId, meta.id);
+      team.onState({ ...team.state, view });
+    } catch (err) {
+      setProblem(problemForError(err));
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const editOwn = async (meta: TeamMeta): Promise<void> => {
@@ -1105,6 +1139,17 @@ function TeamPanel({
       >
         {s.use}
       </button>
+      {isAdopted(team.state.view, meta.id) && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={s.stopUsingLabel(meta.title)}
+          disabled={busyId === meta.id}
+          onClick={() => void stopUsing(meta)}
+        >
+          {s.stopUsing}
+        </button>
+      )}
       {/* The author edits their own skill (its files too) and shares the
           new version to the same row; anyone else duplicates it. */}
       {meta.mine ? (
@@ -1196,9 +1241,10 @@ function TeamPanel({
         <ul className="grant-list skills-list" aria-label={s.tabTeam}>
           {library.map((meta) => {
             const date = formatDate(meta.updated_at, locale);
-            // Approved but not cached yet: the round that fetches the bundle
-            // has not finished, so the skill is not usable in the chat yet.
-            const preparing = !isBundleCached(team.state.view, meta);
+            // In use but its current version is not cached yet: the round
+            // that fetches the bundle has not finished.
+            const inUse = isAdopted(team.state.view, meta.id);
+            const preparing = inUse && !isBundleCached(team.state.view, meta);
             return (
               <li key={meta.id} className="grant-card skill-card">
                 <div className="skill-text">
@@ -1225,7 +1271,7 @@ function TeamPanel({
                     {provenanceFor(s, meta)}
                     {date && ` · ${s.updated(date)}`}
                   </p>
-                  {!preparing && (
+                  {inUse && !preparing && (
                     <ConnectedSwitch
                       id={`team:${meta.id}`}
                       title={meta.title}
