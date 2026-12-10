@@ -530,13 +530,10 @@ fn a_save_that_fails_in_the_vault_keeps_the_connector_authorized() {
         };
         let saved = h
             .manager
-            .save(
-                SaveRequest {
-                    draft: registered,
-                    force: false,
-                },
-                |_| async { true },
-            )
+            .save(SaveRequest {
+                draft: registered,
+                force: false,
+            })
             .await;
         assert!(saved.is_err(), "{saved:?}");
         h.vault.set_failing_deletes(false);

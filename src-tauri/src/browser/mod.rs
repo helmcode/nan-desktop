@@ -1726,9 +1726,10 @@ async fn drive(
     }
     let shown = state.view();
     state.with(|inner| inner.used.insert(conversation_id));
-    // From here on page content may reach the model: commands and file
-    // changes of this conversation ask until the user's next message.
-    tools_state.mark_untrusted(conversation_id, crate::tools::untrusted::Source::Web);
+    // From here on page content may reach the model: file changes,
+    // commands and connector tools that write in this conversation ask
+    // until the user's next message.
+    tools_state.permissions.browsed.mark(conversation_id);
     let mut run = action.await;
     if state.view() != shown {
         on_change();

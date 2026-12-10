@@ -41,7 +41,6 @@ pub mod grants;
 pub mod save_skill;
 pub mod share_artifact;
 pub mod trash;
-pub mod untrusted;
 pub mod website;
 
 use std::collections::HashMap;
@@ -281,10 +280,6 @@ pub struct ToolsState {
     websites: Mutex<HashMap<PathBuf, [u8; 32]>>,
     /// The outside-content guard and "Allow in this chat" (in memory only).
     pub permissions: PermissionsState,
-    /// Where the current task of each conversation read outside content
-    /// from (web pages, which connectors), for the connectors' own gate
-    /// (cleared with the guard).
-    untrusted: untrusted::Untrusted,
 }
 
 impl Default for ToolsState {
@@ -298,7 +293,6 @@ impl Default for ToolsState {
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
             permissions: PermissionsState::default(),
-            untrusted: untrusted::Untrusted::default(),
         }
     }
 }
@@ -362,7 +356,6 @@ impl ToolsState {
             websites.clear();
         }
         self.permissions.clear();
-        self.untrusted.clear_all();
     }
 
     /// Record that `write_website` wrote these validated `bytes` at the
@@ -4848,38 +4841,6 @@ mod tests {
         let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
         assert_eq!(route, ApprovalRoute::Auto);
         assert_eq!(silent.prompts(), (0, 0));
-    }
-
-    #[test]
-    fn a_connector_result_turns_the_guard_on_like_a_web_page() {
-        let (folder, _guard) = tempdir();
-        let root = canon(&folder);
-        let (dir, _guard2) = granted_dir(&folder);
-        set_level(&dir, PermissionLevel::Automatic);
-        let st = state();
-        let write = ToolAction::WriteFile {
-            path: path_str(&root.join("a.txt")),
-            content: "uno".into(),
-        };
-        st.mark_untrusted(1, untrusted::Source::Connector("docs".into()));
-        assert!(st.permissions.browsed.active(Some(1)));
-        assert!(st.guards_connector(1, "tickets") && !st.guards_connector(1, "docs"));
-        let approver = FakeApprover::answering(true);
-        let (route, _) = run_with(&dir, &st, &approver, &write).expect("asked, then allowed");
-        assert_eq!(route, ApprovalRoute::Inline);
-        assert!(approver.inline_calls.lock().unwrap()[0].after_browsing);
-        // The user's next message ends both.
-        st.clear_untrusted(1);
-        assert!(!st.permissions.browsed.active(Some(1)));
-        assert!(!st.guards_connector(1, "tickets"));
-        let silent = FakeApprover::answering(false);
-        let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
-        assert_eq!(route, ApprovalRoute::Auto);
-        // A realm switch forgets every mark.
-        st.mark_untrusted(1, untrusted::Source::Web);
-        st.reset_for_realm_switch();
-        assert!(!st.permissions.browsed.active(Some(1)));
-        assert!(!st.guards_connector(1, "docs"));
     }
 
     #[test]

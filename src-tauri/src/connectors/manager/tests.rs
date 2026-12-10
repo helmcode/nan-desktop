@@ -5,6 +5,7 @@ use super::*;
 use crate::connectors::model::AuthKind;
 use crate::connectors::oauth::mock::{FakeBrowser, Follow};
 use crate::connectors::test_support::{MemoryStore, MockConfig, MockMode, MockServer, run};
+use crate::permissions::Risk;
 
 mod apps;
 mod authorization;
@@ -79,7 +80,7 @@ impl Harness {
 
     async fn save(&self, draft: Draft, force: bool) -> SaveOutcome {
         self.manager
-            .save(SaveRequest { draft, force }, |_| async { true })
+            .save(SaveRequest { draft, force })
             .await
             .unwrap()
     }
@@ -163,7 +164,6 @@ fn saving_a_reachable_connector_turns_it_on_and_lists_its_tools() {
         let card = &snapshot.connectors[0];
         assert!(card.enabled && card.owner);
         assert_eq!(card.origin, Origin::Mine);
-        assert_eq!(card.permission_mode, PermissionMode::Ask);
         assert_eq!(card.tools.len(), 2);
         assert_eq!(snapshot.enabled_tools, 2);
         assert_eq!(snapshot.tool_warning_limit, TOOL_WARNING_LIMIT);
@@ -172,6 +172,24 @@ fn saving_a_reachable_connector_turns_it_on_and_lists_its_tools() {
         let stored = store::load(h.realm_a.path());
         assert_eq!(stored.connectors.len(), 1);
         assert!(stored.prefs[&card.id].enabled);
+    });
+}
+
+#[test]
+fn a_saved_connector_starts_on() {
+    let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["search"]));
+    let h = Harness::new();
+    run(async {
+        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        let snapshot = h
+            .wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+            .await;
+        assert!(snapshot.connectors[0].enabled);
+        let stored = store::load(h.realm_a.path());
+        assert!(stored.prefs[&id].enabled);
+        assert!(stored.prefs[&id].disabled_tools.is_empty());
+        let written = std::fs::read_to_string(h.realm_a.path().join("connectors.json")).unwrap();
+        assert!(!written.contains("permission_mode") && !written.contains("default_mode"));
     });
 }
 
@@ -412,7 +430,7 @@ fn delete_removes_the_connector_and_its_secrets() {
 }
 
 #[test]
-fn switches_and_modes_are_stored_in_the_realm() {
+fn switches_are_stored_in_the_realm() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["a", "b"]));
     let h = Harness::new();
     run(async {
@@ -427,25 +445,8 @@ fn switches_and_modes_are_stored_in_the_realm() {
             .await;
         assert_eq!(snapshot.enabled_tools, 1);
         assert!(!snapshot.connectors[0].tools[0].enabled);
-        h.change(Change::SetMode {
-            id: id.clone(),
-            mode: PermissionMode::Allow,
-        })
-        .await;
-        h.change(Change::SetDefaultMode {
-            mode: PermissionMode::Allow,
-        })
-        .await;
         let stored = store::load(h.realm_a.path());
-        assert_eq!(stored.default_mode, PermissionMode::Allow);
-        assert_eq!(stored.prefs[&id].permission_mode, PermissionMode::Allow);
         assert!(stored.prefs[&id].disabled_tools.contains("a"));
-
-        let second = saved_id(&h.save(draft("Second", &server.url), false).await);
-        assert_eq!(
-            store::load(h.realm_a.path()).prefs[&second].permission_mode,
-            PermissionMode::Allow
-        );
     });
 }
 
@@ -509,13 +510,10 @@ fn signed_out_there_is_nothing_to_manage() {
         assert!(h.manager.snapshot().await.connectors.is_empty());
         assert!(
             h.manager
-                .save(
-                    SaveRequest {
-                        draft: draft("Docs", "https://a.test"),
-                        force: true,
-                    },
-                    |_| async { true }
-                )
+                .save(SaveRequest {
+                    draft: draft("Docs", "https://a.test"),
+                    force: true,
+                })
                 .await
                 .is_err()
         );
@@ -630,11 +628,11 @@ fn a_failed_write_changes_nothing() {
         let stored = std::fs::read_to_string(dir.join("connectors.json")).unwrap();
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-        let mode = Change::SetMode {
+        let off = Change::SetEnabled {
             id: id.clone(),
-            mode: PermissionMode::Allow,
+            enabled: false,
         };
-        assert!(h.manager.change(mode).await.is_err());
+        assert!(h.manager.change(off).await.is_err());
         assert!(
             h.manager
                 .change(Change::Delete { id: id.clone() })
@@ -645,7 +643,7 @@ fn a_failed_write_changes_nothing() {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(snapshot.connectors.len(), 1);
-        assert_eq!(snapshot.connectors[0].permission_mode, PermissionMode::Ask);
+        assert!(snapshot.connectors[0].enabled);
         assert_eq!(
             std::fs::read_to_string(dir.join("connectors.json")).unwrap(),
             stored
@@ -682,13 +680,10 @@ fn a_failed_write_after_an_edit_never_sends_the_new_token_to_the_old_server() {
         };
         let saved = h
             .manager
-            .save(
-                SaveRequest {
-                    draft: moved,
-                    force: false,
-                },
-                |_| async { true },
-            )
+            .save(SaveRequest {
+                draft: moved,
+                force: false,
+            })
             .await;
         let snapshot = h
             .wait_for(|s| {
@@ -731,13 +726,10 @@ fn an_edit_of_a_connector_deleted_meanwhile_is_not_found() {
             id: Some(id.clone()),
             ..bearer("Api renamed", &server.url, "tok")
         };
-        let editing = h.manager.save(
-            SaveRequest {
-                draft: edit,
-                force: false,
-            },
-            |_| async { true },
-        );
+        let editing = h.manager.save(SaveRequest {
+            draft: edit,
+            force: false,
+        });
         let deleting = async {
             tokio::time::sleep(Duration::from_millis(150)).await;
             h.manager.change(Change::Delete { id: id.clone() }).await
@@ -967,20 +959,15 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
         assert_eq!(offer.unavailable, ["Locked"]);
         assert!(offer.connecting.is_empty());
         assert_eq!(offer.audit_dir.as_deref(), Some(h.realm_a.path()));
-        // The destructive annotation is read from the current listing.
-        let destructive = |tool: &'static str| {
+        // The risk class is read from the current listing.
+        let risk = |tool: &'static str| {
             let manager = h.manager.clone();
             let id = id.clone();
-            async move {
-                manager
-                    .permission(&id, tool)
-                    .await
-                    .and_then(|p| p.destructive)
-            }
+            async move { manager.target(&id, tool).await.and_then(|t| t.risk) }
         };
-        assert_eq!(destructive("delete_all").await, Some(true));
-        assert_eq!(destructive("search").await, Some(false));
-        assert_eq!(destructive("nope").await, None);
+        assert_eq!(risk("delete_all").await, Some(Risk::ConnectorDestructive));
+        assert_eq!(risk("search").await, Some(Risk::ConnectorWrite));
+        assert_eq!(risk("nope").await, None);
 
         h.save(draft("Pending", &pending.url), true).await;
         h.wait_for(|s| status_of(s, 2) == Some(Status::Connecting))
@@ -1057,62 +1044,6 @@ fn tool_calls_reach_the_server_and_errors_come_back() {
 }
 
 #[test]
-fn allow_for_session_lasts_until_ask_mode_or_another_realm() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        let permission = h.manager.permission(&id, "echo").await;
-        assert_eq!(
-            permission.map(|p| (p.mode, p.session_allowed)),
-            Some((PermissionMode::Ask, false))
-        );
-        h.change(Change::AllowForSession { id: id.clone() }).await;
-        assert_eq!(
-            h.manager
-                .permission(&id, "echo")
-                .await
-                .map(|p| p.session_allowed),
-            Some(true)
-        );
-        // Never stored.
-        let stored = store::load(h.realm_a.path());
-        assert_eq!(stored.prefs[&id].permission_mode, PermissionMode::Ask);
-
-        h.change(Change::SetMode {
-            id: id.clone(),
-            mode: PermissionMode::Ask,
-        })
-        .await;
-        assert_eq!(
-            h.manager
-                .permission(&id, "echo")
-                .await
-                .map(|p| p.session_allowed),
-            Some(false)
-        );
-
-        h.change(Change::AllowForSession { id: id.clone() }).await;
-        h.use_realm_b();
-        h.manager.sync().await;
-        h.use_realm_a();
-        h.manager.sync().await;
-        assert_eq!(
-            h.manager
-                .permission(&id, "echo")
-                .await
-                .map(|p| p.session_allowed),
-            Some(false)
-        );
-        let missing = h
-            .manager
-            .change(Change::AllowForSession { id: "nope".into() })
-            .await;
-        assert!(missing.is_err());
-    });
-}
-
-#[test]
 fn a_dropped_call_is_cancelled_on_the_server() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["slow"]));
     let h = Harness::new();
@@ -1131,452 +1062,5 @@ fn a_dropped_call_is_cancelled_on_the_server() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(server.received("notifications/cancelled"), 1);
-    });
-}
-
-#[test]
-fn allowing_a_connector_needs_the_native_confirmation_and_is_audited() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        let asked = StdMutex::new(Vec::new());
-        let answer = |yes: bool| {
-            let asked = &asked;
-            move |confirmation: Confirmation| {
-                asked.lock().unwrap().push(confirmation);
-                std::future::ready(yes)
-            }
-        };
-        let set_mode = |mode| Change::SetMode {
-            id: id.clone(),
-            mode,
-        };
-        let audited = || {
-            crate::tools::audit::tail(h.realm_a.path(), 50)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.event == "settings" && e.action == "connector_mode")
-                .filter_map(|e| e.detail)
-                .collect::<Vec<_>>()
-        };
-
-        let declined = h
-            .manager
-            .change_confirmed(set_mode(PermissionMode::Allow), answer(false))
-            .await;
-        assert_eq!(declined.err().as_deref(), Some("declined"));
-        let session = h
-            .manager
-            .change_confirmed(Change::AllowForSession { id: id.clone() }, answer(false))
-            .await;
-        assert_eq!(session.err().as_deref(), Some("declined"));
-        let permission = h.manager.permission(&id, "echo").await;
-        assert_eq!(
-            permission.map(|p| (p.mode, p.session_allowed)),
-            Some((PermissionMode::Ask, false))
-        );
-        assert_eq!(
-            store::load(h.realm_a.path()).prefs[&id].permission_mode,
-            PermissionMode::Ask
-        );
-        assert!(audited().is_empty());
-        assert_eq!(
-            *asked.lock().unwrap(),
-            [
-                Confirmation {
-                    connector: "Docs".into(),
-                    session: false
-                },
-                Confirmation {
-                    connector: "Docs".into(),
-                    session: true
-                }
-            ]
-        );
-
-        h.manager
-            .change_confirmed(set_mode(PermissionMode::Allow), answer(true))
-            .await
-            .unwrap();
-        assert_eq!(
-            store::load(h.realm_a.path()).prefs[&id].permission_mode,
-            PermissionMode::Allow
-        );
-        assert_eq!(audited(), ["connector \"Docs\" (127.0.0.1): allow"]);
-
-        // Already allowed, and back to asking: nothing to confirm.
-        asked.lock().unwrap().clear();
-        h.manager
-            .change_confirmed(Change::AllowForSession { id: id.clone() }, answer(false))
-            .await
-            .unwrap();
-        h.manager
-            .change_confirmed(set_mode(PermissionMode::Ask), answer(false))
-            .await
-            .unwrap();
-        assert!(asked.lock().unwrap().is_empty());
-        assert_eq!(
-            audited()[1..],
-            [
-                "connector \"Docs\" (127.0.0.1): allow for this session",
-                "connector \"Docs\" (127.0.0.1): ask"
-            ]
-        );
-    });
-}
-
-/// The `connector_mode` audit details written in `dir`.
-fn mode_audit(dir: &std::path::Path) -> Vec<String> {
-    crate::tools::audit::tail(dir, 50)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.event == "settings" && e.action == settings::AUDIT_ACTION)
-        .filter_map(|e| e.detail)
-        .collect()
-}
-
-#[test]
-fn a_new_connector_starts_without_asking_only_after_the_native_confirmation() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        h.manager
-            .change_confirmed(
-                Change::SetDefaultMode {
-                    mode: PermissionMode::Allow,
-                },
-                |_| async { panic!("the default mode needs no confirmation") },
-            )
-            .await
-            .unwrap();
-        assert_eq!(mode_audit(h.realm_a.path()), ["new connectors: allow"]);
-
-        let asked = StdMutex::new(Vec::new());
-        let answer = |yes: bool| {
-            let asked = &asked;
-            move |confirmation: Confirmation| {
-                asked.lock().unwrap().push(confirmation);
-                std::future::ready(yes)
-            }
-        };
-        let save = |name: &str, yes: bool| {
-            h.manager.save(
-                SaveRequest {
-                    draft: draft(name, &server.url),
-                    force: false,
-                },
-                answer(yes),
-            )
-        };
-        let declined = saved_id(&save("Docs", false).await.unwrap());
-        let accepted = saved_id(&save("Wiki", true).await.unwrap());
-        let prefs = store::load(h.realm_a.path()).prefs;
-        assert_eq!(prefs[&declined].permission_mode, PermissionMode::Ask);
-        assert_eq!(prefs[&accepted].permission_mode, PermissionMode::Allow);
-        assert_eq!(
-            *asked.lock().unwrap(),
-            [
-                Confirmation {
-                    connector: "Docs".into(),
-                    session: false
-                },
-                Confirmation {
-                    connector: "Wiki".into(),
-                    session: false
-                }
-            ]
-        );
-        assert_eq!(
-            mode_audit(h.realm_a.path())[1..],
-            ["connector \"Wiki\" (127.0.0.1): allow (new connector)"]
-        );
-
-        // An edit asks nothing and keeps the mode.
-        asked.lock().unwrap().clear();
-        let edit = Draft {
-            id: Some(accepted.clone()),
-            ..draft("Wiki renamed", &server.url)
-        };
-        h.manager
-            .save(
-                SaveRequest {
-                    draft: edit,
-                    force: false,
-                },
-                answer(false),
-            )
-            .await
-            .unwrap();
-        assert!(asked.lock().unwrap().is_empty());
-        assert_eq!(
-            store::load(h.realm_a.path()).prefs[&accepted].permission_mode,
-            PermissionMode::Allow
-        );
-    });
-}
-
-#[test]
-fn moving_a_connector_that_runs_without_asking_to_another_host_asks_again() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let other_port = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let allowed = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        let session = saved_id(&h.save(draft("Wiki", &server.url), false).await);
-        h.change(Change::SetMode {
-            id: allowed.clone(),
-            mode: PermissionMode::Allow,
-        })
-        .await;
-        h.change(Change::AllowForSession {
-            id: session.clone(),
-        })
-        .await;
-
-        // Another port of the same host keeps the mode.
-        let same_host = Draft {
-            id: Some(allowed.clone()),
-            ..draft("Docs", &other_port.url)
-        };
-        h.save(same_host, false).await;
-        assert_eq!(
-            store::load(h.realm_a.path()).prefs[&allowed].permission_mode,
-            PermissionMode::Allow
-        );
-
-        let moved = server.url.replace("127.0.0.1", "localhost");
-        for id in [&allowed, &session] {
-            let name = if *id == allowed { "Docs" } else { "Wiki" };
-            let edit = Draft {
-                id: Some(id.clone()),
-                ..draft(name, &moved)
-            };
-            h.save(edit, true).await;
-            let permission = h.manager.permission(id, "echo").await;
-            assert_eq!(
-                permission.map(|p| (p.mode, p.session_allowed)),
-                Some((PermissionMode::Ask, false))
-            );
-            assert_eq!(
-                store::load(h.realm_a.path()).prefs[id].permission_mode,
-                PermissionMode::Ask
-            );
-        }
-        let audit = mode_audit(h.realm_a.path());
-        assert_eq!(
-            audit[audit.len() - 2..],
-            [
-                "connector \"Docs\" (localhost): ask (its address moved to another host)",
-                "connector \"Wiki\" (localhost): ask (its address moved to another host)"
-            ]
-        );
-    });
-}
-
-#[test]
-fn the_confirmation_is_decided_on_the_realm_that_is_active_now() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.change(Change::SetMode {
-            id: id.clone(),
-            mode: PermissionMode::Allow,
-        })
-        .await;
-        // Realm B holds the same connector, asking.
-        let mut file = store::load(h.realm_a.path());
-        file.prefs.get_mut(&id).unwrap().permission_mode = PermissionMode::Ask;
-        store::save(h.realm_b.path(), &file).unwrap();
-
-        // The app switched to realm B and nothing synced yet.
-        h.use_realm_b();
-        let asked = AtomicUsize::new(0);
-        let declined = h
-            .manager
-            .change_confirmed(
-                Change::SetMode {
-                    id: id.clone(),
-                    mode: PermissionMode::Allow,
-                },
-                |_| {
-                    asked.fetch_add(1, Ordering::SeqCst);
-                    std::future::ready(false)
-                },
-            )
-            .await;
-        assert_eq!(declined.err().as_deref(), Some(settings::DECLINED));
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            store::load(h.realm_b.path()).prefs[&id].permission_mode,
-            PermissionMode::Ask
-        );
-        assert!(mode_audit(h.realm_b.path()).is_empty());
-
-        // A connector that is not there is an error, not a silent change.
-        let missing = h
-            .manager
-            .change_confirmed(
-                Change::SetMode {
-                    id: "missing".into(),
-                    mode: PermissionMode::Allow,
-                },
-                |_| async { true },
-            )
-            .await;
-        assert!(missing.is_err());
-        h.sign_out();
-        let signed_out = h
-            .manager
-            .change_confirmed(
-                Change::SetDefaultMode {
-                    mode: PermissionMode::Allow,
-                },
-                |_| async { true },
-            )
-            .await;
-        assert_eq!(signed_out.err().as_deref(), Some(SIGNED_OUT));
-    });
-}
-
-#[test]
-fn a_permission_change_that_cannot_be_audited_is_not_applied() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.change(Change::SetDefaultMode {
-            mode: PermissionMode::Allow,
-        })
-        .await;
-        // A directory where the audit log goes: every append fails.
-        std::fs::create_dir(h.realm_a.path().join(crate::tools::audit::AUDIT_FILE)).unwrap();
-
-        let set_mode = h
-            .manager
-            .change_confirmed(
-                Change::SetMode {
-                    id: id.clone(),
-                    mode: PermissionMode::Allow,
-                },
-                |_| async { true },
-            )
-            .await;
-        assert!(set_mode.is_err());
-        let session = h
-            .manager
-            .change_confirmed(Change::AllowForSession { id: id.clone() }, |_| async {
-                true
-            })
-            .await;
-        assert!(session.is_err());
-        let default = h
-            .manager
-            .change_confirmed(
-                Change::SetDefaultMode {
-                    mode: PermissionMode::Ask,
-                },
-                |_| async { true },
-            )
-            .await;
-        assert!(default.is_err());
-        let new = h
-            .manager
-            .save(
-                SaveRequest {
-                    draft: draft("Wiki", &server.url),
-                    force: false,
-                },
-                |_| async { true },
-            )
-            .await;
-        assert!(new.is_err());
-
-        let file = store::load(h.realm_a.path());
-        assert_eq!(file.default_mode, PermissionMode::Allow);
-        assert_eq!(file.connectors.len(), 1);
-        assert_eq!(file.prefs[&id].permission_mode, PermissionMode::Ask);
-        let permission = h.manager.permission(&id, "echo").await;
-        assert_eq!(
-            permission.map(|p| (p.mode, p.session_allowed)),
-            Some((PermissionMode::Ask, false))
-        );
-    });
-}
-
-#[test]
-fn a_confirmation_does_not_carry_over_to_a_connector_moved_while_it_was_asked() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        let moved = Draft {
-            id: Some(id.clone()),
-            ..draft("Docs", &server.url.replace("127.0.0.1", "localhost"))
-        };
-        let result = h
-            .manager
-            .change_confirmed(
-                Change::SetMode {
-                    id: id.clone(),
-                    mode: PermissionMode::Allow,
-                },
-                |_| async {
-                    h.save(moved, true).await;
-                    true
-                },
-            )
-            .await;
-
-        assert_eq!(result.err().as_deref(), Some(settings::CHANGED));
-        assert_eq!(
-            store::load(h.realm_a.path()).prefs[&id].permission_mode,
-            PermissionMode::Ask
-        );
-        assert!(mode_audit(h.realm_a.path()).is_empty());
-    });
-}
-
-#[test]
-fn a_new_connector_that_fails_to_store_is_audited_as_an_error() {
-    let server = MockServer::start(
-        MockConfig::new(MockMode::Streamable).require("authorization", "Bearer tok"),
-    );
-    let h = Harness::new();
-    run(async {
-        h.change(Change::SetDefaultMode {
-            mode: PermissionMode::Allow,
-        })
-        .await;
-        h.vault.set_failing(true);
-        let saved = h
-            .manager
-            .save(
-                SaveRequest {
-                    draft: bearer("Api", &server.url, "tok"),
-                    force: true,
-                },
-                |_| async { true },
-            )
-            .await;
-        h.vault.set_failing(false);
-
-        assert!(saved.is_err());
-        assert!(store::load(h.realm_a.path()).connectors.is_empty());
-        let outcomes: Vec<(String, String)> = crate::tools::audit::tail(h.realm_a.path(), 50)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.event == "settings" && e.action == settings::AUDIT_ACTION)
-            .map(|e| (e.outcome, e.detail.unwrap_or_default()))
-            .collect();
-        let detail = "connector \"Api\" (127.0.0.1): allow (new connector)";
-        assert_eq!(
-            outcomes,
-            [
-                ("ok".into(), detail.into()),
-                ("error".into(), detail.into())
-            ]
-        );
     });
 }

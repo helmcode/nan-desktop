@@ -1,5 +1,6 @@
 //! Connector tools in a chat reply: what is offered, the guidance for the
-//! model, and each call (permission, approval card, audit log, call card).
+//! model, and each call (permission level, approval card, audit log, call
+//! card).
 //!
 //! Every call emits `connectors://call` as it moves through its states, so
 //! the chat shows a card with the connector, the tool, the status and the
@@ -8,10 +9,11 @@
 //! ends (the user stopped the reply) ends its card as interrupted, and
 //! dropping the request makes the MCP client send `notifications/cancelled`
 //! to the server. Every state is also stored on the reply's message row, so
-//! a call cut short by a stop or a quit reopens as interrupted. Results are
-//! untrusted: once one reached the model, the outside-content guard covers
-//! the conversation and other connectors' calls ask again until the user's
-//! next message.
+//! a call cut short by a stop or a quit reopens as interrupted. Whether a
+//! call asks first is the permission level's decision
+//! ([`crate::permissions::decide`]) for the tool's risk class. Results are
+//! outside content: once one reached the model, connector tools that write
+//! ask in Automatic until the user's next message.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -26,14 +28,15 @@ use tauri::{AppHandle, Emitter, Manager as _};
 
 use crate::browser::ToolRun;
 use crate::browser::tools::error;
+use crate::permissions::{
+    self, AskReason, ChatAllowKey, ChatOffer, Context, Decision, PermissionLevel,
+};
 use crate::tools::audit::{self, AuditEntry};
-use crate::tools::untrusted::Source;
 use crate::tools::{AppApprover, Approver};
 
 use super::history;
-use super::manager::{CallError, Manager, Permission};
-use super::model::PermissionMode;
-use super::permissions::{Asks, approval_request, audit_entry, host_of, must_ask};
+use super::manager::{CallError, CallTarget, Manager};
+use super::permissions::{approval_request, audit_entry, chat_resource, host_of};
 use super::tools::{Offered, ToolMap, convert, preview};
 
 /// Emitted for every state of a connector call.
@@ -71,19 +74,12 @@ pub struct CallEvent {
     pub connector: String,
     pub tool: String,
     pub status: CallStatus,
-    pub destructive: bool,
     /// The arguments, pretty-printed and bounded.
     pub arguments: String,
     /// The result or error text, bounded (done and error only).
     pub result: Option<String>,
     /// The model got a truncated result.
     pub truncated: bool,
-    /// The card asks only because of the untrusted-content guard.
-    #[serde(default)]
-    pub guarded: bool,
-    /// Its connector runs tools without asking (stored or for the session).
-    #[serde(default)]
-    pub allowed: bool,
     /// The tool has an MCP App view the card can open.
     #[serde(default)]
     pub app: bool,
@@ -113,7 +109,7 @@ pub struct CallInput<'a> {
 
 /// The connectors a call runs against.
 pub(crate) trait Connection {
-    fn permission(&self, id: &str, tool: &str) -> impl Future<Output = Option<Permission>> + Send;
+    fn target(&self, id: &str, tool: &str) -> impl Future<Output = Option<CallTarget>> + Send;
     fn call(
         &self,
         id: &str,
@@ -123,8 +119,8 @@ pub(crate) trait Connection {
 }
 
 impl Connection for Manager {
-    fn permission(&self, id: &str, tool: &str) -> impl Future<Output = Option<Permission>> + Send {
-        Manager::permission(self, id, tool)
+    fn target(&self, id: &str, tool: &str) -> impl Future<Output = Option<CallTarget>> + Send {
+        Manager::target(self, id, tool)
     }
 
     fn call(
@@ -137,15 +133,23 @@ impl Connection for Manager {
     }
 }
 
-/// Where a call reports: its card, the chat's notices and activity, and
-/// the conversation's untrusted-content guard.
+/// Where a call reports (its card, the chat's notices and activity) and
+/// what the permission level needs: the level, the outside-content guard
+/// and "Allow in this chat".
 pub(crate) trait Host {
     fn emit(&self, event: &CallEvent);
     fn notice(&self, conversation_id: i64);
     fn activity(&self, conversation_id: i64);
-    /// Whether a call of `connector_id` runs under the guard.
-    fn guarded(&self, conversation_id: i64, connector_id: &str) -> bool;
-    fn mark_untrusted(&self, conversation_id: i64, connector_id: &str);
+    /// The permission level now.
+    fn level(&self) -> PermissionLevel;
+    /// The outside-content guard of this conversation is on.
+    fn guard(&self, conversation_id: i64) -> bool;
+    /// A connector result reached the model in this conversation.
+    fn mark_outside(&self, conversation_id: i64);
+    /// The user chose "Allow in this chat" for `key`.
+    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool;
+    /// The "Allow in this chat" offer a card carries for `key`.
+    fn offer(&self, key: ChatAllowKey) -> ChatOffer;
 }
 
 /// The chat database folder and the reply's message row.
@@ -208,16 +212,40 @@ impl Host for AppHost<'_> {
         let _ = self.app.emit_to("main", "chat://activity", payload);
     }
 
-    fn guarded(&self, conversation_id: i64, connector_id: &str) -> bool {
-        self.app
-            .state::<crate::tools::ToolsState>()
-            .guards_connector(conversation_id, connector_id)
+    fn level(&self) -> PermissionLevel {
+        permissions::current_level(self.app)
     }
 
-    fn mark_untrusted(&self, conversation_id: i64, connector_id: &str) {
+    fn guard(&self, conversation_id: i64) -> bool {
         self.app
             .state::<crate::tools::ToolsState>()
-            .mark_untrusted(conversation_id, Source::Connector(connector_id.to_owned()));
+            .permissions
+            .browsed
+            .active(Some(conversation_id))
+    }
+
+    fn mark_outside(&self, conversation_id: i64) {
+        self.app
+            .state::<crate::tools::ToolsState>()
+            .permissions
+            .browsed
+            .mark(conversation_id);
+    }
+
+    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
+        self.app
+            .state::<crate::tools::ToolsState>()
+            .permissions
+            .chat_allows
+            .allows(key)
+    }
+
+    fn offer(&self, key: ChatAllowKey) -> ChatOffer {
+        self.app
+            .state::<crate::tools::ToolsState>()
+            .permissions
+            .chat_allows
+            .offer(key)
     }
 }
 
@@ -378,11 +406,11 @@ impl<H: Host> Drop for Unfinished<'_, H> {
     }
 }
 
-/// One call: ask when the permission or the untrusted-content guard says
-/// so (audited either way), call the server with a timeout, mark the
-/// conversation as having read this connector's results, audit the outcome
-/// and update the card. Whether the tool is destructive is read from the
-/// connector's listing at call time.
+/// One call: the permission level decides for the tool's risk class, read
+/// from the connector's listing at call time (the decision is audited
+/// before anything runs or asks), the card asks when it says so, the server
+/// is called with a timeout, the conversation is marked as having read
+/// outside content, and the outcome is audited and shown on the card.
 /// Errors go back to the model as `{"ok": false, ...}`.
 pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     connection: &C,
@@ -392,25 +420,14 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     offered: &Offered,
     input: &CallInput<'_>,
 ) -> ToolRun {
-    let permission = connection
-        .permission(&offered.connector_id, &offered.tool)
+    let target = connection
+        .target(&offered.connector_id, &offered.tool)
         .await;
     let current = Offered {
-        destructive: permission
-            .as_ref()
-            .and_then(|p| p.destructive)
-            .unwrap_or(offered.destructive),
+        risk: target.as_ref().and_then(|t| t.risk).unwrap_or(offered.risk),
         ..offered.clone()
     };
     let offered = &current;
-    let allowed = permission
-        .as_ref()
-        .is_some_and(|p| p.mode == PermissionMode::Allow || p.session_allowed);
-    let asks = permission.as_ref().map_or(Asks::No, |p| {
-        let guarded = host.guarded(input.conversation_id, &offered.connector_id);
-        must_ask(p.mode, p.session_allowed, offered.destructive, guarded)
-    });
-    let guarded = asks == Asks::Guard;
     let parsed = parse_arguments(input.arguments);
     let shown = match &parsed {
         Ok(arguments) => preview(
@@ -425,12 +442,9 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
         connector: offered.connector.clone(),
         tool: offered.tool.clone(),
         status,
-        destructive: offered.destructive,
         arguments: shown.clone(),
         result,
         truncated,
-        guarded,
-        allowed,
         app: offered.app,
     };
     let fail = |kind: &str, message: &str| {
@@ -440,25 +454,56 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     let Ok(arguments) = parsed else {
         return fail("invalid_arguments", "The arguments must be a JSON object.");
     };
-    let (Some(dir), Some(permission)) = (audit_dir, permission) else {
+    let (Some(dir), Some(target)) = (audit_dir, target) else {
         return fail("unavailable", "This connector is not available right now.");
     };
-    let url_host = host_of(&permission.url);
+    let url_host = host_of(&target.url);
     let entry = |event: &str, outcome: &str, how: &str| {
         let mut entry = audit_entry(event, outcome, offered, &url_host, how);
         entry.profile_id = Some(input.profile_id.to_owned());
         entry
     };
+    let level = host.level();
+    let key = ChatAllowKey::offered(
+        input.conversation_id,
+        offered.risk,
+        &chat_resource(offered, &url_host),
+    );
+    let decision = permissions::decide(
+        level,
+        offered.risk,
+        Context {
+            guard: host.guard(input.conversation_id),
+            allowed_in_chat: key.as_ref().is_some_and(|key| host.allowed_in_chat(key)),
+        },
+    );
+    let decided = decision.audit_detail(level);
+    if audit::append(dir, &entry("decide", "ok", &decided)).is_err() {
+        return fail(
+            "io",
+            "The call was not made: the audit log cannot be written.",
+        );
+    }
     let mut unfinished = Unfinished {
         host,
         card: None,
         audit: None,
     };
-    let how = if asks != Asks::No {
+    // A call the level runs has only its `decide` line before `execute`;
+    // `approve` records an answered card.
+    let how = if decision.runs() {
+        decided
+    } else {
         let asking = card(CallStatus::Approval, None, false);
         host.emit(&asking);
         unfinished.card = Some(asking);
-        let request = approval_request(input.conversation_id, offered, &shown, guarded);
+        let request = approval_request(
+            input.conversation_id,
+            offered,
+            &shown,
+            decision == Decision::Ask(AskReason::Guard),
+            key.map(|key| host.offer(key)),
+        );
         if !approver.inline(request).await {
             unfinished.finish();
             let _ = audit::append(dir, &entry("deny", "ok", "the user did not allow it"));
@@ -468,29 +513,26 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
                 "The user did not allow this connector tool. Do not retry it; ask them how to proceed.",
             ));
         }
-        "approved by the user"
-    } else if permission.session_allowed {
-        "allowed for this session (no prompt)"
-    } else {
-        "approved by the connector's allow mode (no prompt)"
+        let approved = "approved by the user";
+        if audit::append(dir, &entry("approve", "ok", approved)).is_err() {
+            unfinished.finish();
+            return fail(
+                "io",
+                "The call was not made: the audit log cannot be written.",
+            );
+        }
+        approved.to_owned()
     };
-    if audit::append(dir, &entry("approve", "ok", how)).is_err() {
-        unfinished.finish();
-        return fail(
-            "io",
-            "The call was not made: the audit log cannot be written.",
-        );
-    }
     let running = card(CallStatus::Running, None, false);
     host.emit(&running);
     unfinished.card = Some(running);
-    unfinished.audit = Some((dir, entry("execute", "interrupted", how)));
+    unfinished.audit = Some((dir, entry("execute", "interrupted", &how)));
     let outcome = connection
         .call(&offered.connector_id, &offered.tool, arguments)
         .await;
     unfinished.finish();
     if matches!(outcome, Ok(_) | Err(CallError::Server(_))) {
-        host.mark_untrusted(input.conversation_id, &offered.connector_id);
+        host.mark_outside(input.conversation_id);
     }
     let (run, status, shown_result, truncated) = match outcome {
         Ok(result) => {
@@ -533,14 +575,53 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     } else {
         "ok"
     };
-    let _ = audit::append(dir, &entry("execute", outcome, how));
+    let _ = audit::append(dir, &entry("execute", outcome, &how));
     host.emit(&card(status, Some(shown_result), truncated));
     run
 }
 
-/// Run a call an MCP App view asked for, with the same permission,
-/// approval card, audit and untrusted-content guard as a model call. Its
-/// card is not stored on a reply.
+/// The host of a call an MCP App view asked for: `H`, except that the
+/// outside-content guard is always on. A view is the server's own page, so
+/// its calls count as made after outside content.
+pub(crate) struct ViewHost<'a, H>(pub &'a H);
+
+impl<H: Host> Host for ViewHost<'_, H> {
+    fn emit(&self, event: &CallEvent) {
+        self.0.emit(event);
+    }
+
+    fn notice(&self, conversation_id: i64) {
+        self.0.notice(conversation_id);
+    }
+
+    fn activity(&self, conversation_id: i64) {
+        self.0.activity(conversation_id);
+    }
+
+    fn level(&self) -> PermissionLevel {
+        self.0.level()
+    }
+
+    fn guard(&self, _conversation_id: i64) -> bool {
+        true
+    }
+
+    fn mark_outside(&self, conversation_id: i64) {
+        self.0.mark_outside(conversation_id);
+    }
+
+    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
+        self.0.allowed_in_chat(key)
+    }
+
+    fn offer(&self, key: ChatAllowKey) -> ChatOffer {
+        self.0.offer(key)
+    }
+}
+
+/// Run a call an MCP App view asked for, with the same permission level,
+/// approval card and audit as a model call; the outside-content guard is
+/// always on for it ([`ViewHost`]). Its card is not stored on a reply.
 pub(crate) async fn run_app_call<C: Connection>(
     app: &AppHandle,
     connection: &C,
@@ -555,7 +636,15 @@ pub(crate) async fn run_app_call<C: Connection>(
         reply: None,
     };
     let approver = AppApprover { app: app.clone() };
-    run_call(connection, &approver, &host, audit_dir, offered, input).await
+    run_call(
+        connection,
+        &approver,
+        &ViewHost(&host),
+        audit_dir,
+        offered,
+        input,
+    )
+    .await
 }
 
 fn text(content: String) -> ToolRun {
@@ -621,23 +710,24 @@ mod tests {
 
     use super::super::tools::ChatTool;
     use super::*;
+    use crate::permissions::{
+        BrowsingGuard, ChatAllowKey, ChatAllows, ChatOffer, PermissionLevel, Risk,
+    };
     use crate::tools::ApprovalRequest;
 
     struct FakeConnection {
-        permission: Option<Permission>,
+        target: Option<CallTarget>,
         /// `None`: the server never answers.
         answer: Option<Result<CallToolResult, CallError>>,
         calls: Mutex<Vec<(String, JsonObject)>>,
     }
 
     impl FakeConnection {
-        fn new(mode: PermissionMode, answer: Result<CallToolResult, CallError>) -> Self {
+        fn new(answer: Result<CallToolResult, CallError>) -> Self {
             Self {
-                permission: Some(Permission {
-                    mode,
-                    session_allowed: false,
+                target: Some(CallTarget {
                     url: "https://mcp.example.com/mcp?key=s3cret".into(),
-                    destructive: None,
+                    risk: None,
                 }),
                 answer: Some(answer),
                 calls: Mutex::new(Vec::new()),
@@ -646,12 +736,12 @@ mod tests {
     }
 
     impl Connection for FakeConnection {
-        fn permission(
+        fn target(
             &self,
             _id: &str,
             _tool: &str,
-        ) -> impl Future<Output = Option<Permission>> + Send {
-            std::future::ready(self.permission.clone())
+        ) -> impl Future<Output = Option<CallTarget>> + Send {
+            std::future::ready(self.target.clone())
         }
 
         fn call(
@@ -694,12 +784,34 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         events: Mutex<Vec<CallEvent>>,
+        level: PermissionLevel,
+        /// The outside-content marks `guard` reads.
+        guard: BrowsingGuard,
+        chat_allows: ChatAllows,
         /// The conversations marked as having read connector results.
-        untrusted: Mutex<Vec<i64>>,
-        /// The untrusted-content marks the guard reads.
-        guard: crate::tools::untrusted::Untrusted,
+        marked: Mutex<Vec<i64>>,
         notices: Mutex<usize>,
         activity: Mutex<usize>,
+    }
+
+    impl FakeHost {
+        fn at(level: PermissionLevel) -> Self {
+            Self {
+                level,
+                ..Self::default()
+            }
+        }
+
+        fn marked(&self) -> Vec<i64> {
+            self.marked.lock().map(|m| m.clone()).unwrap_or_default()
+        }
+
+        fn statuses(&self) -> Vec<CallStatus> {
+            self.events
+                .lock()
+                .map(|events| events.iter().map(|e| e.status).collect())
+                .unwrap_or_default()
+        }
     }
 
     impl Host for FakeHost {
@@ -721,34 +833,36 @@ mod tests {
             }
         }
 
-        fn guarded(&self, conversation_id: i64, connector_id: &str) -> bool {
-            self.guard.guards_connector(conversation_id, connector_id)
+        fn level(&self) -> PermissionLevel {
+            self.level
         }
 
-        fn mark_untrusted(&self, conversation_id: i64, connector_id: &str) {
-            if let Ok(mut marked) = self.untrusted.lock() {
+        fn guard(&self, conversation_id: i64) -> bool {
+            self.guard.active(Some(conversation_id))
+        }
+
+        fn mark_outside(&self, conversation_id: i64) {
+            if let Ok(mut marked) = self.marked.lock() {
                 marked.push(conversation_id);
             }
-            self.guard
-                .mark(conversation_id, Source::Connector(connector_id.to_owned()));
+            self.guard.mark(conversation_id);
+        }
+
+        fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
+            self.chat_allows.allows(key)
+        }
+
+        fn offer(&self, key: ChatAllowKey) -> ChatOffer {
+            self.chat_allows.offer(key)
         }
     }
 
-    impl FakeHost {
-        fn statuses(&self) -> Vec<CallStatus> {
-            self.events
-                .lock()
-                .map(|events| events.iter().map(|e| e.status).collect())
-                .unwrap_or_default()
-        }
-    }
-
-    fn offered(destructive: bool) -> Offered {
+    fn offered(risk: Risk) -> Offered {
         Offered {
             connector_id: "aaaaaaaa11".into(),
             connector: "Tickets".into(),
             tool: "search".into(),
-            destructive,
+            risk,
             app: false,
         }
     }
@@ -786,7 +900,7 @@ mod tests {
     fn run_with(
         connection: FakeConnection,
         grant: bool,
-        destructive: bool,
+        risk: Risk,
         arguments: &str,
         host: FakeHost,
     ) -> Run {
@@ -795,7 +909,7 @@ mod tests {
             grant,
             asked: Mutex::new(Vec::new()),
         };
-        let offered = offered(destructive);
+        let offered = offered(risk);
         let input = input(arguments);
         let result = tauri::async_runtime::block_on(run_call(
             &connection,
@@ -816,14 +930,14 @@ mod tests {
         }
     }
 
-    fn run(connection: FakeConnection, grant: bool, destructive: bool, arguments: &str) -> Run {
-        run_with(
-            connection,
-            grant,
-            destructive,
-            arguments,
-            FakeHost::default(),
-        )
+    fn run(
+        connection: FakeConnection,
+        grant: bool,
+        level: PermissionLevel,
+        risk: Risk,
+        arguments: &str,
+    ) -> Run {
+        run_with(connection, grant, risk, arguments, FakeHost::at(level))
     }
 
     fn ok(text: &str) -> Result<CallToolResult, CallError> {
@@ -831,46 +945,46 @@ mod tests {
     }
 
     #[test]
-    fn ask_mode_shows_a_card_and_runs_after_approval() {
+    fn at_ask_a_write_asks_and_runs_after_approval() {
         let out = run(
-            FakeConnection::new(PermissionMode::Ask, ok("found 3")),
+            FakeConnection::new(ok("found 3")),
             true,
-            false,
+            PermissionLevel::Ask,
+            Risk::ConnectorWrite,
             "{\"q\":\"x\"}",
         );
         assert_eq!(out.result.content, "found 3");
-        assert_eq!(out.asked.len(), 1);
-        assert_eq!(out.calls, 1);
+        assert_eq!((out.asked.len(), out.calls), (1, 1));
+        let request = out.asked.last().unwrap();
+        assert_eq!(request.action, "connector_tool");
+        assert!(!request.after_browsing);
+        assert!(request.chat_allow.is_some());
         assert_eq!(
             out.host.statuses(),
             [CallStatus::Approval, CallStatus::Running, CallStatus::Done]
         );
         let last = out.host.events.lock().ok().and_then(|e| e.last().cloned());
         assert_eq!(last.and_then(|e| e.result).as_deref(), Some("found 3"));
-        assert_eq!(
-            out.host
-                .untrusted
-                .lock()
-                .map(|u| u.clone())
-                .unwrap_or_default(),
-            [4]
-        );
+        assert_eq!(out.host.marked(), [4]);
+        assert!(out.audit.contains("level ask: asked"));
+        assert!(out.audit.contains("\"approve\"") && out.audit.contains("approved by the user"));
+        assert!(out.audit.contains("\"execute\""));
     }
 
     #[test]
     fn a_tool_with_a_view_asks_like_any_call_and_its_raw_result_is_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let connection = FakeConnection::new(PermissionMode::Ask, ok("chart ready"));
+        let connection = FakeConnection::new(ok("chart ready"));
         let slot = Mutex::new(None);
         let recorder = super::super::apps::Recorder::new(&connection, &slot);
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),
         };
-        let host = FakeHost::default();
+        let host = FakeHost::at(PermissionLevel::Ask);
         let offered = Offered {
             app: true,
-            ..offered(false)
+            ..offered(Risk::ConnectorWrite)
         };
         let result = crate::connectors::test_support::run(run_call(
             &recorder,
@@ -894,9 +1008,10 @@ mod tests {
     #[test]
     fn a_denied_call_never_reaches_the_server_and_tells_the_model() {
         let out = run(
-            FakeConnection::new(PermissionMode::Ask, ok("x")),
+            FakeConnection::new(ok("x")),
             false,
-            false,
+            PermissionLevel::Ask,
+            Risk::ConnectorWrite,
             "{}",
         );
         assert_eq!(out.calls, 0);
@@ -905,99 +1020,113 @@ mod tests {
             out.host.statuses(),
             [CallStatus::Approval, CallStatus::Denied]
         );
-        assert!(
-            out.host
-                .untrusted
-                .lock()
-                .map(|u| u.is_empty())
-                .unwrap_or_default()
-        );
+        assert!(out.host.marked().is_empty());
         assert!(out.audit.contains("\"deny\""));
     }
 
     #[test]
-    fn allow_mode_runs_without_a_card_but_destructive_tools_ask() {
-        let allowed = run(
-            FakeConnection::new(PermissionMode::Allow, ok("x")),
-            false,
-            false,
-            "{}",
+    fn the_level_decides_each_connector_risk() {
+        use PermissionLevel::{Ask, Automatic, Full};
+        let (read, write, destructive) = (
+            Risk::ConnectorRead,
+            Risk::ConnectorWrite,
+            Risk::ConnectorDestructive,
         );
-        assert_eq!((allowed.asked.len(), allowed.calls), (0, 1));
-        assert!(allowed.audit.contains("allow mode"));
-        let destructive = run(
-            FakeConnection::new(PermissionMode::Allow, ok("x")),
-            true,
-            true,
-            "{}",
-        );
-        assert_eq!((destructive.asked.len(), destructive.calls), (1, 1));
+        let cases = [
+            (Ask, read, false),
+            (Ask, write, true),
+            (Ask, destructive, true),
+            (Automatic, read, false),
+            (Automatic, write, false),
+            (Automatic, destructive, true),
+            (Full, read, false),
+            (Full, write, false),
+            (Full, destructive, false),
+        ];
+        for (level, risk, asks) in cases {
+            let out = run(FakeConnection::new(ok("x")), true, level, risk, "{}");
+            let case = format!("{level:?} {risk:?}");
+            assert_eq!(out.asked.len(), usize::from(asks), "{case}");
+            assert_eq!(out.calls, 1, "{case}");
+            assert!(out.audit.contains("\"decide\""), "{case}");
+            // `approve` only after a card; a call the level runs has no
+            // `approve` line and its `execute` lines carry the decision.
+            assert_eq!(out.audit.contains("\"approve\""), asks, "{case}");
+            if !asks {
+                assert!(out.audit.contains("ran without asking"), "{case}");
+            }
+            if let Some(request) = out.asked.last() {
+                let destroys = risk == destructive;
+                let action = if destroys {
+                    "connector_destructive"
+                } else {
+                    "connector_tool"
+                };
+                assert_eq!(request.action, action, "{case}");
+                assert_eq!(request.chat_allow.is_some(), !destroys, "{case}");
+            }
+        }
     }
 
     #[test]
-    fn allow_mode_asks_after_web_pages_and_marks_the_card_as_guarded() {
-        let host = FakeHost::default();
-        host.guard.mark(4, Source::Web);
-        let out = run_with(
-            FakeConnection::new(PermissionMode::Allow, ok("x")),
-            true,
-            false,
-            "{}",
-            host,
-        );
-        assert_eq!((out.asked.len(), out.calls), (1, 1));
-        assert!(out.asked[0].after_browsing);
-        assert!(out.audit.contains("approved by the user"));
-        let events = out.host.events.lock().unwrap().clone();
-        assert!(events.iter().all(|e| e.guarded && e.allowed));
-        // In "Always ask" the permission asks, not the guard.
-        let host = FakeHost::default();
-        host.guard.mark(4, Source::Web);
-        let out = run_with(
-            FakeConnection::new(PermissionMode::Ask, ok("x")),
-            true,
-            false,
-            "{}",
-            host,
-        );
-        assert!(!out.asked[0].after_browsing);
-        let events = out.host.events.lock().unwrap().clone();
-        assert!(events.iter().all(|e| !e.guarded && !e.allowed));
+    fn in_automatic_outside_content_makes_writes_ask_but_not_reads() {
+        let guarded = |level| {
+            let host = FakeHost::at(level);
+            host.guard.mark(4);
+            host
+        };
+        let call = |level, risk| {
+            run_with(
+                FakeConnection::new(ok("x")),
+                true,
+                risk,
+                "{}",
+                guarded(level),
+            )
+        };
+        let write = call(PermissionLevel::Automatic, Risk::ConnectorWrite);
+        assert_eq!((write.asked.len(), write.calls), (1, 1));
+        assert!(write.asked[0].after_browsing);
+        assert!(write.audit.contains("read web pages or connector results"));
+        let read = call(PermissionLevel::Automatic, Risk::ConnectorRead);
+        assert_eq!((read.asked.len(), read.calls), (0, 1));
+        let full = call(PermissionLevel::Full, Risk::ConnectorWrite);
+        assert_eq!((full.asked.len(), full.calls), (0, 1));
+        // In Ask the level asks, not the guard.
+        let ask = call(PermissionLevel::Ask, Risk::ConnectorWrite);
+        assert!(!ask.asked[0].after_browsing);
     }
 
     #[test]
-    fn allow_mode_chains_its_own_calls_but_asks_after_another_connector() {
+    fn a_connector_result_guards_the_next_write_of_any_connector() {
         let dir = tempfile::tempdir().unwrap();
-        let host = FakeHost::default();
-        let connection = FakeConnection::new(PermissionMode::Allow, ok("x"));
+        let host = FakeHost::at(PermissionLevel::Automatic);
+        let connection = FakeConnection::new(ok("x"));
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),
         };
         let input = input("{}");
-        let other = Offered {
-            connector_id: "bbbbbbbb22".into(),
-            ..offered(false)
-        };
         tauri::async_runtime::block_on(async {
-            for _ in 0..3 {
-                run_call(
-                    &connection,
-                    &approver,
-                    &host,
-                    Some(dir.path()),
-                    &offered(false),
-                    &input,
-                )
-                .await;
-            }
-            assert!(approver.asked.lock().unwrap().is_empty());
+            let read = offered(Risk::ConnectorRead);
             run_call(
                 &connection,
                 &approver,
                 &host,
                 Some(dir.path()),
-                &other,
+                &read,
+                &input,
+            )
+            .await;
+            assert!(approver.asked.lock().unwrap().is_empty());
+            assert_eq!(host.marked(), [4]);
+            let write = offered(Risk::ConnectorWrite);
+            run_call(
+                &connection,
+                &approver,
+                &host,
+                Some(dir.path()),
+                &write,
                 &input,
             )
             .await;
@@ -1005,56 +1134,116 @@ mod tests {
         let asked = approver.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
         assert!(asked[0].after_browsing);
-        assert_eq!(connection.calls.lock().unwrap().len(), 4);
+        assert_eq!(connection.calls.lock().unwrap().len(), 2);
     }
 
     #[test]
-    fn destructive_is_read_from_the_current_listing() {
-        let mut marked = FakeConnection::new(PermissionMode::Allow, ok("x"));
-        if let Some(permission) = marked.permission.as_mut() {
-            permission.destructive = Some(true);
+    fn the_risk_is_read_from_the_current_listing() {
+        let mut marked = FakeConnection::new(ok("x"));
+        if let Some(target) = marked.target.as_mut() {
+            target.risk = Some(Risk::ConnectorDestructive);
         }
-        let out = run(marked, true, false, "{}");
+        let out = run(
+            marked,
+            true,
+            PermissionLevel::Automatic,
+            Risk::ConnectorWrite,
+            "{}",
+        );
         assert_eq!(out.asked.len(), 1);
         assert_eq!(out.asked[0].action, "connector_destructive");
-        assert!(
-            out.host
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|e| e.destructive)
-        );
-        let mut unmarked = FakeConnection::new(PermissionMode::Allow, ok("x"));
-        if let Some(permission) = unmarked.permission.as_mut() {
-            permission.destructive = Some(false);
+        assert!(out.audit.contains("[connector_destructive]"));
+        let mut read_only = FakeConnection::new(ok("x"));
+        if let Some(target) = read_only.target.as_mut() {
+            target.risk = Some(Risk::ConnectorRead);
         }
-        let out = run(unmarked, true, true, "{}");
+        let out = run(
+            read_only,
+            true,
+            PermissionLevel::Ask,
+            Risk::ConnectorDestructive,
+            "{}",
+        );
         assert_eq!((out.asked.len(), out.calls), (0, 1));
+        // Not in the current listing: the risk it was offered with.
+        let out = run(
+            FakeConnection::new(ok("x")),
+            true,
+            PermissionLevel::Automatic,
+            Risk::ConnectorDestructive,
+            "{}",
+        );
+        assert_eq!(out.asked.len(), 1);
     }
 
     #[test]
-    fn session_allow_runs_without_a_card() {
-        let mut connection = FakeConnection::new(PermissionMode::Ask, ok("x"));
-        if let Some(permission) = connection.permission.as_mut() {
-            permission.session_allowed = true;
+    fn allow_in_this_chat_covers_one_connector_tool_on_one_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = FakeHost::at(PermissionLevel::Ask);
+        let connection = FakeConnection::new(ok("x"));
+        let approver = FakeApprover {
+            grant: true,
+            asked: Mutex::new(Vec::new()),
+        };
+        let input = input("{}");
+        let call = |connection: &FakeConnection, offered: &Offered| {
+            tauri::async_runtime::block_on(run_call(
+                connection,
+                &approver,
+                &host,
+                Some(dir.path()),
+                offered,
+                &input,
+            ))
+        };
+        let asked = || approver.asked.lock().map(|a| a.len()).unwrap_or_default();
+        let search = offered(Risk::ConnectorWrite);
+        call(&connection, &search);
+        let offer = approver
+            .asked
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|request| request.chat_allow.clone())
+            .unwrap();
+        assert_eq!(offer.key.resource, "aaaaaaaa11@mcp.example.com/search");
+        // What the broker does when the user answers "Allow in this chat".
+        host.chat_allows.commit(offer, || true).unwrap();
+        host.guard.mark(4);
+        call(&connection, &search);
+        assert_eq!(asked(), 1);
+        assert!(read_audit(dir.path()).contains("allowed in this chat"));
+        // Another tool of the same connector still asks.
+        let close = Offered {
+            tool: "close".into(),
+            ..offered(Risk::ConnectorWrite)
+        };
+        call(&connection, &close);
+        assert_eq!(asked(), 2);
+        // The same connector moved to another server asks again.
+        let mut moved = FakeConnection::new(ok("x"));
+        if let Some(target) = moved.target.as_mut() {
+            target.url = "https://other.example.com/mcp".into();
         }
-        let out = run(connection, false, false, "{}");
-        assert_eq!((out.asked.len(), out.calls), (0, 1));
-        assert!(out.audit.contains("for this session"));
+        call(&moved, &search);
+        assert_eq!(asked(), 3);
+        // A destructive tool's card never offers it.
+        call(&connection, &offered(Risk::ConnectorDestructive));
+        let last = approver.asked.lock().unwrap().last().cloned().unwrap();
+        assert!(last.chat_allow.is_none());
     }
 
     #[test]
     fn a_call_dropped_mid_flight_ends_interrupted_and_is_audited() {
         let dir = tempfile::tempdir().unwrap();
-        let mut connection = FakeConnection::new(PermissionMode::Allow, ok("x"));
+        let mut connection = FakeConnection::new(ok("x"));
         connection.answer = None;
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),
         };
-        let host = FakeHost::default();
-        let offered = offered(false);
+        let host = FakeHost::at(PermissionLevel::Full);
+        let offered = offered(Risk::ConnectorWrite);
         let input = input("{}");
         let finished = tauri::async_runtime::block_on(async {
             let call = run_call(
@@ -1074,7 +1263,7 @@ mod tests {
         );
         let audit = read_audit(dir.path());
         assert!(audit.contains("\"interrupted\""));
-        assert!(host.untrusted.lock().unwrap().is_empty());
+        assert!(host.marked().is_empty());
     }
 
     /// A host that stores every card state like the app does.
@@ -1089,10 +1278,19 @@ mod tests {
         }
         fn notice(&self, _conversation_id: i64) {}
         fn activity(&self, _conversation_id: i64) {}
-        fn guarded(&self, _conversation_id: i64, _connector_id: &str) -> bool {
+        fn level(&self) -> PermissionLevel {
+            PermissionLevel::Full
+        }
+        fn guard(&self, _conversation_id: i64) -> bool {
             false
         }
-        fn mark_untrusted(&self, _conversation_id: i64, _connector_id: &str) {}
+        fn mark_outside(&self, _conversation_id: i64) {}
+        fn allowed_in_chat(&self, _key: &ChatAllowKey) -> bool {
+            false
+        }
+        fn offer(&self, key: ChatAllowKey) -> ChatOffer {
+            ChatAllows::default().offer(key)
+        }
     }
 
     #[test]
@@ -1102,7 +1300,7 @@ mod tests {
         let conversation = crate::chat_store::insert_conversation(&conn, "p1", "t").unwrap();
         let row =
             crate::chat_store::insert_in_progress_assistant(&conn, conversation, None).unwrap();
-        let mut connection = FakeConnection::new(PermissionMode::Allow, ok("x"));
+        let mut connection = FakeConnection::new(ok("x"));
         connection.answer = None;
         let approver = FakeApprover {
             grant: true,
@@ -1112,7 +1310,7 @@ mod tests {
             records: Mutex::new(Kept::default()),
             reply: Some((dir.path(), row)),
         };
-        let offered = offered(false);
+        let offered = offered(Risk::ConnectorWrite);
         let input = CallInput {
             conversation_id: conversation,
             ..input("{}")
@@ -1138,26 +1336,100 @@ mod tests {
     #[test]
     fn audit_entries_never_hold_arguments_results_or_the_url_secret() {
         let out = run(
-            FakeConnection::new(PermissionMode::Allow, ok("private result")),
+            FakeConnection::new(ok("private result")),
             true,
-            false,
+            PermissionLevel::Ask,
+            Risk::ConnectorWrite,
             "{\"q\":\"private query\"}",
         );
         assert!(out.audit.contains("mcp.example.com"));
         assert!(out.audit.contains("\"execute\""));
         assert!(!out.audit.contains("private"));
         assert!(!out.audit.contains("s3cret"));
+        let first = out.audit.lines().next().unwrap_or_default();
+        assert!(first.contains("\"decide\"") && first.contains("level ask"));
+        assert!(
+            first.contains("[connector_write]") && first.contains("mcp.example.com"),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn a_call_whose_decision_cannot_be_audited_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let not_a_folder = dir.path().join("audit");
+        std::fs::write(&not_a_folder, "a file where the audit folder should be").unwrap();
+        let connection = FakeConnection::new(ok("x"));
+        let approver = FakeApprover {
+            grant: true,
+            asked: Mutex::new(Vec::new()),
+        };
+        let host = FakeHost::at(PermissionLevel::Full);
+        let offered = offered(Risk::ConnectorRead);
+        let input = input("{}");
+        let result = tauri::async_runtime::block_on(run_call(
+            &connection,
+            &approver,
+            &host,
+            Some(&not_a_folder),
+            &offered,
+            &input,
+        ));
+        assert!(result.content.contains("\"io\""));
+        assert!(approver.asked.lock().unwrap().is_empty());
+        assert!(connection.calls.lock().unwrap().is_empty());
+        assert_eq!(host.statuses(), [CallStatus::Error]);
+        assert!(host.marked().is_empty());
+    }
+
+    #[test]
+    fn a_view_call_counts_as_made_after_outside_content() {
+        for (level, risk, asks) in [
+            (PermissionLevel::Automatic, Risk::ConnectorWrite, true),
+            (PermissionLevel::Automatic, Risk::ConnectorRead, false),
+            (PermissionLevel::Full, Risk::ConnectorWrite, false),
+            (PermissionLevel::Full, Risk::ConnectorDestructive, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let connection = FakeConnection::new(ok("x"));
+            let approver = FakeApprover {
+                grant: true,
+                asked: Mutex::new(Vec::new()),
+            };
+            let host = FakeHost::at(level);
+            let offered = Offered {
+                app: true,
+                ..offered(risk)
+            };
+            let input = input("{}");
+            tauri::async_runtime::block_on(run_call(
+                &connection,
+                &approver,
+                &ViewHost(&host),
+                Some(dir.path()),
+                &offered,
+                &input,
+            ));
+            let asked = approver.asked.lock().unwrap().clone();
+            let case = format!("{level:?} {risk:?}");
+            assert_eq!(asked.len(), usize::from(asks), "{case}");
+            if let Some(request) = asked.last() {
+                assert!(request.after_browsing, "{case}");
+                assert!(read_audit(dir.path()).contains("read web pages or connector results"));
+            }
+            assert_eq!(connection.calls.lock().unwrap().len(), 1, "{case}");
+        }
+        // The same host outside a view has no guard on.
+        assert!(!FakeHost::at(PermissionLevel::Automatic).guard(4));
     }
 
     #[test]
     fn server_errors_and_timeouts_go_back_to_the_model() {
         let failed = run(
-            FakeConnection::new(
-                PermissionMode::Allow,
-                Err(CallError::Server("no such issue".into())),
-            ),
+            FakeConnection::new(Err(CallError::Server("no such issue".into()))),
             true,
-            false,
+            PermissionLevel::Full,
+            Risk::ConnectorWrite,
             "{}",
         );
         let value: Value = serde_json::from_str(&failed.result.content).unwrap_or_default();
@@ -1165,36 +1437,37 @@ mod tests {
         assert_eq!(value["message"], "no such issue");
         assert_eq!(failed.host.statuses().last(), Some(&CallStatus::Error));
         let timed_out = run(
-            FakeConnection::new(PermissionMode::Allow, Err(CallError::Timeout)),
+            FakeConnection::new(Err(CallError::Timeout)),
             true,
-            false,
+            PermissionLevel::Full,
+            Risk::ConnectorWrite,
             "{}",
         );
         let value: Value = serde_json::from_str(&timed_out.result.content).unwrap_or_default();
         assert_eq!(value["timed_out"], true);
-        assert!(
-            timed_out
-                .host
-                .untrusted
-                .lock()
-                .map(|u| u.is_empty())
-                .unwrap_or_default()
-        );
+        assert!(timed_out.host.marked().is_empty());
     }
 
     #[test]
     fn invalid_arguments_and_a_missing_connector_fail_without_a_call() {
         let bad = run(
-            FakeConnection::new(PermissionMode::Allow, ok("x")),
+            FakeConnection::new(ok("x")),
             true,
-            false,
+            PermissionLevel::Full,
+            Risk::ConnectorWrite,
             "[1]",
         );
         assert_eq!(bad.calls, 0);
         assert!(bad.result.content.contains("invalid_arguments"));
-        let mut gone = FakeConnection::new(PermissionMode::Allow, ok("x"));
-        gone.permission = None;
-        let out = run(gone, true, false, "{}");
+        let mut gone = FakeConnection::new(ok("x"));
+        gone.target = None;
+        let out = run(
+            gone,
+            true,
+            PermissionLevel::Full,
+            Risk::ConnectorWrite,
+            "{}",
+        );
         assert_eq!(out.calls, 0);
         assert!(out.result.content.contains("unavailable"));
     }
@@ -1222,7 +1495,7 @@ mod tests {
     }
 
     fn dispatch(tools: &ChatTools, name: &str, images: bool) -> (ToolRun, FakeHost) {
-        let connection = FakeConnection::new(PermissionMode::Allow, picture());
+        let connection = FakeConnection::new(picture());
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),
@@ -1256,7 +1529,7 @@ mod tests {
     #[test]
     fn calls_with_a_repeated_model_id_keep_their_own_cards() {
         let tools = chat_tools(false);
-        let connection = FakeConnection::new(PermissionMode::Allow, ok("hit"));
+        let connection = FakeConnection::new(ok("hit"));
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),

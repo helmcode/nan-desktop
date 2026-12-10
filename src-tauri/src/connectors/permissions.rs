@@ -1,65 +1,41 @@
-//! When a connector tool asks first, the approval card it shows, and its
-//! audit entries.
-//!
-//! A connector in "Always ask" asks for every call; "Allow without asking"
-//! (stored, or for this session) runs calls without a card, except tools the
-//! server marks as destructive, which ask every time, and calls made after
-//! web pages or another connector's results reached the conversation, whose
-//! text the user has not seen and may carry instructions (the
-//! untrusted-content guard; a connector's own results never guard its next
-//! calls). Audit entries name the connector, its host and the tool: never
-//! arguments, results or credentials.
+//! The approval card a connector tool call shows when the permission level
+//! asks, and the call's audit entries. Audit entries name the connector,
+//! its host, the tool and its risk class: never arguments, results or
+//! credentials.
 
+use crate::permissions::{ChatOffer, Risk};
 use crate::tools::ApprovalRequest;
 use crate::tools::audit::{self, AuditEntry};
 
-use super::model::PermissionMode;
 use super::tools::Offered;
 
 /// Card action of a call that asks, and audit `action` of every connector
 /// call.
 const ACTION: &str = "connector_tool";
-/// Card action of a destructive tool.
+/// Card action of a tool the server marks as destructive.
 const ACTION_DESTRUCTIVE: &str = "connector_destructive";
 
-/// Whether a call shows an approval card first, and why.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Asks {
-    /// It runs without a card.
-    No,
-    /// Its permission asks: "Always ask", or a destructive tool.
-    Permission,
-    /// Only the untrusted-content guard asks.
-    Guard,
-}
-
-/// Whether a call shows an approval card first. `guarded` is whether web
-/// pages or another connector's results already reached the conversation.
-pub fn must_ask(
-    mode: PermissionMode,
-    session_allowed: bool,
-    destructive: bool,
-    guarded: bool,
-) -> Asks {
-    if destructive || (mode == PermissionMode::Ask && !session_allowed) {
-        Asks::Permission
-    } else if guarded {
-        Asks::Guard
-    } else {
-        Asks::No
-    }
+/// The "Allow in this chat" resource of a connector tool: the connector id,
+/// the host of its server (`host_of` its URL) and the tool name. Connector
+/// ids hold no `@` or `/`, so a connector moved to another server asks
+/// again.
+pub fn chat_resource(offered: &Offered, host: &str) -> String {
+    format!("{}@{host}/{}", offered.connector_id, offered.tool)
 }
 
 /// The inline card for a call of `offered` in `conversation_id`, showing
-/// the bounded `arguments` preview. `after_untrusted` marks the card as
-/// asked only because of the untrusted-content guard.
+/// the bounded `arguments` preview. `after_browsing` marks the card as
+/// asked because of the outside-content guard; `chat_allow` is the "Allow
+/// in this chat" offer, when the risk allows one.
 pub fn approval_request(
     conversation_id: i64,
     offered: &Offered,
     arguments: &str,
-    after_untrusted: bool,
+    after_browsing: bool,
+    chat_allow: Option<ChatOffer>,
 ) -> ApprovalRequest {
-    let action = if offered.destructive {
+    let destructive = offered.risk == Risk::ConnectorDestructive;
+    let action = if destructive {
         ACTION_DESTRUCTIVE
     } else {
         ACTION
@@ -68,7 +44,7 @@ pub fn approval_request(
         "El asistente quiere usar la herramienta «{}» del conector {}.",
         offered.tool, offered.connector
     );
-    if offered.destructive {
+    if destructive {
         text.push_str(" El servidor la marca como destructiva: puede borrar o cambiar datos.");
     }
     ApprovalRequest {
@@ -84,13 +60,11 @@ pub fn approval_request(
         diff_preview: Some(arguments.to_string()),
         permanent: false,
         expires_in_secs: crate::tools::PROPOSAL_TTL.as_secs(),
-        after_browsing: after_untrusted,
+        after_browsing,
         share: None,
         action_summary: None,
         in_chrome: false,
-        // Connector calls follow their own permission, not "Allow in this
-        // chat".
-        chat_allow: None,
+        chat_allow,
     }
 }
 
@@ -111,14 +85,10 @@ pub fn audit_entry(
         grant_id: None,
         profile_id: None,
         detail: Some(format!(
-            "connector \"{}\" ({host}) tool \"{}\"{}: {how}",
+            "connector \"{}\" ({host}) tool \"{}\" [{}]: {how}",
             offered.connector,
             offered.tool,
-            if offered.destructive {
-                " [destructive]"
-            } else {
-                ""
-            }
+            offered.risk.as_str()
         )),
     }
 }
@@ -134,83 +104,79 @@ pub fn host_of(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::{ChatAllowKey, ChatAllows};
 
-    fn offered(destructive: bool) -> Offered {
+    fn offered(risk: Risk) -> Offered {
         Offered {
             connector_id: "aaaaaaaa11".into(),
             connector: "Tickets".into(),
             tool: "close_issue".into(),
-            destructive,
+            risk,
             app: false,
         }
     }
 
     #[test]
-    fn ask_mode_asks_allow_mode_runs_and_destructive_always_asks() {
-        assert_eq!(
-            must_ask(PermissionMode::Ask, false, false, false),
-            Asks::Permission
-        );
-        assert_eq!(must_ask(PermissionMode::Ask, true, false, false), Asks::No);
-        assert_eq!(
-            must_ask(PermissionMode::Allow, false, false, false),
-            Asks::No
-        );
-        assert_eq!(
-            must_ask(PermissionMode::Allow, false, true, false),
-            Asks::Permission
-        );
-        assert_eq!(
-            must_ask(PermissionMode::Allow, true, true, false),
-            Asks::Permission
-        );
-    }
-
-    #[test]
-    fn the_guard_asks_only_when_the_permission_would_not() {
-        assert_eq!(
-            must_ask(PermissionMode::Allow, false, false, true),
-            Asks::Guard
-        );
-        assert_eq!(
-            must_ask(PermissionMode::Ask, true, false, true),
-            Asks::Guard
-        );
-        assert_eq!(
-            must_ask(PermissionMode::Ask, false, false, true),
-            Asks::Permission
-        );
-        assert_eq!(
-            must_ask(PermissionMode::Allow, false, true, true),
-            Asks::Permission
-        );
-        let request = approval_request(7, &offered(false), "{}", true);
-        assert!(request.after_browsing);
-        assert!(!approval_request(7, &offered(false), "{}", false).after_browsing);
-    }
-
-    #[test]
     fn the_card_names_the_connector_and_tool_and_shows_the_arguments() {
-        let request = approval_request(7, &offered(false), "{\"id\": 3}", false);
+        let request = approval_request(
+            7,
+            &offered(Risk::ConnectorWrite),
+            "{\"id\": 3}",
+            false,
+            None,
+        );
         assert_eq!(request.action, "connector_tool");
         assert_eq!(request.summary, "Tickets · close_issue");
         assert_eq!(request.diff_preview.as_deref(), Some("{\"id\": 3}"));
         assert_eq!(request.conversation_id, Some(7));
         assert!(request.path.is_none() && request.command.is_none());
-        let destructive = approval_request(7, &offered(true), "{}", false);
+        assert!(!request.after_browsing && request.chat_allow.is_none());
+        let destructive =
+            approval_request(7, &offered(Risk::ConnectorDestructive), "{}", true, None);
         assert_eq!(destructive.action, "connector_destructive");
         assert!(destructive.text.contains("destructiva"));
+        assert!(destructive.after_browsing);
     }
 
     #[test]
-    fn audit_entries_carry_the_host_only_and_never_arguments() {
+    fn the_card_carries_the_allow_in_this_chat_offer_it_is_given() {
+        let tool = offered(Risk::ConnectorWrite);
+        let resource = chat_resource(&tool, "mcp.example.com");
+        assert_eq!(resource, "aaaaaaaa11@mcp.example.com/close_issue");
+        let key = ChatAllowKey::offered(7, tool.risk, &resource);
+        let offer = key.map(|key| ChatAllows::default().offer(key));
+        assert!(
+            approval_request(7, &tool, "{}", false, offer)
+                .chat_allow
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_chat_allow_resource_changes_with_the_server() {
+        let tool = offered(Risk::ConnectorWrite);
+        assert_ne!(
+            chat_resource(&tool, "mcp.example.com"),
+            chat_resource(&tool, "other.example.com")
+        );
+    }
+
+    #[test]
+    fn audit_entries_carry_the_host_and_risk_only_and_never_arguments() {
         let host = host_of("https://user:pw@mcp.example.com/path?token=s3cret");
         assert_eq!(host, "mcp.example.com");
-        let entry = audit_entry("execute", "ok", &offered(true), &host, "allow mode");
+        let entry = audit_entry(
+            "decide",
+            "ok",
+            &offered(Risk::ConnectorDestructive),
+            &host,
+            "level automatic: asked",
+        );
         let detail = entry.detail.unwrap_or_default();
         assert_eq!(entry.action, "connector_tool");
         assert!(detail.contains("Tickets") && detail.contains("close_issue"));
-        assert!(detail.contains("[destructive]"));
+        assert!(detail.contains("[connector_destructive]"));
+        assert!(detail.contains("level automatic"));
         assert!(!detail.contains("s3cret") && !detail.contains("pw"));
         assert_eq!(host_of("not a url"), "unknown");
     }

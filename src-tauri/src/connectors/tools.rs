@@ -12,6 +12,7 @@ use rmcp::model::{CallToolResult, ContentBlock, ResourceContents, Tool};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::permissions::Risk;
 use crate::tools::MAX_OUTPUT_BYTES;
 
 /// Longest function name the model APIs accept.
@@ -38,8 +39,8 @@ pub struct Offered {
     pub connector: String,
     /// The MCP tool name sent in `tools/call`.
     pub tool: String,
-    /// The server marks the tool as destructive: it always asks.
-    pub destructive: bool,
+    /// The tool's risk class from its annotations when it was offered.
+    pub risk: Risk,
     /// The tool has an MCP App view.
     pub app: bool,
 }
@@ -69,7 +70,7 @@ impl ToolMap {
                     connector_id: entry.connector_id.clone(),
                     connector: entry.connector.clone(),
                     tool: entry.tool.name.to_string(),
-                    destructive: is_destructive(&entry.tool),
+                    risk: risk_of(&entry.tool),
                     app: super::apps::resource_uri(&entry.tool).is_some(),
                 },
             );
@@ -91,10 +92,14 @@ impl ToolMap {
     }
 }
 
-/// Whether the server marks `tool` as destructive. Only an explicit
-/// `destructiveHint: true` counts: most servers do not annotate their tools.
-pub fn is_destructive(tool: &Tool) -> bool {
-    tool.annotations.as_ref().and_then(|a| a.destructive_hint) == Some(true)
+/// The risk class of `tool` from its annotations. Only explicit hints
+/// count: most servers do not annotate their tools, which then write.
+pub fn risk_of(tool: &Tool) -> Risk {
+    let hints = tool.annotations.as_ref();
+    Risk::for_connector(
+        hints.and_then(|a| a.read_only_hint) == Some(true),
+        hints.and_then(|a| a.destructive_hint) == Some(true),
+    )
 }
 
 /// `c<id8>__<tool>`: the first 8 characters of the connector id and the
@@ -367,17 +372,45 @@ mod tests {
     }
 
     #[test]
-    fn destructive_tools_are_flagged_and_schemas_get_an_object_type() {
+    fn offered_tools_carry_their_risk_and_schemas_get_an_object_type() {
         let mut wipe = tool("wipe");
         wipe.annotations = Some(ToolAnnotations::new().destructive(true));
         wipe.input_schema = Arc::new(serde_json::Map::new());
         let map = ToolMap::new(&[entry("aaaaaaaa11", "Docs", wipe)]);
         let offered = map.get("caaaaaaaa__wipe");
-        assert_eq!(offered.map(|o| o.destructive), Some(true));
+        assert_eq!(offered.map(|o| o.risk), Some(Risk::ConnectorDestructive));
         assert_eq!(
             map.definitions()[0]["function"]["parameters"]["type"],
             "object"
         );
+    }
+
+    #[test]
+    fn annotated_tools_get_their_risk_and_unannotated_tools_write() {
+        let cases = [
+            (None, Risk::ConnectorWrite),
+            (
+                Some(ToolAnnotations::new().read_only(true)),
+                Risk::ConnectorRead,
+            ),
+            (
+                Some(ToolAnnotations::new().destructive(true)),
+                Risk::ConnectorDestructive,
+            ),
+            (
+                Some(ToolAnnotations::new().read_only(true).destructive(true)),
+                Risk::ConnectorDestructive,
+            ),
+            (
+                Some(ToolAnnotations::new().read_only(false).destructive(false)),
+                Risk::ConnectorWrite,
+            ),
+        ];
+        for (annotations, risk) in cases {
+            let mut t = tool("t");
+            t.annotations = annotations.clone();
+            assert_eq!(risk_of(&t), risk, "{annotations:?}");
+        }
     }
 
     #[test]

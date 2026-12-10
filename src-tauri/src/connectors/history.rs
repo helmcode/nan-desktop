@@ -108,12 +108,9 @@ mod tests {
             connector: "Tickets".into(),
             tool: "search".into(),
             status,
-            destructive: false,
             arguments: "{}".into(),
             result: None,
             truncated: false,
-            guarded: false,
-            allowed: false,
             app: false,
         }
     }
@@ -161,6 +158,30 @@ mod tests {
         );
         save(&conn, first, &[]).unwrap();
         assert_eq!(load(&conn, conversation).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stored_call_with_removed_keys_loads_and_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = chat_store::open_db(dir.path()).unwrap();
+        let conversation = chat_store::insert_conversation(&conn, "p1", "t").unwrap();
+        let reply = chat_store::insert_in_progress_assistant(&conn, conversation, None).unwrap();
+        let stored = r#"[{"conversation_id":1,"call_id":"a","connector_id":"aaaaaaaa11",
+            "connector":"Tickets","tool":"search","status":"done","destructive":true,
+            "arguments":"{}","result":null,"truncated":false,"guarded":true,
+            "allowed":true,"app":false}]"#;
+        conn.execute(
+            "UPDATE messages SET connector_calls = ?1 WHERE id = ?2",
+            rusqlite::params![stored, reply],
+        )
+        .unwrap();
+        let loaded = load(&conn, conversation).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].calls, [event("a", CallStatus::Done)]);
+        let written = serde_json::to_string(&loaded[0].calls).unwrap();
+        for key in ["destructive", "guarded", "allowed"] {
+            assert!(!written.contains(key), "{key}");
+        }
     }
 
     #[test]

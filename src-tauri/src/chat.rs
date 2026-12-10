@@ -1313,11 +1313,13 @@ pub fn chat_send(
     // Only once the user's message is persisted (a send that failed before
     // this point changes nothing): a new message (not a "continue") lets a
     // browser the user closed be used again and ends this conversation's
-    // untrusted-content guard.
+    // outside-content guard.
     if send_starts_new_task(continuation) {
         crate::browser::user_message_sent(&app);
         app.state::<tools::ToolsState>()
-            .clear_untrusted(conversation_id);
+            .permissions
+            .browsed
+            .clear(conversation_id);
     }
 
     let state = app.state::<ChatState>();

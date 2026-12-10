@@ -10,7 +10,7 @@
 //! next file is built on a copy, written off the async runtime, and only
 //! then becomes the state, so a failed write changes nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,7 +29,7 @@ use crate::credentials::{CredError, CredentialStore};
 use super::client::{self, ConnectError, Target};
 use super::model::{
     AuthKind, ConnectorDef, ConnectorPrefs, ConnectorView, ConnectorsFile, FailReason, Origin,
-    PermissionMode, Snapshot, Status, TOOL_WARNING_LIMIT, ToolInfo, ToolView,
+    Snapshot, Status, TOOL_WARNING_LIMIT, ToolInfo, ToolView,
 };
 use super::oauth;
 use super::secrets::{self, Credentials, Secrets};
@@ -136,17 +136,10 @@ pub enum Change {
         id: String,
         enabled: bool,
     },
-    SetMode {
-        id: String,
-        mode: PermissionMode,
-    },
     SetTool {
         id: String,
         tool: String,
         enabled: bool,
-    },
-    SetDefaultMode {
-        mode: PermissionMode,
     },
     Reconnect {
         id: String,
@@ -158,10 +151,6 @@ pub enum Change {
         id: String,
     },
     Delete {
-        id: String,
-    },
-    /// "Allow without asking" until the app quits or the realm changes.
-    AllowForSession {
         id: String,
     },
 }
@@ -184,8 +173,6 @@ struct State {
     file: ConnectorsFile,
     live: HashMap<String, Live>,
     next_generation: u64,
-    /// Connectors allowed without asking for this session (never stored).
-    session_allow: HashSet<String>,
     authorizations: authorize::Authorizations,
 }
 
@@ -235,18 +222,8 @@ impl Manager {
         snapshot_of(&state)
     }
 
-    /// Add or edit a connector from the dialog. A new connector starts in
-    /// "Allow without asking" only when the default says so and `confirm`
-    /// said yes; see [`settings::saved_mode`].
-    pub async fn save<F, Fut>(
-        &self,
-        request: SaveRequest,
-        confirm: F,
-    ) -> Result<SaveOutcome, String>
-    where
-        F: FnOnce(Confirmation) -> Fut,
-        Fut: Future<Output = bool>,
-    {
+    /// Add or edit a connector from the dialog. A new connector starts on.
+    pub async fn save(&self, request: SaveRequest) -> Result<SaveOutcome, String> {
         self.sync().await;
         let SaveRequest { draft, force } = request;
         let (realm, current, others) = {
@@ -291,22 +268,15 @@ impl Manager {
             }
             test
         };
-        let allow_new = current.is_none()
-            && self.inner.state.lock().await.file.default_mode == PermissionMode::Allow
-            && confirm(Confirmation {
-                connector: def.name.clone(),
-                session: false,
-            })
-            .await;
 
         let _writing = self.inner.writing.lock().await;
         self.inner.sync_locked().await;
-        let (mut next, session_allowed) = {
+        let mut next = {
             let state = self.inner.state.lock().await;
             if state.realm.as_ref() != Some(&realm) {
                 return Err(SIGNED_OUT.into());
             }
-            (state.file.clone(), state.session_allow.contains(&id))
+            state.file.clone()
         };
         let (current, others) = editing(&next, &draft)?;
         if let Err(errors) = validate::validate(&draft, &others, current.as_ref()) {
@@ -316,14 +286,14 @@ impl Manager {
             Some(slot) => *slot = def.clone(),
             None => next.connectors.push(def.clone()),
         }
-        let mode = settings::saved_mode(
-            &mut next,
-            current.as_ref(),
-            &def,
-            allow_new,
-            session_allowed,
-        );
-        settings::audit_saved(&realm.dir, &def, &mode)?;
+        let enabled = next
+            .prefs
+            .entry(def.id.clone())
+            .or_insert_with(|| ConnectorPrefs {
+                enabled: true,
+                ..ConnectorPrefs::default()
+            })
+            .enabled;
 
         let (stored_def, stored_draft, previous) = (def.clone(), draft, current.clone());
         let stored = self
@@ -332,14 +302,10 @@ impl Manager {
                 secrets.save(&stored_def, &stored_draft, previous.as_ref())
             })
             .await;
-        if let Err(error) = stored {
-            settings::audit_save_failed(&realm.dir, &def, &mode);
-            return Err(error);
-        }
+        stored?;
         let mut state = match self.inner.commit(&realm, next).await {
             Ok(state) => state,
             Err(error) => {
-                settings::audit_save_failed(&realm.dir, &def, &mode);
                 // The vault may already hold the new secrets while the file
                 // keeps the old definition, so neither set is trusted: both
                 // are deleted and the card asks for them again.
@@ -373,10 +339,7 @@ impl Manager {
             })
             .await;
         state.authorizations.cancel(&id);
-        if mode.end_session {
-            state.session_allow.remove(&id);
-        }
-        if mode.enabled {
+        if enabled {
             self.inner.start(&mut state, &id);
         } else {
             state.live.remove(&id);
@@ -386,33 +349,16 @@ impl Manager {
         Ok(SaveOutcome::Saved { id, test })
     }
 
-    /// Apply a change without asking for a confirmation.
-    #[cfg(test)]
+    /// Apply a change from the section and return the new snapshot.
     pub async fn change(&self, change: Change) -> Result<Snapshot, String> {
-        self.change_checked(change, |_| Ok(())).await
-    }
-
-    /// Apply a change from the section and return the new snapshot, once
-    /// `check` accepted the synced state it applies to (under the
-    /// `writing` lock).
-    async fn change_checked(
-        &self,
-        change: Change,
-        check: impl FnOnce(&State) -> Result<(), String>,
-    ) -> Result<Snapshot, String> {
         let _writing = self.inner.writing.lock().await;
         self.inner.sync_locked().await;
         let (realm, mut next) = {
             let state = self.inner.state.lock().await;
-            check(&state)?;
             (state.realm.clone().ok_or(SIGNED_OUT)?, state.file.clone())
         };
         let mut cleanup = Ok(());
         let state = match change {
-            Change::SetDefaultMode { mode } => {
-                next.default_mode = mode;
-                self.inner.commit(&realm, next).await?
-            }
             Change::SetEnabled { id, enabled } => {
                 prefs_mut(&mut next, &id)?.enabled = enabled;
                 let mut state = self.inner.commit(&realm, next).await?;
@@ -421,20 +367,6 @@ impl Manager {
                 } else {
                     state.live.remove(&id);
                 }
-                state
-            }
-            Change::SetMode { id, mode } => {
-                prefs_mut(&mut next, &id)?.permission_mode = mode;
-                let mut state = self.inner.commit(&realm, next).await?;
-                if mode == PermissionMode::Ask {
-                    state.session_allow.remove(&id);
-                }
-                state
-            }
-            Change::AllowForSession { id } => {
-                let mut state = self.inner.state.lock().await;
-                find_def(&state.file, &id)?;
-                state.session_allow.insert(id);
                 state
             }
             Change::SetTool { id, tool, enabled } => {
@@ -492,7 +424,6 @@ impl Manager {
                 next.prefs.remove(&id);
                 let mut state = self.inner.commit(&realm, next).await?;
                 state.live.remove(&id);
-                state.session_allow.remove(&id);
                 state.authorizations.cancel(&id);
                 drop(state);
                 self.inner.revoke(&realm, &def).await;
@@ -537,7 +468,6 @@ impl Inner {
         };
         let mut state = self.state.lock().await;
         state.live.clear();
-        state.session_allow.clear();
         state.authorizations = Default::default();
         state.file = file;
         state.realm = realm;
@@ -930,13 +860,6 @@ fn is_enabled(file: &ConnectorsFile, id: &str) -> bool {
     file.prefs.get(id).is_some_and(|p| p.enabled)
 }
 
-fn mode_of(file: &ConnectorsFile, id: &str) -> PermissionMode {
-    file.prefs
-        .get(id)
-        .map(|p| p.permission_mode)
-        .unwrap_or_default()
-}
-
 fn prefs_mut<'a>(file: &'a mut ConnectorsFile, id: &str) -> Result<&'a mut ConnectorPrefs, String> {
     find_def(file, id)?;
     Ok(file.prefs.entry(id.to_owned()).or_default())
@@ -976,7 +899,6 @@ fn snapshot_of(state: &State) -> Snapshot {
                 header_names: def.header_names.clone(),
                 oauth: def.oauth.clone(),
                 enabled: prefs.enabled,
-                permission_mode: prefs.permission_mode,
                 status,
                 tools,
             }
@@ -989,7 +911,6 @@ fn snapshot_of(state: &State) -> Snapshot {
         .sum();
     Snapshot {
         connectors,
-        default_mode: state.file.default_mode,
         enabled_tools,
         tool_warning_limit: TOOL_WARNING_LIMIT,
     }
@@ -1038,9 +959,7 @@ fn active_realm(app: &AppHandle) -> Option<RealmRef> {
 
 mod authorize;
 mod calls;
-mod settings;
 #[cfg(test)]
 mod tests;
 
-pub use calls::{CallError, Listed, Permission};
-pub use settings::Confirmation;
+pub use calls::{CallError, CallTarget, Listed};

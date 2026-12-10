@@ -36,13 +36,24 @@ pub enum AuthKind {
     None,
 }
 
-/// Whether the assistant asks before using this connector's tools.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionMode {
-    #[default]
-    Ask,
-    Allow,
+/// Per-connector preferences of the signed-in user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorPrefs {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub disabled_tools: BTreeSet<String>,
+}
+
+/// The whole `connectors.json` of one realm. Files written by development
+/// builds may carry `default_mode` and per-connector `permission_mode`:
+/// serde ignores them and they are not written back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorsFile {
+    #[serde(default)]
+    pub connectors: Vec<ConnectorDef>,
+    #[serde(default)]
+    pub prefs: BTreeMap<String, ConnectorPrefs>,
 }
 
 /// One connector as stored in `connectors.json`. Header names are kept
@@ -80,29 +91,6 @@ impl OAuthSettings {
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
     }
-}
-
-/// Per-connector preferences of the signed-in user.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConnectorPrefs {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub permission_mode: PermissionMode,
-    #[serde(default)]
-    pub disabled_tools: BTreeSet<String>,
-}
-
-/// The whole `connectors.json` of one realm.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConnectorsFile {
-    #[serde(default)]
-    pub connectors: Vec<ConnectorDef>,
-    #[serde(default)]
-    pub prefs: BTreeMap<String, ConnectorPrefs>,
-    /// Permission mode a new connector starts with.
-    #[serde(default)]
-    pub default_mode: PermissionMode,
 }
 
 /// Why a connector is in the error state. The renderer maps each to a
@@ -169,7 +157,6 @@ pub struct ConnectorView {
     pub header_names: Vec<String>,
     pub oauth: OAuthSettings,
     pub enabled: bool,
-    pub permission_mode: PermissionMode,
     pub status: Status,
     pub tools: Vec<ToolView>,
 }
@@ -178,7 +165,6 @@ pub struct ConnectorView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Snapshot {
     pub connectors: Vec<ConnectorView>,
-    pub default_mode: PermissionMode,
     /// Enabled tools of connected, enabled connectors.
     pub enabled_tools: usize,
     pub tool_warning_limit: usize,
@@ -192,7 +178,20 @@ mod tests {
     fn an_empty_file_reads_as_defaults() {
         let file: ConnectorsFile = serde_json::from_str("{}").unwrap();
         assert_eq!(file, ConnectorsFile::default());
-        assert_eq!(file.default_mode, PermissionMode::Ask);
+    }
+
+    #[test]
+    fn an_old_file_with_modes_loads_and_never_writes_them_again() {
+        let old = r#"{
+            "connectors": [],
+            "prefs": {"c1": {"enabled": true, "permission_mode": "allow", "disabled_tools": ["x"]}},
+            "default_mode": "allow"
+        }"#;
+        let file: ConnectorsFile = serde_json::from_str(old).unwrap();
+        let prefs = &file.prefs["c1"];
+        assert!(prefs.enabled && prefs.disabled_tools.contains("x"));
+        let written = serde_json::to_string(&file).unwrap();
+        assert!(!written.contains("permission_mode") && !written.contains("default_mode"));
     }
 
     #[test]

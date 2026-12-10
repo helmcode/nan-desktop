@@ -1,5 +1,5 @@
-//! What the chat needs from the manager: the tools on offer, each
-//! connector's permission, and the tool calls themselves over the
+//! What the chat needs from the manager: the tools on offer, the URL and
+//! risk class a call needs, and the tool calls themselves over the
 //! connector's running session.
 
 use std::path::PathBuf;
@@ -12,8 +12,9 @@ use rmcp::model::{
 use rmcp::service::ServiceError;
 
 use super::super::apps;
-use super::super::tools::{ChatTool, is_destructive};
-use super::{Manager, PermissionMode, Status, is_enabled, mode_of};
+use super::super::tools::{ChatTool, risk_of};
+use super::{Manager, Status, is_enabled};
+use crate::permissions::Risk;
 
 /// Longest server error message passed on, in characters.
 const MAX_ERROR_CHARS: usize = 1000;
@@ -32,17 +33,14 @@ pub struct ChatOffer {
     pub audit_dir: Option<PathBuf>,
 }
 
-/// How a connector is allowed to run tools.
+/// What a call needs from the connector at call time.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Permission {
-    pub mode: PermissionMode,
-    /// "Allow without asking" for this session.
-    pub session_allowed: bool,
+pub struct CallTarget {
     /// The connector URL, for the audit host.
     pub url: String,
-    /// The tool's `destructiveHint` in the connector's current listing,
-    /// read at call time; `None` when the tool is not listed now.
-    pub destructive: Option<bool>,
+    /// The tool's risk class in the connector's current listing; `None`
+    /// when the tool is not listed now.
+    pub risk: Option<Risk>,
 }
 
 /// Why a tool call produced no result.
@@ -117,22 +115,19 @@ impl Manager {
         offer
     }
 
-    /// The permission of connector `id` for `tool`, if the connector still
-    /// exists.
-    pub async fn permission(&self, id: &str, tool: &str) -> Option<Permission> {
+    /// The URL of connector `id` and the current risk of `tool`, if the
+    /// connector still exists.
+    pub async fn target(&self, id: &str, tool: &str) -> Option<CallTarget> {
         let state = self.inner.state.lock().await;
         let def = state.file.connectors.iter().find(|c| c.id == id)?;
-        let mode = mode_of(&state.file, id);
-        let destructive = state
+        let risk = state
             .live
             .get(id)
             .and_then(|live| live.tools.iter().find(|t| t.name == tool))
-            .map(is_destructive);
-        Some(Permission {
-            mode,
-            session_allowed: state.session_allow.contains(id),
+            .map(risk_of);
+        Some(CallTarget {
             url: def.url.clone(),
-            destructive,
+            risk,
         })
     }
 

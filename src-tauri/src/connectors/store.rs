@@ -44,13 +44,10 @@ pub fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connectors::model::{ConnectorDef, ConnectorPrefs, PermissionMode};
+    use crate::connectors::model::{ConnectorDef, ConnectorPrefs};
 
     fn sample() -> ConnectorsFile {
-        let mut file = ConnectorsFile {
-            default_mode: PermissionMode::Allow,
-            ..ConnectorsFile::default()
-        };
+        let mut file = ConnectorsFile::default();
         file.connectors.push(ConnectorDef {
             id: "a".into(),
             name: "Docs".into(),
@@ -90,6 +87,20 @@ mod tests {
         assert_eq!(load(dir.path()), ConnectorsFile::default());
         assert!(dir.path().join(CORRUPT_NAME).exists());
         assert!(!dir.path().join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn saving_an_old_file_drops_its_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            r#"{"connectors":[],"prefs":{},"default_mode":"allow"}"#,
+        )
+        .unwrap();
+        let file = load(dir.path());
+        save(dir.path(), &file).unwrap();
+        let written = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(!written.contains("default_mode"));
     }
 
     #[test]

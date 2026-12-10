@@ -9,7 +9,8 @@
 //! arguments and raw result. The view talks to the app only through the
 //! renderer's bridge; the privileged requests it may make end here: a call
 //! of a tool of the same connector ([`connectors_app_call`], through the
-//! same permission, approval card, audit and guard as a model call) and
+//! same decision table, approval card and audit as a model call, with the
+//! outside-content guard always on for calls a view makes) and
 //! opening an https link after the user confirms it
 //! ([`connectors_app_open_link`]). Tools marked as visible only to the app
 //! are never offered to the model.
@@ -28,8 +29,8 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager as _};
 
 use super::chat::{CallInput, Connection, run_app_call};
-use super::manager::{CallError, Listed, Manager, Permission};
-use super::tools::{Offered, is_destructive};
+use super::manager::{CallError, CallTarget, Listed, Manager};
+use super::tools::{Offered, risk_of};
 use crate::site_preview::{SiteRegistry, site_url};
 
 /// The extension's identifier in the client capabilities.
@@ -356,8 +357,8 @@ impl<'a, C> Recorder<'a, C> {
 }
 
 impl<C: Connection + Sync> Connection for Recorder<'_, C> {
-    fn permission(&self, id: &str, tool: &str) -> impl Future<Output = Option<Permission>> + Send {
-        self.inner.permission(id, tool)
+    fn target(&self, id: &str, tool: &str) -> impl Future<Output = Option<CallTarget>> + Send {
+        self.inner.target(id, tool)
     }
 
     fn call(
@@ -478,9 +479,9 @@ fn failed(content: &str) -> Value {
 }
 
 /// Call a tool of the view's own connector for the view. The tool must be
-/// listed, enabled and callable by apps; the call goes through the
-/// connector's permission like a model call. Returns the raw
-/// `CallToolResult`.
+/// listed, enabled and callable by apps; the call goes through the same
+/// decision table, approval card and audit as a model call, with the
+/// outside-content guard always on. Returns the raw `CallToolResult`.
 #[tauri::command]
 pub async fn connectors_app_call(app: AppHandle, request: CallRequest) -> Result<Value, String> {
     let manager = app
@@ -509,7 +510,7 @@ pub async fn connectors_app_call(app: AppHandle, request: CallRequest) -> Result
         connector_id: request.connector_id.clone(),
         connector: listed.connector.clone(),
         tool: request.tool.clone(),
-        destructive: is_destructive(&listed.tool),
+        risk: risk_of(&listed.tool),
         app: resource_uri(&listed.tool).is_some(),
     };
     let call_id = format!("app-{}", uuid::Uuid::new_v4().simple());
