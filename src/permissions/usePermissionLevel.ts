@@ -16,6 +16,8 @@ export interface PermissionLevelState {
   /// Asks the core for a level. False only when the change failed; the level
   /// shown afterwards is the one the core kept.
   choose: (level: PermissionLevel) => Promise<boolean>;
+  /// Hides the error of the last failed change.
+  clearFailed: () => void;
   reload: () => void;
 }
 
@@ -56,6 +58,8 @@ export function usePermissionLevel(): PermissionLevelState {
     setLoadRound((round) => round + 1);
   }, []);
 
+  const clearFailed = useCallback((): void => setFailed(false), []);
+
   const choose = useCallback(
     async (next: PermissionLevel): Promise<boolean> => {
       if (next === level) return true;
@@ -80,5 +84,5 @@ export function usePermissionLevel(): PermissionLevelState {
     [level],
   );
 
-  return { level, busy, failed, loadFailed, choose, reload };
+  return { level, busy, failed, loadFailed, choose, clearFailed, reload };
 }

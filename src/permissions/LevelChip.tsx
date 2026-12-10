@@ -14,15 +14,15 @@ import "./permissions.css";
 export function LevelChip({ permission }: { permission: PermissionLevelState }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const popId = useId();
 
+  const { clearFailed } = permission;
   const close = useCallback(() => {
     setOpen(false);
-    setFailed(false);
-  }, []);
+    clearFailed();
+  }, [clearFailed]);
   useOutsideClose(open, rootRef, close);
   useEscape(open, (e) => {
     e.preventDefault();
@@ -34,12 +34,9 @@ export function LevelChip({ permission }: { permission: PermissionLevelState }) 
   const title = t.permissions.levels[permission.level].title;
 
   const pick = async (level: PermissionLevel): Promise<void> => {
-    setFailed(false);
     if (await permission.choose(level)) {
       close();
       buttonRef.current?.focus();
-    } else {
-      setFailed(true);
     }
   };
 
@@ -55,7 +52,7 @@ export function LevelChip({ permission }: { permission: PermissionLevelState }) 
       <button
         ref={buttonRef}
         type="button"
-        className={`level-chip-btn${permission.level === "full" ? " level-full" : ""}`}
+        className={`ws-chip${permission.level === "full" ? " ws-chip-wide" : ""}`}
         aria-label={`${t.permissions.chip}: ${title}`}
         title={t.permissions.chip}
         aria-haspopup="dialog"
@@ -69,11 +66,11 @@ export function LevelChip({ permission }: { permission: PermissionLevelState }) 
         }}
       >
         <IconShield size={14} />
-        <span>{title}</span>
+        <span className="ws-chip-label">{title}</span>
         <IconChevronDown size={12} />
       </button>
       {open && (
-        <div id={popId} className="level-chip-pop" role="dialog" aria-label={t.permissions.chip}>
+        <div id={popId} className="ws-menu level-chip-pop" role="dialog" aria-label={t.permissions.chip}>
           <LevelOptions
             value={permission.level}
             disabled={permission.busy}
@@ -82,7 +79,7 @@ export function LevelChip({ permission }: { permission: PermissionLevelState }) 
             focusOnMount
             compact
           />
-          {failed && (
+          {permission.failed && (
             <p className="inline-error" role="alert">
               {t.permissions.failed}
             </p>

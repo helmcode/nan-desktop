@@ -209,7 +209,7 @@ export function onApprovalResolved(handler: (res: ApprovalResolved) => void): Pr
 }
 
 // ---------------------------------------------------------------------------
-// In-app browser backend
+// Browser backend and Chrome extension
 // ---------------------------------------------------------------------------
 
 export type { BrowserBackend };
@@ -257,6 +257,10 @@ export function normalizeExtensionStatus(value: unknown): ExtensionStatus {
 export async function getExtensionStatus(): Promise<ExtensionStatus> {
   return normalizeExtensionStatus(await invoke<unknown>("extension_status"));
 }
+
+// ---------------------------------------------------------------------------
+// Folder grants - src-tauri/src/tools/mod.rs
+// ---------------------------------------------------------------------------
 
 /// Open the native folder picker and grant the chosen folder. Null when
 /// the picker was cancelled.

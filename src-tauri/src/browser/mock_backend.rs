@@ -1133,11 +1133,11 @@ mod core_gates {
             )]
         );
         assert_eq!(outcome.calls, ["describe 6"], "no click call");
-        let allow_mode = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+        let full_access = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             ask_mode(b, g, s);
             g.level = PermissionLevel::Full;
         };
-        let outcome = run(SHOP, &allow_mode, BrowserCall::Click { element_id: 6 });
+        let outcome = run(SHOP, &full_access, BrowserCall::Click { element_id: 6 });
         assert_eq!(outcome.answer["ok"], true);
         assert!(outcome.asks.is_empty());
         assert_eq!(
@@ -1169,11 +1169,11 @@ mod core_gates {
             )]
         );
         assert_eq!(outcome.calls, ["describe 3"], "nothing typed");
-        let allow_mode = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+        let full_access = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             ask_mode(b, g, s);
             g.level = PermissionLevel::Full;
         };
-        let outcome = run(SHOP, &allow_mode, typing());
+        let outcome = run(SHOP, &full_access, typing());
         assert_eq!(outcome.answer["ok"], true);
         assert!(outcome.asks.is_empty());
         assert_eq!(

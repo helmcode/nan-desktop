@@ -1317,6 +1317,7 @@ pub fn chat_send(
     if send_starts_new_task(continuation) {
         crate::browser::user_message_sent(&app);
         app.state::<tools::ToolsState>()
+            .permissions
             .browsed
             .clear(conversation_id);
     }

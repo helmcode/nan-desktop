@@ -25,7 +25,6 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     error: "",
     clearError: vi.fn(),
     refresh: vi.fn(async () => {}),
-    addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
     enableComputerWide: vi.fn(async () => true),
@@ -122,7 +121,7 @@ describe("FolderPicker", () => {
     expect(onChange).toHaveBeenLastCalledWith(["g1"]);
   });
 
-  it("keeps the whole-computer mode visible and asks before enabling it", () => {
+  it("keeps whole-computer access visible and asks before enabling it", () => {
     const { onAskComputerWide } = renderPicker(workspace(), []);
     fireEvent.click(chip());
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Whole computer, at your own risk" }));

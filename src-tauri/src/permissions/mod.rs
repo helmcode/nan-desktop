@@ -9,19 +9,22 @@
 //! - [`decide`]: the pure decision table every caller goes through.
 //! - [`ChatAllows`]: "Allow in this chat", in memory only.
 //! - [`BrowsingGuard`]: the outside-content guard, in memory only.
+//! - [`PermissionsState`]: both in-memory parts, held by `ToolsState`.
 //! - [`commands`]: the IPC commands.
 //!
 //! What no level changes is enforced elsewhere: the sensitive deny-lists
 //! and the app data folder (`tools::grants`), typing passwords, codes or
-//! card numbers (`browser::policy`), and the folders, connectors and
-//! switches the user turned on.
+//! card numbers (`browser::policy`), and the folders and switches the user
+//! turned on.
 
+mod audit;
 mod chat_allow;
 pub(crate) mod commands;
 mod decide;
 mod guard;
 mod level;
 mod risk;
+mod state;
 mod store;
 
 pub use chat_allow::{ChatAllowKey, ChatAllows, ChatOffer, CommitError};
@@ -29,4 +32,5 @@ pub use decide::{AskReason, Context, Decision, decide};
 pub use guard::BrowsingGuard;
 pub use level::PermissionLevel;
 pub use risk::{BrowserStep, Risk};
-pub use store::{current_level, save_level};
+pub use state::PermissionsState;
+pub use store::{current_level, migrate_level, save_level};

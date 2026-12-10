@@ -51,7 +51,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::permissions::{BrowsingGuard, ChatAllows};
+use crate::permissions::PermissionsState;
 use crate::profile;
 pub(crate) use approvals::{AppApprover, Approver, approve_proposal};
 pub use approvals::{ApprovalBroker, ApprovalRequest, ShareAsk};
@@ -278,10 +278,8 @@ pub struct ToolsState {
     /// user's own .html, a website-*.html another tool overwrote) keeps the
     /// whitelist renderer. Cleared on every realm switch.
     websites: Mutex<HashMap<PathBuf, [u8; 32]>>,
-    /// The outside-content guard of `permissions::decide`.
-    pub browsed: BrowsingGuard,
-    /// "Allow in this chat" answers (in memory only).
-    pub chat_allows: ChatAllows,
+    /// The outside-content guard and "Allow in this chat" (in memory only).
+    pub permissions: PermissionsState,
 }
 
 impl Default for ToolsState {
@@ -294,8 +292,7 @@ impl Default for ToolsState {
             session_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
-            browsed: BrowsingGuard::default(),
-            chat_allows: ChatAllows::default(),
+            permissions: PermissionsState::default(),
         }
     }
 }
@@ -358,15 +355,12 @@ impl ToolsState {
         if let Ok(mut websites) = self.websites.lock() {
             websites.clear();
         }
-        self.browsed.clear_all();
-        // The next user decides for themselves.
-        self.chat_allows.clear();
+        self.permissions.clear();
     }
 
     /// The conversation was deleted: forget what it allowed.
     pub fn forget_conversation(&self, conversation_id: i64) {
-        self.chat_allows.forget_conversation(conversation_id);
-        self.browsed.clear(conversation_id);
+        self.permissions.forget_conversation(conversation_id);
     }
 
     /// Record that `write_website` wrote these validated `bytes` at the
@@ -2428,7 +2422,7 @@ pub async fn tools_grant_computer_wide(
                 outcome: "ignored".into(),
                 grant_id: None,
                 profile_id: Some(profile_id),
-                detail: Some("computer-wide mode declined in the native dialog".into()),
+                detail: Some("computer-wide access declined in the native dialog".into()),
             },
         )?;
         return Ok(None);
@@ -2452,7 +2446,7 @@ pub async fn tools_grant_computer_wide(
             grant_id: Some(grant.id.clone()),
             profile_id: Some(profile_id),
             detail: Some(format!(
-                "computer-wide mode enabled at {}",
+                "computer-wide access enabled at {}",
                 canonical_home.display()
             )),
         },
@@ -4740,7 +4734,7 @@ mod tests {
         assert_eq!(workspace_from_store(&store, "helmcode"), None);
     }
 
-    // ------------------------------------- S13/S14 approval routing --
+    // --------------------------------- permission level approval routing --
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4824,9 +4818,11 @@ mod tests {
             cwd_in_grant: path_str(&root),
         };
         // The assistant browsed in conversation 1 (run_with uses it).
-        st.browsed.mark(1);
+        st.permissions.browsed.mark(1);
         assert!(
-            st.browsed.active(Some(1)) && !st.browsed.active(Some(2)) && !st.browsed.active(None)
+            st.permissions.browsed.active(Some(1))
+                && !st.permissions.browsed.active(Some(2))
+                && !st.permissions.browsed.active(None)
         );
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(&dir, &st, &approver, &write).expect("asked, then allowed");
@@ -4845,7 +4841,7 @@ mod tests {
         let deny = FakeApprover::answering(false);
         assert!(run_with(&dir, &st, &deny, &write).is_err());
         // The user's next message ends the guard.
-        st.browsed.clear(1);
+        st.permissions.browsed.clear(1);
         let silent = FakeApprover::answering(false);
         let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
         assert_eq!(route, ApprovalRoute::Auto);
@@ -4943,7 +4939,7 @@ mod tests {
         assert_eq!(approver.prompts(), (0, 0), "no prompt of any kind");
         assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
         // The browsing guard never overrides Full access.
-        st.browsed.mark(1);
+        st.permissions.browsed.mark(1);
         let (route, _) = run_with(
             &dir,
             &st,
@@ -5097,7 +5093,7 @@ mod tests {
         let (home, app_data, _guard) = computer_wide_layout();
         set_level(&app_data, PermissionLevel::Automatic);
         let st = state();
-        st.browsed.mark(1);
+        st.permissions.browsed.mark(1);
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(
             &app_data,
@@ -6539,7 +6535,8 @@ mod tests {
         let (dir, _guard2) = granted_dir(&folder);
         set_level(&dir, PermissionLevel::Ask);
         let st = state();
-        st.chat_allows
+        st.permissions
+            .chat_allows
             .allow(ChatAllowKey::new(1, Risk::FileChange, "g1"));
         let write = |conversation: Option<i64>| {
             propose(
@@ -6588,7 +6585,7 @@ mod tests {
         assert_eq!(asked.prompts(), (0, 2), "a card, never the native dialog");
         // The guard does not override it.
         set_level(&dir, PermissionLevel::Automatic);
-        st.browsed.mark(1);
+        st.permissions.browsed.mark(1);
         let silent = FakeApprover::answering(false);
         assert_eq!(run(&silent, &write(Some(1))), ApprovalRoute::Auto);
         assert_eq!(silent.prompts(), (0, 0));
@@ -6598,7 +6595,8 @@ mod tests {
         let asked = FakeApprover::answering(true);
         assert_eq!(run(&asked, &write(Some(1))), ApprovalRoute::Inline);
         // So does a realm switch (another chat: a deleted one stays forgotten).
-        st.chat_allows
+        st.permissions
+            .chat_allows
             .allow(ChatAllowKey::new(3, Risk::FileChange, "g1"));
         let silent = FakeApprover::answering(false);
         assert_eq!(run(&silent, &write(Some(3))), ApprovalRoute::Auto);
@@ -6649,7 +6647,8 @@ mod tests {
         // The key is recorded: the same class on the same folder in this
         // chat now runs without a card.
         assert!(
-            st.chat_allows
+            st.permissions
+                .chat_allows
                 .allows(&ChatAllowKey::new(1, Risk::FileChange, "g1"))
         );
         let silent = FakeApprover::answering(false);

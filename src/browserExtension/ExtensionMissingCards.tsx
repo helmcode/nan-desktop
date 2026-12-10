@@ -7,6 +7,7 @@ import { IconExternal, IconX } from "../icons";
 import { openExternal } from "../Markdown";
 import type { MissingCard, MissingStatus } from "./extensionMissing";
 import { useExtensionStoreUrl } from "./useExtensionStoreUrl";
+import "./browserExtension.css";
 
 type CardStrings = Strings["extensionMissing"];
 
@@ -46,9 +47,9 @@ function Cards({ cards, onOpenSettings, onDismiss }: CardsProps) {
   return cards.map((card) => {
     const store = storeUrl ? storeLabel(s, card.status) : null;
     return (
-      <div key={card.conversationId} className="nudge-card" role="group" aria-label={s.region}>
-        <p className="nudge-text">{cardText(s, card.status)}</p>
-        <div className="nudge-actions">
+      <div key={card.conversationId} className="extension-card" role="group" aria-label={s.region}>
+        <p className="extension-card-text">{cardText(s, card.status)}</p>
+        <div className="extension-card-actions">
           {store && (
             <button type="button" className="btn btn-primary btn-sm" onClick={() => storeUrl && openExternal(storeUrl)}>
               <IconExternal size={13} /> {store}

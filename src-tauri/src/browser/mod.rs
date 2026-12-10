@@ -1214,6 +1214,7 @@ impl Gates for AppGates<'_> {
     fn allowed_in_chat(&self, conversation_id: i64, risk: Risk, origin: &str) -> bool {
         self.app
             .state::<crate::tools::ToolsState>()
+            .permissions
             .chat_allows
             .allows(&ChatAllowKey::new(conversation_id, risk, origin))
     }
@@ -1233,6 +1234,7 @@ impl Gates for AppGates<'_> {
         let offer = chat_offer_key(conversation_id, ask, page).map(|key| {
             self.app
                 .state::<crate::tools::ToolsState>()
+                .permissions
                 .chat_allows
                 .offer(key)
         });
@@ -1728,7 +1730,7 @@ async fn drive(
     state.with(|inner| inner.used.insert(conversation_id));
     // From here on page content may reach the model: commands and file
     // changes of this conversation ask until the user's next message.
-    tools_state.browsed.mark(conversation_id);
+    tools_state.permissions.browsed.mark(conversation_id);
     let mut run = action.await;
     if state.view() != shown {
         on_change();
@@ -2743,7 +2745,7 @@ mod tests {
         assert!(run.content.contains("timeout"));
         assert!(driving);
         assert!(
-            tools_state.browsed.active(Some(7)),
+            tools_state.permissions.browsed.active(Some(7)),
             "a failed call still counts"
         );
         // A user-closed browser refuses before anything runs.
@@ -2753,7 +2755,7 @@ mod tests {
                 unreachable!("must not run")
             }));
         assert!(refused.content.contains("user_closed_browser"));
-        assert!(!tools_state.browsed.active(Some(8)));
+        assert!(!tools_state.permissions.browsed.active(Some(8)));
     }
 
     #[test]

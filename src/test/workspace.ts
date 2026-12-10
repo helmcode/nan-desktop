@@ -11,7 +11,6 @@ export function emptyWorkspace(): Workspace {
     error: "",
     clearError: vi.fn(),
     refresh: vi.fn(async () => {}),
-    addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
     enableComputerWide: vi.fn(async () => true),

@@ -26,14 +26,13 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::future::Future;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
 use tokio::sync::oneshot;
-
-use std::future::Future;
-use std::path::Path;
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -286,7 +285,7 @@ impl Drop for ApprovalTicket<'_> {
     }
 }
 
-/// How one proposal gets approved (S13/S14).
+/// How one proposal gets approved under the permission level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalRoute {
@@ -326,8 +325,8 @@ fn chat_allow_key(proposal: &PendingProposal, risk: Risk) -> Option<ChatAllowKey
     ))
 }
 
-/// The decision for a proposal of `risk` at `level`, given its "Allow in
-/// this chat" key. Pure.
+/// The decision for a proposal of `risk` at `level`, from the level, the
+/// risk, the browsing guard and the chat allows; no I/O.
 fn proposal_decision(
     level: PermissionLevel,
     risk: Risk,
@@ -379,8 +378,8 @@ pub(crate) async fn approve_proposal<A: Approver>(
         level,
         risk,
         chat_key.as_ref(),
-        state.browsed.active(proposal.conversation_id),
-        &state.chat_allows,
+        state.permissions.browsed.active(proposal.conversation_id),
+        &state.permissions.chat_allows,
     );
     audit_event(
         dir,
@@ -419,7 +418,7 @@ pub(crate) async fn approve_proposal<A: Approver>(
             let mut request = approval_request(proposal);
             // The card says why it asks when only the guard made it ask.
             request.after_browsing = after_browsing;
-            request.chat_allow = chat_key.map(|key| state.chat_allows.offer(key));
+            request.chat_allow = chat_key.map(|key| state.permissions.chat_allows.offer(key));
             approver.inline(request).await
         }
     };

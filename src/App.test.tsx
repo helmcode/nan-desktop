@@ -435,7 +435,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
   });
 
-  it("the whole-computer dialog offers no mode and sends only the profile", async () => {
+  it("the whole-computer dialog sends only the profile", async () => {
     resetTauri({
       ...chatHandlers([row(1, "user", "hi")]),
       ...settingsHandlers,

@@ -1,9 +1,10 @@
 // Workspace state shared by the composer chip, the user menu and Settings.
 //
 // The Rust core owns every decision: folders are only added through the
-// native picker it opens, the whole-computer mode only after the user
-// confirms the core's native warning. The renderer lists grants and asks
-// for changes.
+// native picker it opens, whole-computer access only after the user
+// confirms the core's native warning. When the assistant asks before acting
+// depends on the global permission level, not on the grant. The renderer
+// lists grants and asks for changes.
 
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -14,25 +15,21 @@ import type { GrantView } from "./types";
 export interface Workspace {
   /// Private folders of the active profile (most recent last).
   folders: GrantView[];
-  /// The whole-computer grant, when that mode is on.
+  /// The whole-computer grant, when whole-computer access is on.
   computerWide: GrantView | null;
   busy: boolean;
   /// Error kind; localized at render time.
   error: GrantErrorKind;
   clearError: () => void;
   refresh: () => Promise<void>;
-  /// Opens the native folder picker; resolves true when a folder was
-  /// added. The new grant carries no mode: when the assistant asks
-  /// depends on the global permission level.
-  addFolder: () => Promise<boolean>;
-  /// Like `addFolder`, resolving to the added (or already granted) folder,
-  /// or null when the picker was cancelled or failed.
+  /// Opens the native folder picker; resolves to the added (or already
+  /// granted) folder, or null when the picker was cancelled or failed.
   pickFolder: () => Promise<GrantView | null>;
   /// Picks a replacement folder; the old grant is revoked only when a new
   /// one was actually added.
   repickFolder: (grantId: string) => Promise<boolean>;
-  /// Asks the core to enable the whole-computer mode. The grant carries no
-  /// mode: when the assistant asks depends on the global permission level.
+  /// Asks the core to enable whole-computer access; resolves true when the
+  /// user confirmed the native warning.
   enableComputerWide: () => Promise<boolean>;
   /// Back to private folders only.
   disableComputerWide: () => Promise<void>;
@@ -84,14 +81,10 @@ export function useWorkspace(profileId: string | null): Workspace {
   const pickFolder = useCallback(
     async (): Promise<GrantView | null> => {
       if (!profileId) return null;
-      // One call: the folder is added with no mode; when the assistant
-      // asks depends on the global permission level.
       return run(() => addGrant(profileId), null);
     },
     [profileId, run],
   );
-
-  const addFolder = useCallback(async (): Promise<boolean> => (await pickFolder()) !== null, [pickFolder]);
 
   const repickFolder = useCallback(
     async (grantId: string): Promise<boolean> => {
@@ -139,7 +132,6 @@ export function useWorkspace(profileId: string | null): Workspace {
     error,
     clearError: () => setError(""),
     refresh,
-    addFolder,
     pickFolder,
     repickFolder,
     enableComputerWide,

@@ -50,6 +50,8 @@ describe("usePermissionLevel", () => {
     expect(ok).toBe(false);
     expect(result.current.failed).toBe(true);
     expect(result.current.level).toBe("automatic");
+    act(() => result.current.clearFailed());
+    expect(result.current.failed).toBe(false);
   });
 
   it("surfaces a failed load and reads the level again on reload", async () => {

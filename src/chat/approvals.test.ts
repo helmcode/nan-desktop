@@ -249,4 +249,27 @@ describe("Allow in this chat", () => {
     expect(state[0]?.status).toBe("denied");
     expect(state[0] && "allowedInChat" in state[0]).toBe(false);
   });
+
+  it("a late allowed in this chat leaves a card the core resolved as denied alone", () => {
+    const denied = approvalsReducer(sending(cardFromRequest({ ...req("a"), allow_in_chat: true }, 1)), {
+      type: "resolved",
+      id: "a",
+      granted: false,
+    });
+    expect(denied[0]?.status).toBe("denied");
+    expect(approvalsReducer(denied, { type: "allowedInChat", id: "a" })).toEqual(denied);
+    const pending = [cardFromRequest({ ...req("b"), allow_in_chat: true }, 1)];
+    expect(approvalsReducer(pending, { type: "allowedInChat", id: "b" })).toEqual(pending);
+  });
+
+  it("allowed in this chat still labels a card the core reported as granted first", () => {
+    let state = approvalsReducer(sending(cardFromRequest({ ...req("a"), allow_in_chat: true }, 1)), {
+      type: "resolved",
+      id: "a",
+      granted: true,
+    });
+    state = approvalsReducer(state, { type: "allowedInChat", id: "a" });
+    expect(state[0]?.status).toBe("granted");
+    expect(state[0]?.allowedInChat).toBe(true);
+  });
 });

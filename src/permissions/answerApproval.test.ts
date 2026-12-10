@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
 
 import type { ApprovalEvent } from "../chat/approvals";
-import { answerAllowInChat } from "./allowInChat";
+import { answerAllowInChat, answerApproval } from "./answerApproval";
 
 beforeEach(() => resetTauri());
 
@@ -19,6 +19,30 @@ async function answer(result: () => unknown): Promise<ApprovalEvent[]> {
 const reject = (kind: string) => () => {
   throw { kind, message: kind };
 };
+
+describe("answerApproval", () => {
+  async function respond(result: () => unknown, granted: boolean): Promise<ApprovalEvent[]> {
+    resetTauri({ tools_approval_respond: result });
+    const events: ApprovalEvent[] = [];
+    await answerApproval("a-1", granted, (event) => events.push(event));
+    return events;
+  }
+
+  it("resolves the card with the answer the core accepted", async () => {
+    expect(await respond(() => undefined, false)).toEqual([
+      { type: "sending", id: "a-1" },
+      { type: "resolved", id: "a-1", granted: false },
+    ]);
+    expect(await respond(() => undefined, true)).toEqual([
+      { type: "sending", id: "a-1" },
+      { type: "resolved", id: "a-1", granted: true },
+    ]);
+  });
+
+  it("reports a failed answer", async () => {
+    expect((await respond(reject("io"), true))[1]).toEqual({ type: "failed", id: "a-1" });
+  });
+});
 
 describe("answerAllowInChat", () => {
   it("marks the card allowed in this chat when the core accepts", async () => {

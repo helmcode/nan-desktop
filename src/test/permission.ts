@@ -13,6 +13,7 @@ export function stubPermission(
     failed: false,
     loadFailed: false,
     choose: vi.fn(async () => true),
+    clearFailed: vi.fn(),
     reload: vi.fn(),
     ...overrides,
   };

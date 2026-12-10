@@ -67,7 +67,7 @@ export function Settings({
   update?: { version: string; onUpdate: () => Promise<void>; busy: boolean } | null;
 }) {
   const { t, locale, setLocale } = useI18n();
-  // S15: run_command is on by default; the core still asks per action.
+  // run_command is on by default; whether the core asks first depends on the permission level.
   const [runCommand, setRunCommand] = useState(true);
   const [runCommandBusy, setRunCommandBusy] = useState(false);
   // F5: where the assistant browses, and the Chrome extension's state while
@@ -294,7 +294,7 @@ export function Settings({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => void workspace.addFolder()}
+              onClick={() => void workspace.pickFolder()}
               disabled={workspace.busy || !profile}
             >
               <IconPlus size={16} />

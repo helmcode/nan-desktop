@@ -106,8 +106,12 @@ export function approvalsReducer(state: ApprovalCardState[], event: ApprovalEven
         return next;
       });
     case "allowedInChat":
+      // Only the answer on its way, or the grant the core already reported
+      // for it, takes the label: a card the core closed as denied stays denied.
       return state.map((card) =>
-        card.id === event.id ? { ...card, status: "granted", failed: false, allowedInChat: true as const } : card,
+        card.id === event.id && (card.status === "sending" || card.status === "granted")
+          ? { ...card, status: "granted", failed: false, allowedInChat: true as const }
+          : card,
       );
     case "notOffered":
       return state.map((card) => {

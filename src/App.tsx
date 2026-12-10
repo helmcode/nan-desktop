@@ -59,7 +59,6 @@ import {
   onBrowserSiteUsed,
   browsingHostOf,
   onApprovalResolved,
-  respondToApproval,
   sendChat,
 } from "./core";
 import { onVideoChanged, videoGet, videoList, type Aspect, type VideoAskContext } from "./video/api";
@@ -103,7 +102,7 @@ import { Markdown } from "./Markdown";
 import { targetKey, type PreviewTarget } from "./preview/kind";
 import { Settings } from "./Settings";
 import { LevelChip } from "./permissions/LevelChip";
-import { answerAllowInChat } from "./permissions/allowInChat";
+import { answerAllowInChat, answerApproval } from "./permissions/answerApproval";
 import { usePermissionLevel } from "./permissions/usePermissionLevel";
 import type {
   ChatMessageRow,
@@ -283,7 +282,7 @@ const SETTINGS_SECTIONS: readonly SettingsPane[] = [
   "links",
 ];
 
-/// The sidebar text of a Settings section (existing keys, no new copy).
+/// The sidebar text of a Settings section.
 function settingsSectionLabel(t: Strings, section: SettingsPane): string {
   switch (section) {
     case "permissions":
@@ -716,7 +715,7 @@ function IconDots({ size = 16 }: { size?: number }) {
 // Whole-computer confirmation (the composer folder picker opens it)
 // ---------------------------------------------------------------------------
 
-/// Plain-language warning before the whole-computer mode. Continuing asks
+/// Plain-language warning before whole-computer access. Continuing asks
 /// the Rust core, which shows its own native confirmation: this dialog
 /// explains, the native one decides (the renderer cannot grant anything).
 function ComputerWideDialog({
@@ -1498,7 +1497,7 @@ function ChatShell({
           }),
         );
       }),
-      // The level let the assistant open a new site: a one-line "Using <host>" per new site.
+      // The level let the assistant open a site it had not used yet: one "Using <host>" line per site.
       onBrowserSiteUsed((used) => {
         dispatchApproval({
           type: "notice",
@@ -1518,13 +1517,7 @@ function ChatShell({
   }, []);
 
   const respondApproval = useCallback(async (id: string, granted: boolean): Promise<void> => {
-    dispatchApproval({ type: "sending", id });
-    try {
-      await respondToApproval(id, granted);
-      dispatchApproval({ type: "resolved", id, granted });
-    } catch {
-      dispatchApproval({ type: "failed", id });
-    }
+    await answerApproval(id, granted, dispatchApproval);
   }, []);
 
   const allowApprovalInChat = useCallback((id: string): void => {

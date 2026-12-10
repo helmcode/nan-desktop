@@ -27,7 +27,6 @@ const workspace: Workspace = {
   error: null,
   clearError: () => {},
   refresh: async () => {},
-  addFolder: async () => false,
   pickFolder: async () => null,
   repickFolder: async () => false,
   enableComputerWide: async () => false,

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// Settings > Working folders: folders and the whole computer have no
-// approval mode of their own; the permission level decides when the
-// assistant asks. Settings > Permissions comes first.
+// Settings > Working folders: adding folders, the whole-computer copy that
+// points at the permission level, and Settings > Permissions coming first.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { resetTauri } from "./test/tauriMock";
@@ -40,7 +39,6 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     error: "",
     clearError: vi.fn(),
     refresh: vi.fn(async () => {}),
-    addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
     enableComputerWide: vi.fn(async () => true),
@@ -69,14 +67,7 @@ function renderSettings(ws: Workspace, locale: "en" | "es" = "en") {
   );
 }
 
-describe("working folders without approval modes", () => {
-  it("shows no mode switch, no New folders selector and no still-asking warning", () => {
-    renderSettings(workspace());
-    expect(screen.queryByRole("radiogroup", { name: /Approval mode/ })).toBeNull();
-    expect(screen.queryByRole("radiogroup", { name: "New folders" })).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
+describe("Settings > Working folders", () => {
   it("describes the whole computer through the permission level", () => {
     renderSettings(workspace());
     expect(
@@ -93,11 +84,11 @@ describe("working folders without approval modes", () => {
     ).toBeTruthy();
   });
 
-  it("adds a folder with no mode", () => {
+  it("adds a folder through the native picker", () => {
     const ws = workspace();
     renderSettings(ws);
     fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
-    expect(ws.addFolder).toHaveBeenCalledWith();
+    expect(ws.pickFolder).toHaveBeenCalledWith();
   });
 
   it("renders Permissions before Working folders", () => {

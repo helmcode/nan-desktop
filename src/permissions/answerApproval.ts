@@ -1,9 +1,24 @@
-// "Allow in this chat" on an approval card: the core allows this action and
-// decides what else it covers in the conversation.
+// The two answers to an approval card. Allow or Deny answers this one
+// request; "Allow in this chat" lets the core allow this action and decide
+// what else it covers in the conversation.
 
 import type { ApprovalEvent } from "../chat/approvals";
-import { rejectionKind } from "../core";
+import { rejectionKind, respondToApproval } from "../core";
 import { allowInChat } from "./api";
+
+export async function answerApproval(
+  id: string,
+  granted: boolean,
+  dispatch: (event: ApprovalEvent) => void,
+): Promise<void> {
+  dispatch({ type: "sending", id });
+  try {
+    await respondToApproval(id, granted);
+    dispatch({ type: "resolved", id, granted });
+  } catch {
+    dispatch({ type: "failed", id });
+  }
+}
 
 export async function answerAllowInChat(id: string, dispatch: (event: ApprovalEvent) => void): Promise<void> {
   dispatch({ type: "sending", id });

@@ -20,11 +20,6 @@
   font-size: 0.82rem;
 }
 
-.level-option:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .level-option[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
@@ -56,54 +51,8 @@
   position: relative;
 }
 
-.level-chip-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  height: 30px;
-  padding: 0 0.7rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background-color: var(--surface-2);
-  color: var(--text-2);
-  font-size: 0.82rem;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.level-chip-btn:hover:not([aria-disabled="true"]),
-.level-chip-btn[aria-expanded="true"] {
-  background-color: var(--surface-3);
-  color: var(--text);
-}
-
-.level-chip-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.level-chip-btn[aria-disabled="true"] {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.level-chip-btn.level-full {
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
 .level-chip-pop {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  left: 0;
-  z-index: 30;
-  width: 20rem;
   max-width: calc(100vw - 2rem);
-  padding: 0.4rem;
-  background-color: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
 }
 
 .level-chip-pop .inline-error {

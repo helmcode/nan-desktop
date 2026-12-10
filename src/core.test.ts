@@ -41,7 +41,7 @@ describe("core IPC contract", () => {
     expect(invokedWith("tools_approval_respond")).toEqual([{ approvalId: "a-1", granted: false }]);
   });
 
-  it("adds a folder with tools_grant_add and the profile only", async () => {
+  it("adds a folder with tools_grant_add and the profile id", async () => {
     resetTauri({ tools_grant_add: () => grant() });
     expect(await addGrant("nan")).toEqual(grant());
     expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan" }]);
@@ -110,7 +110,7 @@ describe("workspace", () => {
     expect(result.current.folders.map((g) => g.id)).toEqual(["g1"]);
   });
 
-  it("enables the whole computer with the profile only", async () => {
+  it("enables the whole computer with tools_grant_computer_wide and the profile id", async () => {
     resetTauri({
       tools_grant_list: () => [],
       tools_grant_computer_wide: () => grant({ id: "cw", scope: "computer_wide" }),
@@ -122,14 +122,13 @@ describe("workspace", () => {
     expect(invokedWith("tools_grant_computer_wide")).toEqual([{ profileId: "nan" }]);
   });
 
-  it("adds and picks folders with the profile only", async () => {
+  it("picks a folder with tools_grant_add and the profile id", async () => {
     resetTauri({ tools_grant_list: () => [], tools_grant_add: () => grant({ id: "g2" }) });
     const { result } = renderHook(() => useWorkspace("nan"));
     await act(async () => {
-      expect(await result.current.addFolder()).toBe(true);
       expect((await result.current.pickFolder())?.id).toBe("g2");
     });
-    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan" }, { profileId: "nan" }]);
+    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan" }]);
   });
 
   it("re-picks a folder: revokes the old grant only when the core returns another one", async () => {

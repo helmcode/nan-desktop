@@ -59,14 +59,40 @@ describe("composer permission chip", () => {
   });
 
   it("stays open with an alert when the change fails", async () => {
-    setup(stubPermission("automatic", { choose: vi.fn(async () => false) }));
+    setup(stubPermission("automatic", { failed: true, choose: vi.fn(async () => false) }));
     fireEvent.click(chip());
     await act(async () => {
       fireEvent.click(within(popover()).getByRole("radio", { name: "Full access" }));
     });
+    expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(within(popover()).getByRole("alert").textContent).toBe(
       "Could not change the permission level. Try again.",
     );
+  });
+
+  it("clears the failed change when the popover closes (real hook)", async () => {
+    resetTauri({
+      permissions_get_level: () => "automatic",
+      permissions_set_level: () => {
+        throw { kind: "io", message: "disk" };
+      },
+    });
+    render(
+      <I18nProvider initial="en">
+        <Live />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Permission level: Automatic" }));
+    await act(async () => {
+      fireEvent.click(within(popover()).getByRole("radio", { name: "Ask" }));
+    });
+    expect(within(popover()).getByRole("alert").textContent).toBe(
+      "Could not change the permission level. Try again.",
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(chip());
+    expect(within(popover()).queryByRole("alert")).toBeNull();
   });
 
   it("closes on Escape, a click outside, or focus leaving the chip", () => {

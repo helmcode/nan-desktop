@@ -28,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::Rejection;
-use crate::permissions::PermissionLevel;
+use crate::permissions::{self, PermissionLevel};
 
 /// Name of the tools settings file under the app data dir.
 pub const STORE_FILE: &str = "tools.json";
@@ -105,8 +105,9 @@ fn default_true() -> bool {
     true
 }
 
-/// On-disk tools settings: folder grants plus the `run_command` switch
-/// (default ON since round 2, spec S15).
+/// On-disk tools settings of one account: folder grants, the `run_command`
+/// switch, the [`PermissionLevel`] (with its `permission_level_promoted`
+/// migration marker) and the browser backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantsStore {
     pub version: u32,
@@ -170,29 +171,12 @@ pub fn parse_store(raw: &str) -> Result<GrantsStore, String> {
         store.run_command_promoted = true;
     }
     store.legacy_browser_guard = None;
-    // Every store starts at Automatic once; the marker makes a
-    // later explicit choice stick. A level this version does not know
-    // stays Ask (fail closed), marker or not.
     if !store.permission_level_promoted {
-        if !has_unknown_level(raw) {
-            store.permission_level = PermissionLevel::Automatic;
-        }
-        store.permission_level_promoted = true;
+        let value: serde_json::Value =
+            serde_json::from_str(raw).map_err(|err| format!("corrupt {STORE_FILE}: {err}"))?;
+        permissions::migrate_level(&mut store, &value);
     }
     Ok(store)
-}
-
-/// The stored `permission_level` is present but not one this version
-/// knows (it then loads as `Ask`). Pure; `raw` already parsed once.
-fn has_unknown_level(raw: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|value| {
-        value.get("permission_level").is_some_and(|level| {
-            level
-                .as_str()
-                .and_then(PermissionLevel::from_name)
-                .is_none()
-        })
-    })
 }
 
 /// Load `tools.json` from `dir`, seeding the default store (empty grants,
@@ -883,7 +867,7 @@ mod tests {
     fn stores_without_a_known_browser_backend_load_as_in_app() {
         let raw = |extra: &str| {
             format!(
-                r#"{{"version":{STORE_VERSION},"tools_allow_run_command":false,"run_command_promoted":true,"browser_mode":"ask","browser_mode_promoted":true,{extra}"grants":[]}}"#
+                r#"{{"version":{STORE_VERSION},"tools_allow_run_command":false,"run_command_promoted":true,{extra}"grants":[]}}"#
             )
         };
         // Written before the setting existed, by a newer version, or
@@ -926,38 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn every_old_store_is_moved_to_automatic_once_and_an_explicit_choice_sticks() {
-        let old = |extra: &str| {
-            format!(
-                r#"{{"version":{STORE_VERSION},"tools_allow_run_command":true,"run_command_promoted":true,{extra}"grants":[{{"id":"g1","canonical_path":"/tmp/a","granted_at":"t","profile_id":"nan","mode":"ask"}},{{"id":"cw","canonical_path":"/Users/a","granted_at":"t","profile_id":"nan","scope":"computer_wide","mode":"allow"}}]}}"#
-            )
-        };
-        for extra in [
-            "",
-            r#""browser_mode":"ask","browser_mode_promoted":true,"#,
-            r#""browser_mode":"allow","browser_mode_promoted":true,"browser_guard":false,"#,
-            r#""permission_level":"ask","#,
-            r#""permission_level":"full","#,
-        ] {
-            let store = parse_store(&old(extra)).expect(extra);
-            assert_eq!(
-                store.permission_level,
-                PermissionLevel::Automatic,
-                "{extra}"
-            );
-            assert!(store.permission_level_promoted, "{extra}");
-            assert_eq!(store.grants.len(), 2, "{extra}");
-        }
-        let mut chosen = parse_store(&old("")).expect("old");
-        chosen.permission_level = PermissionLevel::Ask;
-        let json = serde_json::to_string(&chosen).expect("json");
-        assert_eq!(
-            parse_store(&json).expect("reload").permission_level,
-            PermissionLevel::Ask
-        );
-    }
-
-    #[test]
     fn the_dropped_fields_are_read_but_never_written_back() {
         let raw = format!(
             r#"{{"version":{STORE_VERSION},"browser_mode":"ask","browser_mode_promoted":true,"browser_guard":true,"grants":[{{"id":"g1","canonical_path":"/tmp/a","granted_at":"t","profile_id":"nan","mode":"allow"}}]}}"#
@@ -968,28 +920,6 @@ mod tests {
         }
         assert!(json.contains(r#""permission_level":"automatic""#));
         assert!(json.contains(r#""permission_level_promoted":true"#));
-    }
-
-    #[test]
-    fn an_unknown_level_loads_as_ask_with_or_without_the_marker() {
-        for value in [r#""yolo""#, r#""FULL""#, "3", "null", "{}"] {
-            for marker in [
-                "",
-                r#","permission_level_promoted":false"#,
-                r#","permission_level_promoted":true"#,
-            ] {
-                let raw = format!(
-                    r#"{{"version":{STORE_VERSION},"permission_level":{value}{marker},"grants":[]}}"#
-                );
-                let store = parse_store(&raw).expect("load");
-                assert_eq!(
-                    store.permission_level,
-                    PermissionLevel::Ask,
-                    "{value} {marker}"
-                );
-                assert!(store.permission_level_promoted, "{value} {marker}");
-            }
-        }
     }
 
     #[test]

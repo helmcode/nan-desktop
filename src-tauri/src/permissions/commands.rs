@@ -4,8 +4,8 @@ use std::path::Path;
 
 use tauri::{AppHandle, Manager};
 
-use super::store::{audit_entry, level_audit};
-use super::{PermissionLevel, save_level};
+use super::audit::{audit_entry, level_audit};
+use super::{PermissionLevel, current_level, save_level};
 use crate::tools::audit;
 use crate::tools::{self, Rejection, ToolsState, grants};
 
@@ -26,11 +26,11 @@ fn full_access_dialog() -> (&'static str, String, &'static str) {
     )
 }
 
-/// The stored permission level.
+/// The stored permission level, read like every decision reads it: a store
+/// that cannot be read reads as `Ask`.
 #[tauri::command]
 pub async fn permissions_get_level(app: AppHandle) -> Result<PermissionLevel, String> {
-    let dir = tools::data_dir(&app)?;
-    Ok(grants::load_or_seed(&dir)?.permission_level)
+    Ok(current_level(&app))
 }
 
 /// Set the permission level (`"ask"`, `"automatic"`, `"full"`). Raising it
@@ -131,7 +131,7 @@ pub(crate) fn allow_in_chat_in(
     .map_err(|err| Rejection::new("io", err))?;
     state
         .approvals
-        .allow_in_chat(approval_id, &state.chat_allows)
+        .allow_in_chat(approval_id, &state.permissions.chat_allows)
         .inspect_err(|rejection| {
             let _ = allow_in_chat_audit(
                 dir,
@@ -196,19 +196,22 @@ mod tests {
 
         let offered = state
             .approvals
-            .register(Some(state.chat_allows.offer(key.clone())))
+            .register(Some(state.permissions.chat_allows.offer(key.clone())))
             .expect("register");
         let log = tmp.path().join(audit::AUDIT_FILE);
         let _ = std::fs::remove_file(&log);
         std::fs::create_dir(&log).expect("block log");
         let err = allow_in_chat_in(tmp.path(), &state, &offered.id).expect_err("audit fails");
         assert_eq!(err.kind, "io");
-        assert!(!state.chat_allows.allows(&key), "nothing allowed");
+        assert!(
+            !state.permissions.chat_allows.allows(&key),
+            "nothing allowed"
+        );
         assert_eq!(state.approvals.pending_count(), 1, "the card still waits");
 
         std::fs::remove_dir(&log).expect("unblock log");
         allow_in_chat_in(tmp.path(), &state, &offered.id).expect("allowed");
-        assert!(state.chat_allows.allows(&key));
+        assert!(state.permissions.chat_allows.allows(&key));
         let text = std::fs::read_to_string(&log).expect("audit");
         assert!(text.contains(r#""action":"allow_in_chat""#) && text.contains("file_change"));
     }
