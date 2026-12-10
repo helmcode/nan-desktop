@@ -21,7 +21,7 @@ const MAX_ERROR_CHARS: usize = 1000;
 
 /// The connector tools of one reply.
 #[derive(Debug, Default)]
-pub struct ChatOffer {
+pub struct ReplyTools {
     /// Enabled tools of the connectors that are on and connected.
     pub tools: Vec<ChatTool>,
     /// Names of the connectors that are on but cannot be used now (they
@@ -71,12 +71,12 @@ pub struct Listed {
 impl Manager {
     /// The enabled tools of every connector that is on and connected, and
     /// the names of those that are on but unusable.
-    pub async fn chat_offer(&self) -> ChatOffer {
+    pub async fn reply_tools(&self) -> ReplyTools {
         self.sync().await;
         let state = self.inner.state.lock().await;
-        let mut offer = ChatOffer {
+        let mut offer = ReplyTools {
             audit_dir: state.realm.as_ref().map(|realm| realm.dir.clone()),
-            ..ChatOffer::default()
+            ..ReplyTools::default()
         };
         for def in &state.file.connectors {
             if !is_enabled(&state.file, &def.id) {

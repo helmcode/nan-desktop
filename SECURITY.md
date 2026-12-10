@@ -401,11 +401,11 @@ conversation (a failed browser call counts too), file changes, commands
 and connector tools that write ask in Automatic in that conversation
 until the user sends their next message there (a "Continue" does not end
 it; the guard ends only once the new message has been saved). A
-connector's own result guards its next write like any other: no
-per-connector exception. Reads stay free. In Ask those actions already
-ask; in Full access the guard is off. The card (or the native dialog under
-a computer-wide grant) says it asks because the assistant read web pages
-or connector results in this task, and the audit line says so too. A call
+connector's own result guards its next write too. Reads stay free. In Ask
+those actions already ask; in Full access the guard is off. The card (or
+the native dialog under a computer-wide grant) says it asks because the
+assistant read web pages or connector results in this task, and the audit
+line says so too. A call
 an MCP App view makes counts as made after outside content: in Automatic
 a write from a view asks.
 The guard is held in memory only and ends when the conversation is deleted

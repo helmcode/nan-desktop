@@ -28,7 +28,7 @@ mod state;
 mod store;
 
 pub use chat_allow::{ChatAllowKey, ChatAllows, ChatOffer, CommitError};
-pub use decide::{AskReason, Context, Decision, decide};
+pub use decide::{AskReason, Context, Decision, decide, decide_keyed};
 pub use guard::BrowsingGuard;
 pub use level::PermissionLevel;
 pub use risk::{BrowserStep, Risk};

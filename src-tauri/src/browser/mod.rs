@@ -52,9 +52,7 @@ use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::native_host::ipc::Hub;
-use crate::permissions::{
-    self, BrowserStep, ChatAllowKey, ChatOffer, Context, PermissionLevel, Risk,
-};
+use crate::permissions::{self, BrowserStep, ChatAllowKey, ChatOffer, PermissionLevel, Risk};
 use crate::tools::grants::BrowserBackendKind;
 use backend::{BrowserBackend, InAppWindow};
 use extension_backend::ChromeExtension;
@@ -1124,9 +1122,8 @@ struct Caller<'a, B, G> {
 trait Gates {
     /// The global permission level. Read on every step.
     fn level(&self) -> PermissionLevel;
-    /// The user chose "Allow in this chat" for `risk` on `origin` in this
-    /// conversation.
-    fn allowed_in_chat(&self, conversation_id: i64, risk: Risk, origin: &str) -> bool;
+    /// The user chose "Allow in this chat" for `key`.
+    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool;
     /// Append one browser action, decision or answer to the audit log
     /// (`event`: `run`, `decide`, `approve` or `deny`). An `Err` refuses
     /// the step: nothing runs that was not recorded.
@@ -1211,12 +1208,12 @@ impl Gates for AppGates<'_> {
         crate::permissions::current_level(self.app)
     }
 
-    fn allowed_in_chat(&self, conversation_id: i64, risk: Risk, origin: &str) -> bool {
+    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
         self.app
             .state::<crate::tools::ToolsState>()
             .permissions
             .chat_allows
-            .allows(&ChatAllowKey::new(conversation_id, risk, origin))
+            .allows(key)
     }
 
     /// The host and the level/reason only; never the action summary.
@@ -1349,11 +1346,10 @@ async fn browser_decide<B, G: Gates>(
     let conversation_id = caller.conversation_id;
     let risk = ask.risk(page);
     let level = gates.level();
-    let context = Context {
-        guard: false,
-        allowed_in_chat: gates.allowed_in_chat(conversation_id, risk, &origin_of(page)),
-    };
-    let decision = permissions::decide(level, risk, context);
+    let key = chat_offer_key(conversation_id, ask, page);
+    let decision = permissions::decide_keyed(level, risk, key.as_ref(), false, |key| {
+        gates.allowed_in_chat(key)
+    });
     if decision.runs() && risk == Risk::BrowserSite {
         return Pass::Free;
     }

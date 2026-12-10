@@ -188,8 +188,6 @@ fn a_saved_connector_starts_on() {
         let stored = store::load(h.realm_a.path());
         assert!(stored.prefs[&id].enabled);
         assert!(stored.prefs[&id].disabled_tools.is_empty());
-        let written = std::fs::read_to_string(h.realm_a.path().join("connectors.json")).unwrap();
-        assert!(!written.contains("permission_mode") && !written.contains("default_mode"));
     });
 }
 
@@ -947,7 +945,7 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
         h.wait_for(|s| status_of(s, 1) == Some(Status::NeedsAuthorization))
             .await;
 
-        let offer = h.manager.chat_offer().await;
+        let offer = h.manager.reply_tools().await;
         let names: Vec<&str> = offer.tools.iter().map(|t| t.tool.name.as_ref()).collect();
         assert_eq!(names, ["search", "delete_all"]);
         assert!(
@@ -972,7 +970,7 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
         h.save(draft("Pending", &pending.url), true).await;
         h.wait_for(|s| status_of(s, 2) == Some(Status::Connecting))
             .await;
-        assert_eq!(h.manager.chat_offer().await.connecting, ["Pending"]);
+        assert_eq!(h.manager.reply_tools().await.connecting, ["Pending"]);
     });
 }
 

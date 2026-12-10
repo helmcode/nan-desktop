@@ -401,7 +401,7 @@ fn a_revoked_refresh_token_needs_authorization_and_leaves_the_chat() {
     let h = Harness::new();
     run(async {
         let id = authorized(&h, automatic(&server.url)).await;
-        assert_eq!(h.manager.chat_offer().await.tools.len(), 1);
+        assert_eq!(h.manager.reply_tools().await.tools.len(), 1);
         auth.revoke_tokens();
         assert!(call_echo(&h.manager, &id).await.is_err());
         let snapshot = h
@@ -409,7 +409,7 @@ fn a_revoked_refresh_token_needs_authorization_and_leaves_the_chat() {
             .await;
         assert!(snapshot.connectors[0].tools.is_empty());
         assert_eq!(snapshot.enabled_tools, 0);
-        assert!(h.manager.chat_offer().await.tools.is_empty());
+        assert!(h.manager.reply_tools().await.tools.is_empty());
         assert_eq!(h.browser.opened().len(), 1);
     });
 }

@@ -34,7 +34,6 @@ export function ConnectorCallCards({
   const stored = historyAt(state, conversationId, messages[slot]?.id ?? null).filter(isShown);
   const cards = cardsAt(state.cards, conversationId, slot, total).filter(isShown);
   const notices = cardsAt(state.notices, conversationId, slot, total);
-  if (stored.length + cards.length + notices.length === 0) return null;
   return (
     <>
       {stored.map((card) => (

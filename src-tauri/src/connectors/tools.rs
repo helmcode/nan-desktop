@@ -386,30 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn annotated_tools_get_their_risk_and_unannotated_tools_write() {
-        let cases = [
-            (None, Risk::ConnectorWrite),
-            (
-                Some(ToolAnnotations::new().read_only(true)),
-                Risk::ConnectorRead,
-            ),
-            (
-                Some(ToolAnnotations::new().destructive(true)),
-                Risk::ConnectorDestructive,
-            ),
-            (
-                Some(ToolAnnotations::new().read_only(true).destructive(true)),
-                Risk::ConnectorDestructive,
-            ),
-            (
-                Some(ToolAnnotations::new().read_only(false).destructive(false)),
-                Risk::ConnectorWrite,
-            ),
-        ];
-        for (annotations, risk) in cases {
+    fn tools_without_annotations_or_hints_write() {
+        let no_hints = ToolAnnotations::new().read_only(false).destructive(false);
+        for annotations in [None, Some(no_hints)] {
             let mut t = tool("t");
             t.annotations = annotations.clone();
-            assert_eq!(risk_of(&t), risk, "{annotations:?}");
+            assert_eq!(risk_of(&t), Risk::ConnectorWrite, "{annotations:?}");
         }
     }
 

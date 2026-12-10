@@ -1802,6 +1802,7 @@ async fn run_chat_stream(
                         name: &call.name,
                         arguments: &call.arguments,
                         images: !images_dropped,
+                        view: false,
                     };
                     let run = connector_tools.call(&app, &input).await;
                     screenshots.extend(run.image);

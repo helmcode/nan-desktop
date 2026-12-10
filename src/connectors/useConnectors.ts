@@ -27,7 +27,7 @@ export function useConnectors(): ConnectorsState {
         setFailed(false);
       }
       return true;
-    } catch (error) {
+    } catch {
       if (ticket === seq.current) setFailed(true);
       return false;
     }

@@ -39,7 +39,7 @@ fn app_only_tools_are_hidden_from_the_model_but_listed_for_the_view() {
         let id = saved_id(&h.save(draft("Charts", &server.url), false).await);
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
-        let offer = h.manager.chat_offer().await;
+        let offer = h.manager.reply_tools().await;
         let names: Vec<&str> = offer.tools.iter().map(|t| t.tool.name.as_ref()).collect();
         assert_eq!(names, ["echo", "show_chart"]);
 

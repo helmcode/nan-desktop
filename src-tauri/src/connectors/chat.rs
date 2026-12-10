@@ -29,7 +29,7 @@ use tauri::{AppHandle, Emitter, Manager as _};
 use crate::browser::ToolRun;
 use crate::browser::tools::error;
 use crate::permissions::{
-    self, AskReason, ChatAllowKey, ChatOffer, Context, Decision, PermissionLevel,
+    self, AskReason, ChatAllowKey, Decision, PermissionLevel, PermissionsState,
 };
 use crate::tools::audit::{self, AuditEntry};
 use crate::tools::{AppApprover, Approver};
@@ -45,6 +45,9 @@ pub const CALL_EVENT: &str = "connectors://call";
 pub const NOTICE_EVENT: &str = "connectors://notice";
 /// Longest a tool call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// What the model is told when a call is refused because its audit line
+/// cannot be written.
+const AUDIT_FAILED: &str = "The call was not made: the audit log cannot be written.";
 
 /// What the model is told when connector tools are offered.
 const GUIDANCE: &str = "Tools whose names start with c<8 characters>__ come from \
@@ -105,6 +108,9 @@ pub struct CallInput<'a> {
     pub arguments: &'a str,
     /// Images may be sent with this request.
     pub images: bool,
+    /// An MCP App view asked for the call. A view is the server's own page,
+    /// so its calls count as made after outside content.
+    pub view: bool,
 }
 
 /// The connectors a call runs against.
@@ -134,22 +140,16 @@ impl Connection for Manager {
 }
 
 /// Where a call reports (its card, the chat's notices and activity) and
-/// what the permission level needs: the level, the outside-content guard
-/// and "Allow in this chat".
+/// what the permission level needs: the level and the in-memory permission
+/// state (the outside-content guard and "Allow in this chat").
 pub(crate) trait Host {
     fn emit(&self, event: &CallEvent);
     fn notice(&self, conversation_id: i64);
     fn activity(&self, conversation_id: i64);
     /// The permission level now.
     fn level(&self) -> PermissionLevel;
-    /// The outside-content guard of this conversation is on.
-    fn guard(&self, conversation_id: i64) -> bool;
-    /// A connector result reached the model in this conversation.
-    fn mark_outside(&self, conversation_id: i64);
-    /// The user chose "Allow in this chat" for `key`.
-    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool;
-    /// The "Allow in this chat" offer a card carries for `key`.
-    fn offer(&self, key: ChatAllowKey) -> ChatOffer;
+    /// The outside-content guard and "Allow in this chat" answers.
+    fn permissions(&self) -> &PermissionsState;
 }
 
 /// The chat database folder and the reply's message row.
@@ -216,36 +216,12 @@ impl Host for AppHost<'_> {
         permissions::current_level(self.app)
     }
 
-    fn guard(&self, conversation_id: i64) -> bool {
-        self.app
+    fn permissions(&self) -> &PermissionsState {
+        &self
+            .app
             .state::<crate::tools::ToolsState>()
+            .inner()
             .permissions
-            .browsed
-            .active(Some(conversation_id))
-    }
-
-    fn mark_outside(&self, conversation_id: i64) {
-        self.app
-            .state::<crate::tools::ToolsState>()
-            .permissions
-            .browsed
-            .mark(conversation_id);
-    }
-
-    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
-        self.app
-            .state::<crate::tools::ToolsState>()
-            .permissions
-            .chat_allows
-            .allows(key)
-    }
-
-    fn offer(&self, key: ChatAllowKey) -> ChatOffer {
-        self.app
-            .state::<crate::tools::ToolsState>()
-            .permissions
-            .chat_allows
-            .offer(key)
     }
 }
 
@@ -274,7 +250,7 @@ impl ChatTools {
         let Some(manager) = app.try_state::<Manager>() else {
             return Self::default();
         };
-        let offer = manager.chat_offer().await;
+        let offer = manager.reply_tools().await;
         Self {
             map: ToolMap::new(&offer.tools),
             unavailable: offer.unavailable,
@@ -407,8 +383,10 @@ impl<H: Host> Drop for Unfinished<'_, H> {
 }
 
 /// One call: the permission level decides for the tool's risk class, read
-/// from the connector's listing at call time (the decision is audited
-/// before anything runs or asks), the card asks when it says so, the server
+/// from the connector's listing at call time, with the outside-content
+/// guard on when the conversation read outside content or a view made the
+/// call (the decision is audited before anything runs or asks), the card
+/// asks when it says so, the server
 /// is called with a timeout, the conversation is marked as having read
 /// outside content, and the outcome is audited and shown on the card.
 /// Errors go back to the model as `{"ok": false, ...}`.
@@ -463,26 +441,24 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
         entry.profile_id = Some(input.profile_id.to_owned());
         entry
     };
+    let unaudited = || fail("io", AUDIT_FAILED);
     let level = host.level();
+    let state = host.permissions();
     let key = ChatAllowKey::offered(
         input.conversation_id,
         offered.risk,
         &chat_resource(offered, &url_host),
     );
-    let decision = permissions::decide(
+    let decision = permissions::decide_keyed(
         level,
         offered.risk,
-        Context {
-            guard: host.guard(input.conversation_id),
-            allowed_in_chat: key.as_ref().is_some_and(|key| host.allowed_in_chat(key)),
-        },
+        key.as_ref(),
+        input.view || state.browsed.active(Some(input.conversation_id)),
+        |key| state.chat_allows.allows(key),
     );
     let decided = decision.audit_detail(level);
     if audit::append(dir, &entry("decide", "ok", &decided)).is_err() {
-        return fail(
-            "io",
-            "The call was not made: the audit log cannot be written.",
-        );
+        return unaudited();
     }
     let mut unfinished = Unfinished {
         host,
@@ -502,7 +478,7 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
             offered,
             &shown,
             decision == Decision::Ask(AskReason::Guard),
-            key.map(|key| host.offer(key)),
+            key.map(|key| state.chat_allows.offer(key)),
         );
         if !approver.inline(request).await {
             unfinished.finish();
@@ -516,10 +492,7 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
         let approved = "approved by the user";
         if audit::append(dir, &entry("approve", "ok", approved)).is_err() {
             unfinished.finish();
-            return fail(
-                "io",
-                "The call was not made: the audit log cannot be written.",
-            );
+            return unaudited();
         }
         approved.to_owned()
     };
@@ -532,7 +505,7 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
         .await;
     unfinished.finish();
     if matches!(outcome, Ok(_) | Err(CallError::Server(_))) {
-        host.mark_outside(input.conversation_id);
+        state.browsed.mark(input.conversation_id);
     }
     let (run, status, shown_result, truncated) = match outcome {
         Ok(result) => {
@@ -580,48 +553,10 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     run
 }
 
-/// The host of a call an MCP App view asked for: `H`, except that the
-/// outside-content guard is always on. A view is the server's own page, so
-/// its calls count as made after outside content.
-pub(crate) struct ViewHost<'a, H>(pub &'a H);
-
-impl<H: Host> Host for ViewHost<'_, H> {
-    fn emit(&self, event: &CallEvent) {
-        self.0.emit(event);
-    }
-
-    fn notice(&self, conversation_id: i64) {
-        self.0.notice(conversation_id);
-    }
-
-    fn activity(&self, conversation_id: i64) {
-        self.0.activity(conversation_id);
-    }
-
-    fn level(&self) -> PermissionLevel {
-        self.0.level()
-    }
-
-    fn guard(&self, _conversation_id: i64) -> bool {
-        true
-    }
-
-    fn mark_outside(&self, conversation_id: i64) {
-        self.0.mark_outside(conversation_id);
-    }
-
-    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
-        self.0.allowed_in_chat(key)
-    }
-
-    fn offer(&self, key: ChatAllowKey) -> ChatOffer {
-        self.0.offer(key)
-    }
-}
-
 /// Run a call an MCP App view asked for, with the same permission level,
-/// approval card and audit as a model call; the outside-content guard is
-/// always on for it ([`ViewHost`]). Its card is not stored on a reply.
+/// approval card and audit as a model call; it runs with `view` set, so
+/// the outside-content guard is always on for it. Its card is not stored
+/// on a reply.
 pub(crate) async fn run_app_call<C: Connection>(
     app: &AppHandle,
     connection: &C,
@@ -636,15 +571,11 @@ pub(crate) async fn run_app_call<C: Connection>(
         reply: None,
     };
     let approver = AppApprover { app: app.clone() };
-    run_call(
-        connection,
-        &approver,
-        &ViewHost(&host),
-        audit_dir,
-        offered,
-        input,
-    )
-    .await
+    let input = CallInput {
+        view: true,
+        ..*input
+    };
+    run_call(connection, &approver, &host, audit_dir, offered, &input).await
 }
 
 fn text(content: String) -> ToolRun {
@@ -710,9 +641,7 @@ mod tests {
 
     use super::super::tools::ChatTool;
     use super::*;
-    use crate::permissions::{
-        BrowsingGuard, ChatAllowKey, ChatAllows, ChatOffer, PermissionLevel, Risk,
-    };
+    use crate::permissions::{PermissionLevel, PermissionsState, Risk};
     use crate::tools::ApprovalRequest;
 
     struct FakeConnection {
@@ -785,11 +714,7 @@ mod tests {
     struct FakeHost {
         events: Mutex<Vec<CallEvent>>,
         level: PermissionLevel,
-        /// The outside-content marks `guard` reads.
-        guard: BrowsingGuard,
-        chat_allows: ChatAllows,
-        /// The conversations marked as having read connector results.
-        marked: Mutex<Vec<i64>>,
+        permissions: PermissionsState,
         notices: Mutex<usize>,
         activity: Mutex<usize>,
     }
@@ -802,8 +727,9 @@ mod tests {
             }
         }
 
-        fn marked(&self) -> Vec<i64> {
-            self.marked.lock().map(|m| m.clone()).unwrap_or_default()
+        /// The outside-content guard of the test conversation is on.
+        fn saw_outside_content(&self) -> bool {
+            self.permissions.browsed.active(Some(4))
         }
 
         fn statuses(&self) -> Vec<CallStatus> {
@@ -837,23 +763,8 @@ mod tests {
             self.level
         }
 
-        fn guard(&self, conversation_id: i64) -> bool {
-            self.guard.active(Some(conversation_id))
-        }
-
-        fn mark_outside(&self, conversation_id: i64) {
-            if let Ok(mut marked) = self.marked.lock() {
-                marked.push(conversation_id);
-            }
-            self.guard.mark(conversation_id);
-        }
-
-        fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
-            self.chat_allows.allows(key)
-        }
-
-        fn offer(&self, key: ChatAllowKey) -> ChatOffer {
-            self.chat_allows.offer(key)
+        fn permissions(&self) -> &PermissionsState {
+            &self.permissions
         }
     }
 
@@ -876,6 +787,7 @@ mod tests {
             name: "caaaaaaaa__search",
             arguments,
             images: true,
+            view: false,
         }
     }
 
@@ -965,7 +877,7 @@ mod tests {
         );
         let last = out.host.events.lock().ok().and_then(|e| e.last().cloned());
         assert_eq!(last.and_then(|e| e.result).as_deref(), Some("found 3"));
-        assert_eq!(out.host.marked(), [4]);
+        assert!(out.host.saw_outside_content());
         assert!(out.audit.contains("level ask: asked"));
         assert!(out.audit.contains("\"approve\"") && out.audit.contains("approved by the user"));
         assert!(out.audit.contains("\"execute\""));
@@ -1020,7 +932,7 @@ mod tests {
             out.host.statuses(),
             [CallStatus::Approval, CallStatus::Denied]
         );
-        assert!(out.host.marked().is_empty());
+        assert!(!out.host.saw_outside_content());
         assert!(out.audit.contains("\"deny\""));
     }
 
@@ -1072,7 +984,7 @@ mod tests {
     fn in_automatic_outside_content_makes_writes_ask_but_not_reads() {
         let guarded = |level| {
             let host = FakeHost::at(level);
-            host.guard.mark(4);
+            host.permissions.browsed.mark(4);
             host
         };
         let call = |level, risk| {
@@ -1098,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connector_result_guards_the_next_write_of_any_connector() {
+    fn a_connector_result_guards_its_own_next_write() {
         let dir = tempfile::tempdir().unwrap();
         let host = FakeHost::at(PermissionLevel::Automatic);
         let connection = FakeConnection::new(ok("x"));
@@ -1119,7 +1031,7 @@ mod tests {
             )
             .await;
             assert!(approver.asked.lock().unwrap().is_empty());
-            assert_eq!(host.marked(), [4]);
+            assert!(host.saw_outside_content());
             let write = offered(Risk::ConnectorWrite);
             run_call(
                 &connection,
@@ -1208,8 +1120,8 @@ mod tests {
             .unwrap();
         assert_eq!(offer.key.resource, "aaaaaaaa11@mcp.example.com/search");
         // What the broker does when the user answers "Allow in this chat".
-        host.chat_allows.commit(offer, || true).unwrap();
-        host.guard.mark(4);
+        host.permissions.chat_allows.commit(offer, || true).unwrap();
+        host.permissions.browsed.mark(4);
         call(&connection, &search);
         assert_eq!(asked(), 1);
         assert!(read_audit(dir.path()).contains("allowed in this chat"));
@@ -1263,13 +1175,14 @@ mod tests {
         );
         let audit = read_audit(dir.path());
         assert!(audit.contains("\"interrupted\""));
-        assert!(host.marked().is_empty());
+        assert!(!host.saw_outside_content());
     }
 
     /// A host that stores every card state like the app does.
     struct StoringHost<'a> {
         records: Mutex<Kept>,
         reply: Reply<'a>,
+        permissions: PermissionsState,
     }
 
     impl Host for StoringHost<'_> {
@@ -1281,15 +1194,8 @@ mod tests {
         fn level(&self) -> PermissionLevel {
             PermissionLevel::Full
         }
-        fn guard(&self, _conversation_id: i64) -> bool {
-            false
-        }
-        fn mark_outside(&self, _conversation_id: i64) {}
-        fn allowed_in_chat(&self, _key: &ChatAllowKey) -> bool {
-            false
-        }
-        fn offer(&self, key: ChatAllowKey) -> ChatOffer {
-            ChatAllows::default().offer(key)
+        fn permissions(&self) -> &PermissionsState {
+            &self.permissions
         }
     }
 
@@ -1309,6 +1215,7 @@ mod tests {
         let host = StoringHost {
             records: Mutex::new(Kept::default()),
             reply: Some((dir.path(), row)),
+            permissions: PermissionsState::default(),
         };
         let offered = offered(Risk::ConnectorWrite);
         let input = CallInput {
@@ -1379,7 +1286,7 @@ mod tests {
         assert!(approver.asked.lock().unwrap().is_empty());
         assert!(connection.calls.lock().unwrap().is_empty());
         assert_eq!(host.statuses(), [CallStatus::Error]);
-        assert!(host.marked().is_empty());
+        assert!(!host.saw_outside_content());
     }
 
     #[test]
@@ -1401,11 +1308,14 @@ mod tests {
                 app: true,
                 ..offered(risk)
             };
-            let input = input("{}");
+            let input = CallInput {
+                view: true,
+                ..input("{}")
+            };
             tauri::async_runtime::block_on(run_call(
                 &connection,
                 &approver,
-                &ViewHost(&host),
+                &host,
                 Some(dir.path()),
                 &offered,
                 &input,
@@ -1419,8 +1329,69 @@ mod tests {
             }
             assert_eq!(connection.calls.lock().unwrap().len(), 1, "{case}");
         }
-        // The same host outside a view has no guard on.
-        assert!(!FakeHost::at(PermissionLevel::Automatic).guard(4));
+    }
+
+    /// A host on the app's `ToolsState` permission state, like the app's.
+    struct ToolsHost<'a>(&'a crate::tools::ToolsState);
+
+    impl Host for ToolsHost<'_> {
+        fn emit(&self, _event: &CallEvent) {}
+        fn notice(&self, _conversation_id: i64) {}
+        fn activity(&self, _conversation_id: i64) {}
+        fn level(&self) -> PermissionLevel {
+            PermissionLevel::Automatic
+        }
+        fn permissions(&self) -> &PermissionsState {
+            &self.0.permissions
+        }
+    }
+
+    #[test]
+    fn a_connector_result_guards_file_writes_until_a_realm_switch() {
+        use crate::tools::approvals::ApprovalRoute;
+        use crate::tools::{ToolAction, ToolsState, approve_proposal, grants, propose};
+        let folder = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(folder.path()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = grants::default_store();
+        store
+            .add_grant("g1".into(), "nan", root.clone(), "t".into())
+            .unwrap();
+        grants::save(dir.path(), &store).unwrap();
+        permissions::save_level(dir.path(), PermissionLevel::Automatic).unwrap();
+        let st = ToolsState::default();
+        let approver = FakeApprover {
+            grant: false,
+            asked: Mutex::new(Vec::new()),
+        };
+        // A connector read in conversation 4 runs and its result comes in.
+        tauri::async_runtime::block_on(run_call(
+            &FakeConnection::new(ok("x")),
+            &approver,
+            &ToolsHost(&st),
+            Some(dir.path()),
+            &offered(Risk::ConnectorRead),
+            &input("{}"),
+        ));
+        assert!(st.permissions.browsed.active(Some(4)));
+        let write = ToolAction::WriteFile {
+            path: root.join("a.txt").display().to_string(),
+            content: "uno".into(),
+        };
+        let approve = || {
+            let proposal = propose(dir.path(), &st, "nan", Some(4), &write).unwrap();
+            tauri::async_runtime::block_on(approve_proposal(dir.path(), &st, &approver, &proposal))
+                .ok()
+        };
+        assert_eq!(approve(), None, "asked and declined");
+        let asked = approver.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].action, "write_file");
+        assert!(asked[0].after_browsing);
+        st.reset_for_realm_switch();
+        assert!(!st.permissions.browsed.active(Some(4)));
+        assert_eq!(approve(), Some(ApprovalRoute::Auto));
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -1445,7 +1416,7 @@ mod tests {
         );
         let value: Value = serde_json::from_str(&timed_out.result.content).unwrap_or_default();
         assert_eq!(value["timed_out"], true);
-        assert!(timed_out.host.marked().is_empty());
+        assert!(!timed_out.host.saw_outside_content());
     }
 
     #[test]
@@ -1537,6 +1508,7 @@ mod tests {
         let host = StoringHost {
             records: Mutex::new(Kept::default()),
             reply: None,
+            permissions: PermissionsState::default(),
         };
         let input = CallInput {
             call_id: "call_0",

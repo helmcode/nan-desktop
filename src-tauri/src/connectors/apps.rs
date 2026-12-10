@@ -523,6 +523,7 @@ pub async fn connectors_app_call(app: AppHandle, request: CallRequest) -> Result
         name: &request.tool,
         arguments: &arguments,
         images: false,
+        view: true,
     };
     let slot = Mutex::new(None);
     let recorder = Recorder::new(manager.inner(), &slot);

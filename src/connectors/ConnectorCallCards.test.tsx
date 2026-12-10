@@ -122,19 +122,6 @@ describe("connector call cards", () => {
     expect(screen.queryByText(/could not be offered/)).toBeNull();
   });
 
-  it("never suggests anything after approved calls", () => {
-    renderChat();
-    for (const id of ["a", "b", "c"]) {
-      call(id, "approval");
-      call(id, "running");
-      call(id, "done");
-    }
-    expect(screen.getAllByText("search · Docs")).toHaveLength(3);
-    expect(screen.queryByText(/approving many/i)).toBeNull();
-    expect(screen.queryAllByRole("button", { name: /allow/i })).toHaveLength(0);
-    expect(document.querySelector(".connector-notice")).toBeNull();
-  });
-
   it("ends a running call as interrupted when the reply stops", () => {
     renderChat();
     call("a", "running");

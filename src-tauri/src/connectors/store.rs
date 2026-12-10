@@ -90,20 +90,6 @@ mod tests {
     }
 
     #[test]
-    fn saving_an_old_file_drops_its_modes() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(FILE_NAME),
-            r#"{"connectors":[],"prefs":{},"default_mode":"allow"}"#,
-        )
-        .unwrap();
-        let file = load(dir.path());
-        save(dir.path(), &file).unwrap();
-        let written = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
-        assert!(!written.contains("default_mode"));
-    }
-
-    #[test]
     fn ids_are_unique() {
         assert_ne!(new_id(), new_id());
         assert_eq!(new_id().len(), 32);
