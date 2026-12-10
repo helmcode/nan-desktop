@@ -4,13 +4,15 @@
 // one keeps the saved value unless the URL moves to another origin. A saved
 // connector with automatic authentication that asks to sign in moves to
 // step 2, where "Continue in browser" authorizes it. Opened to authorize a
-// saved connector, the dialog starts at step 2.
+// saved connector, the dialog starts at step 2, and with `startAuthorizing`
+// it opens the browser right away.
 
 import { useId, useState, type FormEvent } from "react";
 import { useEscape } from "../escapeLayers";
 import { useT, type Strings } from "../i18n";
 import { IconX } from "../icons";
 import { authorizeMessage, useAuthorize } from "./useAuthorize";
+import { useStartOnce } from "./useStartOnce";
 import {
   checkForm,
   errorFor,
@@ -47,6 +49,7 @@ export function AddConnectorDialog({
   onAuthorized,
   onClose,
   authorizeFirst = false,
+  startAuthorizing = false,
   canEdit = true,
 }: {
   initial: ConnectorForm;
@@ -58,6 +61,8 @@ export function AddConnectorDialog({
   onClose: () => void;
   /** Start at step 2 for the saved connector in `initial`. */
   authorizeFirst?: boolean;
+  /** With `authorizeFirst`, start authorizing without waiting for "Continue in browser". */
+  startAuthorizing?: boolean;
   /** Whether a server that needs an OAuth client ID leads to the form. */
   canEdit?: boolean;
 }) {
@@ -146,6 +151,10 @@ export function AddConnectorDialog({
       setPhase({ kind: "editing" });
     }
   };
+
+  useStartOnce(authorizeFirst && startAuthorizing && initial.id !== null, () => {
+    if (initial.id !== null) void continueInBrowser(initial.id, initial.name);
+  });
 
   const close = (): void => {
     authorize.cancel();

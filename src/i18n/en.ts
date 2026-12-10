@@ -1253,6 +1253,7 @@ export const en = {
       by: (publisher: string) => `By ${publisher}`,
       connect: (name: string) => `Connect ${name}`,
       connectShort: "Connect",
+      connecting: "Connecting…",
       search: "Search connectors",
       noMatch: "No connectors match your search.",
       automatic: "Automatic sign-in",

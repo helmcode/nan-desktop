@@ -9,9 +9,12 @@ import { CATALOG_LOGOS } from "./catalogLogos";
 
 export function CatalogList({
   entries,
+  connecting,
   onPick,
 }: {
   entries: readonly CatalogEntry[];
+  /** The key of the entry being connected, if any. */
+  connecting: string | null;
   onPick: (entry: CatalogEntry) => void;
 }) {
   const k = useT().connectors.catalog;
@@ -55,9 +58,10 @@ export function CatalogList({
               type="button"
               className="btn btn-secondary btn-sm"
               aria-label={k.connect(entry.name)}
+              disabled={connecting !== null}
               onClick={() => onPick(entry)}
             >
-              {k.connectShort}
+              {connecting === entry.key ? k.connecting : k.connectShort}
             </button>
           </li>
         ))}

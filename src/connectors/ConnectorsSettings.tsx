@@ -8,9 +8,9 @@ import { useT } from "../i18n";
 import { IconArrowLeft, IconPlus } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
 import { CatalogList } from "./CatalogList";
-import { catalogForm, notAdded } from "./catalog";
+import { catalogForm, notAdded, type CatalogEntry } from "./catalog";
 import { ConnectorCard } from "./ConnectorCard";
-import { EMPTY_FORM, formFor, overToolLimit, type ConnectorForm, type TestResult } from "./types";
+import { EMPTY_FORM, formFor, overToolLimit, toDraft, type ConnectorForm, type TestResult } from "./types";
 import { useConnectors } from "./useConnectors";
 import "./connectors.css";
 
@@ -18,8 +18,36 @@ export function ConnectorsSettings({ onBack }: { onBack: () => void }) {
   const t = useT();
   const c = t.connectors;
   const { snapshot, failed, change, save } = useConnectors();
-  const [form, setForm] = useState<ConnectorForm | null>(null);
+  const [form, setFormState] = useState<ConnectorForm | null>(null);
+  // Whether the open dialog authorizes its saved connector straight away.
+  const [authorizeNow, setAuthorizeNow] = useState(false);
+  // The catalog entry being saved before its dialog opens.
+  const [connecting, setConnecting] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+
+  const setForm = (next: ConnectorForm | null, authorize = false): void => {
+    setAuthorizeNow(authorize);
+    setFormState(next);
+  };
+
+  // A catalog service is saved as it is and goes straight to the browser;
+  // the form opens only when it does not connect that way.
+  const connectFromCatalog = async (entry: CatalogEntry): Promise<void> => {
+    const draft = catalogForm(entry);
+    setConnecting(entry.key);
+    setNotice("");
+    try {
+      const outcome = await save({ draft: toDraft(draft), force: false });
+      if (outcome.result === "saved" && outcome.test.state === "needs_authorization") {
+        setForm({ ...draft, id: outcome.id }, true);
+      } else if (outcome.result === "saved") setNotice(savedNotice(c, entry.name, outcome.test));
+      else setForm(draft);
+    } catch {
+      setForm(draft);
+    } finally {
+      setConnecting(null);
+    }
+  };
 
   const mine = snapshot?.connectors.filter((connector) => connector.origin === "mine") ?? [];
   const otherNames = (snapshot?.connectors ?? [])
@@ -87,13 +115,19 @@ export function ConnectorsSettings({ onBack }: { onBack: () => void }) {
           </ul>
         )}
         {snapshot && (
-          <CatalogList entries={notAdded(snapshot.connectors)} onPick={(entry) => setForm(catalogForm(entry))} />
+          <CatalogList
+            entries={notAdded(snapshot.connectors)}
+            connecting={connecting}
+            onPick={(entry) => void connectFromCatalog(entry)}
+          />
         )}
       </div>
       {form && (
         <AddConnectorDialog
           key={form.id ?? "new"}
           initial={form}
+          authorizeFirst={authorizeNow}
+          startAuthorizing={authorizeNow}
           otherNames={otherNames}
           onSave={save}
           onSaved={onSaved}

@@ -228,15 +228,43 @@ describe("ConnectorsSettings", () => {
     expect(await screen.findByText("Could not load your connectors. Try again in a moment.")).toBeTruthy();
   });
 
-  it("offers the catalog's services, with the address filled in", async () => {
+  it("connects a catalog service straight to authorization, without the form", async () => {
+    let authorized: () => void = () => undefined;
+    resetTauri({
+      connectors_list: () => current,
+      connectors_save: () => ({ result: "saved", id: "c7", test: { state: "needs_authorization" } }),
+      connectors_authorize: () =>
+        new Promise((resolve) => {
+          authorized = () => resolve({ result: "authorized" });
+        }),
+    });
     renderSection();
     const list = await screen.findByRole("list", { name: "Available connectors" });
     const notion = within(list).getByText("Notion").closest("li") as HTMLElement;
     fireEvent.click(within(notion).getByRole("button", { name: "Connect Notion" }));
+    const dialog = await screen.findByRole("dialog", { name: "Authorize" });
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    const [save] = invokedWith("connectors_save") as Array<{ request: { draft: { name: string; url: string } } }>;
+    expect(save.request.draft).toMatchObject({ name: "Notion", url: "https://mcp.notion.com/mcp" });
+    await waitFor(() => expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c7" } }]));
+    expect(await within(dialog).findByText(/Waiting for you to finish in the browser/)).toBeTruthy();
+    authorized();
+    expect(await screen.findByText("Notion is authorized.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens the form for a catalog service only when it can't be connected as it is", async () => {
+    resetTauri({
+      connectors_list: () => current,
+      connectors_save: () => ({ result: "failed", test: { state: "failed", reason: "unreachable" } }),
+    });
+    renderSection();
+    const list = await screen.findByRole("list", { name: "Available connectors" });
+    const linear = within(list).getByText("Linear").closest("li") as HTMLElement;
+    fireEvent.click(within(linear).getByRole("button", { name: "Connect Linear" }));
     const dialog = await screen.findByRole("dialog", { name: "Add connector" });
-    expect((within(dialog).getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Notion");
     expect((within(dialog).getByRole("textbox", { name: /Server URL/ }) as HTMLInputElement).value).toBe(
-      "https://mcp.notion.com/mcp",
+      "https://mcp.linear.app/mcp",
     );
   });
 
