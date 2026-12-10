@@ -1,7 +1,35 @@
 //! The permission state the running app keeps in memory: the outside-content
-//! guard and the "Allow in this chat" answers. Lives in `ToolsState`.
+//! guard, the "Allow in this chat" answers and whether the Full access
+//! confirmation is open. Lives in `ToolsState`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{BrowsingGuard, ChatAllows};
+
+/// One Full access confirmation at a time: set while the native dialog is
+/// open.
+#[derive(Default)]
+pub struct FullDialogGate(AtomicBool);
+
+impl FullDialogGate {
+    /// The right to open the dialog, or `None` while another one is open.
+    /// The dialog counts as closed again when the ticket is dropped.
+    pub(crate) fn enter(&self) -> Option<FullDialogTicket<'_>> {
+        self.0
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| FullDialogTicket(&self.0))
+    }
+}
+
+/// Held while the Full access confirmation is open.
+pub(crate) struct FullDialogTicket<'a>(&'a AtomicBool);
+
+impl Drop for FullDialogTicket<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Default)]
 pub struct PermissionsState {
@@ -9,6 +37,8 @@ pub struct PermissionsState {
     pub browsed: BrowsingGuard,
     /// "Allow in this chat" answers.
     pub chat_allows: ChatAllows,
+    /// The Full access confirmation is open.
+    pub full_dialog: FullDialogGate,
 }
 
 impl PermissionsState {

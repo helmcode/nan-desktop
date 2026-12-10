@@ -1098,6 +1098,58 @@ mod core_gates {
     }
 
     #[test]
+    fn a_login_submit_asks_even_in_full_access_and_runs_only_after_a_yes() {
+        let full_access = |answer: bool| {
+            move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+                on_shop(s, 4, "Sign in");
+                *g = MockGates::answering(&[answer]);
+                g.level = PermissionLevel::Full;
+                // Even an "Allow in this chat" key for the site does not
+                // cover a sign-in.
+                g.chat_allowed = vec![(Risk::AlwaysAsk, "https://shop.example".into())];
+                b.description = Description {
+                    field: field("button", "submit", "", "Sign in"),
+                    in_form: true,
+                    is_submit: true,
+                    form_fields: vec![field("input", "password", "", "Password")],
+                    page_has_password: true,
+                    ..Description::default()
+                };
+            }
+        };
+        let login = [(Ask::Sensitive(Sensitive::Login), "shop.example".to_string())];
+
+        let outcome = run(
+            SHOP,
+            &full_access(false),
+            BrowserCall::Click { element_id: 4 },
+        );
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(outcome.asks, login);
+        assert_eq!(outcome.calls, ["describe 4"], "no click call");
+        assert!(
+            outcome
+                .audits
+                .iter()
+                .any(|line| line == "decide browser_login shop.example: level full: asked"),
+            "audited with the level before it asked: {:?}",
+            outcome.audits
+        );
+
+        let outcome = run(
+            SHOP,
+            &full_access(true),
+            BrowserCall::Click { element_id: 4 },
+        );
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(outcome.asks, login);
+        assert_eq!(
+            outcome.calls,
+            ["describe 4", "click 4 Some(\"Sign in\")", "read"]
+        );
+    }
+
+    #[test]
     fn a_payment_click_runs_after_a_yes_with_the_described_label() {
         let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             on_shop(s, 5, "Pay now");

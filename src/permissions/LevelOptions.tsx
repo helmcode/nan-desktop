@@ -12,19 +12,20 @@ import "./permissions.css";
 export function LevelOptions({
   value,
   disabled = false,
+  busy = false,
   onSelect,
   labelledBy,
-  label,
   focusOnMount = false,
   compact = false,
 }: {
   value: PermissionLevel | null;
   disabled?: boolean;
+  /// The level is still loading: the group is marked busy.
+  busy?: boolean;
   onSelect: (level: PermissionLevel) => void;
-  /// Id of the visible heading that names the group.
+  /// Id of the visible heading that names the group. Without it the
+  /// enclosing dialog names the levels (composer popover).
   labelledBy?: string;
-  /// Name of the group when no heading names it.
-  label?: string;
   /// Focus the checked level when the group appears (popover).
   focusOnMount?: boolean;
   /// Smaller cards for the composer popover.
@@ -61,7 +62,7 @@ export function LevelOptions({
       ref={focusChecked}
       role="radiogroup"
       aria-labelledby={labelledBy}
-      aria-label={labelledBy ? undefined : label}
+      aria-busy={busy || undefined}
       className={`level-options${compact ? " compact" : ""}`}
       onKeyDown={onKey}
     >

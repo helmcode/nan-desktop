@@ -136,6 +136,7 @@ export function ApprovalCard({
         <code className="approval-line-target" title={card.target}>
           {card.target}
         </code>
+        {!granted && card.expired && <span className="approval-line-reason">{t.approval.expired}</span>}
       </div>
     );
   }
@@ -181,7 +182,7 @@ export function ApprovalCard({
         )}
         {card.failed && (
           <span className="approval-error" role="alert">
-            {t.approval.failed}
+            {card.chatNotOffered ? t.approval.chatNotOffered : t.approval.failed}
           </span>
         )}
       </div>

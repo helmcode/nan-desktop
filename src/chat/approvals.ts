@@ -35,6 +35,12 @@ export interface ApprovalCardState {
   allowInChat?: true;
   /// Answered with "Allow in this chat": the resolved line names that scope.
   allowedInChat?: true;
+  /// The last "Allow in this chat" was refused because the core does not
+  /// offer it for this request: the error line says to choose Allow or Deny.
+  chatNotOffered?: true;
+  /// Denied because the request was no longer waiting when "Allow in this
+  /// chat" reached the core: the resolved line says it expired.
+  expired?: true;
   /// An informational line, not a question (the level let the assistant
   /// open a new site: "Using <host>"). Always rendered resolved, never
   /// answerable.
@@ -93,9 +99,12 @@ export function approvalsReducer(state: ApprovalCardState[], event: ApprovalEven
       return [...state, cardFromRequest(event.request, event.anchorIndex)];
     }
     case "sending":
-      return state.map((card) =>
-        card.id === event.id && card.status === "pending" ? { ...card, status: "sending", failed: false } : card,
-      );
+      return state.map((card) => {
+        if (card.id !== event.id || card.status !== "pending") return card;
+        const next: ApprovalCardState = { ...card, status: "sending", failed: false };
+        delete next.chatNotOffered;
+        return next;
+      });
     case "resolved":
       // The core also reports a card answered with "Allow in this chat" as
       // granted; the card keeps saying it was allowed in this chat.
@@ -116,13 +125,15 @@ export function approvalsReducer(state: ApprovalCardState[], event: ApprovalEven
     case "notOffered":
       return state.map((card) => {
         if (card.id !== event.id || card.status !== "sending") return card;
-        const next: ApprovalCardState = { ...card, status: "pending", failed: true };
+        const next: ApprovalCardState = { ...card, status: "pending", failed: true, chatNotOffered: true };
         delete next.allowInChat;
         return next;
       });
     case "gone":
       return state.map((card) =>
-        card.id === event.id && card.status === "sending" ? { ...card, status: "denied", failed: false } : card,
+        card.id === event.id && card.status === "sending"
+          ? { ...card, status: "denied", failed: false, expired: true as const }
+          : card,
       );
     case "failed":
       return state.map((card) =>

@@ -61,6 +61,9 @@ const REQUIRED_TESTS = [
   "tools::tests::every_level_routes_file_actions_by_their_risk",
   "tools::tests::full_access_runs_every_covered_action_without_a_prompt",
   "tools::tests::full_access_never_unlocks_the_deny_list_or_protected_targets",
+  "permissions::commands::tests::full_access_accepted_after_an_account_switch_is_refused",
+  "permissions::commands::tests::a_second_full_request_while_the_dialog_is_open_opens_no_dialog",
+  "browser::mock_backend::core_gates::a_login_submit_asks_even_in_full_access_and_runs_only_after_a_yes",
   // The computer-wide grant under the level
   "tools::tests::computer_wide_at_the_ask_level_uses_the_native_dialog_for_changes",
   "tools::tests::computer_wide_runs_without_a_prompt_when_the_level_allows",

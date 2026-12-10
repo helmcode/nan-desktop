@@ -221,13 +221,38 @@ describe("Allow in this chat", () => {
     });
     expect(card?.status).toBe("pending");
     expect(card?.failed).toBe(true);
+    expect(card?.chatNotOffered).toBe(true);
     expect(card && "allowInChat" in card).toBe(false);
   });
 
-  it("gone: a sending card is denied", () => {
+  it("not offered: the next answer drops the reason", () => {
+    const [refused] = approvalsReducer(sending(cardFromRequest({ ...req("a"), allow_in_chat: true }, 1)), {
+      type: "notOffered",
+      id: "a",
+    });
+    const resent = refused ? sending(refused) : [];
+    expect(resent[0]?.status).toBe("sending");
+    expect(resent[0] && "chatNotOffered" in resent[0]).toBe(false);
+    const [failed] = approvalsReducer(resent, { type: "failed", id: "a" });
+    expect(failed?.failed).toBe(true);
+    expect(failed && "chatNotOffered" in failed).toBe(false);
+  });
+
+  it("gone: a sending card is denied, as expired", () => {
     const [card] = approvalsReducer(sending(cardFromRequest(req("a"), 1)), { type: "gone", id: "a" });
     expect(card?.status).toBe("denied");
     expect(card?.failed).toBe(false);
+    expect(card?.expired).toBe(true);
+  });
+
+  it("a plain denial carries no expiry", () => {
+    const [card] = approvalsReducer(sending(cardFromRequest(req("a"), 1)), {
+      type: "resolved",
+      id: "a",
+      granted: false,
+    });
+    expect(card?.status).toBe("denied");
+    expect(card && "expired" in card).toBe(false);
   });
 
   it("not offered and gone leave a pending card alone", () => {

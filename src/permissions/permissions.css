@@ -25,7 +25,7 @@
   cursor: default;
 }
 
-.level-option[aria-disabled="true"]:hover {
+.level-option[aria-disabled="true"]:not(.selected):hover {
   border-color: var(--border);
 }
 

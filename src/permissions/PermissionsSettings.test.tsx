@@ -109,6 +109,18 @@ describe("Settings > Permissions", () => {
     expect(permission.reload).toHaveBeenCalledTimes(1);
     expect(radio("Ask").getAttribute("aria-disabled")).toBe("true");
     expect(radio("Automatic").tabIndex).toBe(0);
+    expect(document.activeElement).toBe(radio("Automatic"));
+  });
+
+  it("marks the levels busy while the level loads, and only then", () => {
+    setup(stubPermission(null));
+    expect(group().getAttribute("aria-busy")).toBe("true");
+    cleanup();
+    setup(stubPermission(null, { loadFailed: true }));
+    expect(group().getAttribute("aria-busy")).toBeNull();
+    cleanup();
+    setup();
+    expect(group().getAttribute("aria-busy")).toBeNull();
   });
 
   it("reads in Spanish", () => {
@@ -119,5 +131,10 @@ describe("Settings > Permissions", () => {
     expect(within(es).getByRole("radio", { name: "Automático" })).toBeTruthy();
     expect(within(es).getByRole("radio", { name: "Acceso total" })).toBeTruthy();
     expect(screen.getByText("Predeterminado")).toBeTruthy();
+    expect(described(within(es).getByRole("radio", { name: "Automático" }))).toContain(
+      "Trabaja por su cuenta en tus carpetas.",
+    );
+    expect(screen.getByText("Tocar los datos de esta aplicación")).toBeTruthy();
+    expect(screen.getByText("Actuar fuera de las carpetas que has activado")).toBeTruthy();
   });
 });

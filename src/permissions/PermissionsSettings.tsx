@@ -1,6 +1,6 @@
 // Settings > Permissions: the permission level, and what no level changes.
 
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { useT } from "../i18n";
 import { LevelOptions } from "./LevelOptions";
 import type { PermissionLevelState } from "./usePermissionLevel";
@@ -15,6 +15,13 @@ export function PermissionsSettings({
 }) {
   const t = useT();
   const p = t.settings.permissions;
+  const levelsRef = useRef<HTMLDivElement | null>(null);
+  // Retry disappears as soon as the reload starts, so focus moves to the
+  // level the group would take keyboard focus on.
+  const retry = (): void => {
+    permission.reload();
+    levelsRef.current?.querySelector<HTMLButtonElement>('[role="radio"][tabindex="0"]')?.focus();
+  };
   return (
     <section className="settings-section" aria-labelledby="perm-title" ref={sectionRef}>
       <h1 id="perm-title">{p.title}</h1>
@@ -26,17 +33,20 @@ export function PermissionsSettings({
       {permission.loadFailed && (
         <div className="inline-error perm-load-error" role="alert">
           <span>{t.permissions.loadFailed}</span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={permission.reload}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={retry}>
             {t.permissions.retry}
           </button>
         </div>
       )}
-      <LevelOptions
-        value={permission.level}
-        disabled={permission.busy || permission.level === null}
-        onSelect={(level) => void permission.choose(level)}
-        labelledBy="perm-level"
-      />
+      <div ref={levelsRef}>
+        <LevelOptions
+          value={permission.level}
+          disabled={permission.busy || permission.level === null}
+          busy={permission.level === null && !permission.loadFailed}
+          onSelect={(level) => void permission.choose(level)}
+          labelledBy="perm-level"
+        />
+      </div>
       {permission.failed && (
         <p className="inline-error" role="alert">
           {t.permissions.failed}

@@ -75,7 +75,6 @@ export function LevelChip({ permission }: { permission: PermissionLevelState }) 
             value={permission.level}
             disabled={permission.busy}
             onSelect={(level) => void pick(level)}
-            label={t.permissions.chip}
             focusOnMount
             compact
           />

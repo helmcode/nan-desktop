@@ -32,5 +32,5 @@ pub use decide::{AskReason, Context, Decision, decide};
 pub use guard::BrowsingGuard;
 pub use level::PermissionLevel;
 pub use risk::{BrowserStep, Risk};
-pub use state::PermissionsState;
+pub use state::{FullDialogGate, PermissionsState};
 pub use store::{current_level, migrate_level, save_level};

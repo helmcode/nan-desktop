@@ -345,7 +345,7 @@ export const es: Strings = {
       },
       automatic: {
         title: "Automático",
-        body: "Trabaja solo dentro de tus carpetas. Pregunta antes de borrar, antes de enviar o publicar algo fuera y después de leer páginas web.",
+        body: "Trabaja por su cuenta en tus carpetas. Pregunta antes de borrar, antes de enviar o publicar algo fuera y después de leer páginas web.",
       },
       full: {
         title: "Acceso total",
@@ -390,6 +390,8 @@ export const es: Strings = {
     denied: "Denegado",
     sending: "Enviando…",
     failed: "No se ha podido enviar tu respuesta. Vuelve a intentarlo.",
+    chatNotOffered: "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
+    expired: "Esta petición ha caducado.",
     actions: {
       read_file: "Leer un archivo",
       list_files: "Ver una carpeta",
@@ -471,8 +473,8 @@ export const es: Strings = {
       neverDone: {
         title: "Nunca lo hace",
         secrets: "Escribir contraseñas, códigos o números de tarjeta",
-        appData: "Tocar los datos de la propia app",
-        outside: "Actuar fuera de las carpetas que activaste",
+        appData: "Tocar los datos de esta aplicación",
+        outside: "Actuar fuera de las carpetas que has activado",
       },
       alwaysRecorded: {
         title: "Siempre",

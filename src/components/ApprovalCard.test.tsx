@@ -339,6 +339,42 @@ describe("Allow in this chat", () => {
     expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
   });
 
+  it("says to choose Allow or Deny when the core does not offer it", () => {
+    renderCard({ failed: true, chatNotOffered: true });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Allow in this chat is not available for this request. Choose Allow or Deny.",
+    );
+    expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, failed: true, chatNotOffered: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
+    );
+  });
+
+  it("says why a card ended denied when the request had expired", () => {
+    renderCard({ status: "denied", expired: true });
+    const line = screen.getByRole("status");
+    expect(line.className).toContain("denied");
+    expect(line.textContent).toContain("Denied: Delete a file");
+    expect(line.textContent).toContain("This request expired.");
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, status: "denied", expired: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("status").textContent).toContain("Esta petición ha caducado.");
+    cleanup();
+    renderCard({ status: "denied" });
+    expect(screen.getByRole("status").textContent).not.toContain("This request expired.");
+  });
+
   it("names the scope once allowed in this chat", () => {
     renderCard({ status: "granted", allowedInChat: true });
     expect(screen.getByRole("status").textContent).toContain("Allowed in this chat: Delete a file");

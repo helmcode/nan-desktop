@@ -896,7 +896,8 @@ button:disabled {
   color: var(--error);
 }
 
-.approval-line-text {
+.approval-line-text,
+.approval-line-reason {
   flex: none;
 }
 

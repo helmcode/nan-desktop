@@ -47,6 +47,14 @@ describe("composer permission chip", () => {
     expect(document.activeElement).toBe(within(popover()).getByRole("radio", { name: "Automatic" }));
   });
 
+  it("names the levels once, through the popover", () => {
+    setup();
+    fireEvent.click(chip());
+    const group = within(popover()).getByRole("radiogroup");
+    expect(group.getAttribute("aria-label")).toBeNull();
+    expect(group.getAttribute("aria-labelledby")).toBeNull();
+  });
+
   it("closes and returns focus to the chip once the core answers", async () => {
     const permission = setup();
     fireEvent.click(chip());
