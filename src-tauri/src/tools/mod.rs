@@ -365,28 +365,6 @@ impl ToolsState {
         self.untrusted.clear_all();
     }
 
-    /// A web page or connector result was fed to the model in this
-    /// conversation: the outside-content guard covers it until the user's
-    /// next message.
-    pub fn mark_untrusted(&self, conversation_id: i64, source: untrusted::Source) {
-        self.untrusted.mark(conversation_id, source);
-        self.permissions.browsed.mark(conversation_id);
-    }
-
-    /// The user sent a new message: the outside-content guard of that
-    /// conversation ends.
-    pub fn clear_untrusted(&self, conversation_id: i64) {
-        self.untrusted.clear(conversation_id);
-        self.permissions.browsed.clear(conversation_id);
-    }
-
-    /// Whether a call of connector `connector_id` asks because the task
-    /// read web pages or another connector's results.
-    pub fn guards_connector(&self, conversation_id: i64, connector_id: &str) -> bool {
-        self.untrusted
-            .guards_connector(conversation_id, connector_id)
-    }
-
     /// Record that `write_website` wrote these validated `bytes` at the
     /// canonical `path` (the gating marker of the sandboxed site preview).
     pub fn record_website(&self, path: &Path, bytes: &[u8]) {
