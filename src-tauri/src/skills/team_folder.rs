@@ -5,13 +5,20 @@
 //! every read. A bundle cached as a single record (`<id>/<sha>.json`) still
 //! reads, and [`upgrade`] rewrites it as a folder.
 
-use std::io::Write as _;
 use std::path::Path;
 
 use serde::Deserialize;
 
+use super::store::{self, Quarantine};
 use super::team::TeamError;
 use super::{WireFile, bundle_sha, canonical_order, layout, wire_to_bundle};
+
+/// The most bytes a single-file record may take: a whole bundle at the
+/// layout's size cap.
+pub const MAX_RECORD_BYTES: usize = layout::MAX_SKILL_BYTES;
+
+/// How a single-file record is named in a read error.
+const SINGLE_RECORD: &str = "record.json";
 
 /// Whether `sha` is a bundle hash (64 lowercase hex chars). The hash names
 /// a folder, so nothing else ever passes.
@@ -24,28 +31,51 @@ pub fn is_sha(sha: &str) -> bool {
 
 /// Place `files` as `skill_dir/<sha>/` and remove every other entry of
 /// `skill_dir` (older versions, single-file records, staging folders). A
-/// folder that already holds the bundle `sha` is kept as it is.
+/// folder that already holds the bundle `sha` is kept as it is. Every file
+/// is written mode 0644 with the quarantine attribute: a team bundle comes
+/// from someone else.
 pub fn write(skill_dir: &Path, sha: &str, files: &[WireFile]) -> Result<(), TeamError> {
     if !is_sha(sha) || bundle_sha(files) != sha {
         return Err(TeamError::Io);
     }
-    layout::check_files(&wire_to_bundle(files)).map_err(|reason| TeamError::Bundle { reason })?;
-    let target = skill_dir.join(sha);
+    let bundle = wire_to_bundle(files);
+    layout::check_files(&bundle).map_err(|reason| TeamError::Bundle { reason })?;
     if read(skill_dir, sha).is_err() {
         std::fs::create_dir_all(skill_dir).map_err(|_| TeamError::Io)?;
         let staging = skill_dir.join(format!(".{sha}.{}.tmp", uuid::Uuid::new_v4().simple()));
-        let placed = write_tree(&staging, files).and_then(|()| {
-            if target.exists() {
-                std::fs::remove_dir_all(&target).map_err(|_| TeamError::Io)?;
-            }
-            std::fs::rename(&staging, &target).map_err(|_| TeamError::Io)
-        });
+        let placed = store::write_tree(&staging, &bundle, Quarantine::All)
+            .map_err(|_| TeamError::Io)
+            .and_then(|()| place(skill_dir, sha, &staging));
         if placed.is_err() {
             let _ = std::fs::remove_dir_all(&staging);
         }
         placed?;
     }
     prune(skill_dir, sha);
+    Ok(())
+}
+
+/// Rename the built folder `staging` to `skill_dir/<sha>`. Whatever is
+/// already there (a folder that no longer reads as the bundle) is renamed
+/// aside first, put back when the rename in fails, and removed once the
+/// new folder is in place.
+fn place(skill_dir: &Path, sha: &str, staging: &Path) -> Result<(), TeamError> {
+    let target = skill_dir.join(sha);
+    let aside = std::fs::symlink_metadata(&target)
+        .is_ok()
+        .then(|| skill_dir.join(format!(".{sha}.{}.old", uuid::Uuid::new_v4().simple())));
+    if let Some(aside) = &aside {
+        std::fs::rename(&target, aside).map_err(|_| TeamError::Io)?;
+    }
+    if std::fs::rename(staging, &target).is_err() {
+        if let Some(aside) = &aside {
+            let _ = std::fs::rename(aside, &target);
+        }
+        return Err(TeamError::Io);
+    }
+    if let Some(aside) = &aside {
+        remove_entry(aside);
+    }
     Ok(())
 }
 
@@ -67,7 +97,8 @@ pub fn read(skill_dir: &Path, sha: &str) -> Result<Vec<WireFile>, TeamError> {
 }
 
 /// The files of a bundle cached as a single record `skill_dir/<sha>.json`
-/// (`{..., files}`), when the record holds the bundle `sha`.
+/// (`{..., files}`), when the record holds the bundle `sha`. A record over
+/// [`MAX_RECORD_BYTES`] is not read.
 pub fn read_record(skill_dir: &Path, sha: &str) -> Result<Vec<WireFile>, TeamError> {
     #[derive(Deserialize)]
     struct Record {
@@ -76,9 +107,11 @@ pub fn read_record(skill_dir: &Path, sha: &str) -> Result<Vec<WireFile>, TeamErr
     if !is_sha(sha) {
         return Err(TeamError::NotFound);
     }
-    let raw = std::fs::read_to_string(skill_dir.join(format!("{sha}.json")))
+    let file = std::fs::File::open(skill_dir.join(format!("{sha}.json")))
         .map_err(|_| TeamError::NotFound)?;
-    let mut record: Record = serde_json::from_str(&raw).map_err(|_| TeamError::NotFound)?;
+    let raw = store::read_capped(file, MAX_RECORD_BYTES, SINGLE_RECORD)
+        .map_err(|_| TeamError::NotFound)?;
+    let mut record: Record = serde_json::from_slice(&raw).map_err(|_| TeamError::NotFound)?;
     canonical_order(&mut record.files);
     if bundle_sha(&record.files) != sha {
         return Err(TeamError::NotFound);
@@ -100,29 +133,6 @@ pub fn upgrade(skill_dir: &Path, sha: &str) {
     if let Ok(files) = read_record(skill_dir, sha) {
         let _ = write(skill_dir, sha, &files);
     }
-}
-
-fn write_tree(staging: &Path, files: &[WireFile]) -> Result<(), TeamError> {
-    std::fs::create_dir(staging).map_err(|_| TeamError::Io)?;
-    for file in files {
-        let mut target = staging.to_path_buf();
-        for segment in file.path.split('/') {
-            target.push(segment);
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| TeamError::Io)?;
-        }
-        let mut handle = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .map_err(|_| TeamError::Io)?;
-        handle
-            .write_all(file.content.as_bytes())
-            .map_err(|_| TeamError::Io)?;
-        handle.sync_all().map_err(|_| TeamError::Io)?;
-    }
-    Ok(())
 }
 
 fn collect(
@@ -177,13 +187,18 @@ fn prune(skill_dir: &Path, sha: &str) {
         if entry.file_name().to_str() == Some(sha) {
             continue;
         }
-        let path = entry.path();
-        let _ = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
+        remove_entry(&entry.path());
     }
+}
+
+/// Remove a folder with everything in it, or a single file or link.
+fn remove_entry(path: &Path) {
+    let folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let _ = if folder {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
 }
 
 #[cfg(test)]
@@ -226,6 +241,61 @@ mod tests {
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, vec![new_sha]);
+    }
+
+    #[test]
+    fn every_file_is_written_0644_and_quarantined() {
+        let tmp = TempDir::new().unwrap();
+        let skill_dir = tmp.path().join("sk_1");
+        let bundle = files("v1");
+        let sha = bundle_sha(&bundle);
+        write(&skill_dir, &sha, &bundle).unwrap();
+        for file in &bundle {
+            let path = skill_dir.join(&sha).join(&file.path);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o644, "{}", file.path);
+            }
+            #[cfg(target_os = "macos")]
+            assert!(store::is_quarantined(&path), "{}", file.path);
+        }
+    }
+
+    #[test]
+    fn a_damaged_folder_or_file_in_place_is_replaced_and_leaves_nothing_aside() {
+        let tmp = TempDir::new().unwrap();
+        let skill_dir = tmp.path().join("sk_1");
+        let bundle = files("v1");
+        let sha = bundle_sha(&bundle);
+        write(&skill_dir, &sha, &bundle).unwrap();
+        std::fs::write(skill_dir.join(&sha).join("SKILL.md"), "damaged").unwrap();
+        write(&skill_dir, &sha, &bundle).unwrap();
+        assert_eq!(read(&skill_dir, &sha).unwrap(), bundle);
+
+        std::fs::remove_dir_all(skill_dir.join(&sha)).unwrap();
+        std::fs::write(skill_dir.join(&sha), "not a folder").unwrap();
+        write(&skill_dir, &sha, &bundle).unwrap();
+        assert_eq!(read(&skill_dir, &sha).unwrap(), bundle);
+        let names: Vec<String> = std::fs::read_dir(&skill_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec![sha]);
+    }
+
+    #[test]
+    fn a_single_file_record_over_the_cap_does_not_read() {
+        let tmp = TempDir::new().unwrap();
+        let skill_dir = tmp.path().join("sk_1");
+        let bundle = files("v1");
+        let sha = bundle_sha(&bundle);
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let record = serde_json::json!({ "pad": "x".repeat(MAX_RECORD_BYTES), "files": bundle });
+        std::fs::write(skill_dir.join(format!("{sha}.json")), record.to_string()).unwrap();
+        assert_eq!(read_record(&skill_dir, &sha), Err(TeamError::NotFound));
     }
 
     #[test]

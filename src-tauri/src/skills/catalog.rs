@@ -16,13 +16,13 @@ use tauri::{AppHandle, Manager};
 use super::context::{ActiveSkill, attribute, neutralize_delimiters};
 use super::store::{self, FileEntry, LocalSkill};
 use super::team::{self as skills_team, TEAM_PREFIX};
-use super::{REFERENCES_DIR, SkillError, one_line, skills_dir_in};
+use super::{MAX_DESCRIPTION_CHARS, REFERENCES_DIR, SkillError, one_line, skills_dir_in};
 
 /// The most bytes the catalog message may take.
 pub const CATALOG_BUDGET_BYTES: usize = 12 * 1024;
 
-/// A description is never cut shorter than this many bytes.
-pub const MIN_DESCRIPTION_BYTES: usize = 200;
+/// A description is never cut shorter than this many characters.
+pub const MIN_DESCRIPTION_CHARS: usize = 200;
 
 /// What the model is told about the catalog.
 pub const CATALOG_PREAMBLE: &str = "The user has saved skills: instructions for tasks they \
@@ -260,13 +260,21 @@ impl Catalog {
 }
 
 /// `text` cut to at most `max` bytes on a char boundary, marking the cut.
+/// A cut text keeps at least [`MIN_DESCRIPTION_CHARS`] characters, the
+/// marker included, so a text of that many characters or fewer is whole.
 fn cut(text: &str, max: usize) -> String {
-    if text.len() <= max {
+    if text.len() <= max || text.chars().count() <= MIN_DESCRIPTION_CHARS {
         return text.to_string();
     }
-    let mut end = max.saturating_sub(3);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let room = max.saturating_sub(3);
+    let keep = MIN_DESCRIPTION_CHARS - 3;
+    let mut end = 0;
+    for (kept, (index, ch)) in text.char_indices().enumerate() {
+        let next = index + ch.len_utf8();
+        if next > room && kept >= keep {
+            break;
+        }
+        end = next;
     }
     format!("{}...", text.get(..end).unwrap_or_default())
 }
@@ -284,9 +292,11 @@ fn entry_line(skill: &ActiveSkill, description: &str) -> String {
     )
 }
 
-/// The catalog text for `listed` (sorted by key). Over
+/// The catalog text for `listed` (sorted by key). Each description is one
+/// line of at most [`MAX_DESCRIPTION_CHARS`] characters, the form's limit,
+/// whoever wrote it. Over
 /// [`CATALOG_BUDGET_BYTES`] the descriptions are cut evenly, never below
-/// [`MIN_DESCRIPTION_BYTES`]; still over, the last entries are dropped and
+/// [`MIN_DESCRIPTION_CHARS`]; still over, the last entries are dropped and
 /// one line counts them (their keys stay in the `load_skill` enum).
 fn render(listed: &[ActiveSkill]) -> Option<String> {
     if listed.is_empty() {
@@ -294,7 +304,13 @@ fn render(listed: &[ActiveSkill]) -> Option<String> {
     }
     let descriptions: Vec<String> = listed
         .iter()
-        .map(|skill| neutralize_delimiters(&one_line(&skill.skill.description)))
+        .map(|skill| {
+            let line: String = one_line(&skill.skill.description)
+                .chars()
+                .take(MAX_DESCRIPTION_CHARS)
+                .collect();
+            neutralize_delimiters(&line)
+        })
         .collect();
     let head = format!("{CATALOG_PREAMBLE}\n\n<available_skills>\n");
     let tail = "</available_skills>";
@@ -326,8 +342,7 @@ fn render(listed: &[ActiveSkill]) -> Option<String> {
             .iter()
             .map(|skill| entry_line(skill, "").len())
             .sum::<usize>();
-    let even = CATALOG_BUDGET_BYTES.saturating_sub(frame) / listed.len();
-    let max = even.max(MIN_DESCRIPTION_BYTES);
+    let max = CATALOG_BUDGET_BYTES.saturating_sub(frame) / listed.len();
     let mut count = listed.len();
     loop {
         let text = full(Some(max), count);
@@ -547,7 +562,7 @@ mod tests {
             "{} more skills are not listed here; their keys are in load_skill.\n</available_skills>",
             80 - dropped.listed_keys().len()
         )));
-        assert!(text_drop.contains(&format!("{}...", "d".repeat(MIN_DESCRIPTION_BYTES - 3))));
+        assert!(text_drop.contains(&format!("{}...", "d".repeat(MIN_DESCRIPTION_CHARS - 3))));
         assert!(dropped.listed_keys().contains(&"s00".to_string()));
         assert!(!dropped.listed_keys().contains(&"s79".to_string()));
         // Left out of the message, still connected: still loadable.
@@ -556,12 +571,46 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_lands_on_a_char_boundary_within_the_byte_budget() {
-        let text = "ñ".repeat(150);
-        let out = cut(&text, MIN_DESCRIPTION_BYTES);
-        assert!(out.len() <= MIN_DESCRIPTION_BYTES);
-        assert_eq!(out, format!("{}...", "ñ".repeat(98)));
-        assert_eq!(cut("short", MIN_DESCRIPTION_BYTES), "short");
+    fn a_cut_lands_on_a_char_boundary_and_keeps_at_least_the_minimum_chars() {
+        let short = "ñ".repeat(MIN_DESCRIPTION_CHARS);
+        assert_eq!(cut(&short, 10), short);
+        let long = "ñ".repeat(500);
+        assert_eq!(
+            cut(&long, 10),
+            format!("{}...", "ñ".repeat(MIN_DESCRIPTION_CHARS - 3))
+        );
+        let out = cut(&long, 700);
+        assert!(out.len() <= 700);
+        assert_eq!(out, format!("{}...", "ñ".repeat(348)));
+        assert_eq!(cut("short", 2), "short");
+    }
+
+    #[test]
+    fn over_budget_multibyte_descriptions_keep_the_minimum_chars() {
+        let long = "ñ".repeat(1000);
+        let many: Vec<Candidate> = (0..40)
+            .map(|n| {
+                let mut c = local(&format!("id{n:02}"), &format!("s{n:02}"), true);
+                c.skill.skill.description = long.clone();
+                c
+            })
+            .collect();
+        let catalog = Catalog::from_candidates(many);
+        let text = text(&catalog);
+        assert!(text.len() <= CATALOG_BUDGET_BYTES);
+        assert!(text.contains(&format!(
+            ">{}...</skill>",
+            "ñ".repeat(MIN_DESCRIPTION_CHARS - 3)
+        )));
+    }
+
+    #[test]
+    fn a_team_description_is_capped_at_the_form_limit() {
+        let mut long = team("sk_1", "report", true);
+        long.skill.skill.description = format!("{}tail", "a".repeat(MAX_DESCRIPTION_CHARS));
+        let text = text(&Catalog::from_candidates(vec![long]));
+        assert!(text.contains(&format!(">{}</skill>", "a".repeat(MAX_DESCRIPTION_CHARS))));
+        assert!(!text.contains("tail"));
     }
 
     fn local_skill(id: &str, name: &str, failed: bool) -> LocalSkill {

@@ -411,6 +411,20 @@ The guard is held in memory only and ends when the conversation is deleted
 or the account switches; it fails closed (an unreadable state counts as
 "browsed"). Browser specifics: [In-app browser](#in-app-browser).
 
+Residual risks of the guard with skills, in plain words:
+
+- The descriptions of other people's skills sit in the skill catalog the
+  model sees on every request. They are framed as data, capped in length
+  and cleaned of the catalog's own tags, but reading them does not mark
+  the guard.
+- A skill someone else wrote that was loaded earlier in the conversation
+  is sent again on later requests. Once the user's next message has ended
+  the guard, that repeated skill does not mark it again.
+- The app cannot tell who wrote a skill that arrives as a file. A zip or
+  folder the user imports, even one someone else made, and a team skill
+  the user duplicates into their own skills count as the user's own and
+  never mark the guard.
+
 **Always asked, at every level** (Full access included): submitting a
 sign-in, paying or buying, opening a local-network address, using a site on
 the always-ask list (sign-in providers, payment gateways, banks, password

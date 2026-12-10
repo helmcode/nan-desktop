@@ -152,6 +152,13 @@ pub fn read_zip(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(SkillError::TooManyFiles);
     }
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|name| !name.ends_with('/') && !name.split('/').any(layout::is_junk))
+        .map(|name| name.into_owned())
+        .collect();
+    let top = top_folder(&names);
     let mut files = Vec::new();
     let mut total = 0;
     for index in 0..archive.len() {
@@ -178,31 +185,24 @@ pub fn read_zip(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
         if files.len() >= layout::MAX_FILES {
             return Err(SkillError::TooManyFiles);
         }
-        let bytes = read_capped(entry, layout::MAX_BINARY_BYTES, &rel)?;
+        let path = match top.as_deref().and_then(|top| rel.strip_prefix(top)) {
+            Some(inside) => inside.to_string(),
+            None => rel,
+        };
+        let bytes = read_capped(entry, layout::MAX_BINARY_BYTES, &path)?;
         count(&mut total, bytes.len())?;
-        files.push(BundleFile { path: rel, bytes });
+        files.push(BundleFile { path, bytes });
     }
-    Ok(strip_top_folder(files))
+    Ok(files)
 }
 
-/// A zip made by compressing the skill folder holds everything under one
-/// folder: drop that folder from every path.
-fn strip_top_folder(files: Vec<BundleFile>) -> Vec<BundleFile> {
-    let top = match files.first().and_then(|file| file.path.split_once('/')) {
-        Some((top, _)) => format!("{top}/"),
-        None => return files,
-    };
-    let shared = files.iter().all(|file| file.path.starts_with(&top));
-    if !shared || files.iter().any(|file| file.path == SKILL_MD) {
-        return files;
-    }
-    files
-        .into_iter()
-        .map(|file| BundleFile {
-            path: file.path.get(top.len()..).unwrap_or_default().to_string(),
-            bytes: file.bytes,
-        })
-        .collect()
+/// The folder a zip made by compressing the skill folder holds everything
+/// under (`<top>/`): every path of `paths` starts with it and none is a
+/// root `SKILL.md`. Each file's bundle path is its path without it.
+fn top_folder(paths: &[String]) -> Option<String> {
+    let top = format!("{}/", paths.first()?.split_once('/')?.0);
+    let shared = paths.iter().all(|path| path.starts_with(&top));
+    (shared && !paths.iter().any(|path| path == SKILL_MD)).then_some(top)
 }
 
 /// Read the picked files for "Add files": names and bytes, each capped.
@@ -399,6 +399,13 @@ mod tests {
                     Entry::File("assets/a.png", &big),
                 ],
             ),
+            (
+                "bomb-in-folder.zip",
+                vec![
+                    Entry::File("weekly/SKILL.md", SKILL_TEXT.as_bytes()),
+                    Entry::File("weekly/assets/img/a.png", &big),
+                ],
+            ),
             ("heavy.zip", heavy),
         ];
         for (name, entries) in &cases {
@@ -406,10 +413,18 @@ mod tests {
             zip_of(&archive, entries);
             assert!(import_zip(&dir, &archive).is_err(), "{name}");
         }
-        assert!(matches!(
+        assert_eq!(
             import_zip(&dir, &tmp.path().join("bomb.zip")),
-            Err(SkillError::FileTooLarge { .. })
-        ));
+            Err(SkillError::FileTooLarge {
+                path: "assets/a.png".into()
+            })
+        );
+        assert_eq!(
+            import_zip(&dir, &tmp.path().join("bomb-in-folder.zip")),
+            Err(SkillError::FileTooLarge {
+                path: "assets/img/a.png".into()
+            })
+        );
         assert_eq!(
             import_zip(&dir, &tmp.path().join("heavy.zip")),
             Err(SkillError::BundleTooLarge)

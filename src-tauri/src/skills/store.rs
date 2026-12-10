@@ -896,18 +896,40 @@ fn quarantined_paths(root: &Path, entries: &[FileEntry]) -> Vec<String> {
         .collect()
 }
 
+/// Which files [`write_tree`] marks with the quarantine attribute.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Quarantine<'a> {
+    /// Only these bundle paths.
+    Paths(&'a [String]),
+    /// Every file: the whole bundle came from someone else.
+    All,
+}
+
+impl Quarantine<'_> {
+    fn covers(self, path: &str) -> bool {
+        match self {
+            Quarantine::Paths(paths) => paths.iter().any(|marked| marked == path),
+            Quarantine::All => true,
+        }
+    }
+}
+
 /// Write `files` under the new folder `tmp`: every file created fresh,
-/// mode 0644 and synced. The paths in `quarantined` get the quarantine
+/// mode 0644 and synced. The files `quarantine` covers get the quarantine
 /// attribute; a file system that refuses it does not stop the write.
-fn write_tree(tmp: &Path, files: &[BundleFile], quarantined: &[String]) -> Result<(), SkillError> {
-    std::fs::create_dir(tmp).map_err(io)?;
+pub(crate) fn write_tree(
+    tmp: &Path,
+    files: &[BundleFile],
+    quarantine_files: Quarantine<'_>,
+) -> std::io::Result<()> {
+    std::fs::create_dir(tmp)?;
     for file in files {
         let mut target = tmp.to_path_buf();
         for segment in file.path.split('/') {
             target.push(segment);
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
+            std::fs::create_dir_all(parent)?;
         }
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -916,10 +938,10 @@ fn write_tree(tmp: &Path, files: &[BundleFile], quarantined: &[String]) -> Resul
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(0o644);
         }
-        let mut handle = options.open(&target).map_err(io)?;
-        handle.write_all(&file.bytes).map_err(io)?;
-        handle.sync_all().map_err(io)?;
-        if quarantined.contains(&file.path) {
+        let mut handle = options.open(&target)?;
+        handle.write_all(&file.bytes)?;
+        handle.sync_all()?;
+        if quarantine_files.covers(&file.path) {
             let _ = quarantine(&target);
         }
     }
@@ -946,7 +968,7 @@ fn commit(
     }
     std::fs::create_dir_all(dir).map_err(io)?;
     let tmp = staging_dir(dir, "tmp", &sidecar.id);
-    if let Err(err) = write_tree(&tmp, files, quarantined) {
+    if let Err(err) = write_tree(&tmp, files, Quarantine::Paths(quarantined)).map_err(io) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(err);
     }
