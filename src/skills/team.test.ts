@@ -11,7 +11,7 @@ import type { Skill } from "./skills";
 import { stopUsingTeamSkill } from "./api";
 import {
   EMPTY_VIEW,
-  adoptTeamSkill,
+  startUsingTeamSkill,
   TEAM_PREFIX,
   bundlePath,
   bundlesToFetch,
@@ -282,7 +282,7 @@ describe("Use and Stop using", () => {
     await syncTeam(P);
     core.requests.length = 0;
 
-    const result = await adoptTeamSkill(P, "a");
+    const result = await startUsingTeamSkill(P, "a");
     if (!("view" in result)) throw new Error("expected a view");
     expect(core.requests.map((r) => r.path)).toEqual(["/api/skills/a?version=approved"]);
     const sent = invoke.mock.calls.find(([cmd]) => cmd === "skills_team_use")?.[1] as {
@@ -295,6 +295,25 @@ describe("Use and Stop using", () => {
     expect(usableTeamSkills(result.view).map((s) => s.id)).toEqual([`${TEAM_PREFIX}a`]);
   });
 
+  it("a sync returns a fresh view: a Use done while it fetches a bundle is in the result", async () => {
+    const core = fakeTeamCore(listed());
+    core.state.adopted = ["b"];
+    const request = core.handlers.skills_team_request;
+    resetTauri({
+      ...core.handlers,
+      skills_team_request: async (args?: Record<string, unknown>) => {
+        if (String(args?.path).startsWith("/api/skills/b")) await startUsingTeamSkill(P, "a");
+        return request(args);
+      },
+    });
+
+    const { view, problem } = await syncTeam(P);
+    expect(problem).toBeNull();
+    expect([...(view.adopted ?? [])].sort()).toEqual(["a", "b"]);
+    expect(Object.keys(view.cached).sort()).toEqual(["a", "b"]);
+    expect(usableTeamSkills(view).map((s) => s.id)).toEqual([`${TEAM_PREFIX}a`, `${TEAM_PREFIX}b`]);
+  });
+
   it("Use reports a failed download and puts nothing in use", async () => {
     const core = fakeTeamCore(
       api([{ status: 200, etag: '"v1"', body: { skills: [meta("a")] } }], (req) =>
@@ -303,7 +322,7 @@ describe("Use and Stop using", () => {
     );
     resetTauri(core.handlers);
     await syncTeam(P);
-    expect(await adoptTeamSkill(P, "a")).toEqual({ problem: "rate_limited" });
+    expect(await startUsingTeamSkill(P, "a")).toEqual({ problem: "rate_limited" });
     expect(core.calls).not.toContain("use");
     expect(core.state.adopted).toEqual([]);
   });
@@ -312,7 +331,7 @@ describe("Use and Stop using", () => {
     const core = fakeTeamCore(listed());
     resetTauri(core.handlers);
     await syncTeam(P);
-    await adoptTeamSkill(P, "a");
+    await startUsingTeamSkill(P, "a");
 
     const view = await stopUsingTeamSkill(P, "a");
     expect(invoke).toHaveBeenCalledWith("skills_team_stop_using", { request: { profile_id: P, id: "a" } });
@@ -334,7 +353,7 @@ describe("Use and Stop using", () => {
     );
     resetTauri(core.handlers);
     await syncTeam(P);
-    await adoptTeamSkill(P, "a");
+    await startUsingTeamSkill(P, "a");
     core.calls.length = 0;
 
     const { view } = await syncTeam(P);

@@ -130,7 +130,6 @@ import {
   setLink,
   syncTeam,
   teamAsSkill,
-  teamLibrary,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
@@ -948,13 +947,13 @@ function ChatShell({
   // library as the core caches it plus the last sync problem, and the org's
   // `skills_sharing` flag (the share actions). A team skill turns on like a
   // local one; its id is `team:<id>` and the core reads the cached bundle.
+  // Only team skills in use resolve for the picker and the pill, so a skill
+  // the user stopped using (or the org revoked) drops out of the composer.
   const teamProfile = overview.active_profile === TEAM_PROFILE ? TEAM_PROFILE : null;
   const [teamState, setTeamState] = useState<TeamState>({ view: EMPTY_VIEW, problem: null });
   const [skillsSharing, setSkillsSharing] = useState<boolean | null>(null);
-  const teamSkills = useMemo(() => teamLibrary(teamState.view).map(teamAsSkill), [teamState.view]);
   const pickerSkills = useMemo(() => [...skills, ...usableTeamSkills(teamState.view)], [skills, teamState.view]);
-  const knownSkills = useMemo(() => [...skills, ...teamSkills], [skills, teamSkills]);
-  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, knownSkills);
+  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
 
   // Shared artifacts (design 5.1): whether the share action shows for the
   // active profile (Helmcode org flag, community capability) and whether
@@ -3393,8 +3392,8 @@ function ChatShell({
                     <button
                       type="button"
                       className="skill-pill-x"
-                      aria-label={t.skills.stopUsing(activeSkill.title)}
-                      title={t.skills.stopUsing(activeSkill.title)}
+                      aria-label={t.skills.turnOff(activeSkill.title)}
+                      title={t.skills.turnOff(activeSkill.title)}
                       onClick={deactivateSkill}
                     >
                       <IconX size={13} />

@@ -924,7 +924,7 @@ export const es: Strings = {
     pickerNoMatch: "Ninguna skill coincide.",
     pickerCreate: "Crear una skill",
     using: (title: string) => `Usando: ${title}`,
-    stopUsing: (title: string) => `Dejar de usar ${title}`,
+    turnOff: (title: string) => `Desactivar ${title} en este chat`,
     saveFromChat: "Guardar como skill",
     errors: {
       titleEmpty: "Ponle un nombre a la skill.",

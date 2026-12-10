@@ -1026,41 +1026,49 @@ pub async fn skills_team_request(
 }
 
 #[tauri::command]
-pub fn skills_team_cache_load(app: AppHandle, profile_id: String) -> Result<CacheView, TeamError> {
-    Ok(view(&cache_dir(&app, &profile_id)?))
+pub async fn skills_team_cache_load(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<CacheView, TeamError> {
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || Ok(view(&dir))).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_store_list(
+pub async fn skills_team_cache_store_list(
     app: AppHandle,
     profile_id: String,
     etag: Option<String>,
     skills: Vec<TeamMeta>,
 ) -> Result<CacheView, TeamError> {
-    store_list(&cache_dir(&app, &profile_id)?, etag, skills)
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || store_list(&dir, etag, skills)).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_put(
+pub async fn skills_team_cache_put(
     app: AppHandle,
     profile_id: String,
     skill: WireSkill,
 ) -> Result<TeamSkill, TeamError> {
-    put(&cache_dir(&app, &profile_id)?, skill)
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || put(&dir, skill)).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_get(
+pub async fn skills_team_cache_get(
     app: AppHandle,
     profile_id: String,
     id: String,
 ) -> Result<TeamSkill, TeamError> {
-    get(&cache_dir(&app, &profile_id)?, &id)
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || get(&dir, &id)).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_clear(app: AppHandle, profile_id: String) -> Result<(), TeamError> {
-    clear(&cache_dir(&app, &profile_id)?)
+pub async fn skills_team_cache_clear(app: AppHandle, profile_id: String) -> Result<(), TeamError> {
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || clear(&dir)).await
 }
 
 #[tauri::command]
@@ -1087,14 +1095,13 @@ pub struct StopUsingRequest {
     pub id: String,
 }
 
+/// Run a cache job off the async runtime's worker threads.
 async fn on_disk<T, F>(job: F) -> Result<T, TeamError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, TeamError> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(job)
-        .await
-        .map_err(|_| TeamError::Io)?
+    super::blocking(job, || TeamError::Io).await
 }
 
 #[tauri::command]

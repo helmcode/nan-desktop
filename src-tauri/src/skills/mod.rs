@@ -938,6 +938,21 @@ pub fn is_valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Run a disk job off the async runtime's worker threads, so a command never
+/// does file work on the main thread. A job that cannot be joined fails with
+/// `join_error()`.
+pub(crate) async fn blocking<T, E, F>(job: F, join_error: fn() -> E) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(job).await {
+        Ok(result) => result,
+        Err(_) => Err(join_error()),
+    }
+}
+
 pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

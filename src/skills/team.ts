@@ -16,7 +16,7 @@
 // block, with a "Shared by <author> (team)" provenance line.
 
 import { invoke } from "@tauri-apps/api/core";
-import { startUsingTeamSkill } from "./api";
+import { startUsingTeamSkill as cacheAndStartUsing } from "./api";
 import { createSkill, fold, type ReferenceFile, type Skill } from "./skills";
 
 /** The only tenant with orgs (and so with a team library). */
@@ -642,14 +642,14 @@ async function fetchBundle(profileId: string, id: string): Promise<{ skill: Team
  * as a folder and records the skill as in use. The view it returns holds
  * the skill in use and its cached version.
  */
-export async function adoptTeamSkill(
+export async function startUsingTeamSkill(
   profileId: string,
   id: string,
 ): Promise<{ view: CacheView } | { problem: TeamProblem }> {
   const fetched = await fetchWire(profileId, id);
   if ("problem" in fetched) return fetched;
   try {
-    return { view: await startUsingTeamSkill(profileId, fetched.wire) };
+    return { view: await cacheAndStartUsing(profileId, fetched.wire) };
   } catch (err) {
     return { problem: problemForError(err) };
   }
@@ -697,11 +697,11 @@ export async function syncTeam(profileId: string): Promise<TeamState> {
       // The others still report (the first one wins) so a missing bundle is
       // never silent: the row keeps "Preparing" and the banner explains.
       problem = problem ?? fetched.problem;
-      continue;
     }
-    view = { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } };
   }
-  return { view, problem };
+  // A fresh read: a Use or Stop using done while this sync was fetching is
+  // in the cache, and the view returned here replaces the renderer's.
+  return { view: await loadCache(profileId), problem };
 }
 
 /** A team skill for View / Use / Duplicate: the cache, else a fetch (the

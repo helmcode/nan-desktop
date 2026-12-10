@@ -932,7 +932,7 @@ export const en = {
     pickerNoMatch: "No skill matches.",
     pickerCreate: "Create a skill",
     using: (title: string) => `Using: ${title}`,
-    stopUsing: (title: string) => `Stop using ${title}`,
+    turnOff: (title: string) => `Turn off ${title} in this chat`,
     saveFromChat: "Save as skill",
     errors: {
       titleEmpty: "Give the skill a name.",

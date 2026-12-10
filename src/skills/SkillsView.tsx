@@ -33,7 +33,7 @@ import {
   type SkillDraft,
 } from "./skills";
 import {
-  adoptTeamSkill,
+  startUsingTeamSkill,
   fetchPeople,
   filterPeople,
   peopleComplete,
@@ -1064,7 +1064,7 @@ function TeamPanel({
     setBusyId(meta.id);
     setProblem(null);
     setDuplicateError("");
-    const result = await adoptTeamSkill(team.profileId, meta.id);
+    const result = await startUsingTeamSkill(team.profileId, meta.id);
     setBusyId(null);
     if ("problem" in result) {
       setProblem(result.problem);

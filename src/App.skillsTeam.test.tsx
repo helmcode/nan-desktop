@@ -609,6 +609,44 @@ describe("Use and Stop using a team skill", () => {
     expect(within(alpha).queryByRole("switch")).toBeNull();
   });
 
+  it("after Stop using, the chat's pill for that skill is gone and the next send does not carry it", async () => {
+    setup({ rows, skills: [weekly()] });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: 'Use "Alpha" in the chat' }));
+    });
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+
+    await openSkills();
+    await openTeamTab();
+    const list = await screen.findByRole("list", { name: "Team" });
+    const alpha = within(list).getAllByRole("listitem").find((item) => item.textContent?.includes("Alpha")) as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(alpha).getByRole("button", { name: 'Stop using "Alpha"' }));
+    });
+    await waitFor(() => expect(within(alpha).queryByRole("button", { name: 'Stop using "Alpha"' })).toBeNull());
+    fireEvent.click(screen.getAllByRole("button", { name: "Back to chat" })[0]);
+
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    expect(screen.queryByText("Using: Alpha")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off Alpha in this chat" })).toBeNull();
+    chooseFromAddMenu("View skills");
+    const picker = await screen.findByRole("listbox", { name: "Your skills" });
+    expect(within(picker).queryByText("Alpha")).toBeNull();
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox", { name: "Your skills" })).toBeNull());
+
+    const composer = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(composer, { target: { value: "go" } });
+    await act(async () => {
+      fireEvent.keyDown(composer, { key: "Enter" });
+    });
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("skillId");
+  });
+
   it("the picker's team section holds only the skills in use", async () => {
     setup({ rows, skills: [weekly()], adopted: ["b"] });
     renderApp();

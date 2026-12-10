@@ -111,9 +111,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, SkillError> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(job)
-        .await
-        .map_err(|_| SkillError::Io)?
+    super::blocking(job, || SkillError::Io).await
 }
 
 fn lock() -> MutexGuard<'static, ()> {
