@@ -7,7 +7,6 @@ export function emptyWorkspace(): Workspace {
   return {
     folders: [],
     computerWide: null,
-    modes: {},
     busy: false,
     error: "",
     clearError: vi.fn(),
@@ -15,7 +14,6 @@ export function emptyWorkspace(): Workspace {
     addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
-    setMode: vi.fn(async () => null),
     enableComputerWide: vi.fn(async () => true),
     disableComputerWide: vi.fn(async () => {}),
     removeGrant: vi.fn(async () => {}),

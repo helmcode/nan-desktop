@@ -55,7 +55,7 @@ function handlers(extra: Record<string, (args: Record<string, unknown> | undefin
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [
-      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: "nan", scope: "folder", mode: "ask" },
+      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: "nan", scope: "folder" },
     ],
     chat_send: () => undefined,
     image_generate: () => undefined,

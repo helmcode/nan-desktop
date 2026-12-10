@@ -1,0 +1,44 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resetTauri } from "../test/tauriMock";
+
+vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
+vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
+
+import type { ApprovalEvent } from "../chat/approvals";
+import { answerAllowInChat } from "./allowInChat";
+
+beforeEach(() => resetTauri());
+
+async function answer(result: () => unknown): Promise<ApprovalEvent[]> {
+  resetTauri({ permissions_allow_in_chat: result });
+  const events: ApprovalEvent[] = [];
+  await answerAllowInChat("pa-1", (event) => events.push(event));
+  return events;
+}
+
+const reject = (kind: string) => () => {
+  throw { kind, message: kind };
+};
+
+describe("answerAllowInChat", () => {
+  it("marks the card allowed in this chat when the core accepts", async () => {
+    expect(await answer(() => undefined)).toEqual([
+      { type: "sending", id: "pa-1" },
+      { type: "allowedInChat", id: "pa-1" },
+    ]);
+  });
+
+  it("keeps the card answerable when the core does not offer it", async () => {
+    expect((await answer(reject("not_offered")))[1]).toEqual({ type: "notOffered", id: "pa-1" });
+  });
+
+  it("closes the card when the request is stale or unknown", async () => {
+    expect((await answer(reject("stale_approval")))[1]).toEqual({ type: "gone", id: "pa-1" });
+    expect((await answer(reject("unknown_approval")))[1]).toEqual({ type: "gone", id: "pa-1" });
+  });
+
+  it("reports any other failure as a failed answer", async () => {
+    expect((await answer(reject("io")))[1]).toEqual({ type: "failed", id: "pa-1" });
+    expect((await answer(() => Promise.reject(new Error("boom"))))[1]).toEqual({ type: "failed", id: "pa-1" });
+  });
+});

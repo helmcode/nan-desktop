@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-// R22: the whole-computer card offers the same two approval modes as a
-// folder, and the folders page warns when the whole computer allows while
-// some folders still ask (the core keeps asking there: the strictest mode
-// wins per path).
+// Settings > Working folders: folders and the whole computer have no
+// approval mode of their own; the permission level decides when the
+// assistant asks. Settings > Permissions comes first.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { resetTauri } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
@@ -12,7 +11,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 
 import { I18nProvider } from "./i18n";
 import { Settings } from "./Settings";
-import type { GrantMode } from "./core";
+import { stubPermission } from "./test/permission";
 import type { GrantView } from "./types";
 import type { Workspace } from "./workspace";
 
@@ -26,18 +25,17 @@ beforeEach(() =>
 );
 
 function grant(id: string, path: string, overrides: Partial<GrantView> = {}): GrantView {
-  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", mode: "ask", ...overrides };
+  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", ...overrides };
 }
 
 const WIDE = grant("cw", "/Users/ana", { scope: "computer_wide" });
 const STRICT = grant("s", "/Users/ana/Contratos");
 const OPEN = grant("o", "/Users/ana/Borradores");
 
-function workspace(modes: Record<string, GrantMode>, overrides: Partial<Workspace> = {}): Workspace {
+function workspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     folders: [STRICT, OPEN],
     computerWide: WIDE,
-    modes,
     busy: false,
     error: "",
     clearError: vi.fn(),
@@ -45,7 +43,6 @@ function workspace(modes: Record<string, GrantMode>, overrides: Partial<Workspac
     addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
-    setMode: vi.fn(async () => null),
     enableComputerWide: vi.fn(async () => true),
     disableComputerWide: vi.fn(async () => {}),
     removeGrant: vi.fn(async () => {}),
@@ -59,6 +56,7 @@ function renderSettings(ws: Workspace, locale: "en" | "es" = "en") {
       <Settings
         profile={{ id: "nan", name: "NaN", has_key: true, key_mask: null }}
         workspace={ws}
+        permission={stubPermission()}
         voice="ef_dora"
         onVoiceChange={vi.fn()}
         onAskComputerWide={vi.fn()}
@@ -71,74 +69,41 @@ function renderSettings(ws: Workspace, locale: "en" | "es" = "en") {
   );
 }
 
-const MIXED = { cw: "allow", s: "ask", o: "allow" } as const;
-
-describe("R22 whole-computer approval mode in Settings", () => {
-  it("warns and lists the folders that still ask when the whole computer allows", () => {
-    renderSettings(workspace(MIXED));
-    const warning = screen.getByRole("status");
-    expect(warning.textContent).toContain(
-      "One folder still asks: even though whole-computer access does not ask, that folder will.",
-    );
-    expect(within(warning).getByText("Contratos")).toBeTruthy();
-    expect(within(warning).getByText("/Users/ana/Contratos")).toBeTruthy();
-    expect(within(warning).queryByText("Borradores")).toBeNull();
-  });
-
-  it("says it in natural Spanish, with a count for several folders", () => {
-    renderSettings(workspace({ cw: "allow" }), "es");
-    const warning = screen.getByRole("status");
-    expect(warning.textContent).toContain(
-      "Tienes 2 carpetas que siguen preguntando: aunque el acceso a todo el equipo no pregunte, en esas carpetas sí se preguntará.",
-    );
-    expect(within(warning).getByText("Contratos")).toBeTruthy();
-    expect(within(warning).getByText("Borradores")).toBeTruthy();
-  });
-
-  it("shows no warning when the whole computer asks, is off, or no folder asks", () => {
-    renderSettings(workspace({ ...MIXED, cw: "ask" }));
+describe("working folders without approval modes", () => {
+  it("shows no mode switch, no New folders selector and no still-asking warning", () => {
+    renderSettings(workspace());
+    expect(screen.queryByRole("radiogroup", { name: /Approval mode/ })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "New folders" })).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("describes the whole computer through the permission level", () => {
+    renderSettings(workspace());
+    expect(
+      screen.getByText(
+        "The assistant can use any file in your user account. When it asks depends on your permission level.",
+      ),
+    ).toBeTruthy();
     cleanup();
-    renderSettings(workspace(MIXED, { computerWide: null }));
-    expect(screen.queryByRole("status")).toBeNull();
-    cleanup();
-    renderSettings(workspace(MIXED, { folders: [OPEN] }));
-    expect(screen.queryByRole("status")).toBeNull();
+    renderSettings(workspace(), "es");
+    expect(
+      screen.getByText(
+        "El asistente puede usar cualquier archivo de tu usuario. Cuándo te pregunta depende de tu nivel de permisos.",
+      ),
+    ).toBeTruthy();
   });
 
-  it("the whole-computer card shows its mode and switches it through the core", () => {
-    const ws = workspace({ cw: "ask", s: "ask", o: "allow" });
+  it("adds a folder with no mode", () => {
+    const ws = workspace();
     renderSettings(ws);
-    const group = screen.getByRole("radiogroup", { name: "Approval mode for the whole computer" });
-    expect(within(group).getByRole("radio", { name: "Ask every time" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText("The assistant can ask for any file in your user account. It asks before every action.")).toBeTruthy();
-    fireEvent.click(within(group).getByRole("radio", { name: "Allow without asking" }));
-    expect(ws.setMode).toHaveBeenCalledWith("cw", "allow");
+    fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
+    expect(ws.addFolder).toHaveBeenCalledWith();
   });
 
-  it("in allow mode the card carries the same warning line as a folder, deletes included", () => {
-    renderSettings(workspace(MIXED), "es");
-    const card = screen.getByText("Todo el equipo").closest("li") as HTMLElement;
-    const group = within(card).getByRole("radiogroup", { name: "Modo de permiso para todo el equipo" });
-    expect(within(group).getByRole("radio", { name: "Permitir sin preguntar" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(within(card).getByText("Las acciones cubiertas se hacen sin preguntar, también los borrados.")).toBeTruthy();
-    expect(within(card).getByText("El asistente puede usar cualquier archivo de tu usuario sin preguntarte.")).toBeTruthy();
-  });
-});
-
-describe("0.2.16 new folders allow by default", () => {
-  it("starts the New folders selector on Allow without asking and adds with it", () => {
-    const ws = workspace({ cw: "ask", s: "ask", o: "allow" });
-    renderSettings(ws);
-    const group = screen.getByRole("radiogroup", { name: "New folders" });
-    expect(within(group).getByRole("radio", { name: "Allow without asking" }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
-    expect(ws.addFolder).toHaveBeenCalledWith("allow");
-    // Choosing ask is still one click away and is what gets sent.
-    fireEvent.click(within(group).getByRole("radio", { name: "Ask every time" }));
-    fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
-    expect(ws.addFolder).toHaveBeenLastCalledWith("ask");
+  it("renders Permissions before Working folders", () => {
+    renderSettings(workspace());
+    const perm = screen.getByRole("heading", { level: 1, name: "Permissions" });
+    const folders = screen.getByRole("heading", { level: 1, name: "Working folders" });
+    expect(perm.compareDocumentPosition(folders) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

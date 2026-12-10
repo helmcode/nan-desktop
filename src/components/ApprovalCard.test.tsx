@@ -22,10 +22,10 @@ const base: ApprovalCardState = {
   failed: false,
 };
 
-function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn()) {
+function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat?: (id: string) => void) {
   render(
     <I18nProvider initial="en">
-      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} />
+      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} />
     </I18nProvider>,
   );
   return onRespond;
@@ -208,7 +208,7 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.getByText("You will see what it does and can stop it.")).toBeTruthy();
   });
 
-  it("renders an allow-mode notice as a plain line with no buttons", () => {
+  it("renders a permission-level notice as a plain line with no buttons", () => {
     renderCard({ action: "browser_site_used", target: "example.com", status: "granted", notice: true });
     expect(screen.getByRole("status").textContent).toBe("Usingexample.com");
     expect(screen.queryByRole("button")).toBeNull();
@@ -312,5 +312,39 @@ describe("ApprovalCard: share_artifact", () => {
     renderCard({ action: "share_artifact", target: "informe.pdf", share, status: "granted" });
     expect(screen.getByRole("status").textContent).toContain("Share as a link");
     expect(screen.getByText("informe.pdf")).toBeTruthy();
+  });
+});
+
+describe("Allow in this chat", () => {
+  it("sits between Deny and Allow when the core offers it", () => {
+    const onAllowInChat = vi.fn();
+    renderCard({ allowInChat: true }, vi.fn(), onAllowInChat);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(
+      expect.arrayContaining(["Deny", "Allow in this chat", "Allow"]),
+    );
+    const names = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(names.indexOf("Deny")).toBeLessThan(names.indexOf("Allow in this chat"));
+    expect(names.indexOf("Allow in this chat")).toBeLessThan(names.indexOf("Allow"));
+    fireEvent.click(screen.getByRole("button", { name: "Allow in this chat" }));
+    expect(onAllowInChat).toHaveBeenCalledWith("act-1");
+  });
+
+  it("is absent without the offer, without a handler, or while sending", () => {
+    renderCard({}, vi.fn(), vi.fn());
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+    cleanup();
+    renderCard({ allowInChat: true });
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+    cleanup();
+    renderCard({ allowInChat: true, status: "sending" }, vi.fn(), vi.fn());
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+  });
+
+  it("names the scope once allowed in this chat", () => {
+    renderCard({ status: "granted", allowedInChat: true });
+    expect(screen.getByRole("status").textContent).toContain("Allowed in this chat: Delete a file");
+    cleanup();
+    renderCard({ status: "granted" });
+    expect(screen.getByRole("status").textContent).toContain("Allowed: Delete a file");
   });
 });

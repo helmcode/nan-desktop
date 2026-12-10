@@ -17,12 +17,12 @@ import { I18nProvider } from "./i18n";
 import { en } from "./i18n/en";
 import { es } from "./i18n/es";
 import type { Locale } from "./i18n/locale";
+import { stubPermission } from "./test/permission";
 import type { Workspace } from "./workspace";
 
 const workspace: Workspace = {
   folders: [],
   computerWide: null,
-  modes: {},
   busy: false,
   error: null,
   clearError: () => {},
@@ -30,7 +30,6 @@ const workspace: Workspace = {
   addFolder: async () => false,
   pickFolder: async () => null,
   repickFolder: async () => false,
-  setMode: async () => null,
   enableComputerWide: async () => false,
 } as unknown as Workspace;
 
@@ -40,6 +39,7 @@ function renderAccount(locale: Locale) {
       <Settings
         profile={undefined}
         workspace={workspace}
+        permission={stubPermission()}
         voice="ef_dora"
         onVoiceChange={() => {}}
         onAskComputerWide={() => {}}

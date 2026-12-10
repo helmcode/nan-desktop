@@ -129,7 +129,7 @@ describe("approvalsReducer (S14)", () => {
     expect(isOpen(state[0])).toBe(false);
   });
 
-  it("accepts a core-side resolution while still pending (allow-mode or timeout)", () => {
+  it("accepts a core-side resolution while still pending (permission level or timeout)", () => {
     const state = approvalsReducer(withCard(), { type: "resolved", id: "a", granted: true });
     expect(state[0].status).toBe("granted");
   });
@@ -201,5 +201,52 @@ describe("placeCards", () => {
     };
     expect(cardFromRequest({ ...base, after_browsing: true }, 0).afterBrowsing).toBe(true);
     expect(cardFromRequest(base, 0).afterBrowsing).toBeUndefined();
+  });
+});
+
+describe("Allow in this chat", () => {
+  const sending = (card: ApprovalCardState): ApprovalCardState[] =>
+    approvalsReducer([card], { type: "sending", id: card.id });
+
+  it("carries the core's offer only when it is true", () => {
+    expect(cardFromRequest({ ...req("a"), allow_in_chat: true }, 1).allowInChat).toBe(true);
+    expect("allowInChat" in cardFromRequest({ ...req("b"), allow_in_chat: false }, 1)).toBe(false);
+    expect("allowInChat" in cardFromRequest(req("c"), 1)).toBe(false);
+  });
+
+  it("not offered: back to pending, failed, without the offer", () => {
+    const [card] = approvalsReducer(sending(cardFromRequest({ ...req("a"), allow_in_chat: true }, 1)), {
+      type: "notOffered",
+      id: "a",
+    });
+    expect(card?.status).toBe("pending");
+    expect(card?.failed).toBe(true);
+    expect(card && "allowInChat" in card).toBe(false);
+  });
+
+  it("gone: a sending card is denied", () => {
+    const [card] = approvalsReducer(sending(cardFromRequest(req("a"), 1)), { type: "gone", id: "a" });
+    expect(card?.status).toBe("denied");
+    expect(card?.failed).toBe(false);
+  });
+
+  it("not offered and gone leave a pending card alone", () => {
+    const pending = [cardFromRequest({ ...req("a"), allow_in_chat: true }, 1)];
+    expect(approvalsReducer(pending, { type: "notOffered", id: "a" })).toEqual(pending);
+    expect(approvalsReducer(pending, { type: "gone", id: "a" })).toEqual(pending);
+  });
+
+  it("allowed in this chat survives the core's later resolved event", () => {
+    let state = approvalsReducer(sending(cardFromRequest({ ...req("a"), allow_in_chat: true }, 1)), {
+      type: "allowedInChat",
+      id: "a",
+    });
+    expect(state[0]?.status).toBe("granted");
+    expect(state[0]?.allowedInChat).toBe(true);
+    state = approvalsReducer(state, { type: "resolved", id: "a", granted: true });
+    expect(state[0]?.allowedInChat).toBe(true);
+    state = approvalsReducer(state, { type: "resolved", id: "a", granted: false });
+    expect(state[0]?.status).toBe("denied");
+    expect(state[0] && "allowedInChat" in state[0]).toBe(false);
   });
 });
