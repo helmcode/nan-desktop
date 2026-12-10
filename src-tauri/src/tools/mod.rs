@@ -29,7 +29,7 @@
 //! when one is reachable on the same volume, otherwise PERMANENT, which the
 //! summary and approval text state explicitly). Grant roots, `$HOME`, the
 //! app data dir and the sensitive deny-list can never be removed or moved
-//! away, under any mode ([`grants::is_protected_removal_target`]).
+//! away, at any level ([`grants::is_protected_removal_target`]).
 //!
 //! Audit: every propose/approve/deny/execute outcome is appended to
 //! `tools-audit.log` (paths + summaries only — never file contents).
@@ -44,18 +44,16 @@ pub mod trash;
 pub mod website;
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
-use crate::permissions::{
-    self, ChatAllowKey, ChatAllows, Context, Decision, PermissionLevel, Risk,
-};
+use crate::permissions::{BrowsingGuard, ChatAllows};
 use crate::profile;
+pub(crate) use approvals::{AppApprover, Approver, approve_proposal};
 pub use approvals::{ApprovalBroker, ApprovalRequest, ShareAsk};
 use audit::AuditEntry;
 use grants::{GrantScope, GrantsStore};
@@ -138,7 +136,7 @@ pub enum ToolAction {
     /// Copy an image the chat core generated (`source`, always directly
     /// under `app_data/images`) to `path` in granted scope: the
     /// `generate_image` tool's `save_path` (round 6). Same write rules as
-    /// write_file (grant scope, deny-list, symlink walk, the grant's mode).
+    /// write_file (grant scope, deny-list, symlink walk, the permission level).
     /// NEVER deserialized: only the core builds it, from a file it just
     /// generated, so the renderer cannot name an arbitrary `source`.
     #[serde(skip_deserializing)]
@@ -280,10 +278,8 @@ pub struct ToolsState {
     /// user's own .html, a website-*.html another tool overwrote) keeps the
     /// whitelist renderer. Cleared on every realm switch.
     websites: Mutex<HashMap<PathBuf, [u8; 32]>>,
-    /// In-app browser protection: conversations whose current task fed
-    /// browser results to the model (cleared by the user's next message).
-    /// It is the outside-content guard of `permissions::decide`.
-    browsed: Mutex<std::collections::HashSet<i64>>,
+    /// The outside-content guard of `permissions::decide`.
+    pub browsed: BrowsingGuard,
     /// "Allow in this chat" answers (in memory only).
     pub chat_allows: ChatAllows,
 }
@@ -298,7 +294,7 @@ impl Default for ToolsState {
             session_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
-            browsed: Mutex::new(std::collections::HashSet::new()),
+            browsed: BrowsingGuard::default(),
             chat_allows: ChatAllows::default(),
         }
     }
@@ -362,44 +358,15 @@ impl ToolsState {
         if let Ok(mut websites) = self.websites.lock() {
             websites.clear();
         }
-        if let Ok(mut browsed) = self.browsed.lock() {
-            browsed.clear();
-        }
+        self.browsed.clear_all();
         // The next user decides for themselves.
         self.chat_allows.clear();
-    }
-
-    /// A browser result was fed to the model in this conversation.
-    pub fn mark_browsed(&self, conversation_id: i64) {
-        if let Ok(mut browsed) = self.browsed.lock() {
-            browsed.insert(conversation_id);
-        }
-    }
-
-    /// The user sent a new message: the browsing guard of that
-    /// conversation ends.
-    pub fn clear_browsed(&self, conversation_id: i64) {
-        if let Ok(mut browsed) = self.browsed.lock() {
-            browsed.remove(&conversation_id);
-        }
     }
 
     /// The conversation was deleted: forget what it allowed.
     pub fn forget_conversation(&self, conversation_id: i64) {
         self.chat_allows.forget_conversation(conversation_id);
-        self.clear_browsed(conversation_id);
-    }
-
-    /// Did the current task of this conversation browse the web? A
-    /// poisoned lock reads as "yes" (fail closed).
-    pub fn browsed(&self, conversation_id: Option<i64>) -> bool {
-        let Some(id) = conversation_id else {
-            return false;
-        };
-        self.browsed
-            .lock()
-            .map(|set| set.contains(&id))
-            .unwrap_or(true)
+        self.browsed.clear(conversation_id);
     }
 
     /// Record that `write_website` wrote these validated `bytes` at the
@@ -467,9 +434,8 @@ fn ensure_scratch_dir(state: &ToolsState, conversation_id: i64) -> Result<PathBu
 /// actions follow the permission level like any folder's). The system temp
 /// dir can be shared with other local users, so every level below `base`
 /// must be a real directory (never a symlink); on unix it must also be
-/// owned by this user
-/// and closed to others (a level this user owns with looser bits, e.g.
-/// created by an older version with the umask, is tightened to 0700).
+/// owned by this user and closed to others (a level this user owns with
+/// looser bits, e.g. one created with the umask, is tightened to 0700).
 /// Finally the canonical path must be exactly `canonical(base)/<levels>`,
 /// so nothing can redirect the folder elsewhere. `create` makes missing
 /// levels (mode 0700 on unix).
@@ -539,7 +505,8 @@ fn verified_scratch_dir(base: &Path, leaf: &Path, create: bool) -> Result<PathBu
 ///   ([`GrantsStore::scoped_to`]);
 /// - NOTHING selected and no computer-wide grant → the session temp folder
 ///   is the only workspace (created on demand), so writes can still land
-///   somewhere the user approves, never in their folders.
+///   somewhere (asking as the permission level says), never in their
+///   folders.
 pub fn effective_store(
     store: &GrantsStore,
     state: &ToolsState,
@@ -1297,7 +1264,7 @@ fn reject_protected(
 }
 
 /// The always-refused checks shared by propose AND execute, independent of
-/// grant mode and user approval: the app data dir, the sensitive write
+/// the permission level and user approval: the app data dir, the sensitive write
 /// deny-list (for every mutating action, both ends of a move) and the
 /// protected removal targets (delete, and the source of a move).
 fn check_protected_paths(
@@ -1346,7 +1313,7 @@ fn check_protected_paths(
 
 /// Writes into credential stores, login items, shell startup files and key
 /// files are refused outright, under any grant scope (even computer-wide),
-/// any approval mode, and regardless of user approval (see
+/// at every permission level, and regardless of user approval (see
 /// `grants::is_sensitive_write_target`). Moving and deleting count as
 /// writes.
 fn reject_sensitive_write(action: &ToolAction, canonical: &Path) -> Result<(), Rejection> {
@@ -2376,7 +2343,7 @@ pub async fn tools_grant_add(
     // B2: protected-scope policy — the app data dir (tool config, audit
     // log, profiles, chat DB), the filesystem root, $HOME itself, and any
     // folder that CONTAINS the app data dir are all rejected. The whole
-    // computer is only reachable through the explicit computer-wide mode.
+    // computer is only reachable through the explicit computer-wide grant.
     grants::validate_grant_scope(
         &canonical,
         crate::realm::root_of(&dir),
@@ -2546,13 +2513,16 @@ pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
         .unwrap_or_default()
 }
 
-/// The warning both browser dialogs open with.
+/// The warning about web pages in the "Usar tu Chrome" dialog.
 const BROWSER_RISK_TEXT: &str =
     "Las páginas web pueden contener texto pensado para engañar al asistente.";
 
 /// Show a native (title, text, accept) confirmation off the main thread;
 /// anything but a yes is a no.
-async fn confirm_dialog(app: &AppHandle, dialog: (&'static str, String, &'static str)) -> bool {
+pub(crate) async fn confirm_dialog(
+    app: &AppHandle,
+    dialog: (&'static str, String, &'static str),
+) -> bool {
     let dialog_app = app.clone();
     off_main_thread(move || {
         let (title, text, accept) = dialog;
@@ -2585,10 +2555,6 @@ fn browser_backend_dialog() -> (&'static str, String, &'static str) {
         ),
         "Usar mi Chrome",
     )
-}
-
-async fn confirm_browser_backend(app: &AppHandle) -> bool {
-    confirm_dialog(app, browser_backend_dialog()).await
 }
 
 /// Store which browser the assistant drives and audit it. The
@@ -2630,7 +2596,7 @@ pub async fn tools_set_browser_backend(
     let stored = grants::load_or_seed(&dir)?.browser_backend;
     if backend == grants::BrowserBackendKind::Extension
         && stored != backend
-        && !confirm_browser_backend(&app).await
+        && !confirm_dialog(&app, browser_backend_dialog()).await
     {
         return Err("declined".into());
     }
@@ -2841,71 +2807,6 @@ fn confirmation_base(action: &ToolAction, summary: &str) -> (String, String) {
     }
 }
 
-// ------------------------------------------------------ approval route --
-
-/// How one proposal gets approved (S13/S14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalRoute {
-    /// The level (or "Allow in this chat") lets it run: no prompt.
-    Auto,
-    /// An inline card in the chat stream.
-    Inline,
-    /// A computer-wide grant is involved and the action must ask: the
-    /// native per-action dialog.
-    Native,
-}
-
-/// Whether any end of the proposal is governed by a computer-wide grant.
-fn touches_computer_wide(store: &GrantsStore, proposal: &PendingProposal) -> bool {
-    [
-        proposal.grant_id.as_deref(),
-        proposal.dest_grant_id.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|id| store.grant_by_id(id))
-    .any(|grant| grant.scope == GrantScope::ComputerWide)
-}
-
-/// What "Allow in this chat" covers for a proposal: its action class on
-/// the grant it resolved through. `None` when the risk cannot be allowed
-/// in a chat (deletes, moves) or the proposal has no conversation or grant.
-pub fn chat_allow_key(proposal: &PendingProposal) -> Option<ChatAllowKey> {
-    let risk = Risk::from_kind(proposal.action.kind());
-    if !risk.chat_allowable() {
-        return None;
-    }
-    Some(ChatAllowKey::new(
-        proposal.conversation_id?,
-        risk,
-        proposal.grant_id.as_deref()?,
-    ))
-}
-
-/// The decision for a stored proposal at `level`. Pure.
-pub fn proposal_decision(
-    level: PermissionLevel,
-    proposal: &PendingProposal,
-    browsed: bool,
-    allows: &ChatAllows,
-) -> Decision {
-    let allowed_in_chat = chat_allow_key(proposal).is_some_and(|key| allows.allows(&key));
-    permissions::decide(
-        level,
-        Risk::from_kind(proposal.action.kind()),
-        Context {
-            guard: browsed,
-            allowed_in_chat,
-        },
-    )
-}
-
-/// The sentence the native dialog adds when only the browsing guard made
-/// it ask.
-pub const AFTER_BROWSING_NOTE: &str =
-    "Se pregunta porque el asistente ha visitado páginas web en esta tarea.";
-
 /// The approval request card for a stored proposal (built by the core).
 pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
     let (title, text) = confirmation_text(
@@ -2951,130 +2852,10 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
     }
 }
 
-/// The two user-facing approval affordances. Production: native dialog +
-/// inline card over IPC ([`AppApprover`]); tests: a recording fake.
-pub(crate) trait Approver {
-    /// Native per-action dialog (computer-wide).
-    fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send;
-    /// Inline card: `request.approval_id` is empty, the approver registers
-    /// the pending request and fills it in.
-    fn inline(&self, request: ApprovalRequest) -> impl Future<Output = bool> + Send;
-}
-
-/// Decide and, when it asks, obtain approval for a stored proposal. A run
-/// without a prompt is audited with the level and its reason; a declined
-/// or expired prompt discards the proposal (audited deny) and returns
-/// `declined`.
-pub(crate) async fn approve_proposal<A: Approver>(
-    dir: &Path,
-    state: &ToolsState,
-    approver: &A,
-    proposal: &PendingProposal,
-) -> Result<ApprovalRoute, Rejection> {
-    let store = load_store(dir)?;
-    let level = store.permission_level;
-    let decision = proposal_decision(
-        level,
-        proposal,
-        state.browsed(proposal.conversation_id),
-        &state.chat_allows,
-    );
-    audit_event(
-        dir,
-        AuditEntry {
-            ts: audit::timestamp_now_rfc3339(),
-            event: "approve".into(),
-            action: proposal.action.kind().into(),
-            outcome: if decision.runs() { "ok" } else { "asked" }.into(),
-            grant_id: proposal.grant_id.clone(),
-            profile_id: Some(proposal.profile_id.clone()),
-            detail: Some(decision.audit_detail(level)),
-        },
-    )?;
-    let after_browsing = decision == Decision::Ask(permissions::AskReason::Guard);
-    let route = if decision.runs() {
-        ApprovalRoute::Auto
-    } else if touches_computer_wide(&store, proposal) {
-        ApprovalRoute::Native
-    } else {
-        ApprovalRoute::Inline
-    };
-    let approved = match route {
-        ApprovalRoute::Auto => true,
-        ApprovalRoute::Native => {
-            let (title, mut text) = confirmation_text(
-                &proposal.action,
-                &proposal.summary,
-                proposal.diff.as_deref(),
-            );
-            if after_browsing {
-                text = format!("{text}\n\n{AFTER_BROWSING_NOTE}");
-            }
-            approver.native(title, text).await
-        }
-        ApprovalRoute::Inline => {
-            let mut request = approval_request(proposal);
-            // The card says why it asks when only the guard made it ask.
-            request.after_browsing = after_browsing;
-            request.chat_allow = chat_allow_key(proposal).map(|key| state.chat_allows.offer(key));
-            approver.inline(request).await
-        }
-    };
-    if !approved {
-        deny(dir, state, &proposal.id).map_err(|msg| Rejection::new("io", msg))?;
-        return Err(Rejection::new(
-            "declined",
-            "the user did not allow this action",
-        ));
-    }
-    Ok(route)
-}
-
-/// Production approver: native dialogs through the dialog plugin, inline
-/// cards through `tools://approval-request` / `tools_approval_respond`.
-pub(crate) struct AppApprover {
-    pub app: AppHandle,
-}
-
-impl Approver for AppApprover {
-    fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send {
-        let app = self.app.clone();
-        async move {
-            off_main_thread(move || native_confirm(&app, &title, text, "Permitir", "No permitir"))
-                .await
-                .unwrap_or(false)
-        }
-    }
-
-    fn inline(&self, mut request: ApprovalRequest) -> impl Future<Output = bool> + Send {
-        let app = self.app.clone();
-        async move {
-            let state = app.state::<ToolsState>();
-            let Ok(ticket) = state.approvals.register(request.chat_allow.clone()) else {
-                return false;
-            };
-            request.approval_id = ticket.id.clone();
-            let approval_id = ticket.id.clone();
-            if app.emit("tools://approval-request", &request).is_err() {
-                return false;
-            }
-            let granted = ticket.wait(PROPOSAL_TTL).await;
-            let _ = app.emit(
-                "tools://approval-resolved",
-                approvals::ApprovalResolved {
-                    approval_id,
-                    granted,
-                },
-            );
-            granted
-        }
-    }
-}
-
 /// Answer a pending inline approval (S14). The renderer can only answer a
 /// request the core created and is still waiting on; anything else is
 /// rejected (`unknown_approval`) and audited as a security signal.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tools_approval_respond(
     app: AppHandle,
     approval_id: String,
@@ -3409,7 +3190,7 @@ pub fn image_save_for_model(save: &ImageSave) -> serde_json::Value {
 /// Where the assistant may work for one profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    /// Canonical grant roots (folders, or `$HOME` in computer-wide mode).
+    /// Canonical grant roots (folders, or `$HOME` for the computer-wide grant).
     pub roots: Vec<PathBuf>,
     pub computer_wide: bool,
     pub run_command: bool,
@@ -3497,6 +3278,8 @@ pub(crate) fn audit_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::{self, ChatAllowKey, PermissionLevel, Risk};
+    use approvals::{AFTER_BROWSING_NOTE, ApprovalRoute};
     use std::fs;
 
     // ---- round 17: output roles ------------------------------------------
@@ -4822,7 +4605,7 @@ mod tests {
         assert!(text.ends_with('…'));
     }
 
-    // ------------------------------------------ computer-wide mode --
+    // ----------------------------------------- computer-wide grant --
 
     /// App data INSIDE the stand-in $HOME (like macOS), with a computer-wide
     /// grant rooted at that $HOME saved into the app data dir.
@@ -5041,8 +4824,10 @@ mod tests {
             cwd_in_grant: path_str(&root),
         };
         // The assistant browsed in conversation 1 (run_with uses it).
-        st.mark_browsed(1);
-        assert!(st.browsed(Some(1)) && !st.browsed(Some(2)) && !st.browsed(None));
+        st.browsed.mark(1);
+        assert!(
+            st.browsed.active(Some(1)) && !st.browsed.active(Some(2)) && !st.browsed.active(None)
+        );
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(&dir, &st, &approver, &write).expect("asked, then allowed");
         assert_eq!(route, ApprovalRoute::Inline);
@@ -5060,7 +4845,7 @@ mod tests {
         let deny = FakeApprover::answering(false);
         assert!(run_with(&dir, &st, &deny, &write).is_err());
         // The user's next message ends the guard.
-        st.clear_browsed(1);
+        st.browsed.clear(1);
         let silent = FakeApprover::answering(false);
         let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
         assert_eq!(route, ApprovalRoute::Auto);
@@ -5158,7 +4943,7 @@ mod tests {
         assert_eq!(approver.prompts(), (0, 0), "no prompt of any kind");
         assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
         // The browsing guard never overrides Full access.
-        st.mark_browsed(1);
+        st.browsed.mark(1);
         let (route, _) = run_with(
             &dir,
             &st,
@@ -5284,12 +5069,12 @@ mod tests {
 
     // ------------------------------- the computer-wide grant and the level --
 
-    /// The whole computer granted, plus two folder grants (Strict and
-    /// Open), all under `$HOME`.
+    /// The whole computer granted, plus two folder grants (Alpha and
+    /// Beta), all under `$HOME`.
     fn mixed_computer_wide_layout() -> (PathBuf, PathBuf, tempfile::TempDir) {
         let (home, app_data, guard) = computer_wide_layout();
         let mut store = grants::load_or_seed(&app_data).expect("load");
-        for (id, name) in [("strict", "Strict"), ("open", "Open")] {
+        for (id, name) in [("alpha", "Alpha"), ("beta", "Beta")] {
             fs::create_dir_all(home.join(name)).expect("mkdir");
             fs::write(home.join(name).join("a.txt"), "hola").expect("write");
             store
@@ -5312,7 +5097,7 @@ mod tests {
         let (home, app_data, _guard) = computer_wide_layout();
         set_level(&app_data, PermissionLevel::Automatic);
         let st = state();
-        st.mark_browsed(1);
+        st.browsed.mark(1);
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(
             &app_data,
@@ -5342,7 +5127,7 @@ mod tests {
         assert_eq!(route, ApprovalRoute::Auto);
         assert_eq!(outcome.content.as_deref(), Some("hola"));
         let (route, _) =
-            run_with(&app_data, &st, &approver, &read(&home.join("Open/a.txt"))).expect("open");
+            run_with(&app_data, &st, &approver, &read(&home.join("Beta/a.txt"))).expect("beta");
         assert_eq!(
             route,
             ApprovalRoute::Auto,
@@ -6787,6 +6572,7 @@ mod tests {
         // Another chat, and another action class, still ask.
         let asked = FakeApprover::answering(true);
         assert_eq!(run(&asked, &write(Some(2))), ApprovalRoute::Inline);
+        assert_eq!(asked.prompts(), (0, 1), "a card, never the native dialog");
         let command = propose(
             &dir,
             &st,
@@ -6799,9 +6585,10 @@ mod tests {
         )
         .expect("proposed");
         assert_eq!(run(&asked, &command), ApprovalRoute::Inline);
+        assert_eq!(asked.prompts(), (0, 2), "a card, never the native dialog");
         // The guard does not override it.
         set_level(&dir, PermissionLevel::Automatic);
-        st.mark_browsed(1);
+        st.browsed.mark(1);
         let silent = FakeApprover::answering(false);
         assert_eq!(run(&silent, &write(Some(1))), ApprovalRoute::Auto);
         assert_eq!(silent.prompts(), (0, 0));
@@ -6810,13 +6597,14 @@ mod tests {
         st.forget_conversation(1);
         let asked = FakeApprover::answering(true);
         assert_eq!(run(&asked, &write(Some(1))), ApprovalRoute::Inline);
-        // So does a realm switch.
-        let st = state();
+        // So does a realm switch (another chat: a deleted one stays forgotten).
         st.chat_allows
-            .allow(ChatAllowKey::new(1, Risk::FileChange, "g1"));
+            .allow(ChatAllowKey::new(3, Risk::FileChange, "g1"));
+        let silent = FakeApprover::answering(false);
+        assert_eq!(run(&silent, &write(Some(3))), ApprovalRoute::Auto);
         st.reset_for_realm_switch();
         let asked = FakeApprover::answering(true);
-        assert_eq!(run(&asked, &write(Some(1))), ApprovalRoute::Inline);
+        assert_eq!(run(&asked, &write(Some(3))), ApprovalRoute::Inline);
     }
 
     #[test]
@@ -6836,7 +6624,7 @@ mod tests {
                 let Ok(ticket) = self.state.approvals.register(request.chat_allow.clone()) else {
                     return false;
                 };
-                permissions::allow_in_chat_in(&self.dir, self.state, &ticket.id).is_ok()
+                permissions::commands::allow_in_chat_in(&self.dir, self.state, &ticket.id).is_ok()
                     && ticket.wait(PROPOSAL_TTL).await
             }
         }

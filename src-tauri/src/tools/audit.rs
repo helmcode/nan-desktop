@@ -257,16 +257,17 @@ mod tests {
                 profile_id: Some("nan".into()),
                 detail: Some("kind=disabled: run_command is disabled".into()),
             },
-            // Round 2 (S13/S14/S15): mode switch, auto-approval by allow
-            // mode, destructive tools, forged inline approval answer.
+            // The permission level: a level change, a run the level lets
+            // through, a prompt, "Allow in this chat", destructive tools and
+            // a forged inline approval answer.
             AuditEntry {
                 ts: timestamp_now_rfc3339(),
                 event: "settings".into(),
-                action: "grant_mode".into(),
+                action: "permission_level".into(),
                 outcome: "ok".into(),
-                grant_id: Some("g-fix".into()),
-                profile_id: Some("nan".into()),
-                detail: Some("mode allow for /tmp/grant".into()),
+                grant_id: None,
+                profile_id: None,
+                detail: Some("full".into()),
             },
             AuditEntry {
                 ts: timestamp_now_rfc3339(),
@@ -275,7 +276,25 @@ mod tests {
                 outcome: "ok".into(),
                 grant_id: Some("g-fix".into()),
                 profile_id: Some("nan".into()),
-                detail: Some("level automatic: ran without asking".into()),
+                detail: Some("level full: ran without asking".into()),
+            },
+            AuditEntry {
+                ts: timestamp_now_rfc3339(),
+                event: "approve".into(),
+                action: "delete_path".into(),
+                outcome: "asked".into(),
+                grant_id: Some("g-fix".into()),
+                profile_id: Some("nan".into()),
+                detail: Some("level automatic: asked".into()),
+            },
+            AuditEntry {
+                ts: timestamp_now_rfc3339(),
+                event: "approve".into(),
+                action: "allow_in_chat".into(),
+                outcome: "ok".into(),
+                grant_id: None,
+                profile_id: None,
+                detail: Some("allowed in this chat: file_change".into()),
             },
             AuditEntry {
                 ts: timestamp_now_rfc3339(),

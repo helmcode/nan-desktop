@@ -648,8 +648,8 @@ mod core_gates {
         // The page scripts see an <iframe> as one opaque element: its label
         // ("PayPal") says nothing about the button drawn inside it, so no
         // gate could judge the click, and a trusted click at a point lands
-        // on whatever the frame shows (a "Pay" button). Refused in every
-        // mode, before any card: the user does that step.
+        // on whatever the frame shows (a "Pay" button). Refused at every
+        // level, before any card: the user does that step.
         for tag in ["iframe", "frame", "object", "embed"] {
             let pointed = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
                 shot_of_shop(s, (0, 0));

@@ -58,7 +58,7 @@
 //! Round 6: the `generate_image` tool's optional `save_path` copies the PNG
 //! into the user's folders through the tools core (`ToolAction::SaveImage`,
 //! write_file's rules; outside every grant it falls back to the session temp
-//! folder with an approval), and the user's own "Save as…" in the chat goes
+//! folder; the write follows the permission level), and the user's own "Save as…" in the chat goes
 //! through [`image_save_as`] (native save dialog opened by the core). Tool
 //! images are saved before the reply's artifacts are persisted, so a reply
 //! that fails in between leaves an orphan: [`sweep_orphan_images`] removes

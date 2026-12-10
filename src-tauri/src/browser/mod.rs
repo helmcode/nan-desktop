@@ -52,7 +52,9 @@ use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::native_host::ipc::Hub;
-use crate::permissions::{self, ChatAllowKey, ChatOffer, Context, PermissionLevel, Risk};
+use crate::permissions::{
+    self, BrowserStep, ChatAllowKey, ChatOffer, Context, PermissionLevel, Risk,
+};
 use crate::tools::grants::BrowserBackendKind;
 use backend::{BrowserBackend, InAppWindow};
 use extension_backend::ChromeExtension;
@@ -1126,8 +1128,8 @@ trait Gates {
     /// conversation.
     fn allowed_in_chat(&self, conversation_id: i64, risk: Risk, origin: &str) -> bool;
     /// Append one browser action, decision or answer to the audit log
-    /// (`event`: `run`, `decide`, `approve` or `deny`). The caller does not
-    /// act on `Err`.
+    /// (`event`: `run`, `decide`, `approve` or `deny`). An `Err` refuses
+    /// the step: nothing runs that was not recorded.
     fn audit(&self, event: &str, action: &str, host: &str, detail: &str) -> Result<(), String>;
     /// Show an inline approval card for `page` and wait for the answer.
     async fn ask(&self, conversation_id: i64, ask: Ask, page: &url_policy::ParsedUrl) -> bool;
@@ -1168,7 +1170,7 @@ impl Ask {
             Self::Site { private: true } => "browser_local_site",
             Self::Sensitive(Sensitive::Login) => "browser_login",
             Self::Sensitive(Sensitive::Payment) => "browser_payment",
-            // One card kind for both: the renderer is unchanged.
+            // Both share the `browser_irreversible` card kind.
             Self::Sensitive(Sensitive::SendOrPublish | Sensitive::Delete) => "browser_irreversible",
             Self::Capture => "browser_devtools",
         }
@@ -1190,17 +1192,17 @@ impl Ask {
     }
 
     /// The row of the permission table this step falls under on `page`
-    /// (SPEC "The browser under the level"). Pure.
+    /// (SPEC "Decision table"). Pure.
     fn risk(self, page: &url_policy::ParsedUrl) -> Risk {
-        let always_asks = page.private || page.always_ask;
-        match self {
-            Self::Site { .. } | Self::Capture if always_asks => Risk::AlwaysAsk,
-            Self::Site { .. } => Risk::BrowserSite,
-            Self::Capture => Risk::BrowserDevtools,
-            Self::Sensitive(Sensitive::Login | Sensitive::Payment) => Risk::AlwaysAsk,
-            Self::Sensitive(Sensitive::SendOrPublish) => Risk::BrowserSendOrPublish,
-            Self::Sensitive(Sensitive::Delete) => Risk::BrowserDelete,
-        }
+        let step = match self {
+            Self::Site { .. } => BrowserStep::Site,
+            Self::Capture => BrowserStep::Devtools,
+            Self::Sensitive(Sensitive::Login) => BrowserStep::Login,
+            Self::Sensitive(Sensitive::Payment) => BrowserStep::Payment,
+            Self::Sensitive(Sensitive::SendOrPublish) => BrowserStep::SendOrPublish,
+            Self::Sensitive(Sensitive::Delete) => BrowserStep::Delete,
+        };
+        Risk::for_browser(step, page.private || page.always_ask)
     }
 }
 
@@ -1309,20 +1311,17 @@ fn origin_of(page: &url_policy::ParsedUrl) -> String {
     page.url.origin().ascii_serialization()
 }
 
-/// The "Allow in this chat" key a card offers: only sending or publishing,
-/// on the page's origin. Pure.
+/// The "Allow in this chat" key a card offers: only for a step whose risk
+/// can be allowed in a chat (sending or publishing), on the page's origin.
+/// Pure.
 fn chat_offer_key(
     conversation_id: i64,
     ask: Ask,
     page: &url_policy::ParsedUrl,
 ) -> Option<ChatAllowKey> {
-    (ask == Ask::Sensitive(Sensitive::SendOrPublish)).then(|| {
-        ChatAllowKey::new(
-            conversation_id,
-            Risk::BrowserSendOrPublish,
-            &origin_of(page),
-        )
-    })
+    let risk = ask.risk(page);
+    risk.chat_allowable()
+        .then(|| ChatAllowKey::new(conversation_id, risk, &origin_of(page)))
 }
 
 /// How a browser step got past the permission level.
@@ -1729,7 +1728,7 @@ async fn drive(
     state.with(|inner| inner.used.insert(conversation_id));
     // From here on page content may reach the model: commands and file
     // changes of this conversation ask until the user's next message.
-    tools_state.mark_browsed(conversation_id);
+    tools_state.browsed.mark(conversation_id);
     let mut run = action.await;
     if state.view() != shown {
         on_change();
@@ -2287,7 +2286,12 @@ fn title_shown(state: &BrowserState, conversation_id: i64, host: &str) -> bool {
     let Ok(parsed) = url_policy::parse_agent_url(&format!("https://{host}/")) else {
         return false;
     };
-    state.site_approved(conversation_id, &parsed.site) || !(parsed.private || parsed.always_ask)
+    state.site_approved(conversation_id, &parsed.site)
+        || Ask::Site {
+            private: parsed.private,
+        }
+        .risk(&parsed)
+            == Risk::BrowserSite
 }
 
 /// The page after an action that may have navigated.
@@ -2738,7 +2742,10 @@ mod tests {
         ));
         assert!(run.content.contains("timeout"));
         assert!(driving);
-        assert!(tools_state.browsed(Some(7)), "a failed call still counts");
+        assert!(
+            tools_state.browsed.active(Some(7)),
+            "a failed call still counts"
+        );
         // A user-closed browser refuses before anything runs.
         state.closed();
         let refused =
@@ -2746,7 +2753,7 @@ mod tests {
                 unreachable!("must not run")
             }));
         assert!(refused.content.contains("user_closed_browser"));
-        assert!(!tools_state.browsed(Some(8)));
+        assert!(!tools_state.browsed.active(Some(8)));
     }
 
     #[test]

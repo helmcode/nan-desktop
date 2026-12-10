@@ -1,34 +1,52 @@
 //! Inline approval requests (S14).
 //!
-//! When the permission level asks, an action is approved through a card in
-//! the chat stream instead of a native dialog. The card is only the AFFORDANCE: the core
-//! creates every request ([`ApprovalBroker::register`]), emits it as a
-//! `tools://approval-request` event and waits for the answer. The renderer
-//! can only ANSWER a request that is currently pending
-//! (`tools_approval_respond` → [`ApprovalBroker::respond`]): unknown,
-//! answered, expired or abandoned ids are rejected, so a compromised
-//! renderer can neither originate an approval nor replay one. Each answer
-//! is single-use. A request may also offer "Allow in this chat"
-//! ([`ApprovalBroker::allow_in_chat`]): what it would allow is set by the
-//! core when it registers the request, never by the renderer, and is
-//! committed only while the account and the conversation are the ones
-//! the card was shown for (`crate::permissions::ChatAllows`). A request
-//! that is not answered within its deadline counts
-//! as declined.
+//! When the permission level asks, an action is approved through a card
+//! in the chat stream instead of a native dialog. The card is only the
+//! AFFORDANCE: the core creates every request
+//! ([`ApprovalBroker::register`]), emits it as a `tools://approval-request`
+//! event and waits for the answer. The renderer can only ANSWER a request
+//! that is currently pending (`tools_approval_respond` →
+//! [`ApprovalBroker::respond`]): unknown, answered, expired or abandoned
+//! ids are rejected, so a compromised renderer can neither originate an
+//! approval nor replay one. Each answer is single-use. A request may also
+//! offer "Allow in this chat" ([`ApprovalBroker::allow_in_chat`]): what it
+//! would allow is set by the core when it registers the request, never by
+//! the renderer, and is committed only while the account and the
+//! conversation are the ones the card was shown for
+//! (`crate::permissions::ChatAllows`). A request that is not answered
+//! within its deadline counts as declined.
 //!
 //! The pending entry is owned by an RAII [`ApprovalTicket`]: when the
 //! waiting chat task finishes or is aborted (stop button, new message), the
 //! ticket drops and the id stops being answerable.
+//!
+//! [`approve_proposal`] decides a stored tool proposal under the level and
+//! routes it: no prompt, an inline card, or the native dialog when a
+//! computer-wide grant is involved.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
 use tokio::sync::oneshot;
 
-use super::Rejection;
-use crate::permissions::{ChatAllowKey, ChatAllows, ChatOffer, CommitError};
+use std::future::Future;
+use std::path::Path;
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use super::audit::{self, AuditEntry};
+use super::grants::{GrantScope, GrantsStore};
+use super::{
+    PROPOSAL_TTL, PendingProposal, Rejection, ToolsState, approval_request, audit_event,
+    confirmation_text, deny, load_store, native_confirm, off_main_thread,
+};
+use crate::permissions::{
+    self, ChatAllowKey, ChatAllows, ChatOffer, CommitError, Context, Decision, PermissionLevel,
+    Risk,
+};
 
 /// `tools://approval-request` payload: everything the card shows. Built by
 /// the core from the STORED proposal (never from renderer input). `title`
@@ -53,8 +71,8 @@ pub struct ApprovalRequest {
     /// delete_path without a reachable trash.
     pub permanent: bool,
     pub expires_in_secs: u64,
-    /// The folder allows this action without asking, but the assistant
-    /// browsed the web in this task (in-app browser protection).
+    /// The level would run it, but the outside-content guard asks (the
+    /// assistant read web pages in this task).
     pub after_browsing: bool,
     /// `share_artifact`: what the share does (file, audience, expiry, risk).
     /// Absent on every other action.
@@ -139,7 +157,7 @@ impl ApprovalBroker {
         let id = uuid::Uuid::new_v4().to_string();
         self.pending
             .lock()
-            .map_err(|_| Rejection::new("io", "approval state poisoned"))?
+            .map_err(|_| poisoned())?
             .insert(id.clone(), Pending { sender, chat_offer });
         Ok(ApprovalTicket {
             broker: self,
@@ -154,15 +172,13 @@ impl ApprovalBroker {
         let pending = self
             .pending
             .lock()
-            .map_err(|_| Rejection::new("io", "approval state poisoned"))?
+            .map_err(|_| poisoned())?
             .remove(approval_id)
             .ok_or_else(unknown_approval)?;
-        pending.sender.send(granted).map_err(|_| {
-            Rejection::new(
-                "unknown_approval",
-                "the approval request is no longer waiting",
-            )
-        })
+        pending
+            .sender
+            .send(granted)
+            .map_err(|_| no_longer_waiting())
     }
 
     /// What "Allow in this chat" would allow on a pending request, without
@@ -170,7 +186,7 @@ impl ApprovalBroker {
     pub fn chat_offer(&self, approval_id: &str) -> Result<ChatOffer, Rejection> {
         self.pending
             .lock()
-            .map_err(|_| Rejection::new("io", "approval state poisoned"))?
+            .map_err(|_| poisoned())?
             .get(approval_id)
             .ok_or_else(unknown_approval)?
             .chat_offer
@@ -190,22 +206,18 @@ impl ApprovalBroker {
         approval_id: &str,
         allows: &ChatAllows,
     ) -> Result<ChatAllowKey, Rejection> {
-        let pending = {
-            let mut map = self
-                .pending
-                .lock()
-                .map_err(|_| Rejection::new("io", "approval state poisoned"))?;
-            let offered = map.get(approval_id).ok_or_else(unknown_approval)?;
-            if offered.chat_offer.is_none() {
+        let (offer, sender) = {
+            let mut map = self.pending.lock().map_err(|_| poisoned())?;
+            let Entry::Occupied(mut entry) = map.entry(approval_id.to_string()) else {
+                return Err(unknown_approval());
+            };
+            // A request without an offer is left untouched (still answerable).
+            let Some(offer) = entry.get_mut().chat_offer.take() else {
                 return Err(not_offered());
-            }
-            map.remove(approval_id).ok_or_else(unknown_approval)?
-        };
-        let Some(offer) = pending.chat_offer else {
-            return Err(not_offered());
+            };
+            (offer, entry.remove().sender)
         };
         let key = offer.key.clone();
-        let sender = pending.sender;
         allows
             .commit(offer, move || sender.send(true).is_ok())
             .map_err(|err| match err {
@@ -213,10 +225,7 @@ impl ApprovalBroker {
                     "stale_approval",
                     "the conversation or the account changed since this card was shown",
                 ),
-                CommitError::NotReleased => Rejection::new(
-                    "unknown_approval",
-                    "the approval request is no longer waiting",
-                ),
+                CommitError::NotReleased => no_longer_waiting(),
             })?;
         Ok(key)
     }
@@ -238,6 +247,17 @@ fn unknown_approval() -> Rejection {
     Rejection::new(
         "unknown_approval",
         "no pending approval request with this id",
+    )
+}
+
+fn poisoned() -> Rejection {
+    Rejection::new("io", "approval state poisoned")
+}
+
+fn no_longer_waiting() -> Rejection {
+    Rejection::new(
+        "unknown_approval",
+        "the approval request is no longer waiting",
     )
 }
 
@@ -263,6 +283,194 @@ impl ApprovalTicket<'_> {
 impl Drop for ApprovalTicket<'_> {
     fn drop(&mut self) {
         self.broker.withdraw(&self.id);
+    }
+}
+
+/// How one proposal gets approved (S13/S14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRoute {
+    /// The level (or "Allow in this chat") lets it run: no prompt.
+    Auto,
+    /// An inline card in the chat stream.
+    Inline,
+    /// A computer-wide grant is involved and the action must ask: the
+    /// native per-action dialog.
+    Native,
+}
+
+/// Whether any end of the proposal is governed by a computer-wide grant.
+fn touches_computer_wide(store: &GrantsStore, proposal: &PendingProposal) -> bool {
+    [
+        proposal.grant_id.as_deref(),
+        proposal.dest_grant_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|id| store.grant_by_id(id))
+    .any(|grant| grant.scope == GrantScope::ComputerWide)
+}
+
+/// What "Allow in this chat" covers for a proposal of `risk`: its action
+/// class on the grant it resolved through. `None` when the risk cannot be
+/// allowed in a chat (deletes, moves) or the proposal has no conversation
+/// or grant.
+fn chat_allow_key(proposal: &PendingProposal, risk: Risk) -> Option<ChatAllowKey> {
+    if !risk.chat_allowable() {
+        return None;
+    }
+    Some(ChatAllowKey::new(
+        proposal.conversation_id?,
+        risk,
+        proposal.grant_id.as_deref()?,
+    ))
+}
+
+/// The decision for a proposal of `risk` at `level`, given its "Allow in
+/// this chat" key. Pure.
+fn proposal_decision(
+    level: PermissionLevel,
+    risk: Risk,
+    chat_key: Option<&ChatAllowKey>,
+    browsed: bool,
+    allows: &ChatAllows,
+) -> Decision {
+    let allowed_in_chat = chat_key.is_some_and(|key| allows.allows(key));
+    permissions::decide(
+        level,
+        risk,
+        Context {
+            guard: browsed,
+            allowed_in_chat,
+        },
+    )
+}
+
+/// The sentence the native dialog adds when only the browsing guard made
+/// it ask.
+pub const AFTER_BROWSING_NOTE: &str =
+    "Se pregunta porque el asistente ha visitado páginas web en esta tarea.";
+
+/// The two user-facing approval affordances. Production: native dialog +
+/// inline card over IPC ([`AppApprover`]); tests: a recording fake.
+pub(crate) trait Approver {
+    /// Native per-action dialog (computer-wide).
+    fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send;
+    /// Inline card: `request.approval_id` is empty, the approver registers
+    /// the pending request and fills it in.
+    fn inline(&self, request: ApprovalRequest) -> impl Future<Output = bool> + Send;
+}
+
+/// Decide and, when it asks, obtain approval for a stored proposal. A run
+/// without a prompt is audited with the level and its reason; a declined
+/// or expired prompt discards the proposal (audited deny) and returns
+/// `declined`.
+pub(crate) async fn approve_proposal<A: Approver>(
+    dir: &Path,
+    state: &ToolsState,
+    approver: &A,
+    proposal: &PendingProposal,
+) -> Result<ApprovalRoute, Rejection> {
+    let store = load_store(dir)?;
+    let level = store.permission_level;
+    let risk = Risk::from_kind(proposal.action.kind());
+    let chat_key = chat_allow_key(proposal, risk);
+    let decision = proposal_decision(
+        level,
+        risk,
+        chat_key.as_ref(),
+        state.browsed.active(proposal.conversation_id),
+        &state.chat_allows,
+    );
+    audit_event(
+        dir,
+        AuditEntry {
+            ts: audit::timestamp_now_rfc3339(),
+            event: "approve".into(),
+            action: proposal.action.kind().into(),
+            outcome: if decision.runs() { "ok" } else { "asked" }.into(),
+            grant_id: proposal.grant_id.clone(),
+            profile_id: Some(proposal.profile_id.clone()),
+            detail: Some(decision.audit_detail(level)),
+        },
+    )?;
+    let after_browsing = decision == Decision::Ask(permissions::AskReason::Guard);
+    let route = if decision.runs() {
+        ApprovalRoute::Auto
+    } else if touches_computer_wide(&store, proposal) {
+        ApprovalRoute::Native
+    } else {
+        ApprovalRoute::Inline
+    };
+    let approved = match route {
+        ApprovalRoute::Auto => true,
+        ApprovalRoute::Native => {
+            let (title, mut text) = confirmation_text(
+                &proposal.action,
+                &proposal.summary,
+                proposal.diff.as_deref(),
+            );
+            if after_browsing {
+                text = format!("{text}\n\n{AFTER_BROWSING_NOTE}");
+            }
+            approver.native(title, text).await
+        }
+        ApprovalRoute::Inline => {
+            let mut request = approval_request(proposal);
+            // The card says why it asks when only the guard made it ask.
+            request.after_browsing = after_browsing;
+            request.chat_allow = chat_key.map(|key| state.chat_allows.offer(key));
+            approver.inline(request).await
+        }
+    };
+    if !approved {
+        deny(dir, state, &proposal.id).map_err(|msg| Rejection::new("io", msg))?;
+        return Err(Rejection::new(
+            "declined",
+            "the user did not allow this action",
+        ));
+    }
+    Ok(route)
+}
+
+/// Production approver: native dialogs through the dialog plugin, inline
+/// cards through `tools://approval-request` / `tools_approval_respond`.
+pub(crate) struct AppApprover {
+    pub app: AppHandle,
+}
+
+impl Approver for AppApprover {
+    fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send {
+        let app = self.app.clone();
+        async move {
+            off_main_thread(move || native_confirm(&app, &title, text, "Permitir", "No permitir"))
+                .await
+                .unwrap_or(false)
+        }
+    }
+
+    fn inline(&self, mut request: ApprovalRequest) -> impl Future<Output = bool> + Send {
+        let app = self.app.clone();
+        async move {
+            let state = app.state::<ToolsState>();
+            let Ok(ticket) = state.approvals.register(request.chat_allow.clone()) else {
+                return false;
+            };
+            request.approval_id = ticket.id.clone();
+            let approval_id = ticket.id.clone();
+            if app.emit("tools://approval-request", &request).is_err() {
+                return false;
+            }
+            let granted = ticket.wait(PROPOSAL_TTL).await;
+            let _ = app.emit(
+                "tools://approval-resolved",
+                ApprovalResolved {
+                    approval_id,
+                    granted,
+                },
+            );
+            granted
+        }
     }
 }
 

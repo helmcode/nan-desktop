@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// T8 acceptance check for the tools subsystem (+ round 2: S13 approval
-// modes, S14 inline approvals, S15 move/delete/run_command, S16 DSML).
+// T8 acceptance check for the tools subsystem (+ the permission level,
+// S14 inline approvals, S15 move/delete/run_command, S16 DSML).
 //
 // Drives the pure Rust-core functions through `cargo test` (all suites,
 // tempdir-only — never real app dirs, HOME or the real trash), asserts
-// that the round-2 acceptance tests actually RAN and passed (a filtered or
+// that the acceptance tests actually RAN and passed (a filtered or
 // renamed test must not silently drop coverage), and then asserts the audit
 // log JSONL format through the REAL append() code path: the Rust test
 // `audit_fixture_written_when_env_set` writes a realistic sample into the
@@ -31,8 +31,8 @@ const ALLOWED_EVENTS = new Set([
   "grant_revoke",
   "settings",
 ]);
-const ALLOWED_OUTCOMES = new Set(["ok", "rejected", "error", "ignored"]);
-// Tool kinds plus the settings/grant pseudo-actions.
+const ALLOWED_OUTCOMES = new Set(["ok", "rejected", "error", "ignored", "asked"]);
+// Tool kinds plus the settings/grant/permission pseudo-actions.
 const ALLOWED_ACTIONS = new Set([
   "read_file",
   "list_files",
@@ -43,26 +43,32 @@ const ALLOWED_ACTIONS = new Set([
   "delete_path",
   "save_image",
   "grant",
-  "grant_mode",
+  "permission_level",
+  "allow_in_chat",
   "unknown",
 ]);
-// Round-2 acceptance tests that must run and pass (name suffix match on
-// the `test <path> ... ok` lines of cargo's output).
+// Acceptance tests that must run and pass (exact match on the
+// `test <path> ... ok` lines of cargo's output).
 const REQUIRED_TESTS = [
-  // S13 approval modes
-  "tools::grants::tests::approval_mode_round_trips_and_parses_strictly",
-  "tools::grants::tests::legacy_grants_load_in_ask_mode",
-  "tools::grants::tests::computer_wide_mode_is_stored_switched_and_persisted",
-  "tools::grants::tests::folder_that_asks_beats_whole_computer_allow",
-  "tools::tests::allow_mode_runs_every_covered_action_without_a_prompt",
-  "tools::tests::allow_mode_never_unlocks_the_deny_list_or_protected_targets",
-  "tools::tests::computer_wide_in_ask_mode_uses_the_native_dialog",
-  // R22 whole-computer modes (strictest wins per path)
-  "tools::tests::computer_wide_allow_runs_without_a_prompt_outside_asking_folders",
-  "tools::tests::a_folder_that_asks_keeps_asking_under_computer_wide_allow",
-  "tools::tests::computer_wide_allow_never_unlocks_the_app_data_or_the_deny_list",
+  // The permission level: the decision table, the stored level and its
+  // one-shot migration, routing by risk, Full access and its limits
+  "permissions::decide::tests::every_cell_of_the_decision_table_holds",
+  "permissions::level::tests::levels_round_trip_and_parse_strictly",
+  "tools::grants::tests::new_stores_start_at_automatic",
+  "tools::grants::tests::every_old_store_is_moved_to_automatic_once_and_an_explicit_choice_sticks",
+  "tools::grants::tests::the_dropped_fields_are_read_but_never_written_back",
+  "tools::grants::tests::an_unknown_level_loads_as_ask_with_or_without_the_marker",
+  "tools::tests::every_level_routes_file_actions_by_their_risk",
+  "tools::tests::full_access_runs_every_covered_action_without_a_prompt",
+  "tools::tests::full_access_never_unlocks_the_deny_list_or_protected_targets",
+  // The computer-wide grant under the level
+  "tools::tests::computer_wide_at_the_ask_level_uses_the_native_dialog_for_changes",
+  "tools::tests::computer_wide_runs_without_a_prompt_when_the_level_allows",
+  "tools::tests::computer_wide_never_unlocks_the_app_data_or_the_deny_list",
+  // "Allow in this chat"
+  "tools::tests::an_allow_in_this_chat_runs_the_same_class_on_the_same_folder_in_that_chat_only",
   // S14 inline approvals
-  "tools::tests::ask_mode_prompts_inline_and_a_deny_executes_nothing",
+  "tools::tests::the_ask_level_prompts_inline_and_a_deny_executes_nothing",
   "tools::approvals::tests::renderer_cannot_answer_an_id_the_core_never_created",
   "tools::approvals::tests::a_grant_resolves_the_waiting_request_once",
   "tools::approvals::tests::dropping_the_ticket_withdraws_the_request",
@@ -117,10 +123,10 @@ const REQUIRED_TESTS = [
   "images::tests::e2e_production_mode_refuses_a_plain_http_url_reply",
   "chat_store::tests::memory_sync_overwrite_keeps_the_artifacts_of_replies_still_present",
   // Round 6: generate_image save_path, the user's Save as…, orphan sweep
-  "tools::tests::save_image_inside_an_allow_grant_copies_without_a_prompt",
-  "tools::tests::save_image_in_ask_mode_shows_the_destination_and_a_deny_saves_nothing",
-  "tools::tests::save_image_honors_the_deny_list_and_protected_targets_in_allow_mode",
-  "tools::tests::save_image_outside_every_grant_falls_back_to_the_session_temp_folder_with_an_approval",
+  "tools::tests::save_image_in_automatic_copies_without_a_prompt",
+  "tools::tests::save_image_at_the_ask_level_shows_the_destination_and_a_deny_saves_nothing",
+  "tools::tests::save_image_honors_the_deny_list_and_protected_targets",
+  "tools::tests::save_image_outside_every_grant_falls_back_to_the_session_temp_folder",
   "tools::tests::save_image_is_core_built_only_and_copies_only_generated_images",
   "images::tests::generate_image_offers_an_optional_save_path",
   "images::tests::no_save_path_keeps_the_tool_result_unchanged",
@@ -134,10 +140,10 @@ const REQUIRED_TESTS = [
 if (process.platform !== "win32") {
   REQUIRED_TESTS.push(
     "tools::tests::move_path_and_delete_path_are_symlink_safe",
-    "tools::tests::run_command_asks_unless_its_cwd_is_in_an_allow_grant",
+    "tools::tests::run_command_asks_only_at_the_ask_level",
     "tools::trash::tests::files_and_folders_land_in_the_trash_and_nothing_is_lost",
     "preview::tests::never_follows_symlinks",
-    // Round 3 wire-style: `mkdir -p X && cd X && …` in one call, allow mode
+    // Round 3 wire-style: `mkdir -p X && cd X && …` in one call
     "tools::tests::run_command_one_shot_mkdir_cd_succeeds_when_cwd_is_the_new_folder",
     "tools::tests::run_command_one_shot_mkdir_cd_succeeds_from_the_parent",
     "tools::tests::run_command_missing_cwd_behind_a_dangling_symlink_is_refused",
@@ -193,9 +199,9 @@ const passedTests = new Set(
     .map((match) => match[1]),
 );
 for (const required of REQUIRED_TESTS) {
-  if (!passedTests.has(required)) fail(`required round-2 test did not run/pass: ${required}`);
+  if (!passedTests.has(required)) fail(`required acceptance test did not run/pass: ${required}`);
 }
-console.log(`t8-check: ${REQUIRED_TESTS.length} round-2 acceptance tests ran and passed`);
+console.log(`t8-check: ${REQUIRED_TESTS.length} acceptance tests ran and passed`);
 
 // ------------------------------------------------------------ audit fixture
 

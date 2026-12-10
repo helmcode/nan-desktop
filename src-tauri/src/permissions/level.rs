@@ -30,17 +30,20 @@ impl PermissionLevel {
         }
     }
 
+    /// Every level, in order.
+    pub const ALL: [Self; 3] = [Self::Ask, Self::Automatic, Self::Full];
+
+    /// The level whose wire name is exactly `name`. Pure.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.as_str() == name)
+    }
+
     /// Parse the IPC string form. Strict: anything else is refused, never
     /// mapped to a level.
     pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim() {
-            "ask" => Ok(Self::Ask),
-            "automatic" => Ok(Self::Automatic),
-            "full" => Ok(Self::Full),
-            other => Err(format!(
-                "unknown permission level {other:?} (expected ask, automatic or full)"
-            )),
-        }
+        Self::from_name(raw.trim()).ok_or_else(|| {
+            format!("unknown permission level {raw:?} (expected ask, automatic or full)")
+        })
     }
 }
 
@@ -50,11 +53,7 @@ impl<'de> Deserialize<'de> for PermissionLevel {
     /// instead of failing the whole store.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = serde_json::Value::deserialize(deserializer)?;
-        Ok(match raw.as_str() {
-            Some("automatic") => Self::Automatic,
-            Some("full") => Self::Full,
-            _ => Self::Ask,
-        })
+        Ok(raw.as_str().and_then(Self::from_name).unwrap_or(Self::Ask))
     }
 }
 

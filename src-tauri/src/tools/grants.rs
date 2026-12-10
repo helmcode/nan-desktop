@@ -85,9 +85,8 @@ impl<'de> Deserialize<'de> for BrowserBackendKind {
     }
 }
 
-/// One approved folder grant. Files written while grants had an approval
-/// mode carry a `mode` field: it is ignored on read and never written
-/// again.
+/// One approved folder grant. A legacy `mode` field is ignored on read and
+/// never written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub id: String,
@@ -118,7 +117,7 @@ pub struct GrantsStore {
     /// on load and marked, so a later explicit OFF sticks.
     #[serde(default)]
     pub run_command_promoted: bool,
-    /// When the assistant asks (issue #112). A store without the field
+    /// When the assistant asks. A store without the field
     /// loads as `automatic`; an unknown value loads as `ask`.
     #[serde(default)]
     pub permission_level: PermissionLevel,
@@ -128,9 +127,9 @@ pub struct GrantsStore {
     #[serde(default)]
     pub permission_level_promoted: bool,
     /// Legacy (<= 0.2.14) switch. Accepted on read and dropped by
-    /// [`parse_store`]; never written again. `browser_mode` and
-    /// `browser_mode_promoted` (<= this version) are ignored on read the
-    /// same way.
+    /// [`parse_store`]; never written again. The legacy
+    /// `browser_mode` and `browser_mode_promoted` fields are ignored on read
+    /// the same way.
     #[serde(default, rename = "browser_guard", skip_serializing)]
     pub legacy_browser_guard: Option<bool>,
     /// Which browser the assistant drives. Stores written before the
@@ -171,7 +170,7 @@ pub fn parse_store(raw: &str) -> Result<GrantsStore, String> {
         store.run_command_promoted = true;
     }
     store.legacy_browser_guard = None;
-    // Issue #112: everyone starts at Automatic once; the marker makes a
+    // Every store starts at Automatic once; the marker makes a
     // later explicit choice stick. A level this version does not know
     // stays Ask (fail closed), marker or not.
     if !store.permission_level_promoted {
@@ -187,9 +186,12 @@ pub fn parse_store(raw: &str) -> Result<GrantsStore, String> {
 /// knows (it then loads as `Ask`). Pure; `raw` already parsed once.
 fn has_unknown_level(raw: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|value| {
-        value
-            .get("permission_level")
-            .is_some_and(|level| !matches!(level.as_str(), Some("ask" | "automatic" | "full")))
+        value.get("permission_level").is_some_and(|level| {
+            level
+                .as_str()
+                .and_then(PermissionLevel::from_name)
+                .is_none()
+        })
     })
 }
 
@@ -310,7 +312,7 @@ impl GrantsStore {
         grant
     }
 
-    /// The profile's computer-wide grant, if the user enabled that mode.
+    /// The profile's computer-wide grant, if the user enabled it.
     pub fn computer_wide_grant(&self, profile_id: &str) -> Option<&Grant> {
         self.grants
             .iter()
@@ -331,7 +333,7 @@ impl GrantsStore {
 
     /// The store as one conversation sees it: `profile_id`'s folder grants
     /// are kept only when their id is in `selected`; its computer-wide
-    /// grant (a profile-level mode confirmed natively) is always kept, and
+    /// grant (profile-level, confirmed natively) is always kept, and
     /// other profiles' grants are untouched. Unknown ids in `selected` are
     /// ignored, so a stale selection can only ever NARROW the scope.
     pub fn scoped_to(&self, profile_id: &str, selected: &[String]) -> GrantsStore {
@@ -702,7 +704,7 @@ pub fn is_sensitive_write_target(home: Option<&Path>, canonical: &Path) -> bool 
 }
 
 /// Whether REMOVING `canonical` (delete_path, or moving it away with
-/// move_path) is ALWAYS refused, whatever the grant mode and whatever the
+/// move_path) is ALWAYS refused, at every permission level and whatever the
 /// user approves:
 /// - the filesystem root, `$HOME` itself and any grant root itself (the
 ///   workspace folder is the user's, not the assistant's, to remove);
@@ -914,7 +916,7 @@ mod tests {
         assert!(!reloaded.tools_allow_run_command, "explicit OFF sticks");
     }
 
-    // ------------------------------------- issue #112 permission level --
+    // ---------------------------------------------- permission level --
 
     #[test]
     fn new_stores_start_at_automatic() {
@@ -1012,7 +1014,7 @@ mod tests {
         // None selected: no folder grant of the profile survives.
         assert!(store.scoped_to("nan", &[]).grants_for("nan").is_empty());
 
-        // The computer-wide mode is profile-level: never scoped away.
+        // The computer-wide grant is profile-level: never scoped away.
         store.add_computer_wide_grant("cw".into(), "nan", PathBuf::from("/Users/x"), "t".into());
         let scoped = store.scoped_to("nan", &[]);
         assert_eq!(ids(&scoped), vec!["other", "cw"]);
@@ -1490,7 +1492,7 @@ mod tests {
         // The normal folder path keeps refusing $HOME (contains app data)…
         let err = validate_grant_scope(&home, &app_data, Some(&home)).expect_err("folder");
         assert_eq!(err.kind, "scope");
-        // …while the explicit computer-wide mode accepts it as a root.
+        // …while the explicit computer-wide grant accepts it as a root.
         validate_computer_wide_root(&home, &app_data).expect("computer-wide root");
     }
 

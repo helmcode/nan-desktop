@@ -12,7 +12,7 @@
 //! page a shared link serves.
 //!
 //! The write itself goes through the core's write rules (propose, the
-//! inline approval card, execute) into the conversation's session temp
+//! permission level, execute) into the conversation's session temp
 //! folder as `website-<slug>.html` (`tools::write_website_in`), and the file
 //! is declared the turn's deliverable (`tools::declare_outputs`), so the
 //! preview opens it and the header offers Share.
@@ -36,8 +36,8 @@ const MAX_SLUG: usize = 60;
 pub const GUIDANCE: &str = "Building a website:\n\
 - When the user asks for a web page, landing page, mini site or any small static \
 website, call write_website once with a short title and the COMPLETE HTML document. \
-The app saves it in this conversation's temporary folder (the user approves the \
-write) and opens it in the preview, where they can share it as a link.\n\
+The app saves it in this conversation's temporary folder and opens it in the \
+preview, where they can share it as a link.\n\
 - Build ONE self-contained file: all CSS inside <style>, all JavaScript inside \
 <script>, every image, icon or font as a data: URI (inline SVG is fine). Nothing may \
 load from the network: no external stylesheets, scripts, fonts, CDNs, analytics, \
@@ -91,7 +91,7 @@ impl WebsiteDraft {
 pub fn tool_definition() -> serde_json::Value {
     serde_json::json!({ "type": "function", "function": {
         "name": TOOL_NAME,
-        "description": "Build a small static website, or a complete interactive web app (what the user calls an artifact), as ONE self-contained HTML file (inline CSS and JS, assets as data: URIs, nothing loaded from the network). It is saved in this conversation's temporary folder (the user approves) and opened in the preview, where it can be shared as a link.",
+        "description": "Build a small static website, or a complete interactive web app (what the user calls an artifact), as ONE self-contained HTML file (inline CSS and JS, assets as data: URIs, nothing loaded from the network). It is saved in this conversation's temporary folder and opened in the preview, where it can be shared as a link.",
         "parameters": { "type": "object", "properties": {
             "title": { "type": "string", "description": "Short title of the site, in the user's language (names the file)." },
             "html": { "type": "string", "description": "The complete HTML document, from <!doctype html> to </html>, fully self-contained." }

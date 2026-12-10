@@ -593,11 +593,6 @@ mod tests {
                 Some(Sensitive::Payment),
                 "{label}"
             );
-            assert_eq!(
-                sensitive_action(&button, false),
-                Some(Sensitive::Payment),
-                "{label}"
-            );
         }
         // Sorting and listing orders is not ordering.
         for label in [

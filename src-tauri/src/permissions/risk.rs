@@ -27,23 +27,44 @@ pub enum Risk {
     AlwaysAsk,
 }
 
+/// What a browser step does, as far as its risk goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserStep {
+    /// Using a site (navigating, reading, clicking, typing).
+    Site,
+    /// Reading the site's console and network activity.
+    Devtools,
+    Login,
+    Payment,
+    SendOrPublish,
+    Delete,
+}
+
 impl Risk {
-    /// The risk of an action or card kind (`ToolAction::kind`, the
-    /// `share_artifact` tool, the browser card actions). Unknown kinds are
-    /// [`Risk::AlwaysAsk`] (fail closed). Pure.
+    /// The risk of a file or command action (`ToolAction::kind`). Unknown
+    /// kinds are [`Risk::AlwaysAsk`] (fail closed). Pure.
     pub fn from_kind(kind: &str) -> Self {
         match kind {
             "read_file" | "list_files" => Self::Read,
             "write_file" | "replace_file" | "save_image" | "write_website" => Self::FileChange,
             "move_path" | "delete_path" => Self::MoveOrDelete,
             "run_command" => Self::RunCommand,
-            "share_artifact" => Self::Share,
-            "browser_site" => Self::BrowserSite,
-            "browser_devtools" => Self::BrowserDevtools,
-            // The card kind covers sends and deletes; without knowing which,
-            // the stricter one.
-            "browser_irreversible" => Self::BrowserDelete,
             _ => Self::AlwaysAsk,
+        }
+    }
+
+    /// The risk of a browser step on a page. `always_ask_page`: the page is
+    /// on the local network or on the always-ask site list, where using
+    /// the site or reading its devtools always asks. Signing in and paying
+    /// always ask. Pure.
+    pub const fn for_browser(step: BrowserStep, always_ask_page: bool) -> Self {
+        match step {
+            BrowserStep::Site | BrowserStep::Devtools if always_ask_page => Self::AlwaysAsk,
+            BrowserStep::Site => Self::BrowserSite,
+            BrowserStep::Devtools => Self::BrowserDevtools,
+            BrowserStep::Login | BrowserStep::Payment => Self::AlwaysAsk,
+            BrowserStep::SendOrPublish => Self::BrowserSendOrPublish,
+            BrowserStep::Delete => Self::BrowserDelete,
         }
     }
 
@@ -96,10 +117,6 @@ mod tests {
             ("move_path", Risk::MoveOrDelete),
             ("delete_path", Risk::MoveOrDelete),
             ("run_command", Risk::RunCommand),
-            ("share_artifact", Risk::Share),
-            ("browser_site", Risk::BrowserSite),
-            ("browser_devtools", Risk::BrowserDevtools),
-            ("browser_irreversible", Risk::BrowserDelete),
             ("browser_login", Risk::AlwaysAsk),
             ("browser_payment", Risk::AlwaysAsk),
             ("browser_local_site", Risk::AlwaysAsk),
@@ -107,6 +124,29 @@ mod tests {
         ];
         for (kind, risk) in cases {
             assert_eq!(Risk::from_kind(kind), risk, "{kind}");
+        }
+    }
+
+    #[test]
+    fn every_browser_step_maps_to_its_risk_and_always_ask_pages_always_ask() {
+        let cases = [
+            (BrowserStep::Site, Risk::BrowserSite),
+            (BrowserStep::Devtools, Risk::BrowserDevtools),
+            (BrowserStep::Login, Risk::AlwaysAsk),
+            (BrowserStep::Payment, Risk::AlwaysAsk),
+            (BrowserStep::SendOrPublish, Risk::BrowserSendOrPublish),
+            (BrowserStep::Delete, Risk::BrowserDelete),
+        ];
+        for (step, risk) in cases {
+            assert_eq!(Risk::for_browser(step, false), risk, "{step:?}");
+        }
+        for step in [
+            BrowserStep::Site,
+            BrowserStep::Devtools,
+            BrowserStep::Login,
+            BrowserStep::Payment,
+        ] {
+            assert_eq!(Risk::for_browser(step, true), Risk::AlwaysAsk, "{step:?}");
         }
     }
 

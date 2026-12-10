@@ -1,4 +1,4 @@
-//! [`decide`]: the decision table of issue #112.
+//! [`decide`]: the decision table from risk class and level to run or ask.
 
 use super::{PermissionLevel, Risk};
 
@@ -87,6 +87,7 @@ pub fn decide(level: PermissionLevel, risk: Risk, context: Context) -> Decision 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::BrowserStep;
     use PermissionLevel::{Ask, Automatic, Full};
 
     const R: bool = true;
@@ -104,19 +105,36 @@ mod tests {
         (&["share_artifact"], [A, A, R]),
         (&["browser_site"], [R, R, R]),
         (&["browser_devtools"], [A, R, R]),
-        (&["browser_irreversible"], [A, A, R]),
+        (&["browser_send_or_publish", "browser_delete"], [A, A, R]),
         (
             &["browser_login", "browser_payment", "browser_local_site"],
             [A, A, A],
         ),
     ];
 
+    /// The risk production code gives each row's action: tool kinds go
+    /// through [`Risk::from_kind`], browser steps through
+    /// [`Risk::for_browser`], and `share_artifact` is always [`Risk::Share`].
+    fn risk_of(kind: &str) -> Risk {
+        match kind {
+            "share_artifact" => Risk::Share,
+            "browser_site" => Risk::for_browser(BrowserStep::Site, false),
+            "browser_devtools" => Risk::for_browser(BrowserStep::Devtools, false),
+            "browser_send_or_publish" => Risk::for_browser(BrowserStep::SendOrPublish, false),
+            "browser_delete" => Risk::for_browser(BrowserStep::Delete, false),
+            "browser_login" => Risk::for_browser(BrowserStep::Login, false),
+            "browser_payment" => Risk::for_browser(BrowserStep::Payment, false),
+            "browser_local_site" => Risk::for_browser(BrowserStep::Site, true),
+            _ => Risk::from_kind(kind),
+        }
+    }
+
     #[test]
     fn every_cell_of_the_decision_table_holds() {
         for (kinds, expected) in TABLE {
             for kind in *kinds {
                 for (level, runs) in [Ask, Automatic, Full].into_iter().zip(expected) {
-                    let decision = decide(level, Risk::from_kind(kind), Context::default());
+                    let decision = decide(level, risk_of(kind), Context::default());
                     assert_eq!(decision.runs(), *runs, "{kind} at {level:?}");
                 }
             }
@@ -149,7 +167,7 @@ mod tests {
             "write_website",
             "run_command",
         ] {
-            let risk = Risk::from_kind(kind);
+            let risk = risk_of(kind);
             assert_eq!(
                 decide(Automatic, risk, guard),
                 Decision::Ask(AskReason::Guard),
@@ -167,10 +185,7 @@ mod tests {
             );
         }
         for kind in ["read_file", "browser_site", "browser_devtools"] {
-            assert!(
-                decide(Automatic, Risk::from_kind(kind), guard).runs(),
-                "{kind}"
-            );
+            assert!(decide(Automatic, risk_of(kind), guard).runs(), "{kind}");
         }
     }
 

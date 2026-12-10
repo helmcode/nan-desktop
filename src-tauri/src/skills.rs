@@ -29,7 +29,7 @@
 //! Security posture (design section 5): a skill is TEXT. Turning it on adds
 //! one delimited, labeled system block to the request context
 //! ([`context_message`]); it never touches the tool policy, the folder
-//! grants, the approval modes, the offered tools or the model selection.
+//! grants, the permission level, the offered tools or the model selection.
 //! `chat::tests::activating_a_skill_cannot_change_tools_permissions_or_model`
 //! pins that.
 
