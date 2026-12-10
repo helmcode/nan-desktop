@@ -1,5 +1,6 @@
 // S14: inline approval card in the chat stream. Pending: icon + action
-// summary + Deny/Allow in place. Resolved: a single line with the outcome.
+// summary + Deny, Allow in this chat (when the core offers it) and Allow
+// in place. Resolved: a single line with the outcome.
 // The card is an affordance only; the core mediates every decision.
 
 import type { ReactNode } from "react";
@@ -94,9 +95,12 @@ function ShareDetails({ share }: { share: ShareAsk }) {
 export function ApprovalCard({
   card,
   onRespond,
+  onAllowInChat,
 }: {
   card: ApprovalCardState;
   onRespond: (id: string, granted: boolean) => void;
+  /// "Allow in this chat"; the button shows only when the card offers it.
+  onAllowInChat: (id: string) => void;
 }) {
   const t = useT();
   const summary = card.share
@@ -127,11 +131,12 @@ export function ApprovalCard({
       <div className={`approval-line${granted ? " granted" : " denied"}`} role="status">
         {granted ? <IconCheck size={14} /> : <IconX size={14} />}
         <span className="approval-line-text">
-          {granted ? t.approval.allowed : t.approval.denied}: {summary}
+          {granted ? (card.allowedInChat ? t.approval.allowedInChat : t.approval.allowed) : t.approval.denied}: {summary}
         </span>
         <code className="approval-line-target" title={card.target}>
           {card.target}
         </code>
+        {!granted && card.expired && <span className="approval-line-reason">{t.approval.expired}</span>}
       </div>
     );
   }
@@ -177,7 +182,7 @@ export function ApprovalCard({
         )}
         {card.failed && (
           <span className="approval-error" role="alert">
-            {t.approval.failed}
+            {card.chatNotOffered ? t.approval.chatNotOffered : t.approval.failed}
           </span>
         )}
       </div>
@@ -191,6 +196,11 @@ export function ApprovalCard({
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
               {t.approval.deny}
             </button>
+            {card.allowInChat && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAllowInChat(card.id)}>
+                {t.approval.allowInChat}
+              </button>
+            )}
             <button
               type="button"
               className={`btn btn-sm ${danger ? "btn-warn-solid" : "btn-primary"}`}

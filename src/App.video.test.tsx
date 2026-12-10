@@ -170,7 +170,7 @@ describe("R-V1: videos in the shell", () => {
         <App />
       </I18nProvider>,
     );
-    const box = (await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement;
+    const box = await openedComposer();
     fireEvent.change(box, { target: { value: "primera" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
@@ -202,7 +202,7 @@ describe("R-V1: videos in the shell", () => {
         <App />
       </I18nProvider>,
     );
-    const box = (await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement;
+    const box = await openedComposer();
     fireEvent.change(box, { target: { value: "hazme un reel vertical" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
@@ -262,7 +262,7 @@ describe("R-V1: videos in the shell", () => {
         <App />
       </I18nProvider>,
     );
-    const box = (await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement;
+    const box = await openedComposer();
     fireEvent.change(box, { target: { value: "hazme un vídeo horizontal" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
@@ -338,9 +338,17 @@ describe("R-V1: videos in the shell", () => {
     return pane;
   }
 
+  /// The composer once conversation 7 is the open one. The textbox shows
+  /// before the conversation is selected, and a message sent before that
+  /// has no conversation to go to, so no reply starts.
+  async function openedComposer() {
+    await screen.findByText("hazme un vídeo");
+    return (await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement;
+  }
+
   /// Send a user message so a reply runs (the fix request then queues).
   async function startReply() {
-    const box = (await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement;
+    const box = await openedComposer();
     fireEvent.change(box, { target: { value: "primera" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });

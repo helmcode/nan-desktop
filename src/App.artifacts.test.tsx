@@ -42,7 +42,7 @@ function setup(
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [
-      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: profile, scope: "folder", mode: "ask" },
+      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: profile, scope: "folder" },
     ],
     tts_stop: () => undefined,
     skills_list: () => [],

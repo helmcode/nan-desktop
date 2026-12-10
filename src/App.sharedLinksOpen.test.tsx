@@ -90,7 +90,7 @@ function setup(list: unknown): void {
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [
-      { id: "g1", canonical_path: DIR, granted_at: "", profile_id: "helmcode", scope: "folder", mode: "ask" },
+      { id: "g1", canonical_path: DIR, granted_at: "", profile_id: "helmcode", scope: "folder" },
     ],
     tts_stop: () => undefined,
     skills_list: () => [],

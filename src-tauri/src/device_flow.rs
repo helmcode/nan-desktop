@@ -1077,7 +1077,6 @@ mod tests {
                 granted_at: "t".into(),
                 profile_id: "nan".into(),
                 scope: grants::GrantScope::Folder,
-                mode: grants::ApprovalMode::Ask,
             });
             grants::save(root, &tools).unwrap();
             vault

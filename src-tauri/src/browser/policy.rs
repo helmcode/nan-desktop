@@ -2,21 +2,18 @@
 //! browser", for the user-facing description.
 //!
 //! 1. **Sites.** The agent works on a site (host, `www.` ignored) only
-//!    after it is approved for the conversation. In `ask` mode the first
-//!    action on each site shows an inline card; approving remembers the
-//!    site for that conversation (until the app restarts or the account
-//!    changes). Only the browser permission mode decides it: in `allow`
-//!    (stored, or for this session) public sites run without a prompt
-//!    (re-evaluated on every action, never remembered, so switching back
-//!    to `ask` takes effect at once); folder modes play no part.
-//!    Local-network addresses ask in every mode, once per conversation.
+//!    after it is approved for the conversation. Using a public site runs
+//!    at every permission level (re-evaluated on every action, never
+//!    remembered); a local-network address or a site on the always-ask
+//!    list (D09) asks at every level, and a yes is remembered for that
+//!    conversation (until the app restarts or the account changes).
 //! 2. **Secrets are never typed by the agent.** Password, verification
-//!    code and payment-card fields are blocked for `browser_type` in every
-//!    mode: the user fills them in themselves in the visible window.
+//!    code and payment-card fields are blocked for `browser_type` at every
+//!    level: the user fills them in themselves in the visible window.
 //! 3. **Logins and payments always ask.** Submitting a form with a password
 //!    or payment field, or pressing a control whose label reads like a
-//!    payment / purchase / sign-in, shows a card EVERY time, even in
-//!    `allow` mode and on an approved site.
+//!    payment / purchase / sign-in, shows a card EVERY time, at every
+//!    level and on an approved site.
 //!
 //! The facts come from the page and are untrusted: a hostile page can hide
 //! that a field is a password. These rules add friction for honest pages
@@ -143,9 +140,10 @@ pub fn is_embedded_frame(field: &FieldFacts) -> bool {
 pub enum Sensitive {
     Login,
     Payment,
-    /// Sends, publishes or deletes something (D11): asks in `ask` mode
-    /// only.
-    Irreversible,
+    /// Sends or publishes something (D11).
+    SendOrPublish,
+    /// Deletes something (D11). Never allowed in a chat.
+    Delete,
 }
 
 const PAY_LABELS: &[&str] = &[
@@ -206,11 +204,25 @@ const LOGIN_LABELS: &[&str] = &[
     "entrar",
 ];
 
-/// Labels that send, publish or delete (D11), es/en.
-const IRREVERSIBLE_LABELS: &[&str] = &[
-    "send", "submit", "enviar", "publish", "publicar", "post", "tweet", "delete", "eliminar",
-    "borrar", "suprimir",
+/// Labels that send or publish (D11), es/en.
+const SEND_LABELS: &[&str] = &[
+    "send", "submit", "enviar", "publish", "publicar", "post", "tweet",
 ];
+
+/// Labels that delete (D11), es/en.
+const DELETE_LABELS: &[&str] = &["delete", "eliminar", "borrar", "suprimir"];
+
+/// Whether a label sends, publishes or deletes (D11). A label that does
+/// both is a delete (the stricter one). Pure.
+fn irreversible(label: &str) -> Option<Sensitive> {
+    if label_says(label, DELETE_LABELS) {
+        Some(Sensitive::Delete)
+    } else if label_says(label, SEND_LABELS) {
+        Some(Sensitive::SendOrPublish)
+    } else {
+        None
+    }
+}
 
 /// Whole-word phrase match (`pay` matches "Pay now", not "Display").
 fn label_says(label: &str, needles: &[&str]) -> bool {
@@ -261,22 +273,23 @@ pub fn sensitive_action(description: &Description, submits: bool) -> Option<Sens
     if (submits || description.page_has_password) && label_says(label, LOGIN_LABELS) {
         return Some(Sensitive::Login);
     }
-    // Sending, publishing and deleting cannot be undone (D11).
-    if label_says(label, IRREVERSIBLE_LABELS) {
-        return Some(Sensitive::Irreversible);
-    }
     // Typing with `submit` presses the form's submit control: what that
     // control says counts as if it was clicked.
-    if submits && !description.is_submit {
-        let control = &description.submit_label;
-        if label_says(control, PAY_LABELS) {
-            return Some(Sensitive::Payment);
-        }
-        if label_says(control, IRREVERSIBLE_LABELS) {
-            return Some(Sensitive::Irreversible);
-        }
+    let control = (submits && !description.is_submit).then_some(description.submit_label.as_str());
+    if control.is_some_and(|control| label_says(control, PAY_LABELS)) {
+        return Some(Sensitive::Payment);
     }
-    None
+    if control.is_some_and(|control| label_says(control, LOGIN_LABELS)) {
+        return Some(Sensitive::Login);
+    }
+    // Sending, publishing and deleting cannot be undone (D11). A delete on
+    // either the field or the control it presses is a delete.
+    let on_field = irreversible(label);
+    let on_control = control.and_then(irreversible);
+    if on_field == Some(Sensitive::Delete) || on_control == Some(Sensitive::Delete) {
+        return Some(Sensitive::Delete);
+    }
+    on_field.or(on_control)
 }
 
 /// The verdict for one action.
@@ -284,28 +297,8 @@ pub fn sensitive_action(description: &Description, submits: bool) -> Option<Sens
 pub enum Gate {
     /// Go ahead.
     Run,
-    /// Ask to use this site (remembered for the conversation once granted).
-    AskSite { private: bool },
-    /// Ask for this single submit (never remembered).
-    AskSensitive(Sensitive),
     /// Never: the user must do it themselves.
     Block(FieldClass),
-}
-
-/// The site rule: may the agent act on a site?
-pub fn site_gate(site_approved: bool, allow_mode: bool, private: bool) -> Gate {
-    if site_approved || (allow_mode && !private) {
-        Gate::Run
-    } else {
-        Gate::AskSite { private }
-    }
-}
-
-/// Whether a site may run without its card: only the browser permission
-/// mode (stored or for this session) decides it, never the folder modes.
-/// A local-network address never does. Pure.
-pub fn runs_without_site_card(private: bool, browser_allows: bool) -> bool {
-    !private && browser_allows
 }
 
 /// The typing rule, checked before anything else for `browser_type`.
@@ -313,31 +306,6 @@ pub fn typing_gate(field: &FieldFacts) -> Gate {
     match classify_field(field) {
         FieldClass::Normal => Gate::Run,
         class => Gate::Block(class),
-    }
-}
-
-/// Whether reading the console or the network activity of a site needs
-/// a card (D13): in `ask` mode the first time per site and conversation;
-/// for a local-network address the first time in every mode; for the
-/// always-ask list (D09) every time.
-pub fn capture_needs_card(
-    allowed_before: bool,
-    browser_allows: bool,
-    private: bool,
-    always_ask: bool,
-) -> bool {
-    always_ask || (!allowed_before && (private || !browser_allows))
-}
-
-/// The submit rule for clicks and `browser_type(submit: true)`.
-/// `browser_allows` is the browser permission mode (stored or for this
-/// session): it skips only the send/publish/delete card; logins and
-/// payments ask in every mode.
-pub fn submit_gate(description: &Description, submits: bool, browser_allows: bool) -> Gate {
-    match sensitive_action(description, submits) {
-        Some(Sensitive::Irreversible) if browser_allows => Gate::Run,
-        Some(kind) => Gate::AskSensitive(kind),
-        None => Gate::Run,
     }
 }
 
@@ -369,18 +337,6 @@ mod tests {
         for tag in ["button", "a", "div", "canvas", "input", "img"] {
             assert!(!is_embedded_frame(&field(tag, "")), "{tag}");
         }
-    }
-
-    #[test]
-    fn console_and_network_ask_once_per_site_in_ask_mode_and_always_on_the_list() {
-        // (allowed_before, browser_allows, private, always_ask) -> card
-        assert!(capture_needs_card(false, false, false, false));
-        assert!(!capture_needs_card(true, false, false, false));
-        assert!(!capture_needs_card(false, true, false, false));
-        assert!(capture_needs_card(false, true, true, false));
-        assert!(!capture_needs_card(true, true, true, false));
-        assert!(capture_needs_card(true, true, false, true));
-        assert!(capture_needs_card(true, false, false, true));
     }
 
     #[test]
@@ -477,10 +433,7 @@ mod tests {
             true,
             vec![field("input", "email"), field("input", "password")],
         );
-        assert_eq!(
-            submit_gate(&login, true, false),
-            Gate::AskSensitive(Sensitive::Login)
-        );
+        assert_eq!(sensitive_action(&login, true), Some(Sensitive::Login));
         let card = description(
             "Continue",
             true,
@@ -489,13 +442,10 @@ mod tests {
                 ..field("input", "text")
             }],
         );
-        assert_eq!(
-            submit_gate(&card, true, false),
-            Gate::AskSensitive(Sensitive::Payment)
-        );
+        assert_eq!(sensitive_action(&card, true), Some(Sensitive::Payment));
         // Same forms, but the action does not submit (e.g. a "show
         // password" toggle): no prompt.
-        assert_eq!(submit_gate(&login, false, false), Gate::Run);
+        assert_eq!(sensitive_action(&login, false), None);
     }
 
     #[test]
@@ -508,82 +458,72 @@ mod tests {
             "Suscribirse",
         ] {
             assert_eq!(
-                submit_gate(&description(label, false, vec![]), false, false),
-                Gate::AskSensitive(Sensitive::Payment),
+                sensitive_action(&description(label, false, vec![]), false),
+                Some(Sensitive::Payment),
                 "{label}"
             );
         }
         // A sign-in LINK that only opens the login page does not ask...
         assert_eq!(
-            submit_gate(&description("Iniciar sesión", false, vec![]), false, false),
-            Gate::Run
+            sensitive_action(&description("Iniciar sesión", false, vec![]), false),
+            None
         );
         // ...but submitting with that label does.
         assert_eq!(
-            submit_gate(
+            sensitive_action(
                 &description("Iniciar sesión", true, vec![field("input", "email")]),
-                true,
-                false
+                true
             ),
-            Gate::AskSensitive(Sensitive::Login)
+            Some(Sensitive::Login)
         );
         // A scripted sign-in button on a page with a password field asks.
         let scripted = Description {
             page_has_password: true,
             ..description("Sign in", false, vec![])
         };
-        assert_eq!(
-            submit_gate(&scripted, false, false),
-            Gate::AskSensitive(Sensitive::Login)
-        );
+        assert_eq!(sensitive_action(&scripted, false), Some(Sensitive::Login));
         // Plain search submit: no prompt.
         assert_eq!(
-            submit_gate(
+            sensitive_action(
                 &description("Buscar", true, vec![field("input", "search")]),
-                true,
-                false
+                true
             ),
-            Gate::Run
+            None
         );
         // Whole words only.
         assert_eq!(
-            submit_gate(&description("Display options", false, vec![]), false, false),
-            Gate::Run
+            sensitive_action(&description("Display options", false, vec![]), false),
+            None
         );
         // Long text that mentions paying is not a button label.
         let long = "Read our guide about how to pay less for your electricity bill this winter";
         assert_eq!(
-            submit_gate(&description(long, false, vec![]), false, false),
-            Gate::Run
+            sensitive_action(&description(long, false, vec![]), false),
+            None
         );
     }
 
     #[test]
-    fn send_publish_and_delete_ask_in_ask_mode_only() {
-        for label in [
-            "Send",
-            "Send message",
-            "Enviar",
-            "Publicar",
-            "Publish",
-            "Post",
-            "Delete",
-            "Eliminar",
-            "Borrar cuenta",
+    fn send_publish_and_delete_are_sensitive() {
+        for (label, expected) in [
+            ("Send", Sensitive::SendOrPublish),
+            ("Send message", Sensitive::SendOrPublish),
+            ("Enviar", Sensitive::SendOrPublish),
+            ("Publicar", Sensitive::SendOrPublish),
+            ("Publish", Sensitive::SendOrPublish),
+            ("Post", Sensitive::SendOrPublish),
+            ("Delete", Sensitive::Delete),
+            ("Eliminar", Sensitive::Delete),
+            ("Borrar cuenta", Sensitive::Delete),
         ] {
             let button = description(label, false, vec![]);
-            assert_eq!(
-                submit_gate(&button, false, false),
-                Gate::AskSensitive(Sensitive::Irreversible),
-                "{label}"
-            );
-            assert_eq!(submit_gate(&button, false, true), Gate::Run, "{label}");
+            assert_eq!(sensitive_action(&button, false), Some(expected), "{label}");
         }
         // Whole words only, and not a paragraph.
         for label in ["Sender details", "Deleted items", "Repost policy"] {
             assert_eq!(
-                submit_gate(&description(label, false, vec![]), false, false),
-                Gate::Run,
+                sensitive_action(&description(label, false, vec![]), false),
+                None,
                 "{label}"
             );
         }
@@ -599,37 +539,37 @@ mod tests {
             submit_label: submit_label.into(),
             ..Description::default()
         };
-        for label in ["Send", "Publicar", "compose_send", "/comments/delete"] {
+        for (label, expected) in [
+            ("Send", Sensitive::SendOrPublish),
+            ("Publicar", Sensitive::SendOrPublish),
+            ("compose_send", Sensitive::SendOrPublish),
+            ("/comments/delete", Sensitive::Delete),
+        ] {
             assert_eq!(
-                submit_gate(&message(label), true, false),
-                Gate::AskSensitive(Sensitive::Irreversible),
-                "{label}"
-            );
-            assert_eq!(
-                submit_gate(&message(label), true, true),
-                Gate::Run,
+                sensitive_action(&message(label), true),
+                Some(expected),
                 "{label}"
             );
         }
         assert_eq!(
-            submit_gate(&message("Pay now"), true, true),
-            Gate::AskSensitive(Sensitive::Payment)
+            sensitive_action(&message("Pay now"), true),
+            Some(Sensitive::Payment)
         );
         // Typing without submitting, a form that searches, or no form.
-        assert_eq!(submit_gate(&message("Send"), false, false), Gate::Run);
-        assert_eq!(submit_gate(&message("Search"), true, false), Gate::Run);
-        assert_eq!(submit_gate(&message(""), true, false), Gate::Run);
+        assert_eq!(sensitive_action(&message("Send"), false), None);
+        assert_eq!(sensitive_action(&message("Search"), true), None);
+        assert_eq!(sensitive_action(&message(""), true), None);
         // A clicked submit control is what it says, whatever the form's
         // default control is.
         let save = Description {
             submit_label: "Send".into(),
             ..description("Save draft", true, vec![field("input", "text")])
         };
-        assert_eq!(submit_gate(&save, true, false), Gate::Run);
+        assert_eq!(sensitive_action(&save, true), None);
     }
 
     #[test]
-    fn order_buttons_are_payments_in_every_mode() {
+    fn order_buttons_are_payments() {
         for label in [
             "Submit order",
             "Complete order",
@@ -649,13 +589,8 @@ mod tests {
         ] {
             let button = description(label, false, vec![]);
             assert_eq!(
-                submit_gate(&button, false, false),
-                Gate::AskSensitive(Sensitive::Payment),
-                "{label}"
-            );
-            assert_eq!(
-                submit_gate(&button, false, true),
-                Gate::AskSensitive(Sensitive::Payment),
+                sensitive_action(&button, false),
+                Some(Sensitive::Payment),
                 "{label}"
             );
         }
@@ -670,23 +605,22 @@ mod tests {
             "Payment methods",
         ] {
             assert_eq!(
-                submit_gate(&description(label, false, vec![]), false, false),
-                Gate::Run,
+                sensitive_action(&description(label, false, vec![]), false),
+                None,
                 "{label}"
             );
         }
     }
 
     #[test]
-    fn submit_asks_like_send_in_ask_mode_only() {
+    fn submit_is_a_send() {
         for label in ["Submit", "Submit form", "Submit application"] {
             let button = description(label, true, vec![field("input", "text")]);
             assert_eq!(
-                submit_gate(&button, true, false),
-                Gate::AskSensitive(Sensitive::Irreversible),
+                sensitive_action(&button, true),
+                Some(Sensitive::SendOrPublish),
                 "{label}"
             );
-            assert_eq!(submit_gate(&button, true, true), Gate::Run, "{label}");
         }
         // Typing with `submit` into a form whose control says "Submit".
         let message = Description {
@@ -696,84 +630,98 @@ mod tests {
             ..Description::default()
         };
         assert_eq!(
-            submit_gate(&message, true, false),
-            Gate::AskSensitive(Sensitive::Irreversible)
+            sensitive_action(&message, true),
+            Some(Sensitive::SendOrPublish)
         );
-        assert_eq!(submit_gate(&message, true, true), Gate::Run);
-        // ...but a control that submits an order is a payment in every mode.
+        // ...but a control that submits an order is a payment at every level.
         let order = Description {
             submit_label: "Submit order".into(),
             ..message
         };
-        assert_eq!(
-            submit_gate(&order, true, true),
-            Gate::AskSensitive(Sensitive::Payment)
-        );
+        assert_eq!(sensitive_action(&order, true), Some(Sensitive::Payment));
         // Whole words only.
         for label in ["Submitted items", "Submission guidelines"] {
             assert_eq!(
-                submit_gate(&description(label, false, vec![]), false, false),
-                Gate::Run,
+                sensitive_action(&description(label, false, vec![]), false),
+                None,
                 "{label}"
             );
         }
     }
 
     #[test]
-    fn login_and_payment_still_ask_in_allow_mode() {
+    fn login_and_payment_win_over_a_send_label() {
         let pay = description("Pay now", false, vec![]);
-        assert_eq!(
-            submit_gate(&pay, false, true),
-            Gate::AskSensitive(Sensitive::Payment)
-        );
+        assert_eq!(sensitive_action(&pay, false), Some(Sensitive::Payment));
         let login = description("Send", true, vec![field("input", "password")]);
         assert_eq!(
-            submit_gate(&login, true, true),
-            Gate::AskSensitive(Sensitive::Login),
+            sensitive_action(&login, true),
+            Some(Sensitive::Login),
             "a login form wins over its send-like label"
         );
     }
 
     #[test]
-    fn sites_ask_once_per_conversation_and_local_network_asks_in_every_mode() {
+    fn a_field_that_reads_like_send_is_a_delete_when_its_control_deletes() {
+        let form = |field_label: &str, submit_label: &str| Description {
+            field: named("textarea", "textarea", "", field_label),
+            in_form: true,
+            submit_label: submit_label.into(),
+            ..Description::default()
+        };
         assert_eq!(
-            site_gate(false, false, false),
-            Gate::AskSite { private: false }
+            sensitive_action(&form("Send message", "Delete"), true),
+            Some(Sensitive::Delete)
         );
-        assert_eq!(site_gate(true, false, false), Gate::Run);
-        // allow mode: public sites run, local network still asks.
-        assert_eq!(site_gate(false, true, false), Gate::Run);
         assert_eq!(
-            site_gate(false, true, true),
-            Gate::AskSite { private: true }
+            sensitive_action(&form("Delete note", "Send"), true),
+            Some(Sensitive::Delete)
         );
-        assert_eq!(site_gate(true, true, true), Gate::Run);
+        assert_eq!(
+            sensitive_action(&form("Send message", "Pay now"), true),
+            Some(Sensitive::Payment)
+        );
+        // A control that signs in is a login, with no password field anywhere.
+        assert_eq!(
+            sensitive_action(&form("Email", "Sign in"), true),
+            Some(Sensitive::Login)
+        );
+        assert_eq!(
+            sensitive_action(&form("Send message", "Iniciar sesión"), true),
+            Some(Sensitive::Login)
+        );
+        assert_eq!(
+            sensitive_action(&form("Send message", "Send"), true),
+            Some(Sensitive::SendOrPublish)
+        );
+        // Not submitting: only the field counts.
+        assert_eq!(
+            sensitive_action(&form("Send message", "Delete"), false),
+            Some(Sensitive::SendOrPublish)
+        );
     }
 
     #[test]
-    fn the_browser_permission_skips_only_public_site_cards() {
-        // ask: every new public site asks once per conversation, whatever
-        // the folder modes (they are not an input).
-        assert!(!runs_without_site_card(false, false));
-        assert_eq!(
-            site_gate(false, runs_without_site_card(false, false), false),
-            Gate::AskSite { private: false }
-        );
-        // allow (stored or this session): public sites run without the card.
-        assert!(runs_without_site_card(false, true));
-        // A local-network address asks in every mode.
-        for browser in [false, true] {
-            assert!(!runs_without_site_card(true, browser));
+    fn deleting_and_sending_are_told_apart_and_a_label_that_does_both_is_a_delete() {
+        for label in [
+            "Delete",
+            "Eliminar",
+            "Borrar",
+            "Suprimir",
+            "Delete and send",
+        ] {
             assert_eq!(
-                site_gate(false, runs_without_site_card(true, browser), true),
-                Gate::AskSite { private: true }
+                sensitive_action(&description(label, false, vec![]), false),
+                Some(Sensitive::Delete),
+                "{label}"
             );
         }
-        // Typing and submit rules take no mode at all: passwords are never
-        // typed and sign-in still asks, whatever the browser permission.
-        assert_eq!(
-            typing_gate(&field("input", "password")),
-            Gate::Block(FieldClass::Password)
-        );
+        for label in ["Send", "Enviar", "Publish", "Publicar", "Post", "Tweet"] {
+            assert_eq!(
+                sensitive_action(&description(label, false, vec![]), false),
+                Some(Sensitive::SendOrPublish),
+                "{label}"
+            );
+        }
     }
 }

@@ -6,15 +6,18 @@
 //! check, sniff, 8 MiB cap, secret pre-scan, [`artifacts::checked_meta`])
 //! and [`artifacts::send_upload`]. What differs is who decides:
 //!
-//! - The user ALWAYS approves each share: an inline card (or the native
-//!   dialog when a computer-wide grant governs the file), whatever the
-//!   folder's approval mode and whether the assistant browsed the web.
-//!   There is no `Auto` route here.
+//! - Sharing follows the permission level like every action
+//!   (`crate::permissions::decide`): below Full access the user approves
+//!   each share with an inline card (or the native dialog when a
+//!   computer-wide grant governs the file); in Full access it runs without
+//!   a card. The post-browsing guard does not apply: below Full it always
+//!   asks anyway.
 //! - The card names the file, who gets it and the expiry, plus the risk
-//!   copy for a public link or community recipients. The user's "Allow" is
-//!   the risk acknowledgement: the core adds `risk_ack` to the upload ONLY
-//!   after that answer. Neither the model (unknown fields are refused) nor
-//!   the renderer (it can only answer a request the core created) can set it.
+//!   copy for a public link or community recipients. The user's "Allow"
+//!   (or the Full-access confirmation) is the risk acknowledgement: the
+//!   core adds `risk_ack` to the upload ONLY after it. Neither the model
+//!   (unknown fields are refused) nor the renderer (it can only answer a
+//!   request the core created) can set it.
 //! - A file that looks like it holds a credential, an unsupported type or a
 //!   file over the cap is refused: the model is told to ask the user to
 //!   share it by hand from the file chip, where the secret warning lives.
@@ -31,6 +34,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::artifacts::{self, ArtifactError, RiskAck, ShareMeta, ShareSource, Upload};
+use crate::permissions::{self, Context, Risk};
 
 use super::audit::{self, AuditEntry};
 use super::grants::{GrantScope, GrantsStore};
@@ -803,19 +807,15 @@ pub(crate) async fn share_in<A: Approver>(
         risk: risk.map(str::to_string),
     };
     let (title, text) = confirmation_text(&ask);
-    turn.asks = turn.asks.saturating_add(1);
-    let granted = if governed_by_computer_wide(store, env.profile_id, &request.path) {
-        let granted = approver.native(title, text).await;
-        let request = approval_request(
-            env.conversation_id,
-            &request.path,
-            ask,
-            String::new(),
-            String::new(),
-        );
-        approver.native_decided(&request, granted);
-        granted
+    let level = store.permission_level;
+    let decision = permissions::decide(level, Risk::Share, Context::default());
+    let granted = if decision.runs() {
+        true
+    } else if governed_by_computer_wide(store, env.profile_id, &request.path) {
+        turn.asks = turn.asks.saturating_add(1);
+        approver.native(title, text).await
     } else {
+        turn.asks = turn.asks.saturating_add(1);
         approver
             .inline(approval_request(
                 env.conversation_id,
@@ -826,7 +826,8 @@ pub(crate) async fn share_in<A: Approver>(
             ))
             .await
     };
-    audit_decision(env, granted);
+    // Fail closed: nothing is uploaded unless the decision is on record.
+    audit_decision(env, granted, decision.audit_detail(level))?;
     if !granted {
         turn.declined = true;
         return Err(ShareFailure::new(
@@ -867,13 +868,15 @@ fn approval_request(
         share: Some(ask),
         action_summary: None,
         in_chrome: false,
+        chat_allow: None,
     }
 }
 
-/// Audit the user's decision: the scope only, never the file, the
-/// recipients or a link. Best-effort.
-fn audit_decision(env: &ShareEnv<'_>, granted: bool) {
-    let _ = audit::append(
+/// Audit the decision: the level and reason only, never the file, the
+/// recipients or a link. Fails closed: the share stops when it cannot be
+/// recorded.
+fn audit_decision(env: &ShareEnv<'_>, granted: bool, detail: String) -> Result<(), ShareFailure> {
+    audit::append(
         env.realm_dir,
         &AuditEntry {
             ts: audit::timestamp_now_rfc3339(),
@@ -882,9 +885,10 @@ fn audit_decision(env: &ShareEnv<'_>, granted: bool) {
             outcome: "ok".into(),
             grant_id: None,
             profile_id: Some(env.profile_id.to_string()),
-            detail: None,
+            detail: Some(detail),
         },
-    );
+    )
+    .map_err(|_| ShareFailure::new("io", "the share could not be recorded in the audit log"))
 }
 
 /// [`share_in`] against the running app, for one model tool call.
@@ -967,7 +971,8 @@ mod tests {
         assert_eq!(shown, r"~\docs\plan.pdf");
     }
     use super::*;
-    use crate::tools::grants::{self, ApprovalMode};
+    use crate::permissions::PermissionLevel;
+    use crate::tools::grants;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -1235,7 +1240,7 @@ mod tests {
         }
     }
 
-    fn store(l: &Layout, profile: &str, mode: ApprovalMode) -> GrantsStore {
+    fn store(l: &Layout, profile: &str, level: PermissionLevel) -> GrantsStore {
         let mut store = grants::default_store();
         store
             .add_grant(
@@ -1245,7 +1250,7 @@ mod tests {
                 "2026-11-18T00:00:00Z".into(),
             )
             .expect("grant");
-        store.set_mode("g0", mode).expect("mode");
+        store.permission_level = level;
         store
     }
 
@@ -1256,7 +1261,6 @@ mod tests {
             profile,
             l.home.clone(),
             "2026-11-18T00:00:00Z".into(),
-            ApprovalMode::Allow,
         );
         store
     }
@@ -1346,8 +1350,9 @@ mod tests {
         let path = l.grant.join("informe.pdf");
         fs::write(&path, b"%PDF-1.7 report").expect("write");
         let (base, server) = crate::artifacts::tests::mock_server(201, created("public"));
-        // Even a folder in allow mode asks: a share is never automatic.
-        let store = store(&l, NAN, ApprovalMode::Allow);
+        // Even at the Automatic level a share asks: only Full access runs
+        // it without a card.
+        let store = store(&l, NAN, PermissionLevel::Automatic);
         let fake = Fake::new(true);
         let req = request(
             &path,
@@ -1401,6 +1406,105 @@ mod tests {
     }
 
     #[test]
+    fn full_access_shares_without_a_card_and_acknowledges_the_risk() {
+        let l = layout();
+        let path = l.grant.join("informe.pdf");
+        fs::write(&path, b"%PDF-1.7 report").expect("write");
+        let (base, server) = crate::artifacts::tests::mock_server(201, created("public"));
+        let fake = Fake::new(true);
+        let req = request(
+            &path,
+            serde_json::json!({ "audience": "public", "title": "Informe" }),
+            NAN,
+        );
+        let mut turn = ShareTurn::default();
+        let link = block(share_in(
+            &store(&l, NAN, PermissionLevel::Full),
+            &env(&l, NAN, &base),
+            &fake,
+            &req,
+            &mut turn,
+        ))
+        .expect("shared");
+        assert_eq!(link.url, LINK);
+        assert_eq!(link.scope, "public");
+        assert!(
+            fake.inline.lock().unwrap().is_empty() && fake.native.lock().unwrap().is_empty(),
+            "the approver is never called"
+        );
+        assert_eq!(turn.asks, 0, "Full access shares without a card");
+        let raw = server.join().expect("server");
+        let head = String::from_utf8_lossy(&raw);
+        assert!(head.starts_with("POST /api/artifacts "));
+        let meta = meta_part(&raw);
+        assert_eq!(meta["risk_ack"]["kind"], "public");
+        assert_eq!(meta["risk_ack"]["version"], artifacts::RISK_VERSION);
+        let audit = fs::read_to_string(l.realm.join(audit::AUDIT_FILE)).unwrap_or_default();
+        assert!(audit.contains("level full: ran without asking"), "{audit}");
+    }
+
+    #[test]
+    fn below_full_access_a_share_always_asks() {
+        let l = layout();
+        let path = l.grant.join("informe.pdf");
+        fs::write(&path, b"%PDF-1.7 report").expect("write");
+        for level in [PermissionLevel::Automatic, PermissionLevel::Ask] {
+            let fake = Fake::new(true);
+            let req = request(&path, serde_json::json!({ "audience": "public" }), NAN);
+            let mut turn = ShareTurn::default();
+            let err = block(share_in(
+                &store(&l, NAN, level),
+                &env(&l, NAN, "http://127.0.0.1:9"),
+                &fake,
+                &req,
+                &mut turn,
+            ))
+            .expect_err("offline after the ask");
+            assert_eq!(err.code, "offline", "{level:?}");
+            assert_eq!(fake.inline.lock().unwrap().len(), 1, "{level:?}");
+            assert!(fake.native.lock().unwrap().is_empty(), "{level:?}");
+            let card = fake.inline.lock().unwrap()[0].clone();
+            assert!(
+                card.chat_allow.is_none(),
+                "a share is never allowed in a chat"
+            );
+        }
+    }
+
+    #[test]
+    fn a_share_that_cannot_be_audited_is_not_uploaded() {
+        let l = layout();
+        let path = l.grant.join("informe.pdf");
+        fs::write(&path, b"%PDF-1.7 report").expect("write");
+        // The audit log cannot be written: the share must stop before any
+        // upload, even in Full access (no card at all).
+        std::fs::create_dir(l.realm.join(audit::AUDIT_FILE)).expect("block log");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let fake = Fake::new(true);
+        let req = request(&path, serde_json::json!({ "audience": "public" }), NAN);
+        let mut turn = ShareTurn::default();
+        let err = block(share_in(
+            &store(&l, NAN, PermissionLevel::Full),
+            &env(&l, NAN, &base),
+            &fake,
+            &req,
+            &mut turn,
+        ))
+        .expect_err("not audited");
+        assert_eq!(err.code, "io");
+        assert!(fake.inline.lock().unwrap().is_empty());
+        assert!(fake.native.lock().unwrap().is_empty());
+        assert_eq!(turn.asks, 0);
+        // The endpoint recorded nothing.
+        listener.set_nonblocking(true).expect("nonblocking");
+        assert!(
+            matches!(listener.accept(), Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock),
+            "no upload was attempted"
+        );
+    }
+
+    #[test]
     fn a_declined_share_never_reaches_the_network() {
         let l = layout();
         let path = l.grant.join("informe.pdf");
@@ -1409,7 +1513,7 @@ mod tests {
         let req = request(&path, serde_json::json!({ "audience": "public" }), NAN);
         // Port 9 (discard): any upload attempt would fail as `offline`.
         let err = block(share_in(
-            &store(&l, NAN, ApprovalMode::Allow),
+            &store(&l, NAN, PermissionLevel::Automatic),
             &env(&l, NAN, "http://127.0.0.1:9"),
             &fake,
             &req,
@@ -1438,7 +1542,7 @@ mod tests {
         // `share_in` takes it out before asking and puts it back only on a
         // yes (a "no" sends nothing: `a_declined_share_never_reaches_the_network`).
         let upload = artifacts::prepare_upload(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             NAN,
             &source_for(&l.app_data, &req.path),
             req.meta(req.risk(NAN)),
@@ -1470,7 +1574,7 @@ mod tests {
             NAN,
         );
         block(share_in(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             &env(&l, NAN, &base),
             &fake,
             &req,
@@ -1489,7 +1593,7 @@ mod tests {
         let fake = Fake::new(true);
         let req = request(&path, serde_json::json!({ "audience": "org" }), HELMCODE);
         block(share_in(
-            &store(&l, HELMCODE, ApprovalMode::Ask),
+            &store(&l, HELMCODE, PermissionLevel::Ask),
             &env(&l, HELMCODE, &base),
             &fake,
             &req,
@@ -1529,7 +1633,11 @@ mod tests {
         server.join().expect("server");
         assert!(fake.inline.lock().unwrap().is_empty());
         let native = fake.native.lock().unwrap().clone();
-        assert_eq!(native.len(), 1, "allow mode never skips the question");
+        assert_eq!(
+            native.len(),
+            1,
+            "below Full access never skips the question"
+        );
         assert!(native[0].1.contains("informe.pdf"));
         assert!(native[0].1.contains("Caduca: en 7 días"));
     }
@@ -1542,7 +1650,7 @@ mod tests {
         let fake = Fake::new(true);
         let req = request(&path, serde_json::json!({ "audience": "public" }), NAN);
         let err = block(share_in(
-            &store(&l, NAN, ApprovalMode::Allow),
+            &store(&l, NAN, PermissionLevel::Automatic),
             &env(&l, NAN, "http://127.0.0.1:9"),
             &fake,
             &req,
@@ -1574,7 +1682,7 @@ mod tests {
             let fake = Fake::new(true);
             let req = request(path, serde_json::json!({ "audience": "public" }), NAN);
             let err = block(share_in(
-                &store(&l, NAN, ApprovalMode::Allow),
+                &store(&l, NAN, PermissionLevel::Automatic),
                 &env(&l, NAN, "http://127.0.0.1:9"),
                 &fake,
                 &req,
@@ -1646,7 +1754,7 @@ mod tests {
         let (base, server) =
             crate::artifacts::tests::mock_server(409, r#"{"error":"quota_exceeded"}"#.into());
         let err = block(share_in(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             &env(&l, NAN, &base),
             &Fake::new(true),
             &req,
@@ -1663,7 +1771,7 @@ mod tests {
                 .to_string(),
         );
         let link = block(share_in(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             &env(&l, NAN, &base),
             &Fake::new(true),
             &req,
@@ -1676,7 +1784,7 @@ mod tests {
         let (base, server) =
             crate::artifacts::tests::mock_server(201, r#"{"url":"javascript:alert(1)"}"#.into());
         let err = block(share_in(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             &env(&l, NAN, &base),
             &Fake::new(true),
             &req,
@@ -1737,7 +1845,7 @@ mod tests {
             NAN,
         );
         let _ = block(share_in(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             &env(&l, NAN, "http://127.0.0.1:9"),
             &fake,
             &req,
@@ -1868,7 +1976,7 @@ mod tests {
         let path = l.grant.join("informe.pdf");
         fs::write(&path, b"%PDF-1.7 report").expect("write");
         let req = request(&path, serde_json::json!({ "audience": "public" }), NAN);
-        let st = store(&l, NAN, ApprovalMode::Ask);
+        let st = store(&l, NAN, PermissionLevel::Ask);
 
         let mut turn = ShareTurn::default();
         let fake = Fake::new(false);
@@ -1991,7 +2099,7 @@ mod tests {
         );
         let fake = Fake::new(false);
         let _ = block(share_in(
-            &store(&l, NAN, ApprovalMode::Ask),
+            &store(&l, NAN, PermissionLevel::Ask),
             &env(&l, NAN, "http://127.0.0.1:9"),
             &fake,
             &req,
@@ -2042,7 +2150,7 @@ mod tests {
             format!("~{0}proj{0}informe.pdf", std::path::MAIN_SEPARATOR)
         );
         // And the share itself refuses a symlink before any question.
-        let mut st = store(&l, NAN, ApprovalMode::Ask);
+        let mut st = store(&l, NAN, PermissionLevel::Ask);
         st = share_store(st, NAN, 7, Some(&scratch));
         let mut e = env(&l, NAN, "http://127.0.0.1:9");
         e.scratch = Some(&scratch);

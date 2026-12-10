@@ -22,10 +22,10 @@ const base: ApprovalCardState = {
   failed: false,
 };
 
-function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn()) {
+function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn()) {
   render(
     <I18nProvider initial="en">
-      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} />
+      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} />
     </I18nProvider>,
   );
   return onRespond;
@@ -76,7 +76,7 @@ describe("ApprovalCard (S14)", () => {
   it("names the website action naturally in Spanish", () => {
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "write_website" }} onRespond={vi.fn()} />
+        <ApprovalCard card={{ ...base, action: "write_website" }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.getByText("Guardar un sitio web")).toBeTruthy();
@@ -115,7 +115,7 @@ describe("ApprovalCard (S14)", () => {
   it("labels unknown actions generically and in Spanish", () => {
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "teleport" }} onRespond={() => {}} />
+        <ApprovalCard card={{ ...base, action: "teleport" }} onRespond={() => {}} onAllowInChat={() => {}} />
       </I18nProvider>,
     );
     expect(screen.getByText("Usar tus archivos")).toBeTruthy();
@@ -172,6 +172,7 @@ describe("ApprovalCard (S14)", () => {
         <ApprovalCard
           card={{ ...base, action: "browser_site", target: "example.com", actionSummary: "Abrir la web" }}
           onRespond={vi.fn()}
+          onAllowInChat={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -198,7 +199,7 @@ describe("ApprovalCard (S14)", () => {
     }
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} />
+        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.getByText("Revisa la pestaña en tu Chrome antes de permitirlo.")).toBeTruthy();
@@ -208,7 +209,7 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.getByText("You will see what it does and can stop it.")).toBeTruthy();
   });
 
-  it("renders an allow-mode notice as a plain line with no buttons", () => {
+  it("renders a permission-level notice as a plain line with no buttons", () => {
     renderCard({ action: "browser_site_used", target: "example.com", status: "granted", notice: true });
     expect(screen.getByRole("status").textContent).toBe("Usingexample.com");
     expect(screen.queryByRole("button")).toBeNull();
@@ -299,6 +300,7 @@ describe("ApprovalCard: share_artifact", () => {
         <ApprovalCard
           card={{ ...base, action: "share_artifact", target: "informe.pdf", share: { ...share, audience: "org", expires_days: 0, risk: null } }}
           onRespond={vi.fn()}
+          onAllowInChat={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -312,5 +314,72 @@ describe("ApprovalCard: share_artifact", () => {
     renderCard({ action: "share_artifact", target: "informe.pdf", share, status: "granted" });
     expect(screen.getByRole("status").textContent).toContain("Share as a link");
     expect(screen.getByText("informe.pdf")).toBeTruthy();
+  });
+});
+
+describe("Allow in this chat", () => {
+  it("sits between Deny and Allow when the core offers it", () => {
+    const onAllowInChat = vi.fn();
+    renderCard({ allowInChat: true }, vi.fn(), onAllowInChat);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(
+      expect.arrayContaining(["Deny", "Allow in this chat", "Allow"]),
+    );
+    const names = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(names.indexOf("Deny")).toBeLessThan(names.indexOf("Allow in this chat"));
+    expect(names.indexOf("Allow in this chat")).toBeLessThan(names.indexOf("Allow"));
+    fireEvent.click(screen.getByRole("button", { name: "Allow in this chat" }));
+    expect(onAllowInChat).toHaveBeenCalledWith("act-1");
+  });
+
+  it("is absent without the offer or while sending", () => {
+    renderCard({});
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+    cleanup();
+    renderCard({ allowInChat: true, status: "sending" });
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+  });
+
+  it("says to choose Allow or Deny when the core does not offer it", () => {
+    renderCard({ failed: true, chatNotOffered: true });
+    expect(screen.getByRole("alert").textContent).toBe(
+      '"Allow in this chat" is not available for this request. Choose Allow or Deny.',
+    );
+    expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, failed: true, chatNotOffered: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
+    );
+  });
+
+  it("says why a card ended denied when the request had expired", () => {
+    renderCard({ status: "denied", expired: true });
+    const line = screen.getByRole("status");
+    expect(line.className).toContain("denied");
+    expect(line.textContent).toContain("Denied: Delete a file");
+    expect(line.textContent).toContain("This request expired.");
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, status: "denied", expired: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("status").textContent).toContain("Esta petición ha caducado.");
+    cleanup();
+    renderCard({ status: "denied" });
+    expect(screen.getByRole("status").textContent).not.toContain("This request expired.");
+  });
+
+  it("names the scope once allowed in this chat", () => {
+    renderCard({ status: "granted", allowedInChat: true });
+    expect(screen.getByRole("status").textContent).toContain("Allowed in this chat: Delete a file");
+    cleanup();
+    renderCard({ status: "granted" });
+    expect(screen.getByRole("status").textContent).toContain("Allowed: Delete a file");
   });
 });

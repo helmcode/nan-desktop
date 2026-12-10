@@ -47,6 +47,8 @@ mod notifications;
 mod native_host;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
+// The global permission level: when the assistant asks.
+mod permissions;
 // Issue #57: shared artifact links shown with their content in the pane.
 mod artifact_link;
 // Child processes: every spawn hides its console window on Windows.
@@ -70,7 +72,7 @@ mod telemetry;
 // Tool-call markup leaked into content (DSML): streaming filter + parser
 // that turns it into real tool calls and keeps it out of the UI (S16).
 mod tool_markup;
-// Tools subsystem: folder grants (ask/allow modes) + propose / approve
+// Tools subsystem: folder grants + propose / approve
 // (auto, inline card or native dialog) / execute tool actions.
 mod tools;
 mod tts;
@@ -466,13 +468,12 @@ pub fn run() {
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
             tools::tools_grant_revoke,
-            tools::tools_grant_mode_get,
-            tools::tools_grant_set_mode,
             tools::tools_approval_respond,
             tools::tools_settings_get,
             tools::tools_set_run_command_enabled,
-            tools::tools_set_browser_mode,
-            tools::tools_browser_allow_for_session,
+            permissions::commands::permissions_get_level,
+            permissions::commands::permissions_set_level,
+            permissions::commands::permissions_allow_in_chat,
             preview::preview_read_file,
             preview::preview_release_site,
             preview::preview_reveal_location,

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { realmScopedKey } from "./realmStorage";
-import { NUDGE_SHOWN_STORAGE_KEY, loadShownNudges, saveShownNudges } from "./allowNudge";
+import { FOLDER_SELECTION_STORAGE_KEY, loadSelections, saveSelections } from "./folderSelection";
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -13,11 +13,11 @@ describe("realm-scoped renderer storage (privacy fix)", () => {
     expect(realmScopedKey("k.v1", "a")).not.toBe(realmScopedKey("k.v1", "b"));
   });
 
-  it("keeps the shown allow-mode suggestions per realm", () => {
-    saveShownNudges([1, 2], "realm-a");
-    expect(loadShownNudges("realm-a")).toEqual([1, 2]);
-    // B's conversation 1 has never shown a suggestion.
-    expect(loadShownNudges("realm-b")).toEqual([]);
-    expect(window.localStorage.getItem(NUDGE_SHOWN_STORAGE_KEY)).toBeNull();
+  it("keeps the folder selections per realm", () => {
+    saveSelections({ "7": ["g1"] }, "realm-a");
+    expect(loadSelections("realm-a")).toEqual({ "7": ["g1"] });
+    // B's conversation 7 has no selection.
+    expect(loadSelections("realm-b")).toEqual({});
+    expect(window.localStorage.getItem(FOLDER_SELECTION_STORAGE_KEY)).toBeNull();
   });
 });
