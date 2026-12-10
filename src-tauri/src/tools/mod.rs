@@ -5,13 +5,14 @@
 //!    folder grants. Nothing is executed. A proposal (exact stored action,
 //!    canonical paths) lives in the Rust core for TTL 5 minutes,
 //!    single-use.
-//! 2. The core decides HOW the proposal is approved ([`approval_route`],
-//!    S13/S14): `auto` when every grant it touches is in `allow` mode,
-//!    `inline` (an approval card in the chat stream, answered through
-//!    `tools_approval_respond`) for `ask` mode, `native` (a dialog the
-//!    renderer cannot fake) whenever a computer-wide grant is involved. The
-//!    renderer only ever ANSWERS a pending request the core created
-//!    ([`ApprovalBroker`]); it can never originate an approval.
+//! 2. The core decides WHETHER to ask (`crate::permissions::decide`, from
+//!    the global permission level, the action's risk, the post-browsing
+//!    guard and "Allow in this chat") and HOW: an inline card in the chat
+//!    stream (answered through `tools_approval_respond` or
+//!    `permissions_allow_in_chat`), or a native dialog the renderer cannot
+//!    fake whenever a computer-wide grant is involved. The renderer only
+//!    ever ANSWERS a pending request the core created ([`ApprovalBroker`]);
+//!    it can never originate an approval.
 //! 3. `execute` runs ONLY the exact stored action — paths are
 //!    re-canonicalized and re-verified under the grant right before use,
 //!    so symlink swaps or grant revocations between propose and execute
@@ -20,11 +21,7 @@
 //! Caps (spec S7): read/write ≤ 2 MiB, list depth ≤ 3 / 500 entries,
 //! command output ≤ 64 KiB, command timeout 120 s, binary files refused.
 //! `run_command` is ON by default since round 2 (S15), switchable with
-//! `tools_set_run_command_enabled`; it asks in `ask` mode and runs without
-//! a prompt only when its cwd sits in an `allow`-mode grant. The
-//! conversation's session temp folder is not a stored grant: it follows the
-//! strictest mode of the conversation's selected folders ([`scratch_mode`]),
-//! so it runs without a prompt only when every selected folder allows.
+//! `tools_set_run_command_enabled`; whether it asks follows the level.
 //!
 //! Destructive tools (S15): `move_path` (both ends inside granted scope,
 //! symlink leaves refused, symlink components refused on the destination,
@@ -55,10 +52,13 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::permissions::{
+    self, ChatAllowKey, ChatAllows, Context, Decision, PermissionLevel, Risk,
+};
 use crate::profile;
 pub use approvals::{ApprovalBroker, ApprovalRequest, ShareAsk};
 use audit::AuditEntry;
-use grants::{ApprovalMode, GrantScope, GrantsStore};
+use grants::{GrantScope, GrantsStore};
 
 // ---------------------------------------------------------------- caps --
 
@@ -282,11 +282,10 @@ pub struct ToolsState {
     websites: Mutex<HashMap<PathBuf, [u8; 32]>>,
     /// In-app browser protection: conversations whose current task fed
     /// browser results to the model (cleared by the user's next message).
+    /// It is the outside-content guard of `permissions::decide`.
     browsed: Mutex<std::collections::HashSet<i64>>,
-    /// "Allow the browser for this session": same effect as the stored
-    /// `browser_mode = allow`, in memory only (never persisted), until the
-    /// app quits or the realm switches.
-    browser_session_allow: std::sync::atomic::AtomicBool,
+    /// "Allow in this chat" answers (in memory only).
+    pub chat_allows: ChatAllows,
 }
 
 impl Default for ToolsState {
@@ -300,7 +299,7 @@ impl Default for ToolsState {
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
             browsed: Mutex::new(std::collections::HashSet::new()),
-            browser_session_allow: std::sync::atomic::AtomicBool::new(false),
+            chat_allows: ChatAllows::default(),
         }
     }
 }
@@ -367,18 +366,7 @@ impl ToolsState {
             browsed.clear();
         }
         // The next user decides for themselves.
-        self.set_browser_session_allow(false);
-    }
-
-    /// Is the in-app browser allowed without asking for this session?
-    pub fn browser_session_allowed(&self) -> bool {
-        self.browser_session_allow
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    pub fn set_browser_session_allow(&self, allowed: bool) {
-        self.browser_session_allow
-            .store(allowed, std::sync::atomic::Ordering::SeqCst);
+        self.chat_allows.clear();
     }
 
     /// A browser result was fed to the model in this conversation.
@@ -394,6 +382,12 @@ impl ToolsState {
         if let Ok(mut browsed) = self.browsed.lock() {
             browsed.remove(&conversation_id);
         }
+    }
+
+    /// The conversation was deleted: forget what it allowed.
+    pub fn forget_conversation(&self, conversation_id: i64) {
+        self.chat_allows.forget_conversation(conversation_id);
+        self.clear_browsed(conversation_id);
     }
 
     /// Did the current task of this conversation browse the web? A
@@ -447,10 +441,8 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// The synthetic grant over a conversation's session temp folder, folder
-/// scope. It is not in `tools.json`. Its `ask` mode is only the default
-/// (validation, execution and the share reader never read it):
-/// [`approve_proposal`] overrides it with [`scratch_mode`], derived from
-/// the conversation's selected folders, before routing.
+/// scope. It is not in `tools.json`; asking follows the level like any
+/// folder.
 fn scratch_grant(profile_id: &str, conversation_id: i64, canonical: PathBuf) -> grants::Grant {
     grants::Grant {
         id: format!("{SCRATCH_GRANT_PREFIX}{conversation_id}"),
@@ -458,69 +450,6 @@ fn scratch_grant(profile_id: &str, conversation_id: i64, canonical: PathBuf) -> 
         granted_at: audit::timestamp_now_rfc3339(),
         profile_id: profile_id.to_string(),
         scope: GrantScope::Folder,
-        mode: ApprovalMode::Ask,
-    }
-}
-
-/// The approval mode `run_command` in a conversation's session temp folder
-/// inherits (R24; file actions there never prompt, see [`scratch_grant_mode`]):
-/// the STRICTEST mode among the conversation's selected folder grants and
-/// the profile's computer-wide grant (when there is one, since it is never
-/// scoped away). It is `allow` only when the conversation has a scope, at
-/// least one selected folder grant still exists, and every one of those
-/// grants allows.
-///
-/// Conservative interpretation, documented: no scope (legacy, every grant
-/// applies), an EMPTY selection (the temp folder is then the only
-/// workspace, and the user picked no folder whose mode it could follow) or
-/// selected ids that no longer exist all keep `ask`. Folder grants in `ask`
-/// that cover the temp folder path itself still win through
-/// [`GrantsStore::governing_mode`] at routing time. Pure.
-pub fn scratch_mode(
-    store: &GrantsStore,
-    profile_id: &str,
-    scope: Option<&[String]>,
-) -> ApprovalMode {
-    let Some(selected) = scope else {
-        return ApprovalMode::Ask;
-    };
-    let grants = store.grants_for(profile_id);
-    let folders: Vec<&grants::Grant> = grants
-        .iter()
-        .copied()
-        .filter(|grant| grant.scope == GrantScope::Folder && selected.contains(&grant.id))
-        .collect();
-    if folders.is_empty() {
-        return ApprovalMode::Ask;
-    }
-    let all_allow = folders
-        .iter()
-        .copied()
-        .chain(
-            grants
-                .iter()
-                .copied()
-                .filter(|grant| grant.scope == GrantScope::ComputerWide),
-        )
-        .all(|grant| grant.mode == ApprovalMode::Allow);
-    if all_allow {
-        ApprovalMode::Allow
-    } else {
-        ApprovalMode::Ask
-    }
-}
-
-/// The mode the session temp folder grant gets for one proposal (R25).
-/// File actions there never prompt: the folder is the app's own per
-/// conversation scratch space, so writing or deleting inside it cannot
-/// touch the user's files. `run_command` keeps `inherited` (the
-/// [`scratch_mode`] of the selection), because a command started there can
-/// reach anything on the computer. A user folder grant in `ask` that covers
-/// the temp path, and the post-browsing guard, still apply on top. Pure.
-pub fn scratch_grant_mode(action: &ToolAction, inherited: ApprovalMode) -> ApprovalMode {
-    match action {
-        ToolAction::RunCommand { .. } => inherited,
-        _ => ApprovalMode::Allow,
     }
 }
 
@@ -534,10 +463,11 @@ fn ensure_scratch_dir(state: &ToolsState, conversation_id: i64) -> Result<PathBu
 }
 
 /// The session temp folder `leaf` (under `base`, the system temp dir),
-/// verified level by level before it is trusted as a workspace whose file
-/// actions never prompt (R25). The system temp dir can be shared with
-/// other local users, so every level below `base` must be a real
-/// directory (never a symlink); on unix it must also be owned by this user
+/// verified level by level before it is trusted as a workspace (its file
+/// actions follow the permission level like any folder's). The system temp
+/// dir can be shared with other local users, so every level below `base`
+/// must be a real directory (never a symlink); on unix it must also be
+/// owned by this user
 /// and closed to others (a level this user owns with looser bits, e.g.
 /// created by an older version with the umask, is tightened to 0700).
 /// Finally the canonical path must be exactly `canonical(base)/<levels>`,
@@ -701,11 +631,6 @@ pub struct ToolOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolsSettingsView {
     pub tools_allow_run_command: bool,
-    /// Stored in-app browser permission mode (`ask` by default).
-    pub browser_mode: ApprovalMode,
-    /// The browser is allowed without asking until the app quits (set from
-    /// the chat suggestion; not persisted).
-    pub browser_session_allow: bool,
     /// Which browser the assistant drives (`in_app` by default).
     pub browser_backend: grants::BrowserBackendKind,
 }
@@ -814,11 +739,11 @@ pub fn declare_outputs(action_kind: &str, produced: &[String]) -> Vec<DeclaredOu
 // --------------------------------------------------------------- utils --
 
 /// The tools store folder: the signed-in user's realm (privacy fix: folder
-/// grants, approval modes, the run_command switch and the audit log are per
-/// user). Every guard that must see the WHOLE app data folder (the sandbox
-/// protection, the generated images) derives the root from it with
-/// `realm::root_of`, so a realm never narrows what is protected.
-fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+/// grants, the run_command switch and the audit log are per user). Every
+/// guard that must see the WHOLE app data folder (the sandbox protection,
+/// the generated images) derives the root from it with `realm::root_of`,
+/// so a realm never narrows what is protected.
+pub(crate) fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     crate::realm::active_dir(app)
 }
 
@@ -2380,7 +2305,7 @@ pub fn deny(dir: &Path, state: &ToolsState, proposal_id: &str) -> Result<(), Str
 /// Run a blocking native-dialog closure off both the main thread and the
 /// async runtime's worker threads. A panicked/cancelled join is treated as
 /// "no answer" (`None`), which every caller maps to "nothing granted".
-async fn off_main_thread<T, F>(work: F) -> Option<T>
+pub(crate) async fn off_main_thread<T, F>(work: F) -> Option<T>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
@@ -2390,7 +2315,13 @@ where
 
 /// Two-button native confirmation (renderer-proof: a compromised renderer
 /// cannot fake, suppress or auto-confirm it). Must run off the main thread.
-fn native_confirm(app: &AppHandle, title: &str, text: String, ok: &str, cancel: &str) -> bool {
+pub(crate) fn native_confirm(
+    app: &AppHandle,
+    title: &str,
+    text: String,
+    ok: &str,
+    cancel: &str,
+) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     app.dialog()
         .message(text)
@@ -2408,28 +2339,17 @@ fn native_confirm(app: &AppHandle, title: &str, text: String, ok: &str, cancel: 
 /// path never crosses the renderer, so a compromised renderer cannot add a
 /// grant by typing a path. Returns None when the user cancels the picker.
 ///
-/// `mode` (S13, optional; `ask` when absent, although the UI sends `allow`
-/// for new folders since 0.2.16) picks the approval mode at grant time;
-/// `allow` additionally requires the native confirmation of
-/// [`confirm_allow_mode`] and falls back to `ask` when declined. A folder
-/// that was already granted keeps its stored mode.
-///
 /// `async` on purpose (P0-3): see the regression note above.
 #[tauri::command]
 pub async fn tools_grant_add(
     app: AppHandle,
     profile_id: String,
-    mode: Option<String>,
 ) -> Result<Option<grants::Grant>, Rejection> {
     use tauri_plugin_dialog::DialogExt;
     let dir = data_dir(&app).map_err(|err| Rejection::new("io", err))?;
     if !profile::is_known_profile_id(&profile_id) {
         return Err(Rejection::new("protocol", "unknown profile"));
     }
-    let requested_mode = match mode.as_deref() {
-        Some(raw) => ApprovalMode::parse(raw)?,
-        None => ApprovalMode::Ask,
-    };
     let picker_app = app.clone();
     let picked = off_main_thread(move || picker_app.dialog().file().blocking_pick_folder())
         .await
@@ -2463,12 +2383,6 @@ pub async fn tools_grant_add(
         std::env::home_dir().as_deref(),
     )?;
     let mut store = load_store(&dir)?;
-    // Re-picking a folder that is already granted returns it unchanged: its
-    // stored mode is the user's choice and is never switched from here.
-    let already_granted = store
-        .grants
-        .iter()
-        .any(|grant| grant.profile_id == profile_id && grant.canonical_path == canonical);
     let grant_id = uuid::Uuid::new_v4().to_string();
     let grant = store
         .add_grant(
@@ -2491,178 +2405,30 @@ pub async fn tools_grant_add(
             detail: Some(format!("granted folder {}", canonical.display())),
         },
     )?;
-    if requested_mode == ApprovalMode::Allow && !already_granted {
-        return apply_mode(&app, &dir, &grant.id, ApprovalMode::Allow)
-            .await
-            .map(Some);
-    }
     Ok(Some(grant))
 }
 
-/// Native text confirming that the WHOLE computer stops asking (R22).
-const COMPUTER_WIDE_ALLOW_TEXT: &str = "El asistente podrá leer, crear, cambiar, \
-mover y borrar CUALQUIER archivo de tu usuario SIN preguntarte cada vez: \
-documentos, fotos, descargas…\n\nLas acciones cubiertas se hacen sin preguntar, \
-también los borrados. También podrá ejecutar órdenes sin preguntar, si tienes \
-activadas las órdenes.\n\nLas carpetas que tengas en \"Preguntar siempre\" \
-seguirán preguntando. Los datos de esta aplicación, las carpetas protegidas y \
-los archivos sensibles siguen bloqueados. Puedes volver a \"Preguntar siempre\" \
-cuando quieras.";
-
-/// Native confirmation before a grant stops asking (S13; computer-wide
-/// since R22). The renderer cannot fake it, so a compromised renderer
-/// cannot silently switch a grant to `allow`.
-async fn confirm_allow_mode(app: &AppHandle, grant: &grants::Grant) -> bool {
-    let dialog_app = app.clone();
-    let text = match grant.scope {
-        GrantScope::ComputerWide => COMPUTER_WIDE_ALLOW_TEXT.to_string(),
-        GrantScope::Folder => format!(
-            "El asistente podrá leer, crear, cambiar, mover y borrar archivos en esta \
-             carpeta SIN preguntarte cada vez:\n\n{}\n\nTambién podrá ejecutar órdenes \
-             dentro de ella sin preguntar, si tienes activadas las órdenes.\n\n\
-             Las carpetas protegidas y los archivos sensibles siguen bloqueados. \
-             Puedes volver a \"Preguntar siempre\" cuando quieras.",
-            grant.canonical_path.display()
-        ),
-    };
-    off_main_thread(move || {
-        native_confirm(
-            &dialog_app,
-            "Permitir sin preguntar",
-            text,
-            "Permitir sin preguntar",
-            "Cancelar",
-        )
-    })
-    .await
-    .unwrap_or(false)
-}
-
-/// Switch a grant's mode: `allow` only after the native confirmation
-/// (declined → the grant stays as it is). Audited as a settings event.
-async fn apply_mode(
-    app: &AppHandle,
-    dir: &Path,
-    grant_id: &str,
-    mode: ApprovalMode,
-) -> Result<grants::Grant, Rejection> {
-    let current = load_store(dir)?
-        .grant_by_id(grant_id)
-        .cloned()
-        .ok_or_else(|| Rejection::new("not_found", "no grant with this id"))?;
-    if mode == ApprovalMode::Allow
-        && current.mode != ApprovalMode::Allow
-        && !confirm_allow_mode(app, &current).await
-    {
-        audit_event(
-            dir,
-            AuditEntry {
-                ts: audit::timestamp_now_rfc3339(),
-                event: "settings".into(),
-                action: "grant_mode".into(),
-                outcome: "ignored".into(),
-                grant_id: Some(grant_id.to_string()),
-                profile_id: Some(current.profile_id.clone()),
-                detail: Some("allow mode declined in the native dialog".into()),
-            },
-        )?;
-        return Ok(current);
-    }
-    // Reload after the (possibly long) dialog: never write back a stale store.
-    let mut store = load_store(dir)?;
-    let updated = store.set_mode(grant_id, mode)?;
-    grants::save(dir, &store).map_err(|err| Rejection::new("io", err))?;
-    audit_event(
-        dir,
-        AuditEntry {
-            ts: audit::timestamp_now_rfc3339(),
-            event: "settings".into(),
-            action: "grant_mode".into(),
-            outcome: "ok".into(),
-            grant_id: Some(grant_id.to_string()),
-            profile_id: Some(updated.profile_id.clone()),
-            detail: Some(format!(
-                "mode {} for {}",
-                match mode {
-                    ApprovalMode::Ask => "ask",
-                    ApprovalMode::Allow => "allow",
-                },
-                updated.canonical_path.display()
-            )),
-        },
-    )?;
-    Ok(updated)
-}
-
-/// The stored approval mode of a grant (folder or computer-wide).
-#[tauri::command]
-pub fn tools_grant_mode_get(app: AppHandle, grant_id: String) -> Result<ApprovalMode, Rejection> {
-    let dir = data_dir(&app).map_err(|err| Rejection::new("io", err))?;
-    load_store(&dir)?
-        .grant_by_id(&grant_id)
-        .map(|grant| grant.mode)
-        .ok_or_else(|| Rejection::new("not_found", "no grant with this id"))
-}
-
-/// Switch a grant between `ask` and `allow` (Settings, S13; the
-/// computer-wide grant too since R22). `allow` requires the native
-/// confirmation.
-/// Returns the grant as stored afterwards (unchanged when declined).
-///
-/// `async` on purpose (P0-3): it may show a native dialog.
-#[tauri::command]
-pub async fn tools_grant_set_mode(
-    app: AppHandle,
-    grant_id: String,
-    mode: String,
-) -> Result<grants::Grant, Rejection> {
-    let mode = ApprovalMode::parse(&mode)?;
-    let dir = data_dir(&app).map_err(|err| Rejection::new("io", err))?;
-    apply_mode(&app, &dir, &grant_id, mode).await
-}
-
-/// Native warning shown before the computer-wide mode is enabled in `ask`
-/// mode. Plain language: the target user is not technical.
+/// Native warning shown before the computer-wide grant is enabled. Plain
+/// language: the target user is not technical.
 const COMPUTER_WIDE_WARNING: &str = "Vas a dar acceso a TODO tu equipo.\n\n\
-El asistente podrá pedirte permiso para leer, crear o cambiar cualquier \
+El asistente podrá leer, crear o cambiar cualquier \
 archivo de tu usuario: documentos, fotos, descargas…\n\n\
-Seguirá pidiéndote confirmación antes de CADA acción, pero si aceptas algo \
-por error puede borrar o estropear archivos importantes.\n\n\
+Cuándo te pregunta antes de actuar lo decide tu nivel de permisos (Ajustes → \
+Permisos). Si aceptas algo por error puede borrar o estropear archivos \
+importantes.\n\n\
 Úsalo solo si sabes lo que estás haciendo. Puedes volver a una carpeta \
 privada en cualquier momento.";
 
-/// The native warning for enabling the computer-wide mode with `mode`
-/// (R22): `allow` gets its own, louder text, so ONE native confirmation
-/// covers both the scope and the mode the user picked.
-fn computer_wide_warning(mode: ApprovalMode) -> String {
-    match mode {
-        ApprovalMode::Ask => COMPUTER_WIDE_WARNING.to_string(),
-        ApprovalMode::Allow => format!(
-            "Vas a dar acceso a TODO tu equipo SIN que te pregunte.\n\n\
-             {COMPUTER_WIDE_ALLOW_TEXT}\n\nÚsalo solo si sabes lo que estás haciendo."
-        ),
-    }
-}
-
-/// Enable the computer-wide workspace mode for a profile (P1-5): a grant
-/// rooted at `$HOME` with scope `computer_wide`. The core accepts it ONLY
-/// after the user confirms a NATIVE warning dialog (the renderer cannot
-/// fake that confirmation). `mode` (R22, `"ask"` by default) is the
-/// approval mode the user picked; the native warning names it, so `allow`
-/// is confirmed natively like a folder's. The app data dir and the
-/// deny-lists stay off limits under both modes, and folders in `ask` keep
-/// asking ([`grants::GrantsStore::governing_mode`]). Returns None when the
-/// user declines.
+/// Enable the computer-wide workspace for a profile (P1-5): a grant rooted
+/// at `$HOME` with scope `computer_wide`. The core accepts it ONLY after
+/// the user confirms a NATIVE warning dialog (the renderer cannot fake
+/// that confirmation). The app data dir and the deny-lists stay off
+/// limits at every level. Returns None when the user declines.
 #[tauri::command]
 pub async fn tools_grant_computer_wide(
     app: AppHandle,
     profile_id: String,
-    mode: Option<String>,
 ) -> Result<Option<grants::Grant>, Rejection> {
-    let mode = match mode.as_deref() {
-        Some(raw) => ApprovalMode::parse(raw)?,
-        None => ApprovalMode::Ask,
-    };
     let dir = data_dir(&app).map_err(|err| Rejection::new("io", err))?;
     if !profile::is_known_profile_id(&profile_id) {
         return Err(Rejection::new("protocol", "unknown profile"));
@@ -2678,7 +2444,7 @@ pub async fn tools_grant_computer_wide(
         native_confirm(
             &dialog_app,
             "Acceso a todo el equipo",
-            computer_wide_warning(mode),
+            COMPUTER_WIDE_WARNING.to_string(),
             "Activar bajo mi responsabilidad",
             "Cancelar",
         )
@@ -2707,7 +2473,6 @@ pub async fn tools_grant_computer_wide(
         &profile_id,
         canonical_home.clone(),
         audit::timestamp_now_rfc3339(),
-        mode,
     );
     grants::save(&dir, &store).map_err(|err| Rejection::new("io", err))?;
     audit_event(
@@ -2720,12 +2485,8 @@ pub async fn tools_grant_computer_wide(
             grant_id: Some(grant.id.clone()),
             profile_id: Some(profile_id),
             detail: Some(format!(
-                "computer-wide mode enabled at {} (mode {})",
-                canonical_home.display(),
-                match mode {
-                    ApprovalMode::Ask => "ask",
-                    ApprovalMode::Allow => "allow",
-                }
+                "computer-wide mode enabled at {}",
+                canonical_home.display()
             )),
         },
     )?;
@@ -2762,36 +2523,19 @@ pub fn tools_grant_revoke(app: AppHandle, grant_id: String) -> Result<bool, Stri
     Ok(removed)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tools_settings_get(app: AppHandle) -> Result<ToolsSettingsView, String> {
     let dir = data_dir(&app)?;
     let store = grants::load_or_seed(&dir)?;
-    let state = app.state::<ToolsState>();
     Ok(ToolsSettingsView {
         tools_allow_run_command: store.tools_allow_run_command,
-        browser_mode: store.browser_mode,
-        browser_session_allow: state.browser_session_allowed(),
         browser_backend: store.browser_backend,
     })
-}
-
-/// Effective in-app browser permission: the stored mode or the in-memory
-/// session allow. Pure.
-pub fn browser_allows(mode: ApprovalMode, session_allow: bool) -> bool {
-    mode == ApprovalMode::Allow || session_allow
 }
 
 /// The stored grants of the running app, if they can be read.
 fn stored_grants(app: &AppHandle) -> Result<grants::GrantsStore, String> {
     data_dir(app).and_then(|dir| grants::load_or_seed(&dir))
-}
-
-/// [`browser_allows`] for the running app. Any failure to read the store
-/// reads as "ask" (fail closed).
-pub(crate) fn browser_allows_without_asking(app: &AppHandle) -> bool {
-    let state = app.state::<ToolsState>();
-    let stored = stored_grants(app).map_or(ApprovalMode::Ask, |store| store.browser_mode);
-    browser_allows(stored, state.browser_session_allowed())
 }
 
 /// The browser the assistant drives for the running app. Any failure to
@@ -2806,35 +2550,6 @@ pub(crate) fn browser_backend(app: &AppHandle) -> grants::BrowserBackendKind {
 const BROWSER_RISK_TEXT: &str =
     "Las páginas web pueden contener texto pensado para engañar al asistente.";
 
-/// The native confirmation for letting the browser work without asking
-/// (`session`: only until the app quits). Spanish like every core dialog.
-fn browser_allow_dialog(session: bool) -> (&'static str, String, &'static str) {
-    let until = if session {
-        " hasta que cierres la aplicación"
-    } else {
-        ""
-    };
-    (
-        if session {
-            "Navegador sin preguntar en esta sesión"
-        } else {
-            "Navegador sin preguntar"
-        },
-        format!(
-            "El asistente usará páginas web sin pedirte permiso para cada sitio, también para \
-             enviar, publicar o borrar en ellas, y, después de navegar, hará órdenes y \
-             cambios sin preguntar en las carpetas con \"Permitir sin preguntar\"{until}.\n\n\
-             {BROWSER_RISK_TEXT} Entrar en cuentas, pagar y abrir direcciones de tu red \
-             local seguirán preguntando."
-        ),
-        if session {
-            "Permitir en esta sesión"
-        } else {
-            "Permitir sin preguntar"
-        },
-    )
-}
-
 /// Show a native (title, text, accept) confirmation off the main thread;
 /// anything but a yes is a no.
 async fn confirm_dialog(app: &AppHandle, dialog: (&'static str, String, &'static str)) -> bool {
@@ -2845,45 +2560,6 @@ async fn confirm_dialog(app: &AppHandle, dialog: (&'static str, String, &'static
     })
     .await
     .unwrap_or(false)
-}
-
-async fn confirm_browser_allow(app: &AppHandle, session: bool) -> bool {
-    confirm_dialog(app, browser_allow_dialog(session)).await
-}
-
-/// Store the browser permission mode and audit it. Choosing `ask` also
-/// ends a session allow ("Preguntar siempre" means it). The confirmation
-/// for `allow` happens before (in the command).
-pub(crate) fn apply_browser_mode(
-    dir: &Path,
-    state: &ToolsState,
-    mode: ApprovalMode,
-) -> Result<(), String> {
-    let mut store = grants::load_or_seed(dir)?;
-    store.browser_mode = mode;
-    store.browser_mode_promoted = true;
-    grants::save(dir, &store)?;
-    if mode == ApprovalMode::Ask {
-        state.set_browser_session_allow(false);
-    }
-    audit::append(
-        dir,
-        &AuditEntry {
-            ts: audit::timestamp_now_rfc3339(),
-            event: "settings".into(),
-            action: "browser_mode".into(),
-            outcome: "ok".into(),
-            grant_id: None,
-            profile_id: None,
-            detail: Some(
-                match mode {
-                    ApprovalMode::Ask => "ask",
-                    ApprovalMode::Allow => "allow",
-                }
-                .to_string(),
-            ),
-        },
-    )
 }
 
 /// `"in_app"` or `"extension"`; anything else is refused (never read as
@@ -2904,9 +2580,8 @@ fn browser_backend_dialog() -> (&'static str, String, &'static str) {
         format!(
             "El asistente navegará en tu Chrome, con las sesiones que tengas abiertas, \
              en un grupo de pestañas propio que puedes parar en cualquier momento.\n\n\
-             {BROWSER_RISK_TEXT} Si eliges \"Preguntar siempre\", te preguntará antes de \
-             usar cada web nueva y antes de enviar, publicar o borrar; entrar en cuentas, \
-             pagar y abrir direcciones de tu red local preguntan siempre."
+             {BROWSER_RISK_TEXT} Cuándo te pregunta lo decide tu nivel de permisos; entrar \
+             en cuentas, pagar y abrir direcciones de tu red local preguntan siempre."
         ),
         "Usar mi Chrome",
     )
@@ -2940,42 +2615,6 @@ pub(crate) fn apply_browser_backend(
     )
 }
 
-/// Turn on the session allow and audit it (after the confirmation).
-pub(crate) fn apply_browser_session_allow(dir: &Path, state: &ToolsState) -> Result<(), String> {
-    state.set_browser_session_allow(true);
-    audit::append(
-        dir,
-        &AuditEntry {
-            ts: audit::timestamp_now_rfc3339(),
-            event: "settings".into(),
-            action: "browser_mode".into(),
-            outcome: "ok".into(),
-            grant_id: None,
-            profile_id: None,
-            detail: Some("allow for this session".into()),
-        },
-    )
-}
-
-/// Set the in-app browser permission mode (`"ask"` / `"allow"`). `allow`
-/// lowers a safety default, so it is confirmed by a NATIVE dialog the
-/// renderer cannot fake (not asked again when already stored); `ask`
-/// needs nothing. Returns the stored mode.
-#[tauri::command]
-pub async fn tools_set_browser_mode(app: AppHandle, mode: String) -> Result<ApprovalMode, String> {
-    let mode = ApprovalMode::parse(&mode).map_err(|rejection| rejection.message)?;
-    let dir = data_dir(&app)?;
-    let stored = grants::load_or_seed(&dir)?.browser_mode;
-    if mode == ApprovalMode::Allow
-        && stored != ApprovalMode::Allow
-        && !confirm_browser_allow(&app, false).await
-    {
-        return Err("declined".into());
-    }
-    apply_browser_mode(&dir, &app.state::<ToolsState>(), mode)?;
-    Ok(mode)
-}
-
 /// Choose which browser the assistant drives (`"in_app"` /
 /// `"extension"`). Moving to the user's own Chrome is confirmed by a
 /// NATIVE dialog the renderer cannot fake (not asked again when already
@@ -2999,21 +2638,6 @@ pub async fn tools_set_browser_backend(
     Ok(backend)
 }
 
-/// Let the in-app browser work without asking until the app quits (the
-/// chat suggestion's "only this session"). Native-confirmed like
-/// [`tools_set_browser_mode`]; nothing is asked when it already allows.
-#[tauri::command]
-pub async fn tools_browser_allow_for_session(app: AppHandle) -> Result<(), String> {
-    if browser_allows_without_asking(&app) {
-        return Ok(());
-    }
-    if !confirm_browser_allow(&app, true).await {
-        return Err("declined".into());
-    }
-    let dir = data_dir(&app)?;
-    apply_browser_session_allow(&dir, &app.state::<ToolsState>())
-}
-
 /// `async` on purpose (P0-3): enabling shows a native dialog — see the
 /// regression note at the top of this section.
 #[tauri::command]
@@ -3029,8 +2653,8 @@ pub async fn tools_set_run_command_enabled(app: AppHandle, enabled: bool) -> Res
                 "Ejecutar órdenes",
                 "El asistente podrá EJECUTAR ÓRDENES en tu equipo, dentro de tus carpetas \
                  de trabajo.\n\nUna orden puede hacer cualquier cosa que harías tú: leer \
-                 archivos, usar internet o cambiar ajustes. Te pedirá confirmación antes de \
-                 cada una, salvo en carpetas que tengas en \"Permitir sin preguntar\"."
+                 archivos, usar internet o cambiar ajustes. Cuándo te pide confirmación lo \
+                 decide tu nivel de permisos."
                     .to_string(),
                 "Activar",
                 "Cancelar",
@@ -3223,97 +2847,13 @@ fn confirmation_base(action: &ToolAction, summary: &str) -> (String, String) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalRoute {
-    /// Every grant the action touches is in `allow` mode: no prompt.
+    /// The level (or "Allow in this chat") lets it run: no prompt.
     Auto,
-    /// `ask` mode: an inline card in the chat stream.
+    /// An inline card in the chat stream.
     Inline,
     /// A computer-wide grant is involved and the action must ask: the
     /// native per-action dialog.
     Native,
-}
-
-/// Decide the approval route from the CURRENT store. Every end the
-/// proposal touches (the source/cwd path and, for move_path, the
-/// destination path) must be governed by `allow` for `Auto`, where the
-/// governing mode is the STRICTEST of its resolved grant and every folder
-/// grant covering that path ([`GrantsStore::governing_mode`], R22): a
-/// folder in `ask` keeps asking even under a whole-computer `allow`. When
-/// something asks, a computer-wide grant on either end routes to the
-/// `Native` dialog, otherwise `Inline`. A missing grant or path fails
-/// closed to `Inline` (execute rejects it anyway). run_command follows the
-/// same rule through its cwd. The always-refused deny-lists were applied at
-/// propose time and are applied again at execute time, so `Auto` never
-/// reaches them.
-pub fn approval_route(store: &GrantsStore, proposal: &PendingProposal) -> ApprovalRoute {
-    let Some(grant_id) = proposal.grant_id.as_deref() else {
-        return ApprovalRoute::Inline;
-    };
-    let ends = std::iter::once((grant_id, proposal.canonical_path.as_deref())).chain(
-        proposal
-            .dest_grant_id
-            .as_deref()
-            .map(|id| (id, proposal.dest_path.as_deref())),
-    );
-    let mut all_allow = true;
-    let mut native = false;
-    for (id, path) in ends {
-        let (Some(grant), Some(path)) = (store.grant_by_id(id), path) else {
-            return ApprovalRoute::Inline;
-        };
-        if grant.scope == GrantScope::ComputerWide {
-            native = true;
-        }
-        if store.governing_mode(grant, path) != ApprovalMode::Allow {
-            all_allow = false;
-        }
-    }
-    if all_allow {
-        ApprovalRoute::Auto
-    } else if native {
-        ApprovalRoute::Native
-    } else {
-        ApprovalRoute::Inline
-    }
-}
-
-/// Actions the browsing guard covers: commands and every change to files,
-/// including `write_website` (its temp folder can run without a prompt,
-/// R24). Reads (`read_file`, `list_files`) stay free.
-pub fn guarded_after_browsing(action_kind: &str) -> bool {
-    matches!(
-        action_kind,
-        "run_command"
-            | "write_file"
-            | "replace_file"
-            | "move_path"
-            | "delete_path"
-            | "save_image"
-            | "write_website"
-    )
-}
-
-/// The in-app browser protection on top of [`approval_route`]: once the
-/// conversation's current task browsed the web (page content may carry
-/// instructions), an action that would run without a prompt asks inline
-/// instead, while the guard setting is on. Pure.
-pub fn route_after_browsing(
-    route: ApprovalRoute,
-    action_kind: &str,
-    browsed: bool,
-    guard_on: bool,
-    computer_wide: bool,
-) -> ApprovalRoute {
-    if route == ApprovalRoute::Auto && browsed && guard_on && guarded_after_browsing(action_kind) {
-        // Same rule as `approval_route`: a whole-computer grant asks
-        // through the native dialog the renderer cannot fake.
-        if computer_wide {
-            ApprovalRoute::Native
-        } else {
-            ApprovalRoute::Inline
-        }
-    } else {
-        route
-    }
 }
 
 /// Whether any end of the proposal is governed by a computer-wide grant.
@@ -3326,6 +2866,39 @@ fn touches_computer_wide(store: &GrantsStore, proposal: &PendingProposal) -> boo
     .flatten()
     .filter_map(|id| store.grant_by_id(id))
     .any(|grant| grant.scope == GrantScope::ComputerWide)
+}
+
+/// What "Allow in this chat" covers for a proposal: its action class on
+/// the grant it resolved through. `None` when the risk cannot be allowed
+/// in a chat (deletes, moves) or the proposal has no conversation or grant.
+pub fn chat_allow_key(proposal: &PendingProposal) -> Option<ChatAllowKey> {
+    let risk = Risk::from_kind(proposal.action.kind());
+    if !risk.chat_allowable() {
+        return None;
+    }
+    Some(ChatAllowKey::new(
+        proposal.conversation_id?,
+        risk,
+        proposal.grant_id.as_deref()?,
+    ))
+}
+
+/// The decision for a stored proposal at `level`. Pure.
+pub fn proposal_decision(
+    level: PermissionLevel,
+    proposal: &PendingProposal,
+    browsed: bool,
+    allows: &ChatAllows,
+) -> Decision {
+    let allowed_in_chat = chat_allow_key(proposal).is_some_and(|key| allows.allows(&key));
+    permissions::decide(
+        level,
+        Risk::from_kind(proposal.action.kind()),
+        Context {
+            guard: browsed,
+            allowed_in_chat,
+        },
+    )
 }
 
 /// The sentence the native dialog adds when only the browsing guard made
@@ -3374,6 +2947,7 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
         share: None,
         action_summary: None,
         in_chrome: false,
+        chat_allow: None,
     }
 }
 
@@ -3385,79 +2959,48 @@ pub(crate) trait Approver {
     /// Inline card: `request.approval_id` is empty, the approver registers
     /// the pending request and fills it in.
     fn inline(&self, request: ApprovalRequest) -> impl Future<Output = bool> + Send;
-    /// Told the outcome of a native decision (informational only: the
-    /// renderer counts approvals for its allow-mode suggestion).
-    fn native_decided(&self, _request: &ApprovalRequest, _granted: bool) {}
 }
 
-/// `tools://approval-native` payload: the outcome of a native per-action
-/// dialog. Informational; it carries no capability.
-#[derive(Debug, Clone, Serialize)]
-pub struct NativeDecision {
-    pub conversation_id: Option<i64>,
-    pub action: String,
-    pub path: Option<String>,
-    pub granted: bool,
-    /// Asked only because of the post-browsing guard (the chat counts it
-    /// towards the browser suggestion).
-    pub after_browsing: bool,
-}
-
-/// Route and obtain approval for a stored proposal. `Auto` is audited as an
-/// approval by mode; a declined/expired prompt discards the proposal
-/// (audited deny) and returns `declined`.
+/// Decide and, when it asks, obtain approval for a stored proposal. A run
+/// without a prompt is audited with the level and its reason; a declined
+/// or expired prompt discards the proposal (audited deny) and returns
+/// `declined`.
 pub(crate) async fn approve_proposal<A: Approver>(
     dir: &Path,
     state: &ToolsState,
     approver: &A,
     proposal: &PendingProposal,
 ) -> Result<ApprovalRoute, Rejection> {
-    let mut store = load_store(dir)?;
-    // The session temp folder is not in `tools.json`: route it with the
-    // mode it inherits from the conversation's selected folders (R24).
-    let mode = scratch_grant_mode(
-        &proposal.action,
-        scratch_mode(
-            &store,
-            &proposal.profile_id,
-            state
-                .conversation_scope(proposal.conversation_id)
-                .as_deref(),
-        ),
-    );
-    store.grants.extend(
-        session_grants(state, proposal)
-            .into_iter()
-            .map(|mut grant| {
-                grant.mode = mode;
-                grant
-            }),
-    );
-    let base = approval_route(&store, proposal);
-    let route = route_after_browsing(
-        base,
-        proposal.action.kind(),
+    let store = load_store(dir)?;
+    let level = store.permission_level;
+    let decision = proposal_decision(
+        level,
+        proposal,
         state.browsed(proposal.conversation_id),
-        !browser_allows(store.browser_mode, state.browser_session_allowed()),
-        touches_computer_wide(&store, proposal),
+        &state.chat_allows,
     );
-    let after_browsing = base != route;
+    audit_event(
+        dir,
+        AuditEntry {
+            ts: audit::timestamp_now_rfc3339(),
+            event: "approve".into(),
+            action: proposal.action.kind().into(),
+            outcome: if decision.runs() { "ok" } else { "asked" }.into(),
+            grant_id: proposal.grant_id.clone(),
+            profile_id: Some(proposal.profile_id.clone()),
+            detail: Some(decision.audit_detail(level)),
+        },
+    )?;
+    let after_browsing = decision == Decision::Ask(permissions::AskReason::Guard);
+    let route = if decision.runs() {
+        ApprovalRoute::Auto
+    } else if touches_computer_wide(&store, proposal) {
+        ApprovalRoute::Native
+    } else {
+        ApprovalRoute::Inline
+    };
     let approved = match route {
-        ApprovalRoute::Auto => {
-            audit_event(
-                dir,
-                AuditEntry {
-                    ts: audit::timestamp_now_rfc3339(),
-                    event: "approve".into(),
-                    action: proposal.action.kind().into(),
-                    outcome: "ok".into(),
-                    grant_id: proposal.grant_id.clone(),
-                    profile_id: Some(proposal.profile_id.clone()),
-                    detail: Some("approved by the grant's allow mode (no prompt)".into()),
-                },
-            )?;
-            true
-        }
+        ApprovalRoute::Auto => true,
         ApprovalRoute::Native => {
             let (title, mut text) = confirmation_text(
                 &proposal.action,
@@ -3465,22 +3008,15 @@ pub(crate) async fn approve_proposal<A: Approver>(
                 proposal.diff.as_deref(),
             );
             if after_browsing {
-                audit_after_browsing(dir, proposal)?;
                 text = format!("{text}\n\n{AFTER_BROWSING_NOTE}");
             }
-            let granted = approver.native(title, text).await;
-            let mut decided = approval_request(proposal);
-            decided.after_browsing = after_browsing;
-            approver.native_decided(&decided, granted);
-            granted
+            approver.native(title, text).await
         }
         ApprovalRoute::Inline => {
             let mut request = approval_request(proposal);
-            // The card says why it asks although the folder allows.
+            // The card says why it asks when only the guard made it ask.
             request.after_browsing = after_browsing;
-            if after_browsing {
-                audit_after_browsing(dir, proposal)?;
-            }
+            request.chat_allow = chat_allow_key(proposal).map(|key| state.chat_allows.offer(key));
             approver.inline(request).await
         }
     };
@@ -3492,22 +3028,6 @@ pub(crate) async fn approve_proposal<A: Approver>(
         ));
     }
     Ok(route)
-}
-
-/// Audit that allow mode was suspended by the post-browsing guard.
-fn audit_after_browsing(dir: &Path, proposal: &PendingProposal) -> Result<(), Rejection> {
-    audit_event(
-        dir,
-        AuditEntry {
-            ts: audit::timestamp_now_rfc3339(),
-            event: "approve".into(),
-            action: proposal.action.kind().into(),
-            outcome: "asked".into(),
-            grant_id: proposal.grant_id.clone(),
-            profile_id: Some(proposal.profile_id.clone()),
-            detail: Some("allow mode suspended: the assistant browsed the web in this task".into()),
-        },
-    )
 }
 
 /// Production approver: native dialogs through the dialog plugin, inline
@@ -3530,7 +3050,7 @@ impl Approver for AppApprover {
         let app = self.app.clone();
         async move {
             let state = app.state::<ToolsState>();
-            let Ok(ticket) = state.approvals.register() else {
+            let Ok(ticket) = state.approvals.register(request.chat_allow.clone()) else {
                 return false;
             };
             request.approval_id = ticket.id.clone();
@@ -3548,19 +3068,6 @@ impl Approver for AppApprover {
             );
             granted
         }
-    }
-
-    fn native_decided(&self, request: &ApprovalRequest, granted: bool) {
-        let _ = self.app.emit(
-            "tools://approval-native",
-            NativeDecision {
-                conversation_id: request.conversation_id,
-                action: request.action.clone(),
-                path: request.path.clone(),
-                granted,
-                after_browsing: request.after_browsing,
-            },
-        );
     }
 }
 
@@ -3594,10 +3101,11 @@ pub fn tools_approval_respond(
 }
 
 /// The model asked for a tool action during a chat (chat.rs tool loop):
-/// propose (grant + scope validation, audit) → approval by route (no
-/// prompt in `allow` mode, inline card in `ask` mode, native dialog for
-/// computer-wide) → execute the exact stored action. A declined or expired
-/// approval is audited as a deny and reported as `declined`.
+/// propose (grant + scope validation, audit) → approval by decision (no
+/// prompt when the level or "Allow in this chat" lets it run, an inline
+/// card when it asks, the native dialog for computer-wide) → execute the
+/// exact stored action. A declined or expired approval is audited as a
+/// deny and reported as `declined`.
 pub(crate) async fn run_model_action(
     app: &AppHandle,
     profile_id: &str,
@@ -3630,11 +3138,13 @@ pub(crate) async fn run_model_action(
 /// Outcome of a `generate_image` `save_path` copy (round 6).
 #[derive(Debug)]
 pub enum ImageSave {
-    /// Copied to `save_path`, inside a grant, approved by the grant's mode.
+    /// Copied to `save_path`, inside a grant; whether it asked first
+    /// followed the permission level.
     Saved(ToolOutcome),
     /// `save_path` is outside every grant of the conversation: the copy
-    /// went to the session temp folder instead (always with the inline
-    /// approval) and the model is told to ask the user for the folder.
+    /// went to the session temp folder instead (which follows the level
+    /// like any folder) and the model is told to ask the user for the
+    /// folder.
     SavedToTemp {
         requested: String,
         outcome: ToolOutcome,
@@ -3679,9 +3189,10 @@ fn outside_every_grant(
 
 /// Copy a just-generated image (`source`, under `app_data/images`) to the
 /// model's `save_path`: propose a [`ToolAction::SaveImage`] (write_file's
-/// rules: grant scope, deny-list, symlink walk), approve it by the grant's
-/// route, execute. A `save_path` outside every grant targets the session
-/// temp folder instead (inline approval, the card shows that destination).
+/// rules: grant scope, deny-list, symlink walk), approve it by the level's
+/// decision, execute. A `save_path` outside every grant targets the session
+/// temp folder instead (the card, when the level asks one, shows that
+/// destination).
 pub(crate) async fn save_generated_image<A: Approver>(
     dir: &Path,
     state: &ToolsState,
@@ -3793,8 +3304,7 @@ pub(crate) async fn save_model_image(
 /// R20-D: write a validated website into the conversation's session temp
 /// folder as `website-<slug>.html`, through the core's write rules:
 /// propose a [`ToolAction::WriteWebsite`] confined to that folder, approve
-/// (the folder's mode follows the selected folders, [`scratch_mode`]),
-/// execute.
+/// (the session temp folder follows the level like any folder), execute.
 pub(crate) async fn write_website_in<A: Approver>(
     dir: &Path,
     state: &ToolsState,
@@ -3851,7 +3361,6 @@ pub fn session_read_grant(state: &ToolsState, profile_id: &str) -> Option<grants
         granted_at: audit::timestamp_now_rfc3339(),
         profile_id: profile_id.to_string(),
         scope: GrantScope::Folder,
-        mode: ApprovalMode::Ask,
     })
 }
 
@@ -3956,30 +3465,31 @@ pub(crate) fn workspace_for(
     workspace_for_conversation_in(&dir, &state, profile_id, conversation_id)
 }
 
-/// Audit an in-app browser approval (the site's host only: never a URL
-/// path, a page or what was typed). Best-effort.
+/// Audit a browser decision (`decide`) or a card answer (`approve`,
+/// `deny`): the action, the host and the level/reason detail. Fails
+/// closed: the caller does not act when this errs.
 pub(crate) fn audit_browser(
     app: &AppHandle,
     profile_id: &str,
+    event: &str,
     action: &str,
-    granted: bool,
     host: &str,
-) {
-    let Ok(dir) = data_dir(app) else {
-        return;
-    };
-    let _ = audit_event(
+    detail: &str,
+) -> Result<(), String> {
+    let dir = data_dir(app)?;
+    audit_event(
         &dir,
         AuditEntry {
             ts: audit::timestamp_now_rfc3339(),
-            event: if granted { "approve" } else { "deny" }.into(),
+            event: event.into(),
             action: action.into(),
             outcome: "ok".into(),
             grant_id: None,
             profile_id: Some(profile_id.to_string()),
-            detail: Some(format!("host {host}")),
+            detail: Some(format!("host {host}; {detail}")),
         },
-    );
+    )
+    .map_err(|rejection| rejection.message)
 }
 
 // --------------------------------------------------------------- tests --
@@ -4095,15 +3605,6 @@ mod tests {
     /// Canonicalized folder path (macOS temp dirs sit behind symlinks).
     fn canon(p: &Path) -> PathBuf {
         fs::canonicalize(p).expect("canonicalize")
-    }
-
-    /// App-data-style dir with one grant "g1" (profile nan) on `folder`.
-    /// Opt this store into the browser's `ask` mode (the default is `allow`
-    /// since 0.2.16): the after-browsing guard only runs there.
-    fn browser_asks(dir: &Path) {
-        let mut store = grants::load_or_seed(dir).expect("load");
-        store.browser_mode = ApprovalMode::Ask;
-        grants::save(dir, &store).expect("save");
     }
 
     fn granted_dir(folder: &Path) -> (PathBuf, tempfile::TempDir) {
@@ -4676,7 +4177,7 @@ mod tests {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_level(&dir, PermissionLevel::Automatic);
         let st = state();
         let approver = FakeApprover::answering(false);
         let target = root.join("informe-bbva");
@@ -5331,13 +4832,7 @@ mod tests {
         let app_data = home.join("Library").join("app-data");
         fs::create_dir_all(&app_data).expect("app data");
         let mut store = grants::default_store();
-        store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            home.clone(),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
+        store.add_computer_wide_grant("cw".into(), "nan", home.clone(), "t".into());
         grants::save(&app_data, &store).expect("save");
         (home, app_data, tmp)
     }
@@ -5449,17 +4944,11 @@ mod tests {
     }
 
     #[test]
-    fn workspace_reports_roots_and_modes_per_profile() {
+    fn workspace_reports_roots_per_profile() {
         let (home, _app_data, _guard) = computer_wide_layout();
         let mut store = grants::default_store();
         assert_eq!(workspace_from_store(&store, "nan"), None);
-        store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            home.clone(),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
+        store.add_computer_wide_grant("cw".into(), "nan", home.clone(), "t".into());
         store.set_run_command_enabled(true);
         let ws = workspace_from_store(&store, "nan").expect("workspace");
         assert_eq!(ws.roots, vec![home]);
@@ -5525,10 +5014,8 @@ mod tests {
         Ok((route, outcome))
     }
 
-    fn set_grant_mode(dir: &Path, grant_id: &str, mode: ApprovalMode) {
-        let mut store = grants::load_or_seed(dir).expect("load");
-        store.set_mode(grant_id, mode).expect("set mode");
-        grants::save(dir, &store).expect("save");
+    fn set_level(dir: &Path, level: PermissionLevel) {
+        permissions::save_level(dir, level).expect("level");
     }
 
     fn path_str(path: &Path) -> String {
@@ -5536,65 +5023,22 @@ mod tests {
     }
 
     #[test]
-    fn the_browsing_guard_routes_only_commands_and_changes_and_only_when_on() {
-        use ApprovalRoute::*;
-        for kind in [
-            "run_command",
-            "write_file",
-            "replace_file",
-            "move_path",
-            "delete_path",
-            "save_image",
-            "write_website",
-        ] {
-            assert_eq!(
-                route_after_browsing(Auto, kind, true, true, false),
-                Inline,
-                "{kind}"
-            );
-            assert_eq!(
-                route_after_browsing(Auto, kind, true, false, false),
-                Auto,
-                "{kind}: guard off"
-            );
-            assert_eq!(
-                route_after_browsing(Auto, kind, false, true, false),
-                Auto,
-                "{kind}: not browsed"
-            );
-        }
-        for kind in ["read_file", "list_files"] {
-            assert_eq!(
-                route_after_browsing(Auto, kind, true, true, false),
-                Auto,
-                "{kind} stays free"
-            );
-        }
-        // Asking routes are never relaxed.
-        assert_eq!(
-            route_after_browsing(Native, "run_command", true, false, false),
-            Native
-        );
-        assert_eq!(
-            route_after_browsing(Inline, "write_file", false, false, false),
-            Inline
-        );
-    }
-
-    #[test]
-    fn after_browsing_allow_mode_asks_for_changes_until_the_next_message() {
+    fn after_browsing_automatic_asks_for_changes_and_commands_until_the_next_message() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_level(&dir, PermissionLevel::Automatic);
         let st = state();
-        browser_asks(&dir);
         let write = ToolAction::WriteFile {
             path: path_str(&root.join("a.txt")),
             content: "uno".into(),
         };
         let read = ToolAction::ReadFile {
             path: path_str(&root.join("a.txt")),
+        };
+        let command = ToolAction::RunCommand {
+            cmd: "echo hi".into(),
+            cwd_in_grant: path_str(&root),
         };
         // The assistant browsed in conversation 1 (run_with uses it).
         st.mark_browsed(1);
@@ -5605,6 +5049,10 @@ mod tests {
         assert_eq!(approver.prompts(), (0, 1));
         let request = approver.inline_calls.lock().unwrap()[0].clone();
         assert!(request.after_browsing, "the card says why it asks");
+        let (route, _) = run_with(&dir, &st, &approver, &command).expect("command asks too");
+        assert_eq!(route, ApprovalRoute::Inline);
+        let request = approver.inline_calls.lock().unwrap()[1].clone();
+        assert!(request.after_browsing, "the card says why it asks");
         // Reads stay free.
         let (route, _) = run_with(&dir, &st, &approver, &read).expect("read");
         assert_eq!(route, ApprovalRoute::Auto);
@@ -5614,109 +5062,9 @@ mod tests {
         // The user's next message ends the guard.
         st.clear_browsed(1);
         let silent = FakeApprover::answering(false);
-        let (route, _) = run_with(&dir, &st, &silent, &write).expect("allow mode again");
+        let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs again");
         assert_eq!(route, ApprovalRoute::Auto);
         assert_eq!(silent.prompts(), (0, 0));
-    }
-
-    #[test]
-    fn with_the_browser_mode_on_allow_allow_mode_runs_without_asking_after_browsing() {
-        let (folder, _guard) = tempdir();
-        let root = canon(&folder);
-        let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
-        let st = state();
-        assert_eq!(
-            grants::load_or_seed(&dir).unwrap().browser_mode,
-            ApprovalMode::Allow,
-            "allow by default since 0.2.16"
-        );
-        browser_asks(&dir);
-        apply_browser_mode(&dir, &st, ApprovalMode::Allow).expect("stored");
-        st.mark_browsed(1);
-        let approver = FakeApprover::answering(false);
-        let write = ToolAction::WriteFile {
-            path: path_str(&root.join("a.txt")),
-            content: "uno".into(),
-        };
-        let (route, _) = run_with(&dir, &st, &approver, &write).expect("no prompt");
-        assert_eq!(route, ApprovalRoute::Auto);
-        assert_eq!(approver.prompts(), (0, 0));
-        // The change is audited.
-        assert!(
-            audit::tail(&dir, 50)
-                .expect("audit")
-                .iter()
-                .any(|e| { e.action == "browser_mode" && e.detail.as_deref() == Some("allow") })
-        );
-        // Back to ask: the guard asks again.
-        apply_browser_mode(&dir, &st, ApprovalMode::Ask).expect("stored");
-        let asked = FakeApprover::answering(true);
-        let (route, _) = run_with(&dir, &st, &asked, &write).expect("asked");
-        assert_eq!(route, ApprovalRoute::Inline);
-        // A realm switch forgets every browsed conversation.
-        st.reset_for_realm_switch();
-        assert!(!st.browsed(Some(1)));
-    }
-
-    #[test]
-    fn a_session_allow_lifts_the_guard_until_ask_or_a_realm_switch() {
-        let (folder, _guard) = tempdir();
-        let root = canon(&folder);
-        let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
-        let st = state();
-        browser_asks(&dir);
-        let write = ToolAction::WriteFile {
-            path: path_str(&root.join("a.txt")),
-            content: "uno".into(),
-        };
-        assert!(!st.browser_session_allowed(), "off at start");
-        apply_browser_session_allow(&dir, &st).expect("session allow");
-        assert!(st.browser_session_allowed());
-        // Never persisted.
-        assert_eq!(
-            grants::load_or_seed(&dir).unwrap().browser_mode,
-            ApprovalMode::Ask
-        );
-        st.mark_browsed(1);
-        let silent = FakeApprover::answering(false);
-        let (route, _) = run_with(&dir, &st, &silent, &write).expect("no prompt");
-        assert_eq!(route, ApprovalRoute::Auto);
-        assert_eq!(silent.prompts(), (0, 0));
-        // A realm switch ends it: the next user decides for themselves.
-        st.reset_for_realm_switch();
-        assert!(!st.browser_session_allowed());
-        st.mark_browsed(1);
-        let asked = FakeApprover::answering(true);
-        let (route, _) = run_with(&dir, &st, &asked, &write).expect("asked");
-        assert_eq!(route, ApprovalRoute::Inline);
-        // Choosing "ask" also ends a session allow.
-        apply_browser_session_allow(&dir, &st).expect("session allow");
-        apply_browser_mode(&dir, &st, ApprovalMode::Ask).expect("ask");
-        assert!(!st.browser_session_allowed());
-    }
-
-    #[test]
-    fn the_browser_permission_is_the_stored_mode_or_the_session_allow() {
-        assert!(!browser_allows(ApprovalMode::Ask, false));
-        assert!(browser_allows(ApprovalMode::Ask, true));
-        assert!(browser_allows(ApprovalMode::Allow, false));
-        assert!(browser_allows(ApprovalMode::Allow, true));
-    }
-
-    #[test]
-    fn the_allow_dialogs_name_what_keeps_asking() {
-        for session in [false, true] {
-            let (title, text, accept) = browser_allow_dialog(session);
-            assert!(text.contains("Entrar en cuentas, pagar"));
-            assert!(text.contains("red local"));
-            // And what stops asking: in the user's own Chrome that means
-            // their real accounts.
-            assert!(text.contains("enviar, publicar o borrar"));
-            assert!(!title.is_empty() && !accept.is_empty());
-            assert_eq!(text.contains("hasta que cierres"), session);
-        }
     }
 
     #[test]
@@ -5738,7 +5086,7 @@ mod tests {
         apply_browser_backend(&dir, Extension).expect("stored");
         let store = grants::load_or_seed(&dir).unwrap();
         assert_eq!(store.browser_backend, Extension);
-        // Nothing else of the store changes (grants, browser mode).
+        // Nothing else of the store changes (grants, permission level).
         assert_eq!(store.grants.len(), 1);
         apply_browser_backend(&dir, InApp).expect("stored");
         assert_eq!(grants::load_or_seed(&dir).unwrap().browser_backend, InApp);
@@ -5756,18 +5104,21 @@ mod tests {
         let (_, text, _) = browser_backend_dialog();
         // Never the DevTools advice (spike NOTES §6: it does not block).
         assert!(!text.contains("DevTools"));
-        // Says what "Preguntar siempre" still guards in the user's accounts.
-        assert!(text.contains("antes de enviar, publicar o borrar"));
+        // Says that the level decides and what always asks.
+        assert!(text.contains("nivel de permisos"));
+        assert!(text.contains(
+            "entrar en cuentas, pagar y abrir direcciones de tu red local preguntan siempre"
+        ));
     }
 
     #[test]
-    fn allow_mode_runs_every_covered_action_without_a_prompt() {
+    fn full_access_runs_every_covered_action_without_a_prompt() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_level(&dir, PermissionLevel::Full);
         let st = state();
-        // An approver that would DENY everything: allow mode must never ask.
+        // An approver that would DENY everything: Full access must never ask.
         let approver = FakeApprover::answering(false);
         let actions = [
             ToolAction::WriteFile {
@@ -5806,6 +5157,20 @@ mod tests {
         }
         assert_eq!(approver.prompts(), (0, 0), "no prompt of any kind");
         assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
+        // The browsing guard never overrides Full access.
+        st.mark_browsed(1);
+        let (route, _) = run_with(
+            &dir,
+            &st,
+            &approver,
+            &ToolAction::WriteFile {
+                path: path_str(&root.join("a.txt")),
+                content: "uno".into(),
+            },
+        )
+        .expect("still runs");
+        assert_eq!(route, ApprovalRoute::Auto);
+        assert_eq!(approver.prompts(), (0, 0));
         // The auto approvals are audited as such.
         let auto = audit::tail(&dir, 200)
             .expect("audit")
@@ -5814,17 +5179,18 @@ mod tests {
                 e.event == "approve"
                     && e.detail
                         .as_deref()
-                        .is_some_and(|d| d.contains("allow mode"))
+                        .is_some_and(|d| d.contains("level full: ran without asking"))
             })
             .count();
-        assert_eq!(auto, actions.len());
+        assert_eq!(auto, actions.len() + 1);
     }
 
     #[test]
-    fn ask_mode_prompts_inline_and_a_deny_executes_nothing() {
+    fn the_ask_level_prompts_inline_and_a_deny_executes_nothing() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Ask);
         let st = state();
         let approver = FakeApprover::answering(false);
         let target = root.join("nuevo.txt");
@@ -5862,7 +5228,7 @@ mod tests {
         );
         assert!(!target.exists());
 
-        // Granting in ask mode executes, still through the inline card.
+        // Granting at the Ask level executes, still through the inline card.
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(
             &dir,
@@ -5879,11 +5245,29 @@ mod tests {
     }
 
     #[test]
-    fn computer_wide_in_ask_mode_uses_the_native_dialog() {
+    fn computer_wide_at_the_ask_level_uses_the_native_dialog_for_changes() {
         let (home, app_data, _guard) = computer_wide_layout();
         fs::write(home.join("notes.txt"), "hola").expect("write");
+        set_level(&app_data, PermissionLevel::Ask);
         let st = state();
         let approver = FakeApprover::answering(true);
+        let (route, _) = run_with(
+            &app_data,
+            &st,
+            &approver,
+            &ToolAction::WriteFile {
+                path: path_str(&home.join("new.txt")),
+                content: "x".into(),
+            },
+        )
+        .expect("write");
+        assert_eq!(route, ApprovalRoute::Native);
+        assert_eq!(approver.prompts(), (1, 0));
+        assert_eq!(
+            fs::read_to_string(home.join("new.txt")).expect("written"),
+            "x"
+        );
+        // Reads run at every level, without a prompt of any kind.
         let (route, outcome) = run_with(
             &app_data,
             &st,
@@ -5893,15 +5277,15 @@ mod tests {
             },
         )
         .expect("read");
-        assert_eq!(route, ApprovalRoute::Native);
-        assert_eq!(approver.prompts(), (1, 0));
+        assert_eq!(route, ApprovalRoute::Auto);
         assert_eq!(outcome.content.as_deref(), Some("hola"));
+        assert_eq!(approver.prompts(), (1, 0));
     }
 
-    // ------------------------------- R22 whole-computer allow mode --
+    // ------------------------------- the computer-wide grant and the level --
 
-    /// Whole computer in `allow` plus a `Strict` folder in `ask` and an
-    /// `Open` folder in `allow`, all under `$HOME`.
+    /// The whole computer granted, plus two folder grants (Strict and
+    /// Open), all under `$HOME`.
     fn mixed_computer_wide_layout() -> (PathBuf, PathBuf, tempfile::TempDir) {
         let (home, app_data, guard) = computer_wide_layout();
         let mut store = grants::load_or_seed(&app_data).expect("load");
@@ -5912,10 +5296,6 @@ mod tests {
                 .add_grant(id.into(), "nan", home.join(name), "t".into())
                 .expect("add");
         }
-        store
-            .set_mode("open", ApprovalMode::Allow)
-            .expect("open allow");
-        store.set_mode("cw", ApprovalMode::Allow).expect("cw allow");
         grants::save(&app_data, &store).expect("save");
         fs::write(home.join("notes.txt"), "hola").expect("write");
         (home, app_data, guard)
@@ -5928,18 +5308,10 @@ mod tests {
     }
 
     #[test]
-    fn after_browsing_a_computer_wide_allow_asks_through_the_native_dialog() {
-        assert_eq!(
-            route_after_browsing(ApprovalRoute::Auto, "write_file", true, true, true),
-            ApprovalRoute::Native
-        );
-        assert_eq!(
-            route_after_browsing(ApprovalRoute::Auto, "read_file", true, true, true),
-            ApprovalRoute::Auto
-        );
-        let (home, app_data, _guard) = mixed_computer_wide_layout();
+    fn after_browsing_in_automatic_a_computer_wide_change_asks_through_the_native_dialog() {
+        let (home, app_data, _guard) = computer_wide_layout();
+        set_level(&app_data, PermissionLevel::Automatic);
         let st = state();
-        browser_asks(&app_data);
         st.mark_browsed(1);
         let approver = FakeApprover::answering(true);
         let (route, _) = run_with(
@@ -5960,10 +5332,10 @@ mod tests {
     }
 
     #[test]
-    fn computer_wide_allow_runs_without_a_prompt_outside_asking_folders() {
+    fn computer_wide_runs_without_a_prompt_when_the_level_allows() {
         let (home, app_data, _guard) = mixed_computer_wide_layout();
         let st = state();
-        // An approver that would DENY everything: allow must never ask.
+        // An approver that would DENY everything: the level must not ask.
         let approver = FakeApprover::answering(false);
         let (route, outcome) =
             run_with(&app_data, &st, &approver, &read(&home.join("notes.txt"))).expect("read");
@@ -5974,7 +5346,7 @@ mod tests {
         assert_eq!(
             route,
             ApprovalRoute::Auto,
-            "a folder in allow keeps allowing"
+            "a folder grant keeps allowing reads"
         );
         // A write anywhere else in $HOME also runs without a prompt.
         let (route, _) = run_with(
@@ -5992,50 +5364,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_asks_keeps_asking_under_computer_wide_allow() {
-        let (home, app_data, _guard) = mixed_computer_wide_layout();
-        let strict_file = home.join("Strict/a.txt");
-
-        // Folder selected in the conversation: its own inline card.
-        let st = state();
-        let approver = FakeApprover::answering(true);
-        let (route, _) = run_with(&app_data, &st, &approver, &read(&strict_file)).expect("read");
-        assert_eq!(route, ApprovalRoute::Inline);
-        assert_eq!(approver.prompts(), (0, 1));
-
-        // Folder NOT selected: reached through the computer-wide grant, it
-        // still asks (natively, as the whole computer does).
-        let st = state();
-        st.set_conversation_scope(1, Some(Vec::new()));
-        let approver = FakeApprover::answering(true);
-        let (route, _) = run_with(&app_data, &st, &approver, &read(&strict_file)).expect("read");
-        assert_eq!(route, ApprovalRoute::Native);
-        assert_eq!(approver.prompts(), (1, 0));
-
-        // Declined: nothing runs.
-        let approver = FakeApprover::answering(false);
-        let err = run_with(&app_data, &st, &approver, &read(&strict_file)).expect_err("declined");
-        assert_eq!(err.kind, "declined");
-
-        // A move from the open part of $HOME INTO the asking folder asks.
-        let proposal = propose(
-            &app_data,
-            &st,
-            "nan",
-            Some(1),
-            &ToolAction::MovePath {
-                from: path_str(&home.join("notes.txt")),
-                to: path_str(&home.join("Strict/notes.txt")),
-                overwrite: false,
-            },
-        )
-        .expect("propose");
-        let store = grants::load_or_seed(&app_data).expect("load");
-        assert_eq!(approval_route(&store, &proposal), ApprovalRoute::Native);
-    }
-
-    #[test]
-    fn computer_wide_allow_never_unlocks_the_app_data_or_the_deny_list() {
+    fn computer_wide_never_unlocks_the_app_data_or_the_deny_list() {
         let (home, app_data, _guard) = mixed_computer_wide_layout();
         let st = state();
         let approver = FakeApprover::answering(true);
@@ -6063,13 +5392,13 @@ mod tests {
     }
 
     #[test]
-    fn allow_mode_never_unlocks_the_deny_list_or_protected_targets() {
+    fn full_access_never_unlocks_the_deny_list_or_protected_targets() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         fs::write(root.join(".zshrc"), "export X=1").expect("zshrc");
         fs::write(root.join("server.pem"), "key").expect("pem");
         let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_level(&dir, PermissionLevel::Full);
         let st = state();
         let approver = FakeApprover::answering(true);
         for action in [
@@ -6135,16 +5464,16 @@ mod tests {
     }
 
     #[test]
-    fn save_image_inside_an_allow_grant_copies_without_a_prompt() {
+    fn save_image_in_automatic_copies_without_a_prompt() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         fs::create_dir_all(root.join("art")).expect("art");
         let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_level(&dir, PermissionLevel::Automatic);
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let source = generated_image(&dir);
-        // An approver that would deny: allow mode must never ask.
+        // An approver that would deny: the Automatic level must not ask.
         let approver = FakeApprover::answering(false);
         let dest = root.join("art").join("zorro.png");
         let save = save_image(&dir, &st, &approver, &source, &path_str(&dest));
@@ -6179,7 +5508,7 @@ mod tests {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         let (dir, _guard2) = granted_dir(&folder);
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
+        set_level(&dir, PermissionLevel::Automatic);
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let images = crate::images::images_dir(&dir);
@@ -6222,10 +5551,11 @@ mod tests {
     }
 
     #[test]
-    fn save_image_in_ask_mode_shows_the_destination_and_a_deny_saves_nothing() {
+    fn save_image_at_the_ask_level_shows_the_destination_and_a_deny_saves_nothing() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
         let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Ask);
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let source = generated_image(&dir);
@@ -6242,7 +5572,7 @@ mod tests {
         assert_eq!(rejection.kind, "declined");
         assert!(!dest.exists(), "a declined save writes nothing");
         let requests = approver.inline_calls.lock().expect("lock");
-        assert_eq!(requests.len(), 1, "ask mode shows the inline card");
+        assert_eq!(requests.len(), 1, "the Ask level shows the inline card");
         assert_eq!(requests[0].action, "save_image");
         assert_eq!(requests[0].path.as_deref(), Some(path_str(&dest).as_str()));
         assert!(requests[0].text.contains(&path_str(&dest)));
@@ -6261,7 +5591,7 @@ mod tests {
     }
 
     #[test]
-    fn save_image_honors_the_deny_list_and_protected_targets_in_allow_mode() {
+    fn save_image_honors_the_deny_list_and_protected_targets() {
         // The sensitive write deny-list covers save_image like write_file.
         if let Some(home) = std::env::home_dir() {
             let action = ToolAction::SaveImage {
@@ -6315,8 +5645,8 @@ mod tests {
     fn write_website_lands_in_the_session_folder_without_a_prompt() {
         let (folder, _guard) = tempdir();
         let (dir, _guard2) = granted_dir(&folder);
-        // The grant asks (the default), yet the temp folder is the app's
-        // own scratch space: files there never prompt (R25).
+        // The session temp folder follows the level like any folder: at the
+        // default Automatic level its file changes run without a card.
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let approver = FakeApprover::answering(true);
@@ -6329,7 +5659,7 @@ mod tests {
         assert_eq!(outcome.action, "write_website");
         assert_eq!(outcome.produced, vec![path_str(&target)]);
         assert_eq!(fs::read_to_string(&target).expect("site"), SITE);
-        assert_eq!(approver.prompts(), (0, 0), "no card for the temp folder");
+        assert_eq!(approver.prompts(), (0, 0), "no card at the Automatic level");
         // The website is the turn's deliverable.
         assert_eq!(
             declare_outputs("write_website", &outcome.produced),
@@ -6390,12 +5720,11 @@ mod tests {
     fn a_declined_website_writes_nothing() {
         let (folder, _guard) = tempdir();
         let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Ask);
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
-        // The temp folder never prompts by itself: the post-browsing guard
-        // (browser in ask) is what can still put a card in front of it.
-        browser_asks(&dir);
-        st.mark_browsed(1);
+        // At the Ask level the temp folder's file changes ask like any
+        // folder's; a declined card writes nothing.
         let approver = FakeApprover::answering(false);
         let err = tauri::async_runtime::block_on(write_website_in(
             &dir,
@@ -6486,11 +5815,11 @@ mod tests {
     }
 
     #[test]
-    fn save_image_outside_every_grant_falls_back_to_the_session_temp_folder_with_an_approval() {
+    fn save_image_outside_every_grant_falls_back_to_the_session_temp_folder() {
         let (folder, _guard) = tempdir();
         let (dir, _guard2) = granted_dir(&folder);
-        // The fallback lands in the temp folder without a prompt (R25); the
-        // model is still told the requested folder is not shared.
+        // The fallback lands in the temp folder, which follows the level;
+        // the model is still told the requested folder is not shared.
         let (scratch, _guard3) = tempdir();
         let st = state_with_scratch(&scratch);
         let source = generated_image(&dir);
@@ -6511,7 +5840,11 @@ mod tests {
         assert_eq!(outcome.produced, vec![path_str(&temp_target)]);
         assert_eq!(fs::read(&temp_target).expect("temp copy"), FAKE_PNG);
         assert!(!requested.exists(), "nothing lands outside the grants");
-        assert_eq!(approver.prompts(), (0, 0), "the temp folder never prompts");
+        assert_eq!(
+            approver.prompts(),
+            (0, 0),
+            "the temp folder follows the level"
+        );
         let report = image_save_for_model(&save);
         assert_eq!(report["saved"], true);
         assert_eq!(report["requested_path"], path_str(&requested));
@@ -6552,45 +5885,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn run_command_asks_unless_its_cwd_is_in_an_allow_grant() {
+    fn run_command_asks_only_at_the_ask_level() {
         let (folder, _guard) = tempdir();
         let root = canon(&folder);
-        fs::create_dir_all(root.join("ask-sub")).expect("sub");
         let (dir, _guard2) = granted_dir(&folder);
-        // A nested ask-mode grant inside the allow-mode one.
-        let mut store = grants::load_or_seed(&dir).expect("load");
-        store
-            .add_grant("g2".into(), "nan", root.join("ask-sub"), "t".into())
-            .expect("nested");
-        store.set_mode("g1", ApprovalMode::Allow).expect("allow");
-        grants::save(&dir, &store).expect("save");
         let st = state();
+        let command = ToolAction::RunCommand {
+            cmd: "echo hi".into(),
+            cwd_in_grant: path_str(&root),
+        };
+        set_level(&dir, PermissionLevel::Ask);
         let approver = FakeApprover::answering(true);
-        let (route, outcome) = run_with(
-            &dir,
-            &st,
-            &approver,
-            &ToolAction::RunCommand {
-                cmd: "echo hi".into(),
-                cwd_in_grant: path_str(&root),
-            },
-        )
-        .expect("allow cwd");
-        assert_eq!(route, ApprovalRoute::Auto);
-        assert_eq!(outcome.stdout.as_deref(), Some("hi\n"));
-        let (route, _) = run_with(
-            &dir,
-            &st,
-            &approver,
-            &ToolAction::RunCommand {
-                cmd: "echo hi".into(),
-                cwd_in_grant: path_str(&root.join("ask-sub")),
-            },
-        )
-        .expect("ask cwd");
-        assert_eq!(route, ApprovalRoute::Inline, "cwd in an ask grant asks");
+        let (route, _) = run_with(&dir, &st, &approver, &command).expect("asked");
+        assert_eq!(route, ApprovalRoute::Inline);
         let request = approver.inline_calls.lock().expect("lock")[0].clone();
         assert_eq!(request.command.as_deref(), Some("echo hi"));
+        set_level(&dir, PermissionLevel::Automatic);
+        let (route, outcome) = run_with(&dir, &st, &approver, &command).expect("automatic");
+        assert_eq!(route, ApprovalRoute::Auto);
+        assert_eq!(outcome.stdout.as_deref(), Some("hi\n"));
+        set_level(&dir, PermissionLevel::Full);
+        let (route, _) = run_with(&dir, &st, &approver, &command).expect("full");
+        assert_eq!(route, ApprovalRoute::Auto);
     }
 
     // ------------------------------------------------------- move_path --
@@ -6867,40 +6183,6 @@ mod tests {
     }
 
     #[test]
-    fn approval_route_requires_allow_on_both_ends_of_a_move() {
-        let (folder, _guard) = tempdir();
-        let (other, _guard3) = tempdir();
-        let root = canon(&folder);
-        let other_root = canon(&other);
-        fs::write(root.join("a.txt"), "A").expect("a");
-        let (dir, _guard2) = granted_dir(&folder);
-        let mut store = grants::load_or_seed(&dir).expect("load");
-        store
-            .add_grant("g2".into(), "nan", other_root.clone(), "t".into())
-            .expect("g2");
-        store.set_mode("g1", ApprovalMode::Allow).expect("allow g1");
-        grants::save(&dir, &store).expect("save");
-        let st = state();
-        let proposal = propose_ok(
-            &dir,
-            &st,
-            &ToolAction::MovePath {
-                from: path_str(&root.join("a.txt")),
-                to: path_str(&other_root.join("a.txt")),
-                overwrite: false,
-            },
-        );
-        let store = grants::load_or_seed(&dir).expect("load");
-        assert_eq!(approval_route(&store, &proposal), ApprovalRoute::Inline);
-        let mut store = store;
-        store.set_mode("g2", ApprovalMode::Allow).expect("allow g2");
-        assert_eq!(approval_route(&store, &proposal), ApprovalRoute::Auto);
-        // A revoked grant fails closed to a prompt.
-        store.revoke("g2");
-        assert_eq!(approval_route(&store, &proposal), ApprovalRoute::Inline);
-    }
-
-    #[test]
     fn approval_cards_and_confirmations_carry_no_em_dash() {
         let cases = [
             ToolAction::MovePath {
@@ -7032,8 +6314,8 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700, "owner-only");
         }
 
-        // Nothing selected: a file write in the temp folder needs no
-        // prompt (R25) and lands.
+        // Nothing selected: a file write in the temp folder follows the
+        // level (Automatic here) and lands without a prompt.
         let approver = FakeApprover::answering(true);
         let target = scratch.join("informe.md");
         let proposal = propose(
@@ -7082,71 +6364,13 @@ mod tests {
         assert_eq!(err.kind, "scope");
     }
 
-    // ------------- R24: the session temp folder follows the selection --
-
-    #[test]
-    fn scratch_mode_is_allow_only_when_every_selected_folder_allows() {
-        let mut store = grants::default_store();
-        for id in ["g1", "g2"] {
-            store
-                .add_grant(
-                    id.into(),
-                    "nan",
-                    PathBuf::from(format!("/{id}")),
-                    "t".into(),
-                )
-                .expect("add");
-        }
-        let both = vec!["g1".to_string(), "g2".to_string()];
-        // Both folders ask (the default).
-        assert_eq!(scratch_mode(&store, "nan", Some(&both)), ApprovalMode::Ask);
-        // Mixed: one asks -> ask.
-        store.set_mode("g1", ApprovalMode::Allow).expect("mode");
-        assert_eq!(scratch_mode(&store, "nan", Some(&both)), ApprovalMode::Ask);
-        // Only the allow folder selected -> allow (unselected g2 is ignored).
-        let only_g1 = vec!["g1".to_string()];
-        assert_eq!(
-            scratch_mode(&store, "nan", Some(&only_g1)),
-            ApprovalMode::Allow
-        );
-        store.set_mode("g2", ApprovalMode::Allow).expect("mode");
-        assert_eq!(
-            scratch_mode(&store, "nan", Some(&both)),
-            ApprovalMode::Allow
-        );
-        // No scope (legacy), an empty selection, stale ids, another
-        // profile: conservative ask.
-        assert_eq!(scratch_mode(&store, "nan", None), ApprovalMode::Ask);
-        assert_eq!(scratch_mode(&store, "nan", Some(&[])), ApprovalMode::Ask);
-        assert_eq!(
-            scratch_mode(&store, "nan", Some(&["gone".to_string()])),
-            ApprovalMode::Ask
-        );
-        assert_eq!(
-            scratch_mode(&store, "other", Some(&both)),
-            ApprovalMode::Ask
-        );
-        // A computer-wide grant in ask (never scoped away) keeps it asking.
-        store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            PathBuf::from("/home"),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
-        assert_eq!(scratch_mode(&store, "nan", Some(&both)), ApprovalMode::Ask);
-        store.set_mode("cw", ApprovalMode::Allow).expect("mode");
-        assert_eq!(
-            scratch_mode(&store, "nan", Some(&both)),
-            ApprovalMode::Allow
-        );
-    }
+    // ------------- the session temp folder follows the level --
 
     /// ROUTING-LEVEL helper: propose `action` against the conversation's
     /// session temp folder through `with_scratch` and approve it. It forces
     /// the temp-folder grant for any action kind to exercise
-    /// [`approve_proposal`]'s routing. File actions there route Auto
-    /// ([`scratch_grant_mode`]); run_command follows [`scratch_mode`].
+    /// [`approve_proposal`]'s routing, which follows the level like any
+    /// folder's.
     fn approve_in_scratch(
         dir: &Path,
         st: &ToolsState,
@@ -7182,32 +6406,28 @@ mod tests {
     }
 
     #[test]
-    fn the_temp_folder_writes_without_a_prompt_when_every_selected_folder_allows() {
+    fn the_temp_folder_follows_the_level() {
         let TwoFolders {
             dir, st, _guards, ..
         } = two_folder_layout();
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
-        set_grant_mode(&dir, "g2", ApprovalMode::Allow);
         st.set_conversation_scope(1, Some(vec!["g1".into(), "g2".into()]));
-        // The production paths into the temp folder with folders selected:
-        // write_website and the save_image fallback.
+        // Automatic: the temp folder's file changes run like any folder's.
         let approver = FakeApprover::answering(true);
         write_site((&dir, &st), &approver);
-        let source = generated_image(&dir);
-        let (elsewhere, _g) = tempdir();
-        let save = save_image(
-            &dir,
-            &st,
-            &approver,
-            &source,
-            &path_str(&canon(&elsewhere).join("zorro.png")),
-        );
-        assert!(matches!(save, ImageSave::SavedToTemp { .. }), "{save:?}");
-        assert_eq!(approver.prompts(), (0, 0), "no prompt at all");
-        // Routing level: any action on the temp-folder grant routes Auto.
+        assert_eq!(approver.prompts(), (0, 0));
         assert_eq!(
             approve_in_scratch(&dir, &st, &approver, &scratch_write(&st)),
             ApprovalRoute::Auto
+        );
+        // Ask: they ask, inline like any folder's.
+        set_level(&dir, PermissionLevel::Ask);
+        write_site((&dir, &st), &approver);
+        assert_eq!(approver.prompts(), (0, 1));
+        let card = approver.inline_calls.lock().expect("lock")[0].clone();
+        assert_eq!(card.action, "write_website");
+        assert_eq!(
+            approve_in_scratch(&dir, &st, &approver, &scratch_write(&st)),
+            ApprovalRoute::Inline
         );
     }
 
@@ -7291,7 +6511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_from_a_selected_folder_into_the_temp_folder_is_never_auto_approved() {
+    fn a_move_from_a_selected_folder_into_the_temp_folder_is_refused() {
         let TwoFolders {
             dir,
             a,
@@ -7299,9 +6519,8 @@ mod tests {
             _guards,
             ..
         } = two_folder_layout();
-        // g1 (a) asks; with folders selected the temp folder is not part of
-        // the workspace, so a move there is refused outright rather than
-        // inheriting the temp folder's no-prompt mode.
+        // With folders selected the temp folder is not part of the
+        // workspace, so a move there is refused outright.
         st.set_conversation_scope(1, Some(vec!["g1".into()]));
         fs::write(a.join("nota.md"), "x").expect("seed");
         let scratch = ensure_scratch_dir(&st, 1).expect("scratch");
@@ -7316,12 +6535,14 @@ mod tests {
     }
 
     #[test]
-    fn an_asking_folder_that_covers_the_temp_folder_still_asks() {
+    fn a_folder_that_covers_the_temp_folder_still_asks_at_the_ask_level() {
         let TwoFolders {
             dir, st, _guards, ..
         } = two_folder_layout();
         let scratch = ensure_scratch_dir(&st, 1).expect("scratch");
-        // The user shared a folder (in ask) that contains the temp folder.
+        set_level(&dir, PermissionLevel::Ask);
+        // The user shared a folder that contains the temp folder: the write
+        // resolves through it (the longest covering grant) and asks.
         let mut store = grants::load_or_seed(&dir).expect("load");
         store
             .add_grant("g3".into(), "nan", canon(&st.scratch_base), "t".into())
@@ -7336,111 +6557,7 @@ mod tests {
         let route =
             tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
                 .expect("approved");
-        assert_eq!(route, ApprovalRoute::Inline, "the covering ask grant wins");
-    }
-
-    #[test]
-    fn temp_folder_file_actions_never_prompt_and_commands_inherit_the_selection() {
-        let scratch = PathBuf::from("/tmp/scratch");
-        let write = ToolAction::WriteFile {
-            path: path_str(&scratch.join("a.css")),
-            content: String::new(),
-        };
-        let command = ToolAction::RunCommand {
-            cmd: "ls".into(),
-            cwd_in_grant: path_str(&scratch),
-        };
-        for inherited in [ApprovalMode::Ask, ApprovalMode::Allow] {
-            assert_eq!(scratch_grant_mode(&write, inherited), ApprovalMode::Allow);
-            assert_eq!(scratch_grant_mode(&command, inherited), inherited);
-        }
-    }
-
-    #[test]
-    fn the_temp_folder_writes_without_a_prompt_even_when_a_selected_folder_asks() {
-        let TwoFolders {
-            dir, st, _guards, ..
-        } = two_folder_layout();
-        let mut store = grants::load_or_seed(&dir).expect("load");
-        store.set_run_command_enabled(true);
-        grants::save(&dir, &store).expect("save");
-        // Every selected folder asks.
-        st.set_conversation_scope(1, Some(vec!["g1".into()]));
-        let approver = FakeApprover::answering(true);
-        write_site((&dir, &st), &approver);
-        assert_eq!(approver.prompts(), (0, 0));
-        // Mixed selection: files still go through without a prompt.
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
-        st.set_conversation_scope(1, Some(vec!["g1".into(), "g2".into()]));
-        write_site((&dir, &st), &approver);
-        assert_eq!(
-            approve_in_scratch(&dir, &st, &approver, &scratch_write(&st)),
-            ApprovalRoute::Auto
-        );
-        assert_eq!(approver.prompts(), (0, 0));
-        // A command in the temp folder follows the strictest selected folder.
-        let command = ToolAction::RunCommand {
-            cmd: "ls".into(),
-            cwd_in_grant: path_str(&st.scratch_dir(1)),
-        };
-        assert_eq!(
-            approve_in_scratch(&dir, &st, &approver, &command),
-            ApprovalRoute::Inline
-        );
-    }
-
-    #[test]
-    fn the_temp_folder_writes_without_a_scope_or_with_nothing_selected() {
-        let TwoFolders {
-            dir, st, _guards, ..
-        } = two_folder_layout();
-        let mut store = grants::load_or_seed(&dir).expect("load");
-        store.set_run_command_enabled(true);
-        grants::save(&dir, &store).expect("save");
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
-        set_grant_mode(&dir, "g2", ApprovalMode::Allow);
-        let approver = FakeApprover::answering(true);
-        // No scope (legacy): files in the temp folder need no prompt.
-        write_site((&dir, &st), &approver);
-        assert_eq!(approver.prompts(), (0, 0));
-        // Empty selection: files still go through; a command there (the
-        // one production case where run_command runs in the temp folder)
-        // keeps asking, since no selected folder says otherwise.
-        st.set_conversation_scope(1, Some(Vec::new()));
-        write_site((&dir, &st), &approver);
-        assert_eq!(approver.prompts(), (0, 0));
-        let command = ToolAction::RunCommand {
-            cmd: "ls".into(),
-            cwd_in_grant: path_str(&st.scratch_dir(1)),
-        };
-        let proposal = propose(&dir, &st, "nan", Some(1), &command).expect("proposed");
-        let route =
-            tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
-                .expect("approved");
-        assert_eq!(route, ApprovalRoute::Inline);
-        assert_eq!(approver.prompts(), (0, 1));
-    }
-
-    #[test]
-    fn a_temp_folder_website_after_browsing_follows_the_browser_setting() {
-        let TwoFolders {
-            dir, st, _guards, ..
-        } = two_folder_layout();
-        set_grant_mode(&dir, "g1", ApprovalMode::Allow);
-        st.set_conversation_scope(1, Some(vec!["g1".into()]));
-        st.mark_browsed(1);
-        // Browser in allow (the default): the guard is off.
-        let approver = FakeApprover::answering(true);
-        write_site((&dir, &st), &approver);
-        assert_eq!(approver.prompts(), (0, 0));
-        // Browser in ask: a website written after browsing asks inline, and
-        // the card says why.
-        browser_asks(&dir);
-        write_site((&dir, &st), &approver);
-        assert_eq!(approver.prompts(), (0, 1));
-        let card = approver.inline_calls.lock().expect("lock")[0].clone();
-        assert_eq!(card.action, "write_website");
-        assert!(card.after_browsing, "asked because of the browsing guard");
+        assert_eq!(route, ApprovalRoute::Inline, "the covering grant governs");
     }
 
     #[test]
@@ -7487,83 +6604,342 @@ mod tests {
     }
 
     #[test]
-    fn a_native_decision_is_reported_to_the_approver() {
-        struct Recording(Mutex<Vec<(Option<i64>, bool)>>);
-        impl Approver for Recording {
-            async fn native(&self, _t: String, _x: String) -> bool {
-                true
-            }
-            async fn inline(&self, _r: ApprovalRequest) -> bool {
-                false
-            }
-            fn native_decided(&self, request: &ApprovalRequest, granted: bool) {
-                assert!(!request.after_browsing, "a plain computer-wide ask");
-                self.0
-                    .lock()
-                    .expect("lock")
-                    .push((request.conversation_id, granted));
+    fn every_level_routes_file_actions_by_their_risk() {
+        // For each (kind, [Ask, Automatic, Full] -> runs) from the SPEC
+        // table: a run routes Auto without any prompt, an ask routes Inline
+        // with exactly one card.
+        let (folder, _guard) = tempdir();
+        let root = canon(&folder);
+        fs::write(root.join("a.txt"), "uno").expect("seed");
+        let (dir, _guard2) = granted_dir(&folder);
+        let (scratch, _guard3) = tempdir();
+        let st = state_with_scratch(&scratch);
+        let table: &[(&str, [bool; 3])] = &[
+            ("read_file", [true, true, true]),
+            ("list_files", [true, true, true]),
+            ("write_file", [false, true, true]),
+            ("replace_file", [false, true, true]),
+            ("save_image", [false, true, true]),
+            ("write_website", [false, true, true]),
+            ("run_command", [false, true, true]),
+            ("move_path", [false, false, true]),
+            ("delete_path", [false, false, true]),
+        ];
+        for (kind, runs) in table {
+            for (level, runs_at_level) in [
+                PermissionLevel::Ask,
+                PermissionLevel::Automatic,
+                PermissionLevel::Full,
+            ]
+            .into_iter()
+            .zip(runs)
+            {
+                set_level(&dir, level);
+                let source = generated_image(&dir);
+                let action = match *kind {
+                    "read_file" => ToolAction::ReadFile {
+                        path: path_str(&root.join("a.txt")),
+                    },
+                    "list_files" => ToolAction::ListFiles {
+                        path: path_str(&root),
+                    },
+                    "write_file" => ToolAction::WriteFile {
+                        path: path_str(&root.join("out.txt")),
+                        content: "x".into(),
+                    },
+                    "replace_file" => ToolAction::ReplaceFile {
+                        path: path_str(&root.join("a.txt")),
+                        old: "uno".into(),
+                        new: "dos".into(),
+                    },
+                    "save_image" => ToolAction::SaveImage {
+                        source: path_str(&source),
+                        path: path_str(&root.join("out.png")),
+                    },
+                    "write_website" => ToolAction::WriteWebsite {
+                        path: path_str(&st.scratch_dir(1).join("website-a.html")),
+                        content: SITE.into(),
+                    },
+                    "run_command" => ToolAction::RunCommand {
+                        cmd: "echo hi".into(),
+                        cwd_in_grant: path_str(&root),
+                    },
+                    "move_path" => ToolAction::MovePath {
+                        from: path_str(&root.join("a.txt")),
+                        to: path_str(&root.join("b.txt")),
+                        overwrite: false,
+                    },
+                    _ => ToolAction::DeletePath {
+                        path: path_str(&root.join("a.txt")),
+                    },
+                };
+                let approver = FakeApprover::answering(true);
+                // write_website is core-built into the session temp folder:
+                // it only proposes through the temp-folder grant.
+                let proposal = if *kind == "write_website" {
+                    propose_in(&dir, &st, "nan", Some(1), &action, true).expect("proposed")
+                } else {
+                    propose(&dir, &st, "nan", Some(1), &action).expect("proposed")
+                };
+                let route = tauri::async_runtime::block_on(approve_proposal(
+                    &dir, &st, &approver, &proposal,
+                ))
+                .expect("approved");
+                if *runs_at_level {
+                    assert_eq!(route, ApprovalRoute::Auto, "{kind} at {level:?}");
+                    assert_eq!(approver.prompts(), (0, 0), "{kind} at {level:?}");
+                } else {
+                    assert_eq!(route, ApprovalRoute::Inline, "{kind} at {level:?}");
+                    assert_eq!(approver.prompts(), (0, 1), "{kind} at {level:?}");
+                }
             }
         }
-        let (home, app_data, _guard) = computer_wide_layout();
-        let st = state();
-        fs::write(home.join("nota.txt"), "x").expect("seed");
-        let proposal = propose(
-            &app_data,
-            &st,
-            "nan",
-            Some(4),
-            &ToolAction::ReadFile {
-                path: path_str(&home.join("nota.txt")),
-            },
-        )
-        .expect("proposed");
-        let approver = Recording(Mutex::new(Vec::new()));
-        let route =
-            tauri::async_runtime::block_on(approve_proposal(&app_data, &st, &approver, &proposal))
-                .expect("approved");
-        assert_eq!(route, ApprovalRoute::Native);
-        assert_eq!(*approver.0.lock().expect("lock"), vec![(Some(4), true)]);
     }
 
     #[test]
-    fn a_native_decision_says_when_only_the_browsing_guard_asked() {
-        struct Recording(Mutex<Vec<bool>>);
-        impl Approver for Recording {
-            async fn native(&self, _t: String, _x: String) -> bool {
-                true
-            }
-            async fn inline(&self, _r: ApprovalRequest) -> bool {
-                false
-            }
-            fn native_decided(&self, request: &ApprovalRequest, _granted: bool) {
-                self.0.lock().expect("lock").push(request.after_browsing);
-            }
-        }
-        let (home, app_data, _guard) = computer_wide_layout();
-        set_grant_mode(&app_data, "cw", ApprovalMode::Allow);
+    fn allow_in_this_chat_is_offered_for_changes_and_commands_but_not_for_deletes() {
+        let (folder, _guard) = tempdir();
+        let root = canon(&folder);
+        fs::write(root.join("a.txt"), "uno").expect("seed");
+        let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Ask);
         let st = state();
-        browser_asks(&app_data);
-        st.mark_browsed(4);
-        let proposal = propose(
-            &app_data,
+        let approver = FakeApprover::answering(true);
+        let card = |action: &ToolAction| {
+            let proposal = propose(&dir, &st, "nan", Some(1), action).expect("proposed");
+            tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
+                .expect("approved");
+            approver
+                .inline_calls
+                .lock()
+                .expect("lock")
+                .last()
+                .expect("a card was shown")
+                .clone()
+        };
+        let write = card(&ToolAction::WriteFile {
+            path: path_str(&root.join("w.txt")),
+            content: "x".into(),
+        });
+        assert_eq!(
+            write.chat_allow.as_ref().map(|offer| &offer.key),
+            Some(&ChatAllowKey::new(1, Risk::FileChange, "g1"))
+        );
+        let command = card(&ToolAction::RunCommand {
+            cmd: "echo hi".into(),
+            cwd_in_grant: path_str(&root),
+        });
+        assert_eq!(
+            command.chat_allow.as_ref().map(|offer| &offer.key),
+            Some(&ChatAllowKey::new(1, Risk::RunCommand, "g1"))
+        );
+        // Moves and deletes are never allowed in a chat.
+        let delete = card(&ToolAction::DeletePath {
+            path: path_str(&root.join("a.txt")),
+        });
+        assert!(delete.chat_allow.is_none());
+        let moved = card(&ToolAction::MovePath {
+            from: path_str(&root.join("a.txt")),
+            to: path_str(&root.join("b.txt")),
+            overwrite: false,
+        });
+        assert!(moved.chat_allow.is_none());
+    }
+
+    #[test]
+    fn an_allow_in_this_chat_runs_the_same_class_on_the_same_folder_in_that_chat_only() {
+        let (folder, _guard) = tempdir();
+        let root = canon(&folder);
+        fs::write(root.join("a.txt"), "uno").expect("seed");
+        let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Ask);
+        let st = state();
+        st.chat_allows
+            .allow(ChatAllowKey::new(1, Risk::FileChange, "g1"));
+        let write = |conversation: Option<i64>| {
+            propose(
+                &dir,
+                &st,
+                "nan",
+                conversation,
+                &ToolAction::WriteFile {
+                    path: path_str(&root.join("w.txt")),
+                    content: "x".into(),
+                },
+            )
+            .expect("proposed")
+        };
+        let run = |approver: &FakeApprover, proposal: &PendingProposal| {
+            tauri::async_runtime::block_on(approve_proposal(&dir, &st, approver, proposal))
+                .expect("approved")
+        };
+        // The same class on the same folder in that chat runs, silently.
+        let silent = FakeApprover::answering(false);
+        assert_eq!(run(&silent, &write(Some(1))), ApprovalRoute::Auto);
+        assert_eq!(silent.prompts(), (0, 0));
+        assert!(
+            audit::tail(&dir, 50)
+                .expect("audit")
+                .iter()
+                .any(|e| e.event == "approve"
+                    && e.detail.as_deref() == Some("level ask: allowed in this chat"))
+        );
+        // Another chat, and another action class, still ask.
+        let asked = FakeApprover::answering(true);
+        assert_eq!(run(&asked, &write(Some(2))), ApprovalRoute::Inline);
+        let command = propose(
+            &dir,
             &st,
             "nan",
-            Some(4),
-            &ToolAction::WriteFile {
-                path: path_str(&home.join("nota.txt")),
-                content: "x".into(),
+            Some(1),
+            &ToolAction::RunCommand {
+                cmd: "echo hi".into(),
+                cwd_in_grant: path_str(&root),
             },
         )
         .expect("proposed");
-        let approver = Recording(Mutex::new(Vec::new()));
+        assert_eq!(run(&asked, &command), ApprovalRoute::Inline);
+        // The guard does not override it.
+        set_level(&dir, PermissionLevel::Automatic);
+        st.mark_browsed(1);
+        let silent = FakeApprover::answering(false);
+        assert_eq!(run(&silent, &write(Some(1))), ApprovalRoute::Auto);
+        assert_eq!(silent.prompts(), (0, 0));
+        // Deleting the conversation forgets the allow.
+        set_level(&dir, PermissionLevel::Ask);
+        st.forget_conversation(1);
+        let asked = FakeApprover::answering(true);
+        assert_eq!(run(&asked, &write(Some(1))), ApprovalRoute::Inline);
+        // So does a realm switch.
+        let st = state();
+        st.chat_allows
+            .allow(ChatAllowKey::new(1, Risk::FileChange, "g1"));
+        st.reset_for_realm_switch();
+        let asked = FakeApprover::answering(true);
+        assert_eq!(run(&asked, &write(Some(1))), ApprovalRoute::Inline);
+    }
+
+    #[test]
+    fn a_card_answered_with_allow_in_this_chat_releases_the_action_and_records_the_key() {
+        struct AllowInChat<'a> {
+            state: &'a ToolsState,
+            dir: PathBuf,
+        }
+        impl Approver for AllowInChat<'_> {
+            async fn native(&self, _title: String, _text: String) -> bool {
+                false
+            }
+            async fn inline(&self, request: ApprovalRequest) -> bool {
+                // Register the card with its offer, answer it with
+                // "Allow in this chat" and hand the waiting action its
+                // yes.
+                let Ok(ticket) = self.state.approvals.register(request.chat_allow.clone()) else {
+                    return false;
+                };
+                permissions::allow_in_chat_in(&self.dir, self.state, &ticket.id).is_ok()
+                    && ticket.wait(PROPOSAL_TTL).await
+            }
+        }
+        let (folder, _guard) = tempdir();
+        let root = canon(&folder);
+        let (dir, _guard2) = granted_dir(&folder);
+        set_level(&dir, PermissionLevel::Ask);
+        let st = state();
+        let approver = AllowInChat {
+            state: &st,
+            dir: dir.clone(),
+        };
+        let write = ToolAction::WriteFile {
+            path: path_str(&root.join("w.txt")),
+            content: "x".into(),
+        };
+        let proposal = propose(&dir, &st, "nan", Some(1), &write).expect("proposed");
         let route =
-            tauri::async_runtime::block_on(approve_proposal(&app_data, &st, &approver, &proposal))
+            tauri::async_runtime::block_on(approve_proposal(&dir, &st, &approver, &proposal))
                 .expect("approved");
-        assert_eq!(
-            route,
-            ApprovalRoute::Native,
-            "computer-wide keeps the native dialog"
+        assert_eq!(route, ApprovalRoute::Inline);
+        // The key is recorded: the same class on the same folder in this
+        // chat now runs without a card.
+        assert!(
+            st.chat_allows
+                .allows(&ChatAllowKey::new(1, Risk::FileChange, "g1"))
         );
-        assert_eq!(*approver.0.lock().expect("lock"), vec![true]);
+        let silent = FakeApprover::answering(false);
+        let (route, _) = run_with(&dir, &st, &silent, &write).expect("runs");
+        assert_eq!(route, ApprovalRoute::Auto);
+        assert_eq!(silent.prompts(), (0, 0));
+    }
+
+    #[test]
+    fn the_native_dialog_never_offers_allow_in_this_chat() {
+        let (home, app_data, _guard) = computer_wide_layout();
+        fs::write(home.join("notes.txt"), "hola").expect("write");
+        set_level(&app_data, PermissionLevel::Ask);
+        let st = state();
+        let approver = FakeApprover::answering(true);
+        let (route, _) = run_with(
+            &app_data,
+            &st,
+            &approver,
+            &ToolAction::WriteFile {
+                path: path_str(&home.join("new.txt")),
+                content: "x".into(),
+            },
+        )
+        .expect("asked natively");
+        assert_eq!(route, ApprovalRoute::Native);
+        assert_eq!(
+            approver.prompts(),
+            (1, 0),
+            "the inline fake is never called, so no card sees a chat offer"
+        );
+        // Reads run at every level.
+        let (route, outcome) = run_with(
+            &app_data,
+            &st,
+            &approver,
+            &ToolAction::ReadFile {
+                path: path_str(&home.join("notes.txt")),
+            },
+        )
+        .expect("read");
+        assert_eq!(route, ApprovalRoute::Auto);
+        assert_eq!(outcome.content.as_deref(), Some("hola"));
+    }
+
+    #[test]
+    fn every_decision_is_audited_with_the_level_and_the_reason() {
+        let (folder, _guard) = tempdir();
+        let root = canon(&folder);
+        let (dir, _guard2) = granted_dir(&folder);
+        let st = state();
+        let write = ToolAction::WriteFile {
+            path: path_str(&root.join("a.txt")),
+            content: "x".into(),
+        };
+        set_level(&dir, PermissionLevel::Automatic);
+        let (route, _) = run_with(&dir, &st, &FakeApprover::answering(false), &write)
+            .expect("runs without asking");
+        assert_eq!(route, ApprovalRoute::Auto);
+        assert!(
+            audit::tail(&dir, 50)
+                .expect("audit")
+                .iter()
+                .any(|e| e.event == "approve"
+                    && e.outcome == "ok"
+                    && e.detail.as_deref() == Some("level automatic: ran without asking"))
+        );
+        set_level(&dir, PermissionLevel::Ask);
+        let (route, _) = run_with(&dir, &st, &FakeApprover::answering(true), &write)
+            .expect("asks, then allowed");
+        assert_eq!(route, ApprovalRoute::Inline);
+        assert!(
+            audit::tail(&dir, 50)
+                .expect("audit")
+                .iter()
+                .any(|e| e.event == "approve"
+                    && e.outcome == "asked"
+                    && e.detail.as_deref() == Some("level ask: asked"))
+        );
     }
 }

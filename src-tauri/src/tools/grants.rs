@@ -18,19 +18,17 @@
 //!   same store so the Rust core, not the renderer, owns the switch. Stores
 //!   written before the promotion are migrated ON exactly once
 //!   (`run_command_promoted`); a later explicit OFF is respected;
-//! - every grant carries an approval mode (S13): `ask` (default, every
-//!   action is approved one by one) or `allow` (covered actions run without
-//!   a prompt). Switching a grant to `allow` requires a NATIVE confirmation
-//!   in the command layer. The computer-wide grant carries the same two
-//!   modes (R22); it can never loosen a folder grant's `ask` (see
-//!   [`GrantsStore::governing_mode`]), and the sensitive-path deny-list and
-//!   the protected app data dir are refused under every mode.
+//! - grants say WHAT the assistant can reach; WHEN it asks is the global
+//!   permission level (`crate::permissions`), stored in the same file.
+//!   The sensitive-path deny-list and the protected app data dir are
+//!   refused at every level.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::Rejection;
+use crate::permissions::PermissionLevel;
 
 /// Name of the tools settings file under the app data dir.
 pub const STORE_FILE: &str = "tools.json";
@@ -40,45 +38,16 @@ pub const STORE_VERSION: u32 = 1;
 /// How wide a grant is. `Folder` is the normal, user-picked private folder.
 /// `ComputerWide` roots the grant at `$HOME` ("the whole computer" in the
 /// UI): it is only ever created by `tools_grant_computer_wide` after the user
-/// confirmed a NATIVE warning dialog. It carries an [`ApprovalMode`] like a
-/// folder grant (R22): `ask` approves every action natively, `allow` runs
-/// covered actions without a prompt except inside folders that ask (see
-/// [`GrantsStore::governing_mode`]). The app data dir stays protected under
-/// both scopes (see [`is_protected`]).
+/// confirmed a NATIVE warning dialog. Asking follows the global permission
+/// level, like every grant; the per-action dialog of a computer-wide grant
+/// is native. The app data dir stays protected under both scopes (see
+/// [`is_protected`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantScope {
     #[default]
     Folder,
     ComputerWide,
-}
-
-/// Per-grant approval mode (S13). `Ask` (the default, and what every grant
-/// written before modes existed loads as) approves each action one by one;
-/// `Allow` runs covered actions without a prompt. The same two modes apply
-/// to the computer-wide grant (R22), under the precedence rule of
-/// [`GrantsStore::governing_mode`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalMode {
-    #[default]
-    Ask,
-    Allow,
-}
-
-impl ApprovalMode {
-    /// Parse the IPC string form (`"ask"` / `"allow"`); anything else is
-    /// rejected (never silently mapped to a permissive mode).
-    pub fn parse(raw: &str) -> Result<ApprovalMode, Rejection> {
-        match raw.trim() {
-            "ask" => Ok(ApprovalMode::Ask),
-            "allow" => Ok(ApprovalMode::Allow),
-            other => Err(Rejection::new(
-                "protocol",
-                format!("unknown approval mode {other:?} (expected ask or allow)"),
-            )),
-        }
-    }
 }
 
 /// Which browser the assistant drives: the in-app window (`in_app`, the
@@ -116,7 +85,9 @@ impl<'de> Deserialize<'de> for BrowserBackendKind {
     }
 }
 
-/// One approved folder grant.
+/// One approved folder grant. Files written while grants had an approval
+/// mode carry a `mode` field: it is ignored on read and never written
+/// again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub id: String,
@@ -129,10 +100,6 @@ pub struct Grant {
     /// load as `Folder` (no schema bump needed).
     #[serde(default)]
     pub scope: GrantScope,
-    /// Approval mode (S13). Grants written before modes existed have no
-    /// field and load as `Ask` (no schema bump needed).
-    #[serde(default)]
-    pub mode: ApprovalMode,
 }
 
 fn default_true() -> bool {
@@ -151,26 +118,19 @@ pub struct GrantsStore {
     /// on load and marked, so a later explicit OFF sticks.
     #[serde(default)]
     pub run_command_promoted: bool,
-    /// In-app browser permission mode (default `allow` since 0.2.16, see
-    /// [`GrantsStore::browser_mode_promoted`]). `Ask`: the browser
-    /// asks once per new public site and conversation, and after the
-    /// assistant browsed, commands and file changes ask until the user's
-    /// next message even in folders that allow. `Allow`: public sites run
-    /// without the site card and that post-browsing guard is off. What
-    /// always asks (local-network sites, sign-in and payment submits) and
-    /// what is never typed (passwords, codes, cards) does not depend on it.
+    /// When the assistant asks (issue #112). A store without the field
+    /// loads as `automatic`; an unknown value loads as `ask`.
     #[serde(default)]
-    pub browser_mode: ApprovalMode,
-    /// One-shot migration marker (0.2.16): the browser default became
-    /// `allow` because early testers found the per-site cards tiring and
-    /// prefer to opt in to asking. Stores written before carry no marker and
-    /// are switched to `allow` once on load; a later explicit `ask` sticks.
+    pub permission_level: PermissionLevel,
+    /// One-shot migration marker: every store written before the level
+    /// existed is set to `automatic` once on load, whatever its old folder
+    /// or browser modes were; a later explicit choice sticks.
     #[serde(default)]
-    pub browser_mode_promoted: bool,
-    /// Legacy (<= 0.2.14) switch (`browser_guard: false` was "do not ask
-    /// after browsing"). Accepted on read and dropped by [`parse_store`]:
-    /// the 0.2.16 promotion to `allow` covers both of its values. Never
-    /// written again.
+    pub permission_level_promoted: bool,
+    /// Legacy (<= 0.2.14) switch. Accepted on read and dropped by
+    /// [`parse_store`]; never written again. `browser_mode` and
+    /// `browser_mode_promoted` (<= this version) are ignored on read the
+    /// same way.
     #[serde(default, rename = "browser_guard", skip_serializing)]
     pub legacy_browser_guard: Option<bool>,
     /// Which browser the assistant drives. Stores written before the
@@ -186,8 +146,8 @@ pub fn default_store() -> GrantsStore {
         version: STORE_VERSION,
         tools_allow_run_command: true,
         run_command_promoted: true,
-        browser_mode: ApprovalMode::Allow,
-        browser_mode_promoted: true,
+        permission_level: PermissionLevel::Automatic,
+        permission_level_promoted: true,
         legacy_browser_guard: None,
         browser_backend: BrowserBackendKind::InApp,
         grants: Vec::new(),
@@ -210,15 +170,27 @@ pub fn parse_store(raw: &str) -> Result<GrantsStore, String> {
         store.tools_allow_run_command = true;
         store.run_command_promoted = true;
     }
-    // 0.2.16: the browser default became `allow`. Every store saved before
-    // (with the legacy `browser_guard` switch or an `ask` written by 0.2.15)
-    // is switched once; the marker makes a later explicit `ask` stick.
     store.legacy_browser_guard = None;
-    if !store.browser_mode_promoted {
-        store.browser_mode = ApprovalMode::Allow;
-        store.browser_mode_promoted = true;
+    // Issue #112: everyone starts at Automatic once; the marker makes a
+    // later explicit choice stick. A level this version does not know
+    // stays Ask (fail closed), marker or not.
+    if !store.permission_level_promoted {
+        if !has_unknown_level(raw) {
+            store.permission_level = PermissionLevel::Automatic;
+        }
+        store.permission_level_promoted = true;
     }
     Ok(store)
+}
+
+/// The stored `permission_level` is present but not one this version
+/// knows (it then loads as `Ask`). Pure; `raw` already parsed once.
+fn has_unknown_level(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|value| {
+        value
+            .get("permission_level")
+            .is_some_and(|level| !matches!(level.as_str(), Some("ask" | "automatic" | "full")))
+    })
 }
 
 /// Load `tools.json` from `dir`, seeding the default store (empty grants,
@@ -304,32 +276,27 @@ impl GrantsStore {
             granted_at,
             profile_id: profile_id.to_string(),
             scope: GrantScope::Folder,
-            mode: ApprovalMode::Ask,
         };
         self.grants.push(grant.clone());
         Ok(grant)
     }
 
-    /// Add (or update) the computer-wide grant for a profile, rooted at the
-    /// canonical `$HOME`, with approval `mode` (R22). An existing grant is
-    /// kept (same id) and takes `mode`: the user just confirmed that mode
-    /// natively. Callers MUST have validated the root with
-    /// [`validate_computer_wide_root`] and obtained the user's native
-    /// confirmation (whose text names `mode`) first.
+    /// Add the computer-wide grant for a profile, rooted at the canonical
+    /// `$HOME`. An existing one is returned unchanged (same id). Callers
+    /// MUST have validated the root with [`validate_computer_wide_root`]
+    /// and obtained the user's native confirmation first.
     pub fn add_computer_wide_grant(
         &mut self,
         grant_id: String,
         profile_id: &str,
         canonical_home: PathBuf,
         granted_at: String,
-        mode: ApprovalMode,
     ) -> Grant {
         if let Some(existing) = self
             .grants
-            .iter_mut()
+            .iter()
             .find(|grant| grant.profile_id == profile_id && grant.scope == GrantScope::ComputerWide)
         {
-            existing.mode = mode;
             return existing.clone();
         }
         let grant = Grant {
@@ -338,7 +305,6 @@ impl GrantsStore {
             granted_at,
             profile_id: profile_id.to_string(),
             scope: GrantScope::ComputerWide,
-            mode,
         };
         self.grants.push(grant.clone());
         grant
@@ -380,60 +346,6 @@ impl GrantsStore {
 
     pub fn grant_by_id(&self, grant_id: &str) -> Option<&Grant> {
         self.grants.iter().find(|grant| grant.id == grant_id)
-    }
-
-    /// Switch a grant's approval mode (folder or computer-wide, R22);
-    /// unknown ids are `not_found`. Returns the updated grant. Callers
-    /// obtain the user's NATIVE confirmation before switching to `allow`.
-    pub fn set_mode(&mut self, grant_id: &str, mode: ApprovalMode) -> Result<Grant, Rejection> {
-        let grant = self
-            .grants
-            .iter_mut()
-            .find(|grant| grant.id == grant_id)
-            .ok_or_else(|| Rejection::new("not_found", "no grant with this id"))?;
-        grant.mode = mode;
-        Ok(grant.clone())
-    }
-
-    /// The approval mode that governs an action on `canonical` reached
-    /// through the grant `resolved` (R22 precedence rule).
-    ///
-    /// RULE: the STRICTEST mode wins per path. The candidates are
-    /// - the grant the action was resolved through (`resolved`: the deepest
-    ///   grant of the conversation's scope covering the path, which is the
-    ///   computer-wide grant only when no selected folder covers it), and
-    /// - EVERY folder grant of the same profile that covers the path,
-    ///   whether or not the conversation selected it.
-    ///
-    /// If any candidate asks, the action asks; it runs without a prompt only
-    /// when all of them allow. Consequences:
-    /// - whole computer `allow` + a folder in `ask` -> actions inside that
-    ///   folder ask (the folder is stricter);
-    /// - whole computer `allow` + a folder in `allow` -> allow;
-    /// - whole computer `allow`, no folder covers the path -> allow;
-    /// - a folder in `allow` reached as the resolved grant keeps its own mode
-    ///   whatever the whole computer says (S13, unchanged), because the
-    ///   computer-wide grant is a candidate only when it is the resolved one.
-    ///
-    /// Fails closed to `Ask` when `resolved` does not cover the path. The
-    /// always-refused deny-lists are enforced elsewhere under every mode.
-    pub fn governing_mode(&self, resolved: &Grant, canonical: &Path) -> ApprovalMode {
-        if !is_under(&resolved.canonical_path, canonical) {
-            return ApprovalMode::Ask;
-        }
-        let folder_asks = self
-            .grants_for(&resolved.profile_id)
-            .into_iter()
-            .any(|grant| {
-                grant.scope == GrantScope::Folder
-                    && grant.mode == ApprovalMode::Ask
-                    && is_under(&grant.canonical_path, canonical)
-            });
-        if folder_asks {
-            ApprovalMode::Ask
-        } else {
-            resolved.mode
-        }
     }
 }
 
@@ -864,7 +776,6 @@ mod tests {
             granted_at: "t".into(),
             profile_id: profile.into(),
             scope: GrantScope::Folder,
-            mode: ApprovalMode::Allow,
         }
     }
 
@@ -952,24 +863,6 @@ mod tests {
     // ------------------------------------------------- S15 run_command --
 
     #[test]
-    fn the_browser_mode_defaults_to_allow_and_an_explicit_ask_persists() {
-        // 0.2.16: new installs browse without the site cards.
-        assert_eq!(default_store().browser_mode, ApprovalMode::Allow);
-        assert!(default_store().browser_mode_promoted);
-        let mut store = default_store();
-        store.browser_mode = ApprovalMode::Ask;
-        let json = serde_json::to_string(&store).unwrap();
-        assert!(json.contains(r#""browser_mode":"ask""#));
-        assert!(json.contains(r#""browser_mode_promoted":true"#));
-        assert!(
-            !json.contains("browser_guard"),
-            "the legacy key is never written"
-        );
-        // An explicit ask chosen after the promotion sticks across loads.
-        assert_eq!(parse_store(&json).unwrap().browser_mode, ApprovalMode::Ask);
-    }
-
-    #[test]
     fn the_browser_backend_defaults_to_in_app_and_an_explicit_extension_persists() {
         assert_eq!(default_store().browser_backend, BrowserBackendKind::InApp);
         let mut store = default_store();
@@ -1003,38 +896,7 @@ mod tests {
             let store = parse_store(&raw(extra)).expect("parses");
             assert_eq!(store.browser_backend, BrowserBackendKind::InApp, "{extra}");
             assert!(!store.tools_allow_run_command, "{extra}");
-            assert_eq!(store.browser_mode, ApprovalMode::Ask, "{extra}");
         }
-    }
-
-    #[test]
-    fn stores_written_before_the_allow_default_are_promoted_once() {
-        let legacy = |extra: &str| {
-            format!(
-                r#"{{"version":{STORE_VERSION},"tools_allow_run_command":true,"run_command_promoted":true,{extra}"grants":[]}}"#
-            )
-        };
-        // No browser setting at all, the old guard switch (on or off), and
-        // the `ask` that 0.2.15 wrote by default: all become allow.
-        for extra in [
-            "",
-            r#""browser_guard":true,"#,
-            r#""browser_guard":false,"#,
-            r#""browser_mode":"ask","#,
-            r#""browser_guard":false,"browser_mode":"ask","#,
-        ] {
-            let store = parse_store(&legacy(extra)).expect("legacy parses");
-            assert_eq!(store.browser_mode, ApprovalMode::Allow, "{extra}");
-            assert!(store.browser_mode_promoted, "{extra}");
-            assert_eq!(store.legacy_browser_guard, None, "{extra}");
-        }
-        // Once promoted, the user's ask is respected on every later load.
-        let mut promoted = parse_store(&legacy("")).unwrap();
-        promoted.browser_mode = ApprovalMode::Ask;
-        let json = serde_json::to_string(&promoted).unwrap();
-        assert_eq!(parse_store(&json).unwrap().browser_mode, ApprovalMode::Ask);
-        // An unknown mode fails closed (corrupt store), never permissive.
-        assert!(parse_store(&legacy(r#""browser_mode":"yolo","#)).is_err());
     }
 
     #[test]
@@ -1052,222 +914,80 @@ mod tests {
         assert!(!reloaded.tools_allow_run_command, "explicit OFF sticks");
     }
 
-    // ------------------------------------------------ S13 approval modes --
+    // ------------------------------------- issue #112 permission level --
 
     #[test]
-    fn legacy_grants_load_in_ask_mode() {
-        let raw = r#"{"version":1,"grants":[{"id":"g","canonical_path":"/tmp/x","granted_at":"t","profile_id":"nan"}]}"#;
-        let store = parse_store(raw).expect("legacy parses");
-        assert_eq!(store.grants[0].mode, ApprovalMode::Ask);
+    fn new_stores_start_at_automatic() {
+        let store = default_store();
+        assert_eq!(store.permission_level, PermissionLevel::Automatic);
+        assert!(store.permission_level_promoted);
     }
 
     #[test]
-    fn approval_mode_round_trips_and_parses_strictly() {
-        let mut store = default_store();
-        store
-            .add_grant("g1".into(), "nan", PathBuf::from("/tmp/g"), "t".into())
-            .expect("add");
-        assert_eq!(store.grants[0].mode, ApprovalMode::Ask, "new grants ask");
-        let updated = store.set_mode("g1", ApprovalMode::Allow).expect("allow");
-        assert_eq!(updated.mode, ApprovalMode::Allow);
-        let (dir, _tmp) = tempdir();
-        save(&dir, &store).expect("save");
-        let raw = fs::read_to_string(dir.join(STORE_FILE)).expect("raw");
-        assert!(raw.contains("\"mode\": \"allow\""), "persisted: {raw}");
-        assert_eq!(
-            load_or_seed(&dir).expect("load").grants[0].mode,
-            ApprovalMode::Allow
-        );
-        assert_eq!(ApprovalMode::parse("ask").expect("ask"), ApprovalMode::Ask);
-        assert_eq!(
-            ApprovalMode::parse(" allow ").expect("allow"),
-            ApprovalMode::Allow
-        );
-        for bad in ["ALLOW", "yes", "", "auto"] {
+    fn every_old_store_is_moved_to_automatic_once_and_an_explicit_choice_sticks() {
+        let old = |extra: &str| {
+            format!(
+                r#"{{"version":{STORE_VERSION},"tools_allow_run_command":true,"run_command_promoted":true,{extra}"grants":[{{"id":"g1","canonical_path":"/tmp/a","granted_at":"t","profile_id":"nan","mode":"ask"}},{{"id":"cw","canonical_path":"/Users/a","granted_at":"t","profile_id":"nan","scope":"computer_wide","mode":"allow"}}]}}"#
+            )
+        };
+        for extra in [
+            "",
+            r#""browser_mode":"ask","browser_mode_promoted":true,"#,
+            r#""browser_mode":"allow","browser_mode_promoted":true,"browser_guard":false,"#,
+            r#""permission_level":"ask","#,
+            r#""permission_level":"full","#,
+        ] {
+            let store = parse_store(&old(extra)).expect(extra);
             assert_eq!(
-                ApprovalMode::parse(bad).expect_err("strict").kind,
-                "protocol"
+                store.permission_level,
+                PermissionLevel::Automatic,
+                "{extra}"
             );
+            assert!(store.permission_level_promoted, "{extra}");
+            assert_eq!(store.grants.len(), 2, "{extra}");
         }
+        let mut chosen = parse_store(&old("")).expect("old");
+        chosen.permission_level = PermissionLevel::Ask;
+        let json = serde_json::to_string(&chosen).expect("json");
         assert_eq!(
-            store
-                .set_mode("missing", ApprovalMode::Ask)
-                .expect_err("unknown")
-                .kind,
-            "not_found"
-        );
-    }
-
-    // ------------------------------------- R22 whole-computer modes --
-
-    #[test]
-    fn computer_wide_mode_is_stored_switched_and_persisted() {
-        let mut store = default_store();
-        let grant = store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            PathBuf::from("/Users/x"),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
-        assert_eq!(grant.mode, ApprovalMode::Ask, "default ask");
-        let updated = store.set_mode("cw", ApprovalMode::Allow).expect("allow");
-        assert_eq!(updated.mode, ApprovalMode::Allow);
-        let (dir, _tmp) = tempdir();
-        save(&dir, &store).expect("save");
-        let loaded = load_or_seed(&dir).expect("load");
-        let cw = loaded.computer_wide_grant("nan").expect("cw");
-        assert_eq!(cw.mode, ApprovalMode::Allow, "mode survives a reload");
-        assert_eq!(cw.scope, GrantScope::ComputerWide);
-        // Legacy computer-wide grants (no `mode` field) load as ask.
-        let raw = r#"{"version":1,"grants":[{"id":"cw","canonical_path":"/Users/x","granted_at":"t","profile_id":"nan","scope":"computer_wide"}]}"#;
-        assert_eq!(
-            parse_store(raw).expect("legacy").grants[0].mode,
-            ApprovalMode::Ask
+            parse_store(&json).expect("reload").permission_level,
+            PermissionLevel::Ask
         );
     }
 
     #[test]
-    fn re_enabling_computer_wide_keeps_the_id_and_takes_the_confirmed_mode() {
-        let mut store = default_store();
-        store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            PathBuf::from("/Users/x"),
-            "t".into(),
-            ApprovalMode::Allow,
+    fn the_dropped_fields_are_read_but_never_written_back() {
+        let raw = format!(
+            r#"{{"version":{STORE_VERSION},"browser_mode":"ask","browser_mode_promoted":true,"browser_guard":true,"grants":[{{"id":"g1","canonical_path":"/tmp/a","granted_at":"t","profile_id":"nan","mode":"allow"}}]}}"#
         );
-        let again = store.add_computer_wide_grant(
-            "cw2".into(),
-            "nan",
-            PathBuf::from("/Users/x"),
-            "t2".into(),
-            ApprovalMode::Ask,
-        );
-        assert_eq!(again.id, "cw");
-        assert_eq!(again.mode, ApprovalMode::Ask);
-        assert_eq!(store.grants.len(), 1);
-    }
-
-    fn mixed_store(cw_mode: ApprovalMode) -> GrantsStore {
-        let mut store = default_store();
-        store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            PathBuf::from("/Users/x"),
-            "t".into(),
-            cw_mode,
-        );
-        for (id, path) in [("strict", "/Users/x/Strict"), ("open", "/Users/x/Open")] {
-            store
-                .add_grant(id.into(), "nan", PathBuf::from(path), "t".into())
-                .expect("add");
+        let json = serde_json::to_string(&parse_store(&raw).expect("load")).expect("json");
+        for dropped in ["browser_mode", "browser_guard", r#""mode""#] {
+            assert!(!json.contains(dropped), "{dropped} in {json}");
         }
-        store.set_mode("open", ApprovalMode::Allow).expect("allow");
-        // Another profile's asking folder over the same path never counts.
-        store
-            .add_grant(
-                "other".into(),
-                "helmcode",
-                PathBuf::from("/Users/x/Docs"),
-                "t".into(),
-            )
-            .expect("other");
-        store
-    }
-
-    fn governing(store: &GrantsStore, resolved: &str, path: &str) -> ApprovalMode {
-        let grant = store.grant_by_id(resolved).expect("grant").clone();
-        store.governing_mode(&grant, Path::new(path))
+        assert!(json.contains(r#""permission_level":"automatic""#));
+        assert!(json.contains(r#""permission_level_promoted":true"#));
     }
 
     #[test]
-    fn folder_that_asks_beats_whole_computer_allow() {
-        let store = mixed_store(ApprovalMode::Allow);
-        // Reached through the computer-wide grant (folder not selected in
-        // this conversation) or through the folder itself: it asks.
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/Strict/a.txt"),
-            ApprovalMode::Ask
-        );
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/Strict"),
-            ApprovalMode::Ask
-        );
-        assert_eq!(
-            governing(&store, "strict", "/Users/x/Strict/sub/a.txt"),
-            ApprovalMode::Ask
-        );
-    }
-
-    #[test]
-    fn whole_computer_allow_is_honored_outside_asking_folders() {
-        let store = mixed_store(ApprovalMode::Allow);
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/notes.txt"),
-            ApprovalMode::Allow
-        );
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/Docs/a.txt"),
-            ApprovalMode::Allow,
-            "other profile ignored"
-        );
-        // A sibling whose name only shares a prefix is not inside `Strict`.
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/Strict-old/a.txt"),
-            ApprovalMode::Allow
-        );
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/Open/a.txt"),
-            ApprovalMode::Allow
-        );
-        assert_eq!(
-            governing(&store, "open", "/Users/x/Open/a.txt"),
-            ApprovalMode::Allow
-        );
-    }
-
-    #[test]
-    fn whole_computer_ask_asks_and_never_takes_a_folders_allow_away() {
-        let store = mixed_store(ApprovalMode::Ask);
-        assert_eq!(
-            governing(&store, "cw", "/Users/x/notes.txt"),
-            ApprovalMode::Ask
-        );
-        // S13 unchanged: a folder in allow reached as itself keeps allowing.
-        assert_eq!(
-            governing(&store, "open", "/Users/x/Open/a.txt"),
-            ApprovalMode::Allow
-        );
-    }
-
-    #[test]
-    fn nested_asking_folder_beats_an_allowing_parent_and_uncovered_paths_ask() {
-        let mut store = default_store();
-        store
-            .add_grant("parent".into(), "nan", PathBuf::from("/w"), "t".into())
-            .expect("p");
-        store
-            .add_grant(
-                "child".into(),
-                "nan",
-                PathBuf::from("/w/private"),
-                "t".into(),
-            )
-            .expect("c");
-        store
-            .set_mode("parent", ApprovalMode::Allow)
-            .expect("allow");
-        assert_eq!(
-            governing(&store, "parent", "/w/private/a"),
-            ApprovalMode::Ask
-        );
-        assert_eq!(governing(&store, "parent", "/w/a"), ApprovalMode::Allow);
-        // Fail closed: the resolved grant does not cover the path.
-        assert_eq!(
-            governing(&store, "parent", "/elsewhere/a"),
-            ApprovalMode::Ask
-        );
+    fn an_unknown_level_loads_as_ask_with_or_without_the_marker() {
+        for value in [r#""yolo""#, r#""FULL""#, "3", "null", "{}"] {
+            for marker in [
+                "",
+                r#","permission_level_promoted":false"#,
+                r#","permission_level_promoted":true"#,
+            ] {
+                let raw = format!(
+                    r#"{{"version":{STORE_VERSION},"permission_level":{value}{marker},"grants":[]}}"#
+                );
+                let store = parse_store(&raw).expect("load");
+                assert_eq!(
+                    store.permission_level,
+                    PermissionLevel::Ask,
+                    "{value} {marker}"
+                );
+                assert!(store.permission_level_promoted, "{value} {marker}");
+            }
+        }
     }
 
     #[test]
@@ -1293,13 +1013,7 @@ mod tests {
         assert!(store.scoped_to("nan", &[]).grants_for("nan").is_empty());
 
         // The computer-wide mode is profile-level: never scoped away.
-        store.add_computer_wide_grant(
-            "cw".into(),
-            "nan",
-            PathBuf::from("/Users/x"),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
+        store.add_computer_wide_grant("cw".into(), "nan", PathBuf::from("/Users/x"), "t".into());
         let scoped = store.scoped_to("nan", &[]);
         assert_eq!(ids(&scoped), vec!["other", "cw"]);
         assert!(scoped.computer_wide_grant("nan").is_some());
@@ -1920,20 +1634,8 @@ mod tests {
     fn computer_wide_grant_is_idempotent_and_scoped_per_profile() {
         let (home, _app_data, _guard) = home_with_app_data();
         let mut store = default_store();
-        let first = store.add_computer_wide_grant(
-            "cw1".into(),
-            "nan",
-            home.clone(),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
-        let again = store.add_computer_wide_grant(
-            "cw2".into(),
-            "nan",
-            home.clone(),
-            "t".into(),
-            ApprovalMode::Ask,
-        );
+        let first = store.add_computer_wide_grant("cw1".into(), "nan", home.clone(), "t".into());
+        let again = store.add_computer_wide_grant("cw2".into(), "nan", home.clone(), "t".into());
         assert_eq!(first, again, "re-enabling returns the existing grant");
         assert_eq!(first.scope, GrantScope::ComputerWide);
         assert!(store.computer_wide_grant("nan").is_some());

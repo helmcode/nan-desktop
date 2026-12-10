@@ -275,7 +275,7 @@ mod tests {
                 outcome: "ok".into(),
                 grant_id: Some("g-fix".into()),
                 profile_id: Some("nan".into()),
-                detail: Some("approved by the grant's allow mode (no prompt)".into()),
+                detail: Some("level automatic: ran without asking".into()),
             },
             AuditEntry {
                 ts: timestamp_now_rfc3339(),

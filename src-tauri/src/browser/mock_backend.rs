@@ -18,7 +18,9 @@ use serde_json::Value;
 use super::backend::{BrowserBackend, Point, Region, TabInfo};
 use super::page::{Description, ScrollDirection, Snapshot};
 use super::screenshot::Shot;
+use super::url_policy;
 use super::{Ask, BrowserError, Gates};
+use crate::permissions::{PermissionLevel, Risk};
 
 /// A browser that does what the test scripted and records every primitive
 /// the core asked for (in order, without arguments that vary per run).
@@ -219,11 +221,18 @@ impl BrowserBackend for MockBackend {
     }
 }
 
-/// The app's side, answered from a script: the browser permission mode
-/// and the user's answers to the cards, in order (a missing answer is no).
+/// The app's side, answered from a script: the permission level, the
+/// "Allow in this chat" keys, the audit log and the user's answers to the
+/// cards, in order (a missing answer is no).
 #[derive(Default)]
 pub(super) struct MockGates {
-    pub allow_mode: bool,
+    pub level: PermissionLevel,
+    /// (risk, origin) pairs allowed in this chat.
+    pub chat_allowed: Vec<(Risk, String)>,
+    /// Every audited line: "<event> <action> <host>: <detail>".
+    pub audits: RefCell<Vec<String>>,
+    /// The audit log cannot be written.
+    pub audit_fails: bool,
     pub answers: RefCell<VecDeque<bool>>,
     pub asks: RefCell<Vec<(Ask, String)>>,
     /// The `action_summary` each card in `asks` was shown with.
@@ -243,12 +252,28 @@ impl MockGates {
 }
 
 impl Gates for MockGates {
-    fn allows_without_asking(&self) -> bool {
-        self.allow_mode
+    fn level(&self) -> PermissionLevel {
+        self.level
     }
 
-    async fn ask(&self, _conversation_id: i64, ask: Ask, host: &str) -> bool {
-        self.asks.borrow_mut().push((ask, host.to_string()));
+    fn allowed_in_chat(&self, _conversation_id: i64, risk: Risk, origin: &str) -> bool {
+        self.chat_allowed
+            .iter()
+            .any(|(allowed, allowed_origin)| *allowed == risk && allowed_origin == origin)
+    }
+
+    fn audit(&self, event: &str, action: &str, host: &str, detail: &str) -> Result<(), String> {
+        if self.audit_fails {
+            return Err("cannot write audit log".into());
+        }
+        self.audits
+            .borrow_mut()
+            .push(format!("{event} {action} {host}: {detail}"));
+        Ok(())
+    }
+
+    async fn ask(&self, _conversation_id: i64, ask: Ask, page: &url_policy::ParsedUrl) -> bool {
+        self.asks.borrow_mut().push((ask, page.host.clone()));
         let current = self.current.borrow().clone();
         self.summaries.borrow_mut().push(current);
         self.answers.borrow_mut().pop_front().unwrap_or(false)
@@ -400,6 +425,7 @@ mod core_gates {
         asks: Vec<(Ask, String)>,
         summaries: Vec<Option<String>>,
         notices: Vec<String>,
+        audits: Vec<String>,
         /// The raw answer, as the model gets it.
         raw: String,
     }
@@ -452,6 +478,7 @@ mod core_gates {
             asks: gates.asks.take(),
             summaries: gates.summaries.take(),
             notices: gates.notices.take(),
+            audits: gates.audits.take(),
             raw,
         }
     }
@@ -594,7 +621,7 @@ mod core_gates {
             assert_eq!(
                 outcome.asks,
                 [(
-                    Ask::Sensitive(Sensitive::Irreversible),
+                    Ask::Sensitive(Sensitive::Delete),
                     "shop.example".to_string()
                 )]
             );
@@ -711,7 +738,7 @@ mod core_gates {
             ],
         };
         let irreversible = [(
-            Ask::Sensitive(Sensitive::Irreversible),
+            Ask::Sensitive(Sensitive::Delete),
             "shop.example".to_string(),
         )];
         for (answer, calls, done) in [
@@ -834,7 +861,7 @@ mod core_gates {
     fn a_batch_stops_when_a_click_lands_on_a_site_the_user_declined() {
         let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             next_on_shop(b, s);
-            b.click_lands_on = Some("https://evil.example/".into());
+            b.click_lands_on = Some("http://192.168.1.20/".into());
             *g = MockGates::answering(&[false]);
         };
         let steps = BrowserCall::Batch {
@@ -847,7 +874,7 @@ mod core_gates {
         assert_eq!(error_of(&outcome), "declined");
         assert_eq!(
             outcome.asks,
-            [(Ask::Site { private: false }, "evil.example".to_string())],
+            [(Ask::Site { private: true }, "192.168.1.20".to_string())],
             "one card, not one per later step"
         );
         assert_eq!(outcome.calls, ["describe 6", "click 6 Some(\"Next\")"]);
@@ -1091,7 +1118,7 @@ mod core_gates {
     }
 
     #[test]
-    fn a_delete_button_asks_in_ask_mode_and_runs_in_allow_mode() {
+    fn a_delete_button_asks_below_full_access_and_runs_in_full_access() {
         let ask_mode = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
             on_shop(s, 6, "Delete");
             b.description.field = field("button", "button", "", "Delete");
@@ -1101,14 +1128,14 @@ mod core_gates {
         assert_eq!(
             outcome.asks,
             [(
-                Ask::Sensitive(Sensitive::Irreversible),
+                Ask::Sensitive(Sensitive::Delete),
                 "shop.example".to_string()
             )]
         );
         assert_eq!(outcome.calls, ["describe 6"], "no click call");
         let allow_mode = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             ask_mode(b, g, s);
-            g.allow_mode = true;
+            g.level = PermissionLevel::Full;
         };
         let outcome = run(SHOP, &allow_mode, BrowserCall::Click { element_id: 6 });
         assert_eq!(outcome.answer["ok"], true);
@@ -1137,14 +1164,14 @@ mod core_gates {
         assert_eq!(
             outcome.asks,
             [(
-                Ask::Sensitive(Sensitive::Irreversible),
+                Ask::Sensitive(Sensitive::SendOrPublish),
                 "shop.example".to_string()
             )]
         );
         assert_eq!(outcome.calls, ["describe 3"], "nothing typed");
         let allow_mode = move |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             ask_mode(b, g, s);
-            g.allow_mode = true;
+            g.level = PermissionLevel::Full;
         };
         let outcome = run(SHOP, &allow_mode, typing());
         assert_eq!(outcome.answer["ok"], true);
@@ -1178,9 +1205,9 @@ mod core_gates {
     }
 
     #[test]
-    fn a_local_network_address_asks_even_in_allow_mode() {
+    fn a_local_network_address_asks_even_in_full_access() {
         let prepare = |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
-            g.allow_mode = true;
+            g.level = PermissionLevel::Full;
         };
         let outcome = run(
             "about:blank",
@@ -1203,9 +1230,9 @@ mod core_gates {
     }
 
     #[test]
-    fn an_always_ask_site_asks_even_in_allow_mode_and_once_per_conversation() {
+    fn an_always_ask_site_asks_even_in_full_access_and_once_per_conversation() {
         let prepare = |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
-            g.allow_mode = true;
+            g.level = PermissionLevel::Full;
             g.answers.borrow_mut().push_back(true);
         };
         let outcome = run(
@@ -1238,12 +1265,13 @@ mod core_gates {
         (info, format!("https://{host}/"))
     }
 
-    /// The shop (approved) and a mailbox the user shared (not approved).
+    /// The shop (approved) and a local-network device the user shared
+    /// (not approved).
     fn two_tabs(b: &mut MockBackend, s: &BrowserState) {
         s.approve_site(CONVERSATION, "shop.example");
         b.tabs = vec![
             tab(1, "Shop", "shop.example", true),
-            tab(2, "Inbox (3) - Jane", "mail.example", false),
+            tab(2, "Inbox (3) - Jane", "192.168.1.20", false),
         ];
     }
 
@@ -1258,15 +1286,20 @@ mod core_gates {
         assert_eq!(tabs[0]["site"], "shop.example");
         assert_eq!(tabs[0]["title"], "Shop");
         assert_eq!(tabs[0]["current"], true);
-        assert_eq!(tabs[1]["site"], "mail.example");
+        assert_eq!(tabs[1]["site"], "192.168.1.20");
         assert!(tabs[1].get("title").is_none(), "{}", outcome.raw);
         assert!(!outcome.raw.contains("Jane"));
         assert!(outcome.asks.is_empty(), "listing never asks");
         assert_eq!(outcome.calls, ["tabs"]);
 
-        let allowed = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+        let allowed = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
             two_tabs(b, s);
-            g.allow_mode = true;
+            s.approve_site(
+                CONVERSATION,
+                &url_policy::parse_agent_url("https://192.168.1.20/")
+                    .unwrap()
+                    .site,
+            );
         };
         let outcome = run(SHOP, &allowed, BrowserCall::Tabs { switch_to: None });
         assert_eq!(outcome.answer["tabs"][1]["title"], "Inbox (3) - Jane");
@@ -1283,7 +1316,7 @@ mod core_gates {
         assert_eq!(error_of(&outcome), "declined");
         assert_eq!(
             outcome.asks,
-            [(Ask::Site { private: false }, "mail.example".to_string())]
+            [(Ask::Site { private: true }, "192.168.1.20".to_string())]
         );
         assert_eq!(outcome.calls, ["tabs"], "never read");
 
@@ -1331,16 +1364,19 @@ mod core_gates {
         let outcome = run(SHOP, &approved, call.clone());
         assert_eq!(outcome.calls, ["screenshot 10,20 300x200"]);
         let unapproved = |_: &mut MockBackend, _: &mut MockGates, _: &BrowserState| {};
-        let outcome = run(SHOP, &unapproved, call);
+        let outcome = run("http://192.168.1.20/", &unapproved, call);
         assert_eq!(error_of(&outcome), "declined");
         assert!(outcome.calls.is_empty(), "never captured");
     }
 
     #[test]
-    fn console_and_network_ask_once_per_site_in_ask_mode() {
+    fn console_and_network_ask_every_time_at_the_ask_level() {
         let first = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             s.approve_site(CONVERSATION, "shop.example");
-            *g = MockGates::answering(&[true]);
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                ..MockGates::answering(&[true])
+            };
             b.console = serde_json::json!({"entries": [
                 {"level": "error", "text": "boom token=abc", "origin": "https://shop.example"},
             ]});
@@ -1354,14 +1390,20 @@ mod core_gates {
             "{console}"
         );
 
-        let again = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+        // No per-site memory: every capture asks again, and a missing
+        // answer is no.
+        let again = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             s.approve_site(CONVERSATION, "shop.example");
-            s.allow_capture(CONVERSATION, "shop.example");
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                ..MockGates::answering(&[])
+            };
             b.network = serde_json::json!({"entries": []});
         };
         let outcome = run(SHOP, &again, BrowserCall::Network);
-        assert!(outcome.asks.is_empty(), "once per site and conversation");
-        assert_eq!(outcome.calls, ["network"]);
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(outcome.asks, [(Ask::Capture, "shop.example".to_string())]);
+        assert!(outcome.calls.is_empty(), "never read");
     }
 
     #[test]
@@ -1370,7 +1412,10 @@ mod core_gates {
         // to shop.example; the user approves shop.example's capture only.
         let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             s.approve_site(CONVERSATION, "shop.example");
-            *g = MockGates::answering(&[true, true]);
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                ..MockGates::answering(&[true, true])
+            };
             b.console = serde_json::json!({"entries": [
                 {"level": "log", "text": "a.example secret note", "origin": "https://a.example"},
                 {"level": "log", "text": "shop ready", "origin": "https://shop.example"},
@@ -1400,8 +1445,7 @@ mod core_gates {
     fn console_on_an_always_ask_site_asks_every_time_and_a_no_reads_nothing() {
         let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
             s.approve_site(CONVERSATION, "accounts.google.com");
-            s.allow_capture(CONVERSATION, "accounts.google.com");
-            g.allow_mode = true;
+            g.level = PermissionLevel::Full;
             b.console = serde_json::json!({"entries": []});
         };
         let outcome = run(
@@ -1418,21 +1462,27 @@ mod core_gates {
     }
 
     #[test]
-    fn allow_mode_runs_public_sites_without_a_card_and_says_so_once() {
-        let prepare = |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
-            g.allow_mode = true;
-        };
-        let outcome = run(SHOP, &prepare, BrowserCall::Read);
-        assert_eq!(outcome.answer["ok"], true);
-        assert!(outcome.asks.is_empty());
-        assert_eq!(outcome.notices, ["shop.example"]);
+    fn public_sites_run_without_a_card_at_every_level_and_say_so_once() {
+        for level in [
+            PermissionLevel::Ask,
+            PermissionLevel::Automatic,
+            PermissionLevel::Full,
+        ] {
+            let prepare = move |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
+                g.level = level;
+            };
+            let outcome = run(SHOP, &prepare, BrowserCall::Read);
+            assert_eq!(outcome.answer["ok"], true, "{level:?}");
+            assert!(outcome.asks.is_empty(), "{level:?}");
+            assert_eq!(outcome.notices, ["shop.example"], "{level:?}");
+        }
     }
 
     #[test]
     fn a_redirect_to_an_unapproved_site_drops_its_content() {
         let prepare = |b: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
-            *g = MockGates::answering(&[true, false]);
-            b.open_lands_on = Some("https://evil.example/landing".into());
+            *g = MockGates::answering(&[false]);
+            b.open_lands_on = Some("http://192.168.1.20/landing".into());
         };
         let outcome = run(
             "about:blank",
@@ -1443,14 +1493,11 @@ mod core_gates {
             },
         );
         assert_eq!(error_of(&outcome), "declined");
-        assert!(outcome.raw.contains("evil.example"));
+        assert!(outcome.raw.contains("192.168.1.20"));
         assert_eq!(outcome.calls, ["open"], "never read");
         assert_eq!(
             outcome.asks,
-            [
-                (Ask::Site { private: false }, "shop.example".to_string()),
-                (Ask::Site { private: false }, "evil.example".to_string()),
-            ]
+            [(Ask::Site { private: true }, "192.168.1.20".to_string())]
         );
     }
 
@@ -1574,5 +1621,228 @@ mod core_gates {
         let outcome = run(SHOP, &prepare, BrowserCall::Click { element_id: 1 });
         assert_eq!(error_of(&outcome), "stale_element");
         assert!(outcome.calls.is_empty());
+    }
+
+    #[test]
+    fn sending_allowed_in_this_chat_runs_only_on_the_same_origin() {
+        // Level Ask, a "Send" button (element 6, a send label) on SHOP.
+        fn send_button(b: &mut MockBackend, s: &BrowserState) {
+            on_shop(s, 6, "Send");
+            b.description.field = field("button", "button", "", "Send");
+        }
+        let allowed = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            send_button(b, s);
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                chat_allowed: vec![(Risk::BrowserSendOrPublish, "https://shop.example".into())],
+                ..MockGates::answering(&[])
+            };
+        };
+        let outcome = run(SHOP, &allowed, BrowserCall::Click { element_id: 6 });
+        assert_eq!(outcome.answer["ok"], true);
+        assert!(outcome.asks.is_empty(), "no card: allowed in this chat");
+        assert_eq!(
+            outcome.calls,
+            ["describe 6", "click 6 Some(\"Send\")", "read"]
+        );
+        assert_eq!(
+            outcome.audits,
+            [
+                "run browser_click shop.example: level ask".to_string(),
+                "decide browser_irreversible shop.example: level ask: allowed in this chat"
+                    .to_string(),
+            ]
+        );
+        // A different origin (a port) is a different resource: the card
+        // asks, and answered no nothing is clicked.
+        let other_origin = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            send_button(b, s);
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                chat_allowed: vec![(
+                    Risk::BrowserSendOrPublish,
+                    "https://shop.example:8443".into(),
+                )],
+                ..MockGates::answering(&[])
+            };
+        };
+        let outcome = run(SHOP, &other_origin, BrowserCall::Click { element_id: 6 });
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(
+            outcome.asks,
+            [(
+                Ask::Sensitive(Sensitive::SendOrPublish),
+                "shop.example".to_string()
+            )]
+        );
+        assert_eq!(outcome.calls, ["describe 6"], "nothing clicked");
+        assert_eq!(
+            outcome.audits,
+            [
+                "run browser_click shop.example: level ask".to_string(),
+                "decide browser_irreversible shop.example: level ask: asked".to_string(),
+                "deny browser_irreversible shop.example: level ask: asked".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_delete_is_never_allowed_in_this_chat() {
+        let prepare = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 6, "Delete");
+            b.description.field = field("button", "button", "", "Delete");
+            g.chat_allowed = vec![
+                (Risk::BrowserDelete, "https://shop.example".into()),
+                (Risk::BrowserSendOrPublish, "https://shop.example".into()),
+            ];
+        };
+        let outcome = run(SHOP, &prepare, BrowserCall::Click { element_id: 6 });
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(
+            outcome.asks,
+            [(
+                Ask::Sensitive(Sensitive::Delete),
+                "shop.example".to_string()
+            )]
+        );
+        assert_eq!(outcome.calls, ["describe 6"], "nothing clicked");
+    }
+
+    #[test]
+    fn a_browser_step_that_cannot_be_audited_never_runs_or_asks() {
+        // Level Full, the "Send" button on SHOP: the click is never
+        // recorded, so it never runs and no card opens.
+        let send = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 6, "Send");
+            b.description.field = field("button", "button", "", "Send");
+            g.level = PermissionLevel::Full;
+            g.audit_fails = true;
+        };
+        let outcome = run(SHOP, &send, BrowserCall::Click { element_id: 6 });
+        assert_eq!(error_of(&outcome), "audit_failed");
+        assert!(outcome.calls.is_empty(), "never clicked");
+        assert!(outcome.asks.is_empty(), "no card");
+
+        // Level Ask, console on SHOP: no card, no console call.
+        let console = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            g.level = PermissionLevel::Ask;
+            g.audit_fails = true;
+            b.console = serde_json::json!({"entries": []});
+        };
+        let outcome = run(SHOP, &console, BrowserCall::Console);
+        assert_eq!(error_of(&outcome), "audit_failed");
+        assert!(outcome.asks.is_empty(), "no card");
+        assert!(outcome.calls.is_empty(), "no console call");
+
+        // Opening a local-network address (level Automatic): its decision
+        // cannot be recorded, so nothing opens.
+        let local = |_: &mut MockBackend, g: &mut MockGates, _: &BrowserState| {
+            g.audit_fails = true;
+        };
+        let outcome = run(
+            "about:blank",
+            &local,
+            BrowserCall::Open {
+                url: "http://192.168.1.20/admin".into(),
+                new_tab: false,
+            },
+        );
+        assert_eq!(error_of(&outcome), "declined");
+        assert!(outcome.asks.is_empty(), "no card");
+        assert!(outcome.calls.is_empty(), "never opened");
+    }
+
+    #[test]
+    fn every_browser_card_is_audited_before_it_opens_and_with_its_answer() {
+        // Level Ask, console on SHOP answered yes.
+        let yes = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                ..MockGates::answering(&[true])
+            };
+            b.console = serde_json::json!({"entries": []});
+        };
+        let outcome = run(SHOP, &yes, BrowserCall::Console);
+        assert_eq!(
+            outcome.audits,
+            [
+                "run browser_console shop.example: level ask".to_string(),
+                "decide browser_devtools shop.example: level ask: asked".to_string(),
+                "approve browser_devtools shop.example: level ask: asked".to_string(),
+            ]
+        );
+        // Answered no: the last line is a deny.
+        let no = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            *g = MockGates {
+                level: PermissionLevel::Ask,
+                ..MockGates::answering(&[false])
+            };
+            b.console = serde_json::json!({"entries": []});
+        };
+        let outcome = run(SHOP, &no, BrowserCall::Console);
+        assert_eq!(error_of(&outcome), "declined");
+        assert_eq!(outcome.audits.len(), 3);
+        assert!(
+            outcome.audits[2].starts_with("deny browser_devtools"),
+            "{:?}",
+            outcome.audits
+        );
+        // Level Automatic, console on SHOP: no card.
+        let free = |b: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+            b.console = serde_json::json!({"entries": []});
+        };
+        let outcome = run(SHOP, &free, BrowserCall::Console);
+        assert_eq!(outcome.answer["ok"], true);
+        assert_eq!(
+            outcome.audits,
+            [
+                "run browser_console shop.example: level automatic".to_string(),
+                "decide browser_devtools shop.example: level automatic: ran without asking"
+                    .to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_browser_action_is_recorded_before_it_runs() {
+        // A Batch of two reads on SHOP: each step is recorded before it
+        // runs.
+        let batch = |_: &mut MockBackend, _: &mut MockGates, s: &BrowserState| {
+            s.approve_site(CONVERSATION, "shop.example");
+        };
+        let outcome = run(
+            SHOP,
+            &batch,
+            BrowserCall::Batch {
+                steps: vec![(BrowserCall::Read, None), (BrowserCall::Read, None)],
+            },
+        );
+        assert_eq!(
+            outcome.audits,
+            [
+                "run browser_read shop.example: level automatic".to_string(),
+                "run browser_read shop.example: level automatic".to_string(),
+            ]
+        );
+        // A read that cannot be recorded does not run.
+        let blocked = |_: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            on_shop(s, 1, "A");
+            g.audit_fails = true;
+        };
+        let outcome = run(SHOP, &blocked, BrowserCall::Read);
+        assert_eq!(error_of(&outcome), "audit_failed");
+        assert!(outcome.calls.is_empty(), "nothing read");
+        // Listing tabs is an action too.
+        let tabs = |b: &mut MockBackend, g: &mut MockGates, s: &BrowserState| {
+            two_tabs(b, s);
+            g.audit_fails = true;
+        };
+        let outcome = run(SHOP, &tabs, BrowserCall::Tabs { switch_to: None });
+        assert_eq!(error_of(&outcome), "audit_failed");
+        assert!(outcome.calls.is_empty(), "no tabs call");
     }
 }
