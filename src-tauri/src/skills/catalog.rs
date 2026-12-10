@@ -114,7 +114,7 @@ pub fn local_candidate(skills_dir: &Path, local: LocalSkill) -> Candidate {
 #[derive(Debug)]
 pub enum TeamRead {
     /// The active profile has no team cache.
-    None,
+    NoCache,
     /// The team cache index could not be read.
     Failed,
     Read(skills_team::Adopted),
@@ -143,7 +143,7 @@ impl Catalog {
             skills_dir,
             store::list_local(skills_dir).ok(),
             match team_dir.map(skills_team::adopted) {
-                None => TeamRead::None,
+                None => TeamRead::NoCache,
                 Some(Err(_)) => TeamRead::Failed,
                 Some(Ok(adopted)) => TeamRead::Read(adopted),
             },
@@ -165,7 +165,7 @@ impl Catalog {
         let team_failed = matches!(team, TeamRead::Failed);
         let adopted = match team {
             TeamRead::Read(adopted) => adopted,
-            TeamRead::None | TeamRead::Failed => skills_team::Adopted::default(),
+            TeamRead::NoCache | TeamRead::Failed => skills_team::Adopted::default(),
         };
         let linked: BTreeSet<&str> = adopted
             .links
@@ -582,7 +582,7 @@ mod tests {
                 local_skill("a", "kept", false),
                 local_skill("b", "stuck", true),
             ]),
-            TeamRead::None,
+            TeamRead::NoCache,
         );
         assert_eq!(catalog.connected_keys(), ["kept"]);
         assert_eq!(
