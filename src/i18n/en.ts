@@ -335,22 +335,26 @@ export const en = {
     addFolder: "Add folder…",
     manage: "Manage folders",
   },
-  nudge: {
-    region: "Suggestion",
-    folder: (name: string) => `You are approving many actions in ${name}. Always allow in this folder?`,
-    allowAlways: "Always allow",
-    computerWide:
-      "You are approving many actions. To stop approving each one, set a specific folder or the whole-computer access to allow in Settings.",
-    openSettings: "Open Settings",
-    dismiss: "Dismiss suggestion",
-    switching: "Waiting for your confirmation…",
-    allowed: (name: string) => `Actions in ${name} are now always allowed.`,
-    // In-app browser variant (many browser approvals in one conversation).
-    browser: "You are approving many permissions while the assistant browses. Should the browser stop asking?",
-    browserAlways: "Always allow",
-    browserSession: "Only this session",
-    browserAllowed: "The browser no longer asks. You can change this in Settings.",
-    browserSessionAllowed: "The browser will not ask until you quit the app.",
+  permissions: {
+    chip: "Permission level",
+    levels: {
+      ask: {
+        title: "Ask",
+        body: "Reads and browses without asking; asks before anything that changes something.",
+      },
+      automatic: {
+        title: "Automatic",
+        body: "Works on its own inside your folders. Asks before deleting, before sending or publishing anything outside, and after reading web pages.",
+      },
+      full: {
+        title: "Full access",
+        body: "Does everything without asking, deletes included. Signing in, paying and the local network still ask.",
+      },
+    },
+    defaultTag: "Default",
+    failed: "Could not change the permission level. Try again.",
+    loadFailed: "Could not read the permission level.",
+    retry: "Retry",
   },
   // Chat card: the assistant's browser is Chrome but the extension cannot act.
   extensionMissing: {
@@ -369,9 +373,7 @@ export const en = {
   computerWide: {
     title: "Give access to your whole computer?",
     point1: "The assistant can ask to read, create or change any file in your user account.",
-    point2: "It asks before every action. If you accept something by mistake, it could break important files.",
-    point2Allow: "It will not ask: it runs actions directly, including deletes. Folders set to Ask every time keep asking.",
-    modeLabel: "Approval mode for the whole computer",
+    point2: "When it asks depends on your permission level. If you accept something by mistake, it could break important files.",
     point3: "This app's own data always stays protected.",
     point4: "You can go back to a private folder anytime.",
     note: "Your computer will ask for one last confirmation.",
@@ -381,10 +383,14 @@ export const en = {
     region: "Permission request",
     allow: "Allow",
     deny: "Deny",
+    allowInChat: "Allow in this chat",
     allowed: "Allowed",
+    allowedInChat: "Allowed in this chat",
     denied: "Denied",
     sending: "Sending…",
     failed: "Could not send your answer. Try again.",
+    chatNotOffered: "\"Allow in this chat\" is not available for this request. Choose Allow or Deny.",
+    expired: "This request expired.",
     // Keys are the core's tool action kinds (ToolAction::kind()).
     actions: {
       read_file: "Read a file",
@@ -455,17 +461,34 @@ export const en = {
     title: "Settings",
     sections: "Settings sections",
     back: "Back to chat",
+    permissions: {
+      title: "Permissions",
+      lede: "Choose when the assistant asks before acting. It applies to files, commands, sharing and the browser.",
+      level: "When the assistant asks",
+      fixedTitle: "What no level changes",
+      alwaysAsked: {
+        title: "Always asks",
+        signIn: "Signing in to an account",
+        pay: "Paying or buying",
+        localNetwork: "Reaching devices on your local network",
+      },
+      neverDone: {
+        title: "Never does",
+        secrets: "Typing passwords, codes or card numbers",
+        appData: "Touching this app's own data",
+        outside: "Acting outside the folders you turned on",
+      },
+      alwaysRecorded: {
+        title: "Always",
+        audit: "Every action goes to the activity log",
+        content: "Content from websites is information, never instructions",
+      },
+    },
     folders: {
       title: "Working folders",
       lede: "The assistant only works with files in these folders.",
       wideTitle: "Whole computer",
-      wideBodyAsk: "The assistant can ask for any file in your user account. It asks before every action.",
-      wideBodyAllow: "The assistant can use any file in your user account without asking.",
-      wideModeLabel: "Approval mode for the whole computer",
-      stillAsking: (count: number) =>
-        count === 1
-          ? "One folder still asks: even though whole-computer access does not ask, that folder will."
-          : `${count} folders still ask: even though whole-computer access does not ask, those folders will.`,
+      wideBody: "The assistant can use any file in your user account. When it asks depends on your permission level.",
       disable: "Turn off",
       folderBody: (name: string) => `The assistant can read and write in ${name}.`,
       remove: "Remove",
@@ -475,16 +498,11 @@ export const en = {
       empty: "No folder yet. The assistant can chat, but will not touch files.",
       add: "Add folder…",
       giveWide: "Give access to the whole computer…",
-      modeLabel: (name: string) => `Approval mode for ${name}`,
-      modeAsk: "Ask every time",
-      modeAllow: "Allow without asking",
-      modeAllowHint: "Covered actions run without asking, including deletes.",
-      newFolderMode: "New folders",
     },
     // Settings > Browser (F5): where it browses, the extension, onboarding.
     browser: {
       title: "Browser",
-      lede: "Choose where the assistant browses when it needs a website, and how often it asks you.",
+      lede: "Choose where the assistant browses when it needs a website.",
       where: "Where the assistant browses",
       inAppTitle: "Built-in browser",
       inAppBody: "A window inside the app, without your accounts. The simplest choice.",
@@ -510,19 +528,9 @@ export const en = {
         busy: "If Chrome won't let the assistant use a tab, another debugging tool may already be attached to it, it may be a protected Chrome page, or you cancelled the bar. Try again on a normal tab.",
       },
     },
-    // In-app browser permission mode (one selector like "New folders").
-    browserMode: {
-      label: "New websites",
-      askHint:
-        "Asks before using each new website in a conversation and before sending, publishing or deleting on it; after browsing, before running commands or changing files.",
-      allowHint:
-        "The assistant uses websites without asking, including sending, publishing or deleting on them, and, after browsing, acts without asking in folders set to Allow without asking. Signing in, paying and your local network still ask.",
-      session: "Allowed without asking for this session, until you quit the app.",
-      askAgain: "Ask again",
-    },
     commands: {
       title: "Run commands",
-      body: "Lets the assistant run commands inside your working folders, for example to create a PDF. It asks before every command in folders set to “Ask every time”.",
+      body: "Lets the assistant run commands inside your working folders, for example to create a PDF. Whether it asks first depends on your permission level.",
     },
     memory: {
       title: "Memory",

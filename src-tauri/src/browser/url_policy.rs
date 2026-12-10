@@ -70,13 +70,13 @@ pub struct ParsedUrl {
     pub site: String,
     /// Local network / loopback address: always needs an explicit approval.
     pub private: bool,
-    /// On the fixed list of sites that ask in every permission mode
+    /// On the fixed list of sites that ask at every permission level
     /// ([`always_asks`], D09).
     pub always_ask: bool,
 }
 
-/// Sites the agent never uses without a card, whatever the browser
-/// permission mode (D09): sign-in providers, payment gateways, banks,
+/// Sites the agent never uses without a card, at every permission level
+/// (D09): sign-in providers, payment gateways, banks,
 /// password managers, cloud consoles and the Chrome Web Store. Each entry
 /// matches the host and every subdomain of it, whole labels only.
 const ALWAYS_ASK: &[&str] = &[

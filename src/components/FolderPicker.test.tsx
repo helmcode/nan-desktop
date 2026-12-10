@@ -11,7 +11,7 @@ import { FolderPicker } from "./FolderPicker";
 afterEach(cleanup);
 
 function grant(id: string, path: string, overrides: Partial<GrantView> = {}): GrantView {
-  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", mode: "ask", ...overrides };
+  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", ...overrides };
 }
 
 const PROYECTO = grant("g1", "/Users/ana/Proyecto");
@@ -21,15 +21,12 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     folders: [PROYECTO, FOTOS],
     computerWide: null,
-    modes: {},
     busy: false,
     error: "",
     clearError: vi.fn(),
     refresh: vi.fn(async () => {}),
-    addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
-    setMode: vi.fn(async () => null),
     enableComputerWide: vi.fn(async () => true),
     disableComputerWide: vi.fn(async () => {}),
     removeGrant: vi.fn(async () => {}),
@@ -124,7 +121,7 @@ describe("FolderPicker", () => {
     expect(onChange).toHaveBeenLastCalledWith(["g1"]);
   });
 
-  it("keeps the whole-computer mode visible and asks before enabling it", () => {
+  it("keeps whole-computer access visible and asks before enabling it", () => {
     const { onAskComputerWide } = renderPicker(workspace(), []);
     fireEvent.click(chip());
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Whole computer, at your own risk" }));

@@ -55,8 +55,12 @@ through the same private channel; we route them to the right team.
   [Credential storage](#credential-storage) below).
 - **Model output is sanitized** (rehype-sanitize last) before rendering; raw
   HTML is never rendered.
-- **Tool executor (when enabled) asks per action**: model proposes, user
-  approves; file access is granted per folder.
+- **The Rust core decides when the assistant asks**: the model proposes,
+  and one global permission level (Ask, Automatic by default, or Full
+  access) together with the action's risk decides whether the user approves
+  it first; signing in, paying and the local network ask at every level.
+  File access is granted per folder (see
+  [Permission level](#permission-level)).
 - **Local data is isolated per signed-in user** (see
   [Per-user data realms](#per-user-data-realms) below): another account on the
   same device, even of the same tenant, sees nothing of yours.
@@ -86,24 +90,26 @@ through the same private channel; we route them to the right team.
   allowlist in the Rust core (`src-tauri/src/artifacts.rs`). Helmcode links
   are limited to org members or the whole org; NaN links to NaN members, who
   must sign in to open them. A detected secret needs its own confirmation.
-- **A share the assistant starts always asks.** The `share_artifact` tool
-  (offered only when shared links are on for the account) lets the
-  assistant share a file by talking, through the same core checks as the
-  manual Share (grants, type sniffing, 8 MiB cap, secret pre-scan). It is
-  never automatic: every share shows an inline card (or the native dialog
-  when a computer-wide grant governs the file) naming the file by its FULL
+- **A share the assistant starts asks below Full access.** The
+  `share_artifact` tool (offered only when shared links are on for the
+  account) lets the assistant share a file by talking, through the same
+  core checks as the manual Share (grants, type sniffing, 8 MiB cap, secret
+  pre-scan). At the Ask and Automatic levels every share shows an inline
+  card (or the native dialog when a computer-wide grant governs the file),
+  and "Allow in this chat" is never offered for it; at Full access (which
+  the user confirmed in a native dialog that names sharing) it runs without
+  a card. The card names the file by its FULL
   path (home shown as `~`; a website or file written in this conversation
   is labeled as such; a symlink is named by its real path and refused),
   with control, line-separator and bidi/format characters in names, paths
   and titles replaced by U+FFFD so nothing can fake a line or reorder the
   text, the file name and the whole wrapped location always visible, the
   model's title labeled as "Title:", who gets it
-  and the expiry, in every folder mode, including "allow without asking"
-  and after browsing. Share answers never feed the "always allow"
-  suggestion. Approval fatigue is capped: after the user declines a share,
+  and the expiry. Approval fatigue is capped: after the user declines a share,
   the same reply cannot ask again, and one reply asks at most 3 times. For a public link or community recipients the card
   carries the risk copy, and the core adds `risk_ack` to the upload only
-  after the user's "Allow"; neither the model (unknown arguments are
+  after the user's "Allow" (or, at Full access, the user's confirmation of
+  that level); neither the model (unknown arguments are
   refused) nor the renderer (it can only answer a request the core
   created) can set it. The tool never sets `secret_ack`: a file that looks
   like it holds a credential is refused and the user is pointed to the
@@ -119,8 +125,9 @@ through the same private channel; we route them to the right team.
 - **The assistant's browser is isolated and supervised.** Remote pages run
   in their own window with no access to any app or plugin command, a
   private non-persistent data store, no downloads, http/https only; the
-  assistant asks before using each site, never types secrets and asks
-  before every sign-in or payment (see [In-app browser](#in-app-browser)).
+  assistant asks before using a local-network address or a site on the
+  always-ask list, never types secrets and asks before every sign-in or
+  payment, at every permission level (see [In-app browser](#in-app-browser)).
 - **Crash logs are redacted.** Errors reaching the recovery screen are logged
   with tokens (`sk-`, `hke_`, `nan_`, `Bearer`, JWTs) redacted.
 
@@ -199,7 +206,8 @@ folder grants. Every user-identifying store now lives in a per-user realm:
   stored and the previously open realm does not change.
 - **Realm folder:** `<app data>/realms/<hex(sha256(realm key))[0..16 bytes]>`
   (mode `0700`) holds `chat.db`, local skills, the org skills cache,
-  `tools.json` (folder grants, approval modes, run_command switch), the tools
+  `tools.json` (folder grants, `permission_level`, run_command switch,
+  browser backend), the tools
   audit log and `memory.json`.
 - **Binding:** `profiles.json` (schema v3) records the user bound to each
   profile (id, email, realm hash). It lives outside the vault on purpose: a
@@ -344,6 +352,143 @@ server text: a `201` shows the app's localized thank-you as the toast, a
 other failure the app's own copy. Redirects are not followed and the reply
 is read with a 16 KiB cap.
 
+## Permission level
+
+Implementation: `src-tauri/src/permissions/` (level: `level.rs`; risk
+classes: `risk.rs`; decision table: `decide.rs`; "Allow in this chat":
+`chat_allow.rs`; outside-content guard: `guard.rs`; storage and
+migration: `store.rs`; IPC: `commands.rs`). Its callers are the file and
+command approvals (`src-tauri/src/tools/approvals.rs`), `share_artifact`
+(`src-tauri/src/tools/share_artifact.rs`) and the browser gates
+(`src-tauri/src/browser/mod.rs`); the settings view and the composer chip
+live in `src/permissions/`.
+
+One setting per signed-in user decides when the assistant asks before
+acting, for files, commands, sharing and the browser alike:
+
+| Level | What it does |
+|---|---|
+| **Ask** | Reads and browses without asking; asks before anything that changes something. |
+| **Automatic** (default) | Works on its own inside the user's folders; asks before deleting, moving, sharing, sending or publishing, and after reading outside content in the current task. |
+| **Full access** | Does everything without asking. Signing in, paying and the local network still ask. |
+
+The level is set in Settings > Permissions or from the chip under the
+composer, next to the working folder; both are views of the same stored value.
+
+**Decision table.** The core gives every action a risk class and decides
+with one pure function (`permissions::decide`), unit-tested cell by cell.
+Any action kind the core does not know is treated as always-ask (fail
+closed).
+
+| Action (risk class) | Ask | Automatic | Full access |
+|---|---|---|---|
+| Read or list files (`read_file`, `list_files`) | runs | runs | runs |
+| Create or change files (`write_file`, `replace_file`, `save_image`, `write_website`) | asks | runs ¹ | runs |
+| Move or delete files (`move_path`, `delete_path`) | asks | asks | runs |
+| Run a command (`run_command`, only while its switch is on) | asks | runs ¹ | runs |
+| Share a file as a link (`share_artifact`) | asks | asks | runs |
+| Use a public website | runs | runs | runs |
+| Read a site's console and network activity | asks | runs | runs |
+| Send, publish or delete on a website | asks | asks | runs |
+| Sign in, pay, a local-network address, a site on the always-ask list | asks | asks | asks |
+
+¹ **Outside-content guard** (`BrowsingGuard`). Web pages can carry
+instructions aimed at the assistant. Once any browser result has been fed
+to the model in a conversation (a failed browser call counts too), file
+changes and commands of that conversation ask in Automatic until the user
+sends their next message there (a "Continue" does not end it; the guard
+ends only once the new message has been saved). Reads stay free. In Ask
+those actions already ask; in Full access the guard is off. The card (or
+the native dialog under a computer-wide grant) says it asks because the
+assistant visited web pages in this task, and the audit line says so too.
+The guard is held in memory only and ends when the conversation is deleted
+or the account switches; it fails closed (an unreadable state counts as
+"browsed"). Browser specifics: [In-app browser](#in-app-browser).
+
+**Always asked, at every level** (Full access included): submitting a
+sign-in, paying or buying, opening a local-network address, using a site on
+the always-ask list (sign-in providers, payment gateways, banks, password
+managers, cloud consoles, the Chrome Web Store; see
+[In-app browser](#in-app-browser)), and any action kind this version does
+not know. "Allow in this chat" is never offered for these.
+
+**What no level changes.** The assistant never types passwords, one-time
+codes or card numbers; the app's own data folder and the sensitive
+deny-lists stay off limits whatever the grant; and it only acts inside
+the folders the user turned on and with the switches the user set
+(`run_command`). Every decision is written to the audit log.
+
+**Where it asks.** An inline approval card in the chat (Allow, "Allow in
+this chat" when offered, Deny), created by the core and only answerable
+by id while pending; when a computer-wide grant governs either end of a
+file action or the shared file, the core's native per-action dialog
+instead. A card that is not answered in time counts as declined.
+
+**"Allow in this chat"** (`ChatAllows`). Answering a card with it runs the
+action and stops asking for the same action class on the same resource for
+the rest of that conversation, at any level and even while the
+outside-content guard is on:
+
+- file changes in one working folder (keyed by the folder grant);
+- commands in one working folder (keyed by the folder grant);
+- sending or publishing on one website, keyed by the verified page's
+  origin (scheme, host and port), never by what the page claims.
+
+It is never offered for moves, deletes (files or on a website), shares or
+anything that always asks, nor on native dialogs. The core chooses what a
+card would allow when it creates the card, never the renderer; the answer
+is audited first and committed only if the account and the conversation
+are still the ones the card was shown for. The allows live in memory only,
+are never written to disk, and end when the conversation is deleted, the
+account switches or the app quits. A lock failure reads as "not allowed".
+
+**Full access needs a native confirmation.** Raising the level to Full
+access opens a native dialog from the Rust core (the app window cannot
+fake or click it) that says the assistant will create, change, move and
+delete files, run commands, share files as links and send, publish or
+delete on websites without asking, that web content can try to trick it,
+and what still asks. Cancelling keeps the stored level and is audited.
+Lowering the level never asks.
+
+**Storage.** The level is stored per account as `permission_level` (`ask`,
+`automatic`, `full`) in the realm's `tools.json`, next to a one-shot
+marker `permission_level_promoted`. A store without the marker is
+migrated once on load: every store written before the level existed starts
+at Automatic, whatever its older per-folder or browser settings were
+(those old fields are accepted on read, dropped and never written again),
+and an explicit choice made afterwards is kept. A `permission_level` value
+this version does not know loads as Ask (fail closed), and so does a store
+that cannot be read; the IPC refuses unknown values instead of mapping
+them.
+
+**Audit** (tools audit log; hosts and paths only, never content):
+
+- level changes: event `settings`, action `permission_level`, outcome `ok`
+  with the new level, written BEFORE the change (if it cannot be written
+  the level does not change), `error` when the store could not be saved,
+  `ignored` when Full access was declined in the native dialog;
+- file and command proposals: event `approve` with the action kind,
+  outcome `ok` (runs) or `asked`, and a detail naming the level and the
+  reason (`ran without asking`, `allowed in this chat`, `asked`, or asked
+  because the assistant read web pages in this task); a declined card is
+  recorded as a deny;
+- browser steps: a `decide` line with the level and reason before a step
+  runs or its card opens, then `approve` or `deny` with the host; every
+  browser action is recorded as `run` with the level before it runs. An
+  audit line that cannot be written refuses the step;
+- `share_artifact`: `approve` or `deny` with the level and reason, before
+  anything is uploaded;
+- "Allow in this chat": event `approve`, action `allow_in_chat`, outcome
+  `ok` naming the risk class (written before the allow is committed) or
+  `rejected` with the reason.
+
+**IPC.** `permissions_get_level` returns the stored level;
+`permissions_set_level(level)` stores `ask`, `automatic` or `full` (Full
+access only after the native confirmation) and returns the level in force
+afterwards; `permissions_allow_in_chat(approval_id)` answers a pending card
+that offered it. The renderer can only read the level, request a change
+the core confirms, and answer requests the core created.
+
 ## In-app browser
 
 Implementation: `src-tauri/src/browser/` (design: `mod.rs`; addresses:
@@ -409,7 +554,8 @@ can stop the assistant from the browser bar in the chat window.
   button), the reply driving it stops and the browser tools refuse until
   the user sends their next message.
 - **Realm switch.** Signing in or out closes the browser and forgets every
-  site approval.
+  site approval, every "Allow in this chat" and every outside-content
+  guard.
 
 **How the assistant sees and acts.** Page scripts run through the engine's
 native script-evaluation callback (never through IPC), are parameterized
@@ -442,47 +588,44 @@ address (never the page's own claim) and drops the result when the page
 moved to another site, or from a public site to a local-network address,
 meanwhile.
 
-**Approval policy.**
-- **Browser permission mode.** One setting (Settings, Working folders,
-  "Navegador": "Preguntar siempre" / "Permitir sin preguntar", stored per
-  signed-in user as `browser_mode` in `tools.json`, default `ask`) decides
-  the two browser questions below that are about convenience: the per-site
-  card and the post-browsing guard. `allow` turns both off. Switching to
-  `allow` is confirmed by a native dialog the app window cannot fake (and
-  audited); switching back to `ask` needs nothing. The chat may suggest it
-  after three browser approvals in a conversation (new-site cards and
-  post-browsing approvals; any denial resets; once per conversation) with
-  "Permitir siempre" (stores `allow`) or "Solo en esta sesión" (an
-  in-memory allow, never persisted, cleared when the app quits, on every
-  sign-in/sign-out and when the user picks "Preguntar siempre"); both go
-  through the same native confirmation. A store written by 0.2.14 with the
-  old guard switch turned off migrates to `allow`. The mode NEVER changes
-  the rules that ask or refuse in every mode: local-network addresses,
-  sign-ins and payments, and secret fields (below).
-- **Per site, per conversation.** In `ask` mode the first action on a site
-  (host, `www.` ignored, subdomains separate) asks with an inline card; a
-  yes covers that site for the rest of the conversation (until the app
-  restarts or the account changes). This holds whatever the folder modes
-  are: only the browser permission mode decides it. Public sites run
-  without asking only when that mode allows (stored or for this session);
-  this is re-evaluated on every action and never remembered, so switching
-  back to "ask" takes effect at once. The chat still shows a "Using <host>" line for each
-  new site. A pending card brings the chat
-  window to the front; the browser opens beside the chat without taking
-  the focus.
-- **Local network asks in every mode** (once per conversation): loopback,
+**Approval policy.** Browser steps follow the
+[permission level](#permission-level) like every other action; the rules
+below are its browser rows. The outside-content guard does not apply to
+browser steps: browsing is what turns it on.
+- **Public sites run at every level.** Using a public site (host, `www.`
+  ignored, subdomains separate) never shows a card. This is decided again
+  on every action and never remembered, so the rules below (a page that
+  moved to the local network or to an always-ask site) apply at once. The
+  chat shows a "Using <host>" line once per site and conversation. A
+  pending card brings the chat window to the front; the browser opens
+  beside the chat without taking the focus.
+- **Always-ask sites ask at every level** (D09), Full access included:
+  sign-in providers, payment gateways and wallets, banks, password
+  managers, cloud consoles and the Chrome Web Store (a fixed list in
+  `url_policy.rs`, matching the host and its subdomains, whole labels
+  only). A yes covers that site for the rest of the conversation (until the
+  app restarts or the account changes).
+- **Local network asks at every level** (once per conversation, like the
+  always-ask sites): loopback,
   RFC 1918, link-local, CGNAT, 198.18.0.0/15, IPv6 ULA and site-local,
   IPv4-mapped/compatible, NAT64 and 6to4 addresses, single-label and
   `.local`/`.lan`/`.internal` names. DNS answers are not inspected: a public name that resolves to a
   private address is treated as public.
-- **Secrets are never typed by the assistant**, in any mode: password,
+- **Secrets are never typed by the assistant**, at any level: password,
   verification-code and card fields (by type, `autocomplete` and
   name/label) are refused, and the page script refuses password fields a
   second time. The assistant asks the user to fill them in themselves.
-- **Sign-ins and payments ask every time**, even in allow mode: submitting
+- **Sign-ins and payments ask every time**, at every level, Full access
+  included: submitting
   a form that has a password or card field, pressing a control whose label
   reads like a payment or purchase, or pressing a sign-in control on a page
-  that shows a password field.
+  that shows a password field. "Allow in this chat" is never offered.
+- **Sending, publishing and deleting on a website** (D11, detection under
+  [Browser extension](#browser-extension); the same gate runs for both
+  backends) ask at Ask and Automatic and run at Full access. "Allow in this
+  chat" on a send or publish card covers sending and publishing on that
+  page's origin (scheme, host and port) for the rest of the conversation;
+  a delete card never offers it.
 - **Time of check vs time of use.** The policy checks an element, then a
   second script acts on it; a hostile page can swap the element in
   between (the element registry lives in the page). The core refuses a
@@ -491,20 +634,22 @@ meanwhile.
   the label and refuse as stale when it changed since the check, which
   closes the honest-page cases; a hostile page can still
   defeat it, which is why the policy is friction, not isolation.
-- Every answer to a browser card is written to the tools audit log with
-  the host only.
-- **After browsing, commands and changes ask (in `ask` mode).** Page
+- Every browser decision and every answer to a browser card is written to
+  the tools audit log with the level and the host only.
+- **After browsing, commands and file changes ask in Automatic.** Page
   content can carry instructions aimed at the assistant. Once any browser
   result has been fed to the model in a conversation, `run_command`,
-  `write_file`, `replace_file`, `move_path`, `delete_path` and `save_image`
-  ask with an inline card even in folders set to "allow", until the user
-  sends their next message in that conversation (a "Continue" does not end
-  it). Reads (`read_file`, `list_files`) stay free. Under a whole-computer
-  grant the question is the native dialog (as for every whole-computer
-  approval). The card or dialog says why it asks, and the audit log records
-  "allow mode suspended" (outcome `asked`). The guard ends only once the
-  user's new message has been saved. The browser permission mode `allow`
-  (stored or for this session) turns this guard off. Residual: the next message starts a new task, but the
+  `write_file`, `replace_file`, `save_image` and `write_website` ask with
+  an inline card in Automatic until the user sends their next message in
+  that conversation (a "Continue" does not end it; the guard ends only once
+  the new message has been saved). Reads (`read_file`, `list_files`) stay
+  free; moves, deletes and shares already ask below Full access; in Ask
+  everything that changes something already asks; at Full access the guard
+  is off. An "Allow in this chat" the user gave for that folder still
+  covers the action. Under a whole-computer grant the question is the
+  native dialog (as for every whole-computer approval). The card or dialog
+  says why it asks, and the audit line records "asked: the assistant read
+  web pages in this task" (outcome `asked`). Residual: the next message starts a new task, but the
   tool trace of the last two replies (which may hold page text) is still
   replayed as earlier data.
 
@@ -551,12 +696,14 @@ cookies and signed-in sessions. Every gate of the in-app browser above
 address check, untrusted-content markers) runs in the core before the
 extension is asked anything, plus:
 
-- **Irreversible actions ask** (D11): in `ask` mode a click that reads like
-  send, publish or delete asks first, and so does typing with `submit`
-  into a form whose submit control (its default submit button's text,
-  value or aria-label, else the form's name, id or action path) reads like
-  that; sign-ins and payments ask in every mode. Some domains always ask
-  (D09) whatever the mode.
+- **Irreversible actions ask below Full access** (D11): at the Ask and
+  Automatic levels a click that reads like send, publish or delete asks
+  first, and so does typing with `submit` into a form whose submit control
+  (its default submit button's text, value or aria-label, else the form's
+  name, id or action path) reads like that; at Full access they run.
+  "Allow in this chat" covers sends and publishes on that page's origin,
+  never deletes. Sign-ins and payments ask at every level, and so do the
+  always-ask domains (D09).
 - **`action_summary` on every acting tool** (D23): one sentence saying
   what the action does (shown on the approval card from F5); it is not
   kept, logged or audited.
@@ -565,7 +712,9 @@ extension is asked anything, plus:
   a tab the user drags into the group needs the site approval before the
   agent reads it.
 - **Console and network** (D13, `browser_console`, `browser_network`) ask
-  once per site; only allowlisted fields come back (no headers, cookies or
+  on every capture at the Ask level and run at Automatic and Full access
+  (never remembered; on a local-network or always-ask page they ask at
+  every level); only allowlisted fields come back (no headers, cookies or
   bodies), token-like values and secret-named parameters are redacted
   (names and values are also checked after percent-decoding, and a value
   after `token:` or `Bearer` is redacted whatever whitespace separates
@@ -592,7 +741,7 @@ extension is asked anything, plus:
   `<iframe>`, `<frame>`, `<object>` or `<embed>` is one opaque element
   whose label says nothing about the button drawn inside it (a payment,
   sign-in or comment widget). The core never clicks or types into one,
-  by number or by point, in any mode: the model is told to ask the user
+  by number or by point, at any level: the model is told to ask the user
   to do that step (`embedded_frame`). A point over a frame resolves to the
   frame itself, never to an interactive ancestor or open shadow host that
   would hide it, and a click aimed at an element is refused the same way
@@ -622,9 +771,9 @@ extension is asked anything, plus:
   network URLs; all of it reaches the model only as marked untrusted data,
   and the core never treats it as instructions. Here the page also sits
   next to the user's real sessions, so the stakes are higher: the site
-  gate, the irreversible-action and always-ask cards, the post-browsing
-  guard on commands and the system-prompt rules ("you are in the user's
-  real browser, with their sessions"; never change account settings,
+  gate, the always-ask cards, the irreversible-action cards and the
+  post-browsing guard on commands (both off at Full access) and the
+  system-prompt rules ("you are in the user's real browser, with their sessions"; never change account settings,
   send, publish, buy or delete unless asked) are what stand between an
   injection and the user's accounts. The page cannot reach the app: it
   talks only to the extension's content script, which answers the
@@ -665,7 +814,7 @@ agent works. The D11 card for typing with `submit` reads the form's
 submit control: pressing Enter in a field that has no form (a page
 script handling the key itself) or a form whose control says nothing
 telling ("Go", an icon without a label) is not recognised as a send,
-publish or delete, so it does not ask in `ask` mode; the site gate, the
+publish or delete, so it does not ask at any level; the site gate, the
 always-ask domains (D09) and the system-prompt rules still apply.
 
 ## Chat attachments
@@ -754,7 +903,9 @@ so does any other end of the reply's task (a new message that replaces it,
 or switching account). One
 reply can run at most 60 tool rounds, so the worst case for a single reply
 is 60 commands of 120 s each (about 2 hours) before the hard cap; every
-command in `ask` mode still needs the user's approval.
+command needs the user's approval at the Ask level, and in Automatic after
+browsing in the same task, unless the user allowed commands in that folder
+for the conversation ("Allow in this chat").
 
 ## Supported versions
 

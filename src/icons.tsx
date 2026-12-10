@@ -155,6 +155,13 @@ export const IconChevronDown = (p: IconProps) => (
   </Icon>
 );
 
+/** Permission level (Settings > Permissions and the composer chip). */
+export const IconShield = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z" />
+  </Icon>
+);
+
 export const IconCheck = (p: IconProps) => (
   <Icon {...p}>
     <path d="M20 6 9 17l-5-5" />

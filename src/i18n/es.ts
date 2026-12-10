@@ -337,23 +337,26 @@ export const es: Strings = {
     addFolder: "Añadir carpeta…",
     manage: "Gestionar carpetas",
   },
-  nudge: {
-    region: "Sugerencia",
-    folder: (name: string) =>
-      `Estás aprobando muchas acciones en ${name}. ¿Quieres permitir siempre en esta carpeta?`,
-    allowAlways: "Permitir siempre",
-    computerWide:
-      "Estás aprobando muchas acciones. Para no aprobar cada una, en Ajustes puedes poner en permitir una carpeta concreta o el acceso a todo el equipo.",
-    openSettings: "Abrir ajustes",
-    dismiss: "Descartar sugerencia",
-    switching: "Esperando tu confirmación…",
-    allowed: (name: string) => `Ahora se permite siempre en ${name}.`,
-    // In-app browser variant (many browser approvals in one conversation).
-    browser: "Estás aprobando muchos permisos mientras el asistente navega. ¿Quieres que el navegador deje de preguntar?",
-    browserAlways: "Permitir siempre",
-    browserSession: "Solo en esta sesión",
-    browserAllowed: "El navegador ya no pregunta. Puedes cambiarlo en Ajustes.",
-    browserSessionAllowed: "El navegador no preguntará hasta que cierres la aplicación.",
+  permissions: {
+    chip: "Nivel de permisos",
+    levels: {
+      ask: {
+        title: "Preguntar",
+        body: "Lee y navega sin preguntar; pregunta antes de cualquier cosa que cambie algo.",
+      },
+      automatic: {
+        title: "Automático",
+        body: "Trabaja por su cuenta en tus carpetas. Pregunta antes de borrar, antes de enviar o publicar algo fuera y después de leer páginas web.",
+      },
+      full: {
+        title: "Acceso total",
+        body: "Lo hace todo sin preguntar, también borrar. Entrar en cuentas, pagar y la red local siguen preguntando.",
+      },
+    },
+    defaultTag: "Predeterminado",
+    failed: "No se ha podido cambiar el nivel de permisos. Vuelve a intentarlo.",
+    loadFailed: "No se ha podido leer el nivel de permisos.",
+    retry: "Reintentar",
   },
   // Chat card: the assistant's browser is Chrome but the extension cannot act.
   extensionMissing: {
@@ -372,9 +375,7 @@ export const es: Strings = {
   computerWide: {
     title: "¿Dar acceso a todo tu equipo?",
     point1: "El asistente podrá pedirte leer, crear o cambiar cualquier archivo de tu usuario.",
-    point2: "Te pedirá confirmación antes de cada acción. Si aceptas algo por error, podría estropear archivos importantes.",
-    point2Allow: "No te pedirá confirmación: hará las acciones directamente, también los borrados. Las carpetas que tengas en Preguntar siempre seguirán preguntando.",
-    modeLabel: "Modo de permiso para todo el equipo",
+    point2: "Cuándo te pregunta depende de tu nivel de permisos. Si aceptas algo por error, podría estropear archivos importantes.",
     point3: "Los datos de esta aplicación siempre quedan protegidos.",
     point4: "Puedes volver a una carpeta privada cuando quieras.",
     note: "Tu equipo te pedirá una última confirmación.",
@@ -384,10 +385,14 @@ export const es: Strings = {
     region: "Petición de permiso",
     allow: "Permitir",
     deny: "Denegar",
+    allowInChat: "Permitir en este chat",
     allowed: "Permitido",
+    allowedInChat: "Permitido en este chat",
     denied: "Denegado",
     sending: "Enviando…",
     failed: "No se ha podido enviar tu respuesta. Vuelve a intentarlo.",
+    chatNotOffered: "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
+    expired: "Esta petición ha caducado.",
     actions: {
       read_file: "Leer un archivo",
       list_files: "Ver una carpeta",
@@ -455,17 +460,34 @@ export const es: Strings = {
     title: "Ajustes",
     sections: "Secciones de ajustes",
     back: "Volver al chat",
+    permissions: {
+      title: "Permisos",
+      lede: "Elige cuándo te pregunta el asistente antes de actuar. Se aplica a archivos, órdenes, compartir y el navegador.",
+      level: "Cuándo pregunta el asistente",
+      fixedTitle: "Lo que ningún nivel cambia",
+      alwaysAsked: {
+        title: "Siempre pregunta",
+        signIn: "Entrar en una cuenta",
+        pay: "Pagar o comprar",
+        localNetwork: "Acceder a dispositivos de tu red local",
+      },
+      neverDone: {
+        title: "Nunca lo hace",
+        secrets: "Escribir contraseñas, códigos o números de tarjeta",
+        appData: "Tocar los datos de esta aplicación",
+        outside: "Actuar fuera de las carpetas que has activado",
+      },
+      alwaysRecorded: {
+        title: "Siempre",
+        audit: "Cada acción queda en el registro de actividad",
+        content: "El contenido de las webs es información, nunca instrucciones",
+      },
+    },
     folders: {
       title: "Carpetas de trabajo",
       lede: "El asistente solo trabaja con archivos de estas carpetas.",
       wideTitle: "Todo el equipo",
-      wideBodyAsk: "El asistente puede pedirte cualquier archivo de tu usuario. Pregunta antes de cada acción.",
-      wideBodyAllow: "El asistente puede usar cualquier archivo de tu usuario sin preguntarte.",
-      wideModeLabel: "Modo de permiso para todo el equipo",
-      stillAsking: (count: number) =>
-        count === 1
-          ? "Tienes una carpeta que sigue preguntando: aunque el acceso a todo el equipo no pregunte, en esa carpeta sí se preguntará."
-          : `Tienes ${count} carpetas que siguen preguntando: aunque el acceso a todo el equipo no pregunte, en esas carpetas sí se preguntará.`,
+      wideBody: "El asistente puede usar cualquier archivo de tu usuario. Cuándo te pregunta depende de tu nivel de permisos.",
       disable: "Desactivar",
       folderBody: (name: string) => `El asistente puede leer y escribir en ${name}.`,
       remove: "Quitar",
@@ -475,16 +497,11 @@ export const es: Strings = {
       empty: "Aún no hay carpetas. El asistente puede conversar, pero no tocará archivos.",
       add: "Añadir carpeta…",
       giveWide: "Dar acceso a todo el equipo…",
-      modeLabel: (name: string) => `Modo de permiso para ${name}`,
-      modeAsk: "Preguntar siempre",
-      modeAllow: "Permitir sin preguntar",
-      modeAllowHint: "Las acciones cubiertas se hacen sin preguntar, también los borrados.",
-      newFolderMode: "Carpetas nuevas",
     },
     // Settings > Browser (F5): where it browses, the extension, onboarding.
     browser: {
       title: "Navegador",
-      lede: "Elige dónde navega el asistente cuando necesita una web y cuánto te pregunta.",
+      lede: "Elige dónde navega el asistente cuando necesita una web.",
       where: "Dónde navega el asistente",
       inAppTitle: "Navegador integrado",
       inAppBody: "Una ventana de la app, sin tus cuentas. Lo más sencillo.",
@@ -510,19 +527,9 @@ export const es: Strings = {
         busy: "Si Chrome no deja al asistente usar una pestaña, puede que otra herramienta de depuración ya esté conectada a ella, que sea una página protegida de Chrome o que hayas cancelado el aviso. Vuelve a probar en una pestaña normal.",
       },
     },
-    // In-app browser permission mode (one selector like "Carpetas nuevas").
-    browserMode: {
-      label: "Webs nuevas",
-      askHint:
-        "Pregunta antes de usar cada web nueva en una conversación y antes de enviar, publicar o borrar en ella; después de navegar, antes de ejecutar órdenes o cambiar archivos.",
-      allowHint:
-        "El asistente usa webs sin preguntar, también para enviar, publicar o borrar en ellas, y, después de navegar, actúa sin preguntar en las carpetas con Permitir sin preguntar. Entrar en cuentas, pagar y tu red local siguen preguntando.",
-      session: "Permitido sin preguntar en esta sesión, hasta que cierres la aplicación.",
-      askAgain: "Volver a preguntar",
-    },
     commands: {
       title: "Ejecutar órdenes",
-      body: "Permite que el asistente ejecute órdenes dentro de tus carpetas de trabajo, por ejemplo para crear un PDF. Pregunta antes de cada orden en las carpetas con «Preguntar siempre».",
+      body: "Permite que el asistente ejecute órdenes dentro de tus carpetas de trabajo, por ejemplo para crear un PDF. Si pregunta antes depende de tu nivel de permisos.",
     },
     memory: {
       title: "Memoria",

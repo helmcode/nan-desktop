@@ -9,10 +9,9 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import { LOCALE_STORAGE_KEY } from "./i18n/locale";
-import { APPROVAL_NATIVE_EVENT, APPROVAL_REQUEST_EVENT, APPROVAL_RESOLVED_EVENT, type ApprovalRequest } from "./core";
+import { APPROVAL_REQUEST_EVENT, APPROVAL_RESOLVED_EVENT, type ApprovalRequest } from "./core";
 import type { ChatMessageRow } from "./types";
 import { FOLDER_SELECTION_STORAGE_KEY } from "./chat/folderSelection";
-import { BROWSER_NUDGE_SHOWN_STORAGE_KEY, NUDGE_SHOWN_STORAGE_KEY } from "./chat/allowNudge";
 import { openChipSections } from "./test/chips";
 
 const PROFILES = {
@@ -56,10 +55,10 @@ function chatHandlers(messages: ChatMessageRow[]) {
         granted_at: "",
         profile_id: "nan",
         scope: "folder",
-        mode: "ask",
       },
     ],
     tools_approval_respond: () => undefined,
+    permissions_get_level: () => "automatic",
     tts_stop: () => undefined,
   };
 }
@@ -272,7 +271,6 @@ describe("chat shell", () => {
     const sections = await screen.findByRole("navigation", { name: "Settings sections" });
     fireEvent.click(within(sections).getByRole("button", { name: "Working folders" }));
     expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
-    expect(screen.getByRole("radiogroup", { name: "Approval mode for Proyecto" })).toBeTruthy();
     expect(screen.getByText("Helmcode Desktop")).toBeTruthy();
   });
 });
@@ -301,6 +299,7 @@ describe("Settings as a surface (round 14, S2)", () => {
 
     const nav = await openSettings();
     expect(within(nav).getAllByRole("button").map((item) => item.textContent)).toEqual([
+      "Permissions",
       "Account",
       "Working folders",
       "Browser",
@@ -435,7 +434,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
   });
 
-  it("R22: the whole-computer dialog offers both modes, ask by default", async () => {
+  it("the whole-computer dialog sends only the profile", async () => {
     resetTauri({
       ...chatHandlers([row(1, "user", "hi")]),
       ...settingsHandlers,
@@ -446,30 +445,15 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await openSettings("Working folders");
 
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
-    let dialog = await screen.findByRole("alertdialog");
-    const group = within(dialog).getByRole("radiogroup", { name: "Approval mode for the whole computer" });
-    expect(within(group).getByRole("radio", { name: "Ask every time" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(dialog).queryByText("Covered actions run without asking, including deletes.")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue at my own risk" }));
-    await waitFor(() => expect(invokedWith("tools_grant_computer_wide")).toEqual([{ profileId: "nan", mode: "ask" }]));
-
-    // Allow: the warning tone and the deletes line appear before continuing.
-    fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
-    dialog = await screen.findByRole("alertdialog");
-    fireEvent.click(within(dialog).getByRole("radio", { name: "Allow without asking" }));
-    expect(within(dialog).getByText("Covered actions run without asking, including deletes.")).toBeTruthy();
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
     expect(
       within(dialog).getByText(
-        "It will not ask: it runs actions directly, including deletes. Folders set to Ask every time keep asking.",
+        "When it asks depends on your permission level. If you accept something by mistake, it could break important files.",
       ),
     ).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Continue at my own risk" }));
-    await waitFor(() =>
-      expect(invokedWith("tools_grant_computer_wide")).toEqual([
-        { profileId: "nan", mode: "ask" },
-        { profileId: "nan", mode: "allow" },
-      ]),
-    );
+    await waitFor(() => expect(invokedWith("tools_grant_computer_wide")).toEqual([{ profileId: "nan" }]));
   });
 
   it("C6: the Account section offers the update and shares the busy state", async () => {
@@ -568,7 +552,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
   });
 });
 
-describe("folder selection and allow-mode suggestion", () => {
+describe("folder selection", () => {
   const chipLabel = () => screen.getByTitle("Where the assistant can work").textContent;
 
   async function sendMessage(text: string): Promise<void> {
@@ -600,242 +584,6 @@ describe("folder selection and allow-mode suggestion", () => {
     await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
     await sendMessage("read it");
     await waitFor(() => expect(invokedWith("chat_send")[0]?.grantIds).toEqual(["g1"]));
-  });
-
-  it("suggests always allowing a folder after three approvals and switches it in one click", async () => {
-    window.localStorage.setItem(FOLDER_SELECTION_STORAGE_KEY, JSON.stringify({ "7": ["g1"] }));
-    resetTauri({
-      ...chatHandlers([row(1, "user", "Tidy the folder")]),
-      tools_grant_set_mode: () => ({
-        id: "g1",
-        canonical_path: "/Users/ana/Proyecto",
-        granted_at: "",
-        profile_id: "nan",
-        scope: "folder",
-        mode: "allow",
-      }),
-    });
-    renderApp("en");
-    await screen.findByText("Tidy the folder");
-    await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
-    const suggestion = "You are approving many actions in Proyecto. Always allow in this folder?";
-    for (const n of [1, 2, 3]) {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `pa-${n}`, path: `/Users/ana/Proyecto/f${n}.txt` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `pa-${n}`, granted: true });
-      });
-      if (n < 3) expect(screen.queryByText(suggestion)).toBeNull();
-    }
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
-    await waitFor(() => expect(invokedWith("tools_grant_set_mode")).toEqual([{ grantId: "g1", mode: "allow" }]));
-    expect(await screen.findByText("Actions in Proyecto are now always allowed.")).toBeTruthy();
-    // Shown once: remembered for this conversation.
-    expect(JSON.parse(window.localStorage.getItem(NUDGE_SHOWN_STORAGE_KEY) ?? "[]")).toEqual([7]);
-  });
-
-  it("share_artifact answers neither count nor reset (inline or native)", async () => {
-    window.localStorage.setItem(FOLDER_SELECTION_STORAGE_KEY, JSON.stringify({ "7": ["g1"] }));
-    resetTauri(chatHandlers([row(1, "user", "Tidy and share")]));
-    renderApp("en");
-    await screen.findByText("Tidy and share");
-    await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
-    const suggestion = "You are approving many actions in Proyecto. Always allow in this folder?";
-    const folderYes = (n: number) => {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `pf-${n}`, path: `/Users/ana/Proyecto/f${n}.txt` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `pf-${n}`, granted: true });
-      });
-    };
-    const share = {
-      file_name: "informe.pdf",
-      source: "folder",
-      location: "~/Proyecto/informe.pdf",
-      title: "Informe",
-      audience: "public",
-      recipients: [],
-      expires_days: 7,
-      notify: false,
-      risk: "public" as const,
-    };
-    folderYes(1);
-    folderYes(2);
-    // Inline share: a "no" must not reset, a "yes" must not count.
-    for (const [n, granted] of [[1, false], [2, true], [3, true]] as const) {
-      act(() => {
-        emit(
-          APPROVAL_REQUEST_EVENT,
-          approvalPayload({ approval_id: `ps-${n}`, action: "share_artifact", path: "/Users/ana/Proyecto/informe.pdf", share }),
-        );
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `ps-${n}`, granted });
-      });
-    }
-    // Native share decisions (computer-wide) are ignored too.
-    act(() => {
-      emit(APPROVAL_NATIVE_EVENT, { conversation_id: 7, action: "share_artifact", path: "/Users/ana/Proyecto/informe.pdf", granted: false });
-    });
-    expect(screen.queryByText(suggestion)).toBeNull();
-    folderYes(3);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-  });
-
-  it("a denial resets the count", async () => {
-    window.localStorage.setItem(FOLDER_SELECTION_STORAGE_KEY, JSON.stringify({ "7": ["g1"] }));
-    resetTauri(chatHandlers([row(1, "user", "Tidy")]));
-    renderApp("en");
-    await screen.findByText("Tidy");
-    await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
-    const answers = [true, true, false, true, true];
-    answers.forEach((granted, n) => {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `pd-${n}`, path: `/Users/ana/Proyecto/f${n}.txt` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `pd-${n}`, granted });
-      });
-    });
-    await screen.findAllByText(/Allowed: Delete a file/);
-    expect(screen.queryByText(/You are approving many actions/)).toBeNull();
-  });
-});
-
-describe("in-app browser suggestion", () => {
-  const suggestion = "You are approving many permissions while the assistant browses. Should the browser stop asking?";
-
-  // Two new-site cards and one native dialog asked only after browsing.
-  function approveBrowserActions(prefix: string, answers: boolean[]): void {
-    answers.forEach((granted, n) => {
-      if (n === 2) {
-        act(() => {
-          emit(APPROVAL_NATIVE_EVENT, {
-            conversation_id: 7,
-            action: "write_file",
-            path: "/Users/ana/notes.txt",
-            granted,
-            after_browsing: true,
-          });
-        });
-        return;
-      }
-      act(() => {
-        emit(
-          APPROVAL_REQUEST_EVENT,
-          approvalPayload({ approval_id: `${prefix}-${n}`, action: "browser_site", path: `site${n}.example` }),
-        );
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `${prefix}-${n}`, granted });
-      });
-    });
-  }
-
-  it("share_artifact answers neither count nor reset the browser suggestion (inline or native)", async () => {
-    resetTauri(chatHandlers([row(1, "user", "Find flights and share them")]));
-    renderApp("en");
-    await screen.findByText("Find flights and share them");
-    const share = {
-      file_name: "vuelos.html",
-      source: "website",
-      location: "vuelos.html",
-      title: "Vuelos",
-      audience: "public",
-      recipients: [],
-      expires_days: 7,
-      notify: false,
-      risk: "public" as const,
-    };
-    const site = (n: number) => {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `bs-${n}`, action: "browser_site", path: `site${n}.example` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `bs-${n}`, granted: true });
-      });
-    };
-    site(1);
-    site(2);
-    // Even flagged as after-browsing, a share is not a browser approval.
-    for (const [n, granted] of [[1, false], [2, true]] as const) {
-      act(() => {
-        emit(
-          APPROVAL_REQUEST_EVENT,
-          approvalPayload({ approval_id: `sh-${n}`, action: "share_artifact", path: "/tmp/vuelos.html", after_browsing: true, share }),
-        );
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `sh-${n}`, granted });
-      });
-    }
-    act(() => {
-      emit(APPROVAL_NATIVE_EVENT, {
-        conversation_id: 7,
-        action: "share_artifact",
-        path: "/Users/ana/vuelos.html",
-        granted: false,
-        after_browsing: true,
-      });
-    });
-    expect(screen.queryByText(suggestion)).toBeNull();
-    site(3);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-  });
-
-  it("offers to stop asking after three browser approvals; 'only this session' asks the core", async () => {
-    resetTauri({ ...chatHandlers([row(1, "user", "Find flights")]), tools_browser_allow_for_session: () => undefined });
-    renderApp("en");
-    await screen.findByText("Find flights");
-    approveBrowserActions("pb", [true, true, true]);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Only this session" }));
-    await waitFor(() => expect(invokedWith("tools_browser_allow_for_session")).toHaveLength(1));
-    expect(await screen.findByText("The browser will not ask until you quit the app.")).toBeTruthy();
-    expect(JSON.parse(window.localStorage.getItem(BROWSER_NUDGE_SHOWN_STORAGE_KEY) ?? "[]")).toEqual([7]);
-    expect(JSON.parse(window.localStorage.getItem(NUDGE_SHOWN_STORAGE_KEY) ?? "[]")).toEqual([]);
-  });
-
-  it("'always' stores allow through the core; a declined confirmation drops the card", async () => {
-    resetTauri({ ...chatHandlers([row(1, "user", "Find flights")]), tools_set_browser_mode: () => "allow" });
-    renderApp("en");
-    await screen.findByText("Find flights");
-    approveBrowserActions("pa", [true, true, true]);
-    fireEvent.click(await screen.findByRole("button", { name: "Always allow" }));
-    await waitFor(() => expect(invokedWith("tools_set_browser_mode")).toEqual([{ mode: "allow" }]));
-    expect(await screen.findByText("The browser no longer asks. You can change this in Settings.")).toBeTruthy();
-  });
-
-  it("a declined native confirmation removes the suggestion", async () => {
-    resetTauri({
-      ...chatHandlers([row(1, "user", "Find flights")]),
-      tools_browser_allow_for_session: () => {
-        throw new Error("declined");
-      },
-    });
-    renderApp("en");
-    await screen.findByText("Find flights");
-    approveBrowserActions("pc", [true, true, true]);
-    fireEvent.click(await screen.findByRole("button", { name: "Only this session" }));
-    await waitFor(() => expect(screen.queryByText(suggestion)).toBeNull());
-    expect(screen.queryByText(/The browser will not ask/)).toBeNull();
-  });
-
-  it("a denial resets the count", async () => {
-    resetTauri(chatHandlers([row(1, "user", "Find flights")]));
-    renderApp("en");
-    await screen.findByText("Find flights");
-    // 2 approvals, a denial, then 2 more: never 3 in a row.
-    approveBrowserActions("pd", [true, true]);
-    approveBrowserActions("pe", [false, true, true]);
-    await screen.findAllByText(/site1.example/);
-    expect(screen.queryByText(suggestion)).toBeNull();
-    // One more approval reaches 3 since the denial.
-    approveBrowserActions("pf", [true]);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
   });
 });
 
