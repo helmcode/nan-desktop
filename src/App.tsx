@@ -1497,7 +1497,7 @@ function ChatShell({
           }),
         );
       }),
-      // The level let the assistant open a site it had not used yet: one "Using <host>" line per site.
+      // The assistant started using a site without a card: one "Using <host>" line per site and conversation.
       onBrowserSiteUsed((used) => {
         dispatchApproval({
           type: "notice",
@@ -1516,8 +1516,8 @@ function ChatShell({
     };
   }, []);
 
-  const respondApproval = useCallback(async (id: string, granted: boolean): Promise<void> => {
-    await answerApproval(id, granted, dispatchApproval);
+  const respondApproval = useCallback((id: string, granted: boolean): void => {
+    void answerApproval(id, granted, dispatchApproval);
   }, []);
 
   const allowApprovalInChat = useCallback((id: string): void => {
@@ -2173,7 +2173,7 @@ function ChatShell({
         ...(skillId ? { skillId } : {}),
         ...(continuation ? { continuation: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
-        // Offers the share-by-talking tool (the core still asks per share),
+        // Offers the share-by-talking tool (whether the core asks first depends on the permission level),
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
@@ -3288,7 +3288,7 @@ function ChatShell({
                 )}
                 <ApprovalCards
                   cards={placed.after.get(0)}
-                  onRespond={(id, g) => void respondApproval(id, g)}
+                  onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
                 />
                 {messages.length > 0 && extensionCardsFor(0)}
@@ -3306,7 +3306,7 @@ function ChatShell({
                     </ErrorBoundary>
                     <ApprovalCards
                       cards={placed.after.get(index + 1)}
-                      onRespond={(id, g) => void respondApproval(id, g)}
+                      onRespond={respondApproval}
                       onAllowInChat={allowApprovalInChat}
                     />
                     {index + 1 < messages.length && extensionCardsFor(index + 1)}
@@ -3314,7 +3314,7 @@ function ChatShell({
                 ))}
                 <ApprovalCards
                   cards={placed.tail}
-                  onRespond={(id, g) => void respondApproval(id, g)}
+                  onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
                 />
                 {extensionCardsFor(messages.length)}

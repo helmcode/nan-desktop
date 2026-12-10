@@ -200,11 +200,7 @@ impl ApprovalBroker {
     /// together, or neither happens (`stale_approval` when the account
     /// switched or the conversation was deleted since the card was shown;
     /// the action is then declined).
-    pub fn allow_in_chat(
-        &self,
-        approval_id: &str,
-        allows: &ChatAllows,
-    ) -> Result<ChatAllowKey, Rejection> {
+    pub fn allow_in_chat(&self, approval_id: &str, allows: &ChatAllows) -> Result<(), Rejection> {
         let (offer, sender) = {
             let mut map = self.pending.lock().map_err(|_| poisoned())?;
             let Entry::Occupied(mut entry) = map.entry(approval_id.to_string()) else {
@@ -216,7 +212,6 @@ impl ApprovalBroker {
             };
             (offer, entry.remove().sender)
         };
-        let key = offer.key.clone();
         allows
             .commit(offer, move || sender.send(true).is_ok())
             .map_err(|err| match err {
@@ -225,8 +220,7 @@ impl ApprovalBroker {
                     "the conversation or the account changed since this card was shown",
                 ),
                 CommitError::NotReleased => no_longer_waiting(),
-            })?;
-        Ok(key)
+            })
     }
 
     /// Number of requests currently answerable.
@@ -315,14 +309,11 @@ fn touches_computer_wide(store: &GrantsStore, proposal: &PendingProposal) -> boo
 /// allowed in a chat (deletes, moves) or the proposal has no conversation
 /// or grant.
 fn chat_allow_key(proposal: &PendingProposal, risk: Risk) -> Option<ChatAllowKey> {
-    if !risk.chat_allowable() {
-        return None;
-    }
-    Some(ChatAllowKey::new(
+    ChatAllowKey::offered(
         proposal.conversation_id?,
         risk,
         proposal.grant_id.as_deref()?,
-    ))
+    )
 }
 
 /// The decision for a proposal of `risk` at `level`, from the level, the
@@ -572,7 +563,7 @@ mod tests {
             .expect("register");
         let id = offered.id.clone();
         assert_eq!(broker.chat_offer(&id).expect("offer").key, key);
-        assert_eq!(broker.allow_in_chat(&id, &allows).expect("allow"), key);
+        broker.allow_in_chat(&id, &allows).expect("allow");
         assert!(allows.allows(&key));
         assert!(
             block_on(offered.wait(Duration::from_secs(1))),

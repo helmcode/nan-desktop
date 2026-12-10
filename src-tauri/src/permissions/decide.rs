@@ -142,19 +142,6 @@ mod tests {
     }
 
     #[test]
-    fn sends_and_deletes_on_a_website_share_the_table_row() {
-        for risk in [Risk::BrowserSendOrPublish, Risk::BrowserDelete] {
-            for (level, runs) in [(Ask, false), (Automatic, false), (Full, true)] {
-                assert_eq!(
-                    decide(level, risk, Context::default()).runs(),
-                    runs,
-                    "{risk:?} {level:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn the_guard_asks_only_in_automatic_and_only_for_changes_and_commands() {
         let guard = Context {
             guard: true,

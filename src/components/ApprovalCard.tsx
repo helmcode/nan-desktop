@@ -99,8 +99,8 @@ export function ApprovalCard({
 }: {
   card: ApprovalCardState;
   onRespond: (id: string, granted: boolean) => void;
-  /// "Allow in this chat"; the button shows only when the card offers it and this is set.
-  onAllowInChat?: (id: string) => void;
+  /// "Allow in this chat"; the button shows only when the card offers it.
+  onAllowInChat: (id: string) => void;
 }) {
   const t = useT();
   const summary = card.share
@@ -195,7 +195,7 @@ export function ApprovalCard({
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
               {t.approval.deny}
             </button>
-            {card.allowInChat && onAllowInChat && (
+            {card.allowInChat && (
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAllowInChat(card.id)}>
                 {t.approval.allowInChat}
               </button>

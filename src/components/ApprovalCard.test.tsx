@@ -22,7 +22,7 @@ const base: ApprovalCardState = {
   failed: false,
 };
 
-function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat?: (id: string) => void) {
+function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn()) {
   render(
     <I18nProvider initial="en">
       <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} />
@@ -76,7 +76,7 @@ describe("ApprovalCard (S14)", () => {
   it("names the website action naturally in Spanish", () => {
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "write_website" }} onRespond={vi.fn()} />
+        <ApprovalCard card={{ ...base, action: "write_website" }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.getByText("Guardar un sitio web")).toBeTruthy();
@@ -115,7 +115,7 @@ describe("ApprovalCard (S14)", () => {
   it("labels unknown actions generically and in Spanish", () => {
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "teleport" }} onRespond={() => {}} />
+        <ApprovalCard card={{ ...base, action: "teleport" }} onRespond={() => {}} onAllowInChat={() => {}} />
       </I18nProvider>,
     );
     expect(screen.getByText("Usar tus archivos")).toBeTruthy();
@@ -172,6 +172,7 @@ describe("ApprovalCard (S14)", () => {
         <ApprovalCard
           card={{ ...base, action: "browser_site", target: "example.com", actionSummary: "Abrir la web" }}
           onRespond={vi.fn()}
+          onAllowInChat={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -198,7 +199,7 @@ describe("ApprovalCard (S14)", () => {
     }
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} />
+        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.getByText("Revisa la pestaña en tu Chrome antes de permitirlo.")).toBeTruthy();
@@ -299,6 +300,7 @@ describe("ApprovalCard: share_artifact", () => {
         <ApprovalCard
           card={{ ...base, action: "share_artifact", target: "informe.pdf", share: { ...share, audience: "org", expires_days: 0, risk: null } }}
           onRespond={vi.fn()}
+          onAllowInChat={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -329,14 +331,11 @@ describe("Allow in this chat", () => {
     expect(onAllowInChat).toHaveBeenCalledWith("act-1");
   });
 
-  it("is absent without the offer, without a handler, or while sending", () => {
-    renderCard({}, vi.fn(), vi.fn());
+  it("is absent without the offer or while sending", () => {
+    renderCard({});
     expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
     cleanup();
-    renderCard({ allowInChat: true });
-    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
-    cleanup();
-    renderCard({ allowInChat: true, status: "sending" }, vi.fn(), vi.fn());
+    renderCard({ allowInChat: true, status: "sending" });
     expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
   });
 

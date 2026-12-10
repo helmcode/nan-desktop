@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 /// The global permission level. `Automatic` is the default for new and
-/// existing users (see `grants::parse_store` for the one-shot migration).
+/// existing users (see [`super::store::migrate_level`] for the one-shot
+/// migration).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionLevel {
@@ -63,11 +64,7 @@ mod tests {
 
     #[test]
     fn levels_round_trip_and_parse_strictly() {
-        for level in [
-            PermissionLevel::Ask,
-            PermissionLevel::Automatic,
-            PermissionLevel::Full,
-        ] {
+        for level in PermissionLevel::ALL {
             let json = serde_json::to_string(&level).expect("json");
             assert_eq!(json, format!("\"{}\"", level.as_str()));
             assert_eq!(

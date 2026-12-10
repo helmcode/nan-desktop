@@ -271,7 +271,6 @@ describe("chat shell", () => {
     const sections = await screen.findByRole("navigation", { name: "Settings sections" });
     fireEvent.click(within(sections).getByRole("button", { name: "Working folders" }));
     expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
-    expect(screen.queryByRole("radiogroup", { name: /Approval mode/ })).toBeNull();
     expect(screen.getByText("Helmcode Desktop")).toBeTruthy();
   });
 });

@@ -2536,6 +2536,7 @@ pub fn conversation_delete(app: AppHandle, conversation_id: i64) -> Result<(), S
     chat_store::delete_conversation(&conn, conversation_id).map_err(|err| err.to_string())?;
     // "Allow in this chat" ends with the conversation.
     app.state::<tools::ToolsState>()
+        .permissions
         .forget_conversation(conversation_id);
     Ok(())
 }

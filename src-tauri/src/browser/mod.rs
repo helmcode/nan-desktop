@@ -1321,9 +1321,7 @@ fn chat_offer_key(
     ask: Ask,
     page: &url_policy::ParsedUrl,
 ) -> Option<ChatAllowKey> {
-    let risk = ask.risk(page);
-    risk.chat_allowable()
-        .then(|| ChatAllowKey::new(conversation_id, risk, &origin_of(page)))
+    ChatAllowKey::offered(conversation_id, ask.risk(page), &origin_of(page))
 }
 
 /// How a browser step got past the permission level.

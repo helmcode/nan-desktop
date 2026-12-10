@@ -358,11 +358,6 @@ impl ToolsState {
         self.permissions.clear();
     }
 
-    /// The conversation was deleted: forget what it allowed.
-    pub fn forget_conversation(&self, conversation_id: i64) {
-        self.permissions.forget_conversation(conversation_id);
-    }
-
     /// Record that `write_website` wrote these validated `bytes` at the
     /// canonical `path` (the gating marker of the sandboxed site preview).
     pub fn record_website(&self, path: &Path, bytes: &[u8]) {
@@ -6591,7 +6586,7 @@ mod tests {
         assert_eq!(silent.prompts(), (0, 0));
         // Deleting the conversation forgets the allow.
         set_level(&dir, PermissionLevel::Ask);
-        st.forget_conversation(1);
+        st.permissions.forget_conversation(1);
         let asked = FakeApprover::answering(true);
         assert_eq!(run(&asked, &write(Some(1))), ApprovalRoute::Inline);
         // So does a realm switch (another chat: a deleted one stays forgotten).

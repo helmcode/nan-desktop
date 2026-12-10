@@ -30,6 +30,13 @@ impl ChatAllowKey {
             resource: resource.to_string(),
         }
     }
+
+    /// The key a card offers for `risk` on `resource`: `None` when the risk
+    /// cannot be allowed in a chat. Pure.
+    pub fn offered(conversation_id: i64, risk: Risk, resource: &str) -> Option<Self> {
+        risk.chat_allowable()
+            .then(|| Self::new(conversation_id, risk, resource))
+    }
 }
 
 /// A key offered on one card, tied to the epoch it was offered in.
@@ -167,6 +174,15 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn a_key_is_offered_only_for_a_risk_that_can_be_allowed_in_a_chat() {
+        assert_eq!(
+            ChatAllowKey::offered(1, Risk::FileChange, "g1"),
+            Some(ChatAllowKey::new(1, Risk::FileChange, "g1"))
+        );
+        assert_eq!(ChatAllowKey::offered(1, Risk::MoveOrDelete, "g1"), None);
     }
 
     #[test]
