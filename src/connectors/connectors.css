@@ -354,11 +354,22 @@
   border-bottom: 1px solid var(--border);
 }
 
-.connector-catalog-item .connector-letter {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  font-size: 0.95rem;
+/* A white tile so every brand color reads on both themes. */
+.connector-logo-tile {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.connector-logo {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
 }
 
 .connector-catalog-text {

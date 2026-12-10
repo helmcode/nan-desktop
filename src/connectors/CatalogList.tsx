@@ -2,8 +2,8 @@
 // their server address ready, each one a click away from the add dialog.
 
 import { useT } from "../i18n";
-import { ConnectorLetter } from "./ConnectorLetter";
 import type { CatalogEntry } from "./catalog";
+import { CATALOG_LOGOS } from "./catalogLogos";
 
 export function CatalogList({
   entries,
@@ -23,7 +23,9 @@ export function CatalogList({
       <ul className="connector-catalog" aria-labelledby="connector-catalog-title">
         {entries.map((entry) => (
           <li key={entry.key} className="connector-catalog-item">
-            <ConnectorLetter name={entry.name} />
+            <span className="connector-logo-tile" aria-hidden="true">
+              <img className="connector-logo" src={CATALOG_LOGOS[entry.key]} alt="" />
+            </span>
             <div className="connector-catalog-text">
               <span className="connector-catalog-name">{entry.name}</span>
               <span className="connector-catalog-about">{k.about[entry.key]}</span>

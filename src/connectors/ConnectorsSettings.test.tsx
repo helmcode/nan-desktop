@@ -239,4 +239,11 @@ describe("ConnectorsSettings", () => {
       "https://mcp.notion.com/mcp",
     );
   });
+
+  it("shows each catalog service with its logo", async () => {
+    renderSection();
+    const list = await screen.findByRole("list", { name: "Available connectors" });
+    const notion = within(list).getByText("Notion").closest("li") as HTMLElement;
+    expect(notion.querySelector("img.connector-logo")?.getAttribute("src")).toMatch(/notion/);
+  });
 });
