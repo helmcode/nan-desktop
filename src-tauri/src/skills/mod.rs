@@ -33,7 +33,10 @@
 //! `chat::tests::activating_a_skill_cannot_change_tools_permissions_or_model`
 //! pins that.
 
+pub mod import;
+pub mod layout;
 pub mod save_tool;
+pub mod store;
 pub mod team;
 
 use std::io::Write as _;
@@ -173,6 +176,23 @@ pub enum SkillError {
     SecretDetected {
         path: String,
     },
+    /// A text file that starts with a UTF-8 byte order mark.
+    ContainsBom {
+        path: String,
+    },
+    /// A file whose bytes are not what its extension says (a program, an
+    /// image with something appended, a hidden archive).
+    ContentMismatch {
+        path: String,
+    },
+    /// A skill with files other than SKILL.md and its references, which the
+    /// text-only team library cannot carry.
+    NotShareable,
+    /// A zip that cannot be read: damaged, encrypted or not a zip.
+    ArchiveInvalid,
+    /// A SKILL.md `name` or `description` written in a YAML form the app
+    /// does not read (a flow collection, an anchor, an unclosed quote...).
+    FrontMatterInvalid,
     NotFound,
     Io,
 }
@@ -336,7 +356,7 @@ pub fn validate_path(path: &str) -> Result<(), SkillError> {
 }
 
 /// The lowercase extension of a file name, if any.
-fn extension(name: &str) -> Option<String> {
+pub(super) fn extension(name: &str) -> Option<String> {
     let (stem, ext) = name.rsplit_once('.')?;
     (!stem.is_empty() && !ext.is_empty()).then(|| ext.to_ascii_lowercase())
 }
@@ -423,7 +443,7 @@ fn find_secret(text: &str) -> Option<&'static str> {
 }
 
 /// Refuse text carrying a credential.
-fn refuse_secret(text: &str, path: &str) -> Result<(), SkillError> {
+pub(crate) fn refuse_secret(text: &str, path: &str) -> Result<(), SkillError> {
     match find_secret(text) {
         Some(_) => Err(SkillError::SecretDetected {
             path: path.to_string(),
@@ -507,7 +527,7 @@ pub fn skill_md(name: &str, description: &str, instructions: &str) -> String {
 /// The user's instructions as the generated body: the working order under
 /// [`BODY_ORDER_HEADING`]. A body that already carries the heading is not
 /// wrapped twice, so a bundle regenerated from its own parse is byte-identical.
-fn ordered_body(instructions: &str) -> String {
+pub(crate) fn ordered_body(instructions: &str) -> String {
     let body = instructions.trim();
     let body = match body.strip_prefix(BODY_ORDER_HEADING) {
         Some(rest) => rest.trim_start(),
@@ -542,7 +562,7 @@ pub fn bundle_files(skill: &Skill) -> Vec<BundleFile> {
 }
 
 /// Collapse every whitespace run (newlines included) into one space.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -879,12 +899,9 @@ pub fn wire_to_bundle(files: &[WireFile]) -> Vec<BundleFile> {
         .collect()
 }
 
-/// Split a SKILL.md into its frontmatter `name`, `description` and the body
-/// (the instructions). Tolerant of hand-written bundles: the description may
-/// be a JSON/YAML double-quoted string, a single-quoted or a plain scalar.
-/// Unknown keys are ignored (never interpreted: `allowed-tools` and friends
-/// mean nothing to the app). A missing frontmatter is `PathInvalid`.
-pub fn parse_skill_md(text: &str) -> Result<(String, String, String), SkillError> {
+/// SKILL.md without BOM and with `\n` line ends, split into its front
+/// matter and its body. A missing front matter is `PathInvalid`.
+fn split_skill_md(text: &str) -> Result<(String, String), SkillError> {
     let invalid = || SkillError::PathInvalid {
         path: SKILL_MD.to_string(),
     };
@@ -893,17 +910,47 @@ pub fn parse_skill_md(text: &str) -> Result<(String, String, String), SkillError
         .unwrap_or(text)
         .replace("\r\n", "\n");
     let rest = text.strip_prefix("---\n").ok_or_else(invalid)?;
-    let (front, body) = match rest.find("\n---") {
+    match rest.find("\n---") {
         Some(end) => {
             let after = &rest[end + 4..];
             let after = after.strip_prefix('\n').unwrap_or(after);
             if !(after.is_empty() || rest[end + 4..].starts_with('\n')) {
                 return Err(invalid());
             }
-            (&rest[..end], after)
+            Ok((rest[..end].to_string(), after.to_string()))
         }
-        None => return Err(invalid()),
-    };
+        None => Err(invalid()),
+    }
+}
+
+/// The checked `(name, description, instructions)` of a SKILL.md.
+fn skill_md_parts(
+    name: String,
+    description: &str,
+    body: &str,
+) -> Result<(String, String, String), SkillError> {
+    if !is_valid_name(&name) {
+        return Err(SkillError::NameInvalid);
+    }
+    let description = one_line(description);
+    if description.is_empty() {
+        return Err(SkillError::DescriptionEmpty);
+    }
+    let instructions = body.trim().to_string();
+    if instructions.is_empty() {
+        return Err(SkillError::InstructionsEmpty);
+    }
+    Ok((name, description, instructions))
+}
+
+/// Split a SKILL.md into its frontmatter `name`, `description` and the body
+/// (the instructions). Tolerant of hand-written bundles: the description may
+/// be a JSON/YAML double-quoted string, a single-quoted or a plain scalar.
+/// Unknown keys are ignored (never interpreted: `allowed-tools` and friends
+/// mean nothing to the app). A missing frontmatter is `PathInvalid`. Team
+/// bundles are read with this.
+pub fn parse_skill_md(text: &str) -> Result<(String, String, String), SkillError> {
+    let (front, body) = split_skill_md(text)?;
     let mut name = String::new();
     let mut description = String::new();
     for line in front.lines() {
@@ -917,21 +964,78 @@ pub fn parse_skill_md(text: &str) -> Result<(String, String, String), SkillError
             _ => {}
         }
     }
-    if !is_valid_name(&name) {
-        return Err(SkillError::NameInvalid);
-    }
-    let description = one_line(&description);
-    if description.is_empty() {
-        return Err(SkillError::DescriptionEmpty);
-    }
-    let instructions = body.trim().to_string();
-    if instructions.is_empty() {
-        return Err(SkillError::InstructionsEmpty);
-    }
-    Ok((name, description, instructions))
+    skill_md_parts(name, &description, &body)
 }
 
-fn unquote(value: &str) -> String {
+/// [`parse_skill_md`] for skill folders (local and imported): `name` and
+/// `description` come from top-level lines only, a description may be a
+/// `|`/`>` block or continue on indented lines, and any other YAML form is
+/// `FrontMatterInvalid`.
+pub fn parse_skill_md_strict(text: &str) -> Result<(String, String, String), SkillError> {
+    let (front, body) = split_skill_md(text)?;
+    let mut name = String::new();
+    let mut description = String::new();
+    let lines: Vec<&str> = front.lines().collect();
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        index += 1;
+        // Only top-level keys: `metadata.name` and friends are not the
+        // skill's name.
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        // The lines indented under the key: a block scalar's text or a
+        // plain scalar's continuation.
+        let mut more = Vec::new();
+        while let Some(next) = lines.get(index) {
+            if !next.trim().is_empty() && !next.starts_with([' ', '\t']) {
+                break;
+            }
+            more.push(next.trim());
+            index += 1;
+        }
+        let read = || -> Result<String, SkillError> {
+            match value {
+                "|" | "|-" | "|+" | ">" | ">-" | ">+" => Ok(more.join("\n")),
+                _ if more.iter().any(|line| !line.is_empty()) => {
+                    let first = yaml_scalar(value)?;
+                    if value.starts_with(['"', '\'']) {
+                        return Err(SkillError::FrontMatterInvalid);
+                    }
+                    Ok(format!("{first} {}", more.join(" ")))
+                }
+                _ => yaml_scalar(value),
+            }
+        };
+        match key.trim() {
+            "name" => name = read()?,
+            "description" => description = read()?,
+            _ => {}
+        }
+    }
+    skill_md_parts(name, &description, &body)
+}
+
+/// One YAML scalar on a single line: double-quoted (read as JSON),
+/// single-quoted or plain. Any other YAML form is refused.
+fn yaml_scalar(value: &str) -> Result<String, SkillError> {
+    match value.chars().next() {
+        Some('"') => {
+            serde_json::from_str::<String>(value).map_err(|_| SkillError::FrontMatterInvalid)
+        }
+        Some('\'') if value.len() >= 2 && value.ends_with('\'') => Ok(unquote(value)),
+        Some('\'' | '[' | '{' | '&' | '*' | '!' | '%' | '@' | '`' | '|' | '>') => {
+            Err(SkillError::FrontMatterInvalid)
+        }
+        _ => Ok(value.to_string()),
+    }
+}
+
+pub(crate) fn unquote(value: &str) -> String {
     // A JSON string literal always starts with a double quote, so the probe
     // below subsumes the quote check (clippy collapsible_if).
     if let Ok(parsed) = serde_json::from_str::<String>(value) {
@@ -1000,13 +1104,6 @@ pub fn is_valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn record_path(dir: &Path, id: &str) -> Result<PathBuf, SkillError> {
-    if !is_valid_id(id) {
-        return Err(SkillError::NotFound);
-    }
-    Ok(dir.join(format!("{id}.json")))
-}
-
 pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1046,101 +1143,14 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// Every stored skill, newest edit first. Temp files, dotfiles and corrupt
-/// or invalid records are skipped (a bad file never hides the others).
-pub fn list(dir: &Path) -> Result<Vec<Skill>, SkillError> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(SkillError::Io),
-    };
-    let mut skills: Vec<Skill> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let file_name = entry.file_name().into_string().ok()?;
-            let id = file_name.strip_suffix(".json")?;
-            if !is_valid_id(id) {
-                return None;
-            }
-            let raw = std::fs::read_to_string(entry.path()).ok()?;
-            let skill: Skill = serde_json::from_str(&raw).ok()?;
-            (skill.id == id && is_valid_name(&skill.name)).then_some(skill)
-        })
-        .collect();
-    skills.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.title.cmp(&b.title))
-    });
-    Ok(skills)
-}
-
-/// One stored skill.
-pub fn get(dir: &Path, id: &str) -> Result<Skill, SkillError> {
-    let path = record_path(dir, id)?;
-    let raw = std::fs::read_to_string(&path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => SkillError::NotFound,
-        _ => SkillError::Io,
-    })?;
-    let skill: Skill = serde_json::from_str(&raw).map_err(|_| SkillError::NotFound)?;
-    if skill.id != id {
-        return Err(SkillError::NotFound);
-    }
-    Ok(skill)
-}
-
-fn names_except(dir: &Path, id: Option<&str>) -> Result<Vec<String>, SkillError> {
-    Ok(list(dir)?
-        .into_iter()
-        .filter(|skill| Some(skill.id.as_str()) != id)
-        .map(|skill| skill.name)
-        .collect())
-}
-
-fn persist(dir: &Path, skill: &Skill) -> Result<(), SkillError> {
-    let path = record_path(dir, &skill.id)?;
-    let raw = serde_json::to_vec_pretty(skill).map_err(|_| SkillError::Io)?;
-    write_atomic(&path, &raw).map_err(|_| SkillError::Io)
-}
-
-/// Create a skill at `now` (unix ms).
-///
-/// A new skill whose title another skill already shows is saved as
-/// `Title 2` (`title-2`), `Title 3`... ([`unique_title`]), so two entries
-/// never look identical in the picker.
-pub fn create_at(dir: &Path, input: &SkillInput, now: i64) -> Result<Skill, SkillError> {
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let existing = list(dir)?;
-    let titles: Vec<String> = existing.iter().map(|skill| skill.title.clone()).collect();
-    let input = SkillInput {
-        title: unique_title(&to_nfc(&one_line(&input.title)), &titles),
-        ..input.clone()
-    };
-    let names: Vec<String> = existing.into_iter().map(|skill| skill.name).collect();
-    let skill = build(&input, &id, &names, now, now)?;
-    persist(dir, &skill)?;
-    Ok(skill)
-}
-
-/// Regenerate an existing skill from the edited form at `now` (unix ms).
-pub fn update_at(dir: &Path, id: &str, input: &SkillInput, now: i64) -> Result<Skill, SkillError> {
-    let existing = get(dir, id)?;
-    let skill = build_with_name(
-        input,
-        id,
-        &names_except(dir, Some(id))?,
-        existing.created_at,
-        now,
-        name_kept(&existing.name, &slugify(&input.title)).as_deref(),
-    )?;
-    persist(dir, &skill)?;
-    Ok(skill)
-}
+#[cfg(test)]
+pub use store::{create_at, list, update_at};
+pub use store::{delete, get};
 
 /// The name an edit keeps: when the new title's slug matches the current
 /// name's base (the name without a trailing `-N` counter), the current name
 /// survives; a genuinely new title gets a fresh unique slug.
-fn name_kept(existing_name: &str, slug: &str) -> Option<String> {
+pub(crate) fn name_kept(existing_name: &str, slug: &str) -> Option<String> {
     let base = match existing_name.rsplit_once('-') {
         Some((prefix, suffix))
             if !prefix.is_empty()
@@ -1152,15 +1162,6 @@ fn name_kept(existing_name: &str, slug: &str) -> Option<String> {
         _ => existing_name,
     };
     (base == slug).then(|| existing_name.to_string())
-}
-
-/// Delete a skill. Deleting one that does not exist is `NotFound`.
-pub fn delete(dir: &Path, id: &str) -> Result<(), SkillError> {
-    let path = record_path(dir, id)?;
-    std::fs::remove_file(path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => SkillError::NotFound,
-        _ => SkillError::Io,
-    })
 }
 
 /// The skills folder inside a realm folder.
@@ -1180,23 +1181,42 @@ pub fn skills_dir(app: &AppHandle) -> Result<PathBuf, SkillError> {
 // ------------------------------------------------------------ commands --
 
 #[tauri::command]
-pub fn skills_list(app: AppHandle) -> Result<Vec<Skill>, SkillError> {
-    list(&skills_dir(&app)?)
+pub async fn skills_list(app: AppHandle) -> Result<Vec<store::LocalSkill>, SkillError> {
+    let dir = skills_dir(&app)?;
+    store::blocking(move || store::list_local(&dir)).await
+}
+
+/// The skills the store knows of but cannot read, so the user can see
+/// them and delete them.
+#[tauri::command]
+pub async fn skills_unreadable(app: AppHandle) -> Result<Vec<store::UnreadableSkill>, SkillError> {
+    let dir = skills_dir(&app)?;
+    store::blocking(move || Ok(store::unreadable(&dir))).await
 }
 
 #[tauri::command]
-pub fn skills_create(app: AppHandle, input: SkillInput) -> Result<Skill, SkillError> {
-    create_at(&skills_dir(&app)?, &input, now_millis())
+pub async fn skills_create(
+    app: AppHandle,
+    input: SkillInput,
+) -> Result<store::LocalSkill, SkillError> {
+    let dir = skills_dir(&app)?;
+    store::blocking(move || store::create_local(&dir, &input, now_millis())).await
 }
 
 #[tauri::command]
-pub fn skills_update(app: AppHandle, id: String, input: SkillInput) -> Result<Skill, SkillError> {
-    update_at(&skills_dir(&app)?, &id, &input, now_millis())
+pub async fn skills_update(
+    app: AppHandle,
+    id: String,
+    input: SkillInput,
+) -> Result<store::LocalSkill, SkillError> {
+    let dir = skills_dir(&app)?;
+    store::blocking(move || store::update_local(&dir, &id, &input, now_millis())).await
 }
 
 #[tauri::command]
-pub fn skills_delete(app: AppHandle, id: String) -> Result<(), SkillError> {
-    delete(&skills_dir(&app)?, &id)
+pub async fn skills_delete(app: AppHandle, id: String) -> Result<(), SkillError> {
+    let dir = skills_dir(&app)?;
+    store::blocking(move || delete(&dir, &id)).await
 }
 
 /// S4 "Share with my team": the canonical bundle of a local skill and its
@@ -1207,13 +1227,17 @@ pub fn skills_delete(app: AppHandle, id: String) -> Result<(), SkillError> {
 /// carry the slug the library row was first published under, which a later
 /// title edit no longer matches locally. Omitted, the local slug is used.
 #[tauri::command]
-pub fn skills_bundle(
+pub async fn skills_bundle(
     app: AppHandle,
     id: String,
     name: Option<String>,
 ) -> Result<WireBundle, SkillError> {
-    let skill = get(&skills_dir(&app)?, &id)?;
-    wire_bundle_as(&skill, name.as_deref())
+    let dir = skills_dir(&app)?;
+    let local = store::blocking(move || store::get_local(&dir, &id)).await?;
+    if !local.files.is_empty() {
+        return Err(SkillError::NotShareable);
+    }
+    wire_bundle_as(&local.skill, name.as_deref())
 }
 
 /// The validated canonical bundle of `skill` and its hash, with the
@@ -1999,28 +2023,6 @@ mod tests {
     }
 
     #[test]
-    fn writes_are_atomic_and_leave_no_temp_files() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(SKILLS_DIR);
-        let skill = create_at(&dir, &input("t", "d", "i"), 1).unwrap();
-        update_at(&dir, &skill.id, &input("t2", "d", "i"), 2).unwrap();
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names, [format!("{}.json", skill.id)]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(dir.join(format!("{}.json", skill.id)))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-    }
-
-    #[test]
     fn skill_errors_serialize_as_code_and_path() {
         assert_eq!(
             serde_json::to_value(SkillError::BundleTooLarge).unwrap(),
@@ -2178,6 +2180,75 @@ mod tests {
             Err(SkillError::InstructionsEmpty)
         );
         assert!(parse_skill_md("---\nname: ok\ndescription: x\n----x\nBody").is_err());
+    }
+
+    #[test]
+    fn parse_skill_md_reads_block_scalars_and_top_level_keys_only() {
+        for marker in ["|", "|-", ">", ">-"] {
+            let text = format!(
+                "---\nname: pdf\ndescription: {marker}\n  Fills PDF forms.\n\n  Use when: a form.\n\
+                 license: MIT\n---\nBody"
+            );
+            assert_eq!(
+                parse_skill_md_strict(&text).unwrap().1,
+                "Fills PDF forms. Use when: a form.",
+                "{marker}"
+            );
+        }
+        let folded = "---\nname: pdf\ndescription: Fills PDF\n  forms.\n---\nBody";
+        assert_eq!(parse_skill_md_strict(folded).unwrap().1, "Fills PDF forms.");
+        let nested = "---\nmetadata:\n  name: other\n  description: nested\nname: pdf\n\
+                      description: Top level.\n---\nBody";
+        assert_eq!(
+            parse_skill_md_strict(nested).unwrap(),
+            ("pdf".into(), "Top level.".into(), "Body".into())
+        );
+        assert_eq!(
+            parse_skill_md_strict("---\nname: pdf\nmetadata:\n  description: nested\n---\nBody"),
+            Err(SkillError::DescriptionEmpty)
+        );
+        for bad in [
+            "[a, b]",
+            "{a: b}",
+            "&anchor x",
+            "*alias",
+            "!tag x",
+            "\"unclosed",
+            "'unclosed",
+        ] {
+            let text = format!("---\nname: pdf\ndescription: {bad}\n---\nBody");
+            assert_eq!(
+                parse_skill_md_strict(&text),
+                Err(SkillError::FrontMatterInvalid),
+                "{bad}"
+            );
+        }
+        let quoted_then_more = "---\nname: pdf\ndescription: \"a\"\n  more\n---\nBody";
+        assert_eq!(
+            parse_skill_md_strict(quoted_then_more),
+            Err(SkillError::FrontMatterInvalid)
+        );
+    }
+
+    #[test]
+    fn team_bundles_keep_the_tolerant_reader() {
+        // A hand-written SKILL.md as the library serves it: the strict
+        // reader refuses the flow-looking description, a bundle still loads.
+        let content = "---\nname: weekly\ndescription: [beta] Writes the report. Use when: weekly.\n---\n\nStep one.\n";
+        assert_eq!(
+            parse_skill_md_strict(content),
+            Err(SkillError::FrontMatterInvalid)
+        );
+        let files = vec![WireFile {
+            path: SKILL_MD.into(),
+            content: content.into(),
+        }];
+        let skill = skill_from_bundle(&"c".repeat(32), "Weekly", &files, 3).unwrap();
+        assert_eq!(
+            skill.description,
+            "[beta] Writes the report. Use when: weekly."
+        );
+        assert_eq!(skill.instructions, "Step one.");
     }
 
     #[test]
