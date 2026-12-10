@@ -47,7 +47,10 @@ fn the_embedded_file_parses_and_is_what_the_app_starts_with() {
     let parsed = parse_catalog(CHAT_MODELS_JSON).expect("src-tauri/chat-models.json must be valid");
     assert_eq!(parsed.headliner, "deepseek-v4-flash");
     assert_eq!(parsed.headliner, crate::chat::DEFAULT_MODEL);
-    assert_eq!(ids(&parsed), vec!["deepseek-v4-flash", "glm5.3", "glm5.3-flash"]);
+    assert_eq!(
+        ids(&parsed),
+        vec!["deepseek-v4-flash", "glm5.3", "glm5.3-flash"]
+    );
     assert_eq!(parsed.vision_fallback.as_deref(), Some("glm5.3-flash"));
     assert!(!parsed.is_vision("glm5.3"), "glm5.3 is text-only");
     assert!(parsed.is_vision("deepseek-v4-flash") && parsed.is_vision("glm5.3-flash"));
@@ -66,7 +69,11 @@ fn the_embedded_file_ranks_the_models_from_fastest_to_smartest() {
 fn the_file_carries_no_server_data() {
     for model in &embedded().models {
         let bare = listed(&model.id, model.intelligence, model.vision);
-        assert_eq!(model, &bare, "{} comes from the server, not the file", model.id);
+        assert_eq!(
+            model, &bare,
+            "{} comes from the server, not the file",
+            model.id
+        );
     }
 }
 
@@ -77,8 +84,9 @@ fn every_model_field_but_the_id_is_optional() {
     let catalog = parse_catalog(r#"{"headliner":"a","models":[{"id":"a"}]}"#).expect("parse");
     assert_eq!(catalog.models, vec![listed("a", None, false)]);
     assert_eq!(catalog.vision_fallback, None);
-    let full = parse_catalog(r#"{"headliner":"a","models":[{"id":"a","intelligence":4,"vision":true}]}"#)
-        .expect("parse");
+    let full =
+        parse_catalog(r#"{"headliner":"a","models":[{"id":"a","intelligence":4,"vision":true}]}"#)
+            .expect("parse");
     assert_eq!(full.models, vec![listed("a", Some(4), true)]);
 }
 
@@ -194,8 +202,17 @@ fn a_wrongly_typed_served_value_costs_only_that_value() {
 
 #[test]
 fn a_malformed_models_body_is_a_protocol_error() {
-    for bad in ["", "<html>nope</html>", r#"{"data":42}"#, r#"{"objects":[]}"#] {
-        assert_eq!(parse_served_models(bad), Err(ErrorKind::Protocol), "{bad:?}");
+    for bad in [
+        "",
+        "<html>nope</html>",
+        r#"{"data":42}"#,
+        r#"{"objects":[]}"#,
+    ] {
+        assert_eq!(
+            parse_served_models(bad),
+            Err(ErrorKind::Protocol),
+            "{bad:?}"
+        );
     }
 }
 
@@ -218,14 +235,22 @@ fn only_the_served_allowlisted_ids_pass_exactly() {
         filter_served(&mock_served(), embedded()),
         vec!["deepseek-v4-flash", "glm5.3-flash"]
     );
-    let variants: Vec<_> = ["DeepSeek-V4-Flash", "GLM5.3", "glm5.3-flash", "qwen3.8-flash"]
-        .into_iter()
-        .map(served)
-        .collect();
+    let variants: Vec<_> = [
+        "DeepSeek-V4-Flash",
+        "GLM5.3",
+        "glm5.3-flash",
+        "qwen3.8-flash",
+    ]
+    .into_iter()
+    .map(served)
+    .collect();
     assert_eq!(filter_served(&variants, embedded()), vec!["glm5.3-flash"]);
     assert!(filter_served(&[served("zeta")], embedded()).is_empty());
     assert!(filter_served(&[], embedded()).is_empty());
-    assert_eq!(filter_served(&mock_served(), embedded())[0], crate::chat::DEFAULT_MODEL);
+    assert_eq!(
+        filter_served(&mock_served(), embedded())[0],
+        crate::chat::DEFAULT_MODEL
+    );
 }
 
 // ---- with_served -------------------------------------------------------------------
@@ -263,10 +288,17 @@ fn the_server_describes_each_listed_model() {
     let flash = merged.get("glm5.3-flash").expect("flash");
     assert!(flash.vision, "no supports_vision: the file's default stays");
     assert_eq!(flash.context_window, None);
-    assert_eq!(merged.get("deepseek-v4-flash"), base.get("deepseek-v4-flash"));
+    assert_eq!(
+        merged.get("deepseek-v4-flash"),
+        base.get("deepseek-v4-flash")
+    );
     assert_eq!(ids(&merged), ids(base));
     assert_eq!(merged.headliner, base.headliner);
-    assert_eq!(base, &parse_catalog(CHAT_MODELS_JSON).expect("parse"), "the base is untouched");
+    assert_eq!(
+        base,
+        &parse_catalog(CHAT_MODELS_JSON).expect("parse"),
+        "the base is untouched"
+    );
 }
 
 #[test]
@@ -322,7 +354,11 @@ fn the_store_hands_out_the_latest_catalog() {
     );
     store.set(merged.clone());
     assert_eq!(*store.get(), merged);
-    assert_eq!(&*before, embedded(), "a snapshot already handed out does not change");
+    assert_eq!(
+        &*before,
+        embedded(),
+        "a snapshot already handed out does not change"
+    );
 }
 
 // ---- the request ---------------------------------------------------------------------
@@ -358,7 +394,11 @@ fn the_models_are_requested_with_the_bearer_key() {
     let result = tauri::async_runtime::block_on(fetch_served(&base, "sk-test"));
     let request = server.join().expect("server");
     assert!(request.starts_with("GET /v1/models "), "{request}");
-    assert!(request.to_ascii_lowercase().contains("authorization: bearer sk-test"));
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-test")
+    );
     assert_eq!(
         result,
         Ok(vec![ServedModel {
