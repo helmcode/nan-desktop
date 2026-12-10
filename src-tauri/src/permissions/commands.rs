@@ -15,9 +15,11 @@ fn full_access_dialog() -> (&'static str, String, &'static str) {
     (
         "Acceso total",
         "El asistente hará todo SIN preguntarte: crear, cambiar, mover y BORRAR \
-         archivos, ejecutar órdenes, compartir archivos como enlace y enviar, publicar \
-         o borrar en páginas web.\n\nLas páginas web y otros contenidos de fuera pueden \
-         contener texto pensado para engañar al asistente.\n\nEntrar en cuentas, pagar y \
+         archivos, ejecutar órdenes, compartir archivos como enlace, enviar, publicar \
+         o borrar en páginas web y usar herramientas de conectores, también las que \
+         pueden cambiar o borrar datos.\n\nLas páginas web, los resultados de \
+         conectores y otros contenidos de fuera pueden contener texto pensado para \
+         engañar al asistente.\n\nEntrar en cuentas, pagar y \
          abrir direcciones de tu red local seguirán preguntando. Los datos de esta \
          aplicación y los archivos sensibles siguen bloqueados. Puedes bajar el nivel \
          cuando quieras."

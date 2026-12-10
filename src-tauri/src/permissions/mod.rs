@@ -1,6 +1,6 @@
 //! The global permission level: ONE setting decides when the assistant
-//! asks before acting, for files, commands, the browser and sharing,
-//! based on how risky each action is.
+//! asks before acting, for files, commands, the browser, sharing and
+//! connector tools, based on how risky each action is.
 //!
 //! - [`PermissionLevel`]: `ask`, `automatic` (the default) or `full`,
 //!   stored per account in `tools.json` (`GrantsStore::permission_level`;

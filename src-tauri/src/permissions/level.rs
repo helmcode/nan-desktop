@@ -11,9 +11,10 @@ pub enum PermissionLevel {
     /// Reads and browses without asking; asks before anything that changes
     /// something.
     Ask,
-    /// Works on its own inside the user's folders; asks before deleting,
-    /// moving, sharing, sending or publishing, and after reading outside
-    /// content in the current task.
+    /// Works on its own inside the user's folders and connectors; asks
+    /// before deleting, moving, sharing, sending or publishing, before
+    /// connector tools that can change or delete data, and after reading
+    /// outside content in the current task.
     #[default]
     Automatic,
     /// Does everything without asking. Signing in, paying and the local

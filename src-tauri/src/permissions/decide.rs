@@ -58,13 +58,15 @@ impl Decision {
 /// "Allow in this chat". Pure.
 const fn level_runs(level: PermissionLevel, risk: Risk) -> bool {
     match risk {
-        Risk::Read | Risk::BrowserSite => true,
-        Risk::FileChange | Risk::RunCommand | Risk::BrowserDevtools => {
+        Risk::Read | Risk::BrowserSite | Risk::ConnectorRead => true,
+        Risk::FileChange | Risk::RunCommand | Risk::BrowserDevtools | Risk::ConnectorWrite => {
             !matches!(level, PermissionLevel::Ask)
         }
-        Risk::MoveOrDelete | Risk::Share | Risk::BrowserSendOrPublish | Risk::BrowserDelete => {
-            matches!(level, PermissionLevel::Full)
-        }
+        Risk::MoveOrDelete
+        | Risk::Share
+        | Risk::BrowserSendOrPublish
+        | Risk::BrowserDelete
+        | Risk::ConnectorDestructive => matches!(level, PermissionLevel::Full),
         Risk::AlwaysAsk => false,
     }
 }
@@ -112,14 +114,22 @@ mod tests {
             &["browser_login", "browser_payment", "browser_local_site"],
             [A, A, A],
         ),
+        (&["connector_read"], [R, R, R]),
+        (&["connector_write"], [A, R, R]),
+        (&["connector_destructive"], [A, A, R]),
     ];
 
     /// The risk production code gives each row's action: tool kinds go
     /// through [`Risk::from_kind`], browser steps through
-    /// [`Risk::for_browser`], and `share_artifact` is always [`Risk::Share`].
+    /// [`Risk::for_browser`], connector tools through
+    /// [`Risk::for_connector`], and `share_artifact` is always
+    /// [`Risk::Share`].
     fn risk_of(kind: &str) -> Risk {
         match kind {
             "share_artifact" => Risk::Share,
+            "connector_read" => Risk::for_connector(true, false),
+            "connector_write" => Risk::for_connector(false, false),
+            "connector_destructive" => Risk::for_connector(false, true),
             "browser_site" => Risk::for_browser(BrowserStep::Site, false),
             "browser_devtools" => Risk::for_browser(BrowserStep::Devtools, false),
             "browser_send_or_publish" => Risk::for_browser(BrowserStep::SendOrPublish, false),
@@ -144,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_asks_only_in_automatic_and_only_for_changes_and_commands() {
+    fn the_guard_asks_only_in_automatic_and_only_for_changes_commands_and_connector_writes() {
         let guard = Context {
             guard: true,
             allowed_in_chat: false,
@@ -155,6 +165,7 @@ mod tests {
             "save_image",
             "write_website",
             "run_command",
+            "connector_write",
         ] {
             let risk = risk_of(kind);
             assert_eq!(
@@ -173,7 +184,12 @@ mod tests {
                 "{kind}"
             );
         }
-        for kind in ["read_file", "browser_site", "browser_devtools"] {
+        for kind in [
+            "read_file",
+            "browser_site",
+            "browser_devtools",
+            "connector_read",
+        ] {
             assert!(decide(Automatic, risk_of(kind), guard).runs(), "{kind}");
         }
     }
@@ -189,6 +205,7 @@ mod tests {
                 Risk::FileChange,
                 Risk::RunCommand,
                 Risk::BrowserSendOrPublish,
+                Risk::ConnectorWrite,
             ] {
                 assert_eq!(
                     decide(level, risk, allowed),
@@ -201,7 +218,12 @@ mod tests {
                 Decision::Ask(AskReason::Level)
             );
         }
-        for risk in [Risk::MoveOrDelete, Risk::BrowserDelete, Risk::Share] {
+        for risk in [
+            Risk::MoveOrDelete,
+            Risk::BrowserDelete,
+            Risk::Share,
+            Risk::ConnectorDestructive,
+        ] {
             assert_eq!(
                 decide(Ask, risk, allowed),
                 Decision::Ask(AskReason::Level),

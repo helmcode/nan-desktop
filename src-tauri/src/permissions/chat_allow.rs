@@ -13,7 +13,9 @@ use std::sync::Mutex;
 use super::Risk;
 
 /// One "Allow in this chat": an action class on a resource (a grant id for
-/// file changes and commands, a website origin for the browser) in one
+/// file changes and commands, a website origin for the browser, or the
+/// connector id, its server's host and the tool name
+/// (`{connector_id}@{host}/{tool}`) for a connector tool) in one
 /// conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChatAllowKey {
