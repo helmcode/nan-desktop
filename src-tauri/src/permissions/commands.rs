@@ -93,7 +93,7 @@ where
                     "full access declined in the native dialog".into(),
                 ),
             )?;
-            return Ok(stored);
+            return Ok(grants::load_or_seed(dir)?.permission_level);
         }
         if current_dir().ok().as_deref() != Some(dir) {
             audit::append(
@@ -103,7 +103,7 @@ where
                     "full access refused: the account changed while the dialog was open".into(),
                 ),
             )?;
-            return Ok(stored);
+            return Ok(grants::load_or_seed(dir)?.permission_level);
         }
         Some(ticket)
     } else {
@@ -223,6 +223,28 @@ mod tests {
         ))
         .expect("lowered");
         assert_eq!(ask, PermissionLevel::Ask);
+    }
+
+    #[test]
+    fn a_cancel_returns_the_level_stored_when_the_dialog_closes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        save_level(tmp.path(), PermissionLevel::Automatic).expect("save");
+        let gate = FullDialogGate::default();
+        let dir = tmp.path().to_path_buf();
+
+        let shown = tauri::async_runtime::block_on(set_level_in(
+            tmp.path(),
+            PermissionLevel::Full,
+            &gate,
+            || async move {
+                save_level(&dir, PermissionLevel::Ask).expect("lowered meanwhile");
+                false
+            },
+            || Ok(tmp.path().to_path_buf()),
+        ))
+        .expect("cancelled");
+        assert_eq!(shown, PermissionLevel::Ask);
+        assert_eq!(stored_level(tmp.path()), PermissionLevel::Ask);
     }
 
     #[test]

@@ -342,7 +342,7 @@ describe("Allow in this chat", () => {
   it("says to choose Allow or Deny when the core does not offer it", () => {
     renderCard({ failed: true, chatNotOffered: true });
     expect(screen.getByRole("alert").textContent).toBe(
-      "Allow in this chat is not available for this request. Choose Allow or Deny.",
+      '"Allow in this chat" is not available for this request. Choose Allow or Deny.',
     );
     expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();

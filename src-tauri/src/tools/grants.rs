@@ -127,12 +127,8 @@ pub struct GrantsStore {
     /// or browser modes were; a later explicit choice sticks.
     #[serde(default)]
     pub permission_level_promoted: bool,
-    /// Legacy (<= 0.2.14) switch. Accepted on read and dropped by
-    /// [`parse_store`]; never written again. The legacy
-    /// `browser_mode` and `browser_mode_promoted` fields are ignored on read
-    /// the same way.
-    #[serde(default, rename = "browser_guard", skip_serializing)]
-    pub legacy_browser_guard: Option<bool>,
+    // The legacy `browser_guard`, `browser_mode` and
+    // `browser_mode_promoted` fields are ignored on read and never written.
     /// Which browser the assistant drives. Stores written before the
     /// setting existed have no field and load as `in_app` (no schema bump).
     #[serde(default)]
@@ -148,7 +144,6 @@ pub fn default_store() -> GrantsStore {
         run_command_promoted: true,
         permission_level: PermissionLevel::Automatic,
         permission_level_promoted: true,
-        legacy_browser_guard: None,
         browser_backend: BrowserBackendKind::InApp,
         grants: Vec::new(),
     }
@@ -170,7 +165,6 @@ pub fn parse_store(raw: &str) -> Result<GrantsStore, String> {
         store.tools_allow_run_command = true;
         store.run_command_promoted = true;
     }
-    store.legacy_browser_guard = None;
     if !store.permission_level_promoted {
         let value: serde_json::Value =
             serde_json::from_str(raw).map_err(|err| format!("corrupt {STORE_FILE}: {err}"))?;

@@ -387,7 +387,7 @@ export const en = {
     denied: "Denied",
     sending: "Sending…",
     failed: "Could not send your answer. Try again.",
-    chatNotOffered: "Allow in this chat is not available for this request. Choose Allow or Deny.",
+    chatNotOffered: "\"Allow in this chat\" is not available for this request. Choose Allow or Deny.",
     expired: "This request expired.",
     // Keys are the core's tool action kinds (ToolAction::kind()).
     actions: {
