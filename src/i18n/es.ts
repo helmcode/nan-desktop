@@ -1243,6 +1243,8 @@ export const es: Strings = {
       by: (publisher: string) => `De ${publisher}`,
       connect: (name: string) => `Conectar ${name}`,
       connectShort: "Conectar",
+      search: "Buscar conectores",
+      noMatch: "Ningún conector coincide con tu búsqueda.",
       automatic: "Conexión automática",
       ownClient: "Requiere tu propio client ID",
       ownClientHint: "Crea un cliente OAuth en este servicio y pega su client ID cuando se te pida.",

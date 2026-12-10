@@ -354,6 +354,28 @@
   border-bottom: 1px solid var(--border);
 }
 
+.connector-catalog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.connector-catalog-search {
+  width: min(16rem, 50%);
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.connector-catalog-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 /* A white tile so every brand color reads on both themes. */
 .connector-logo-tile {
   flex: none;

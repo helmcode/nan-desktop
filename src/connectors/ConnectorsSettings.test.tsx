@@ -246,4 +246,20 @@ describe("ConnectorsSettings", () => {
     const notion = within(list).getByText("Notion").closest("li") as HTMLElement;
     expect(notion.querySelector("img.connector-logo")?.getAttribute("src")).toMatch(/notion/);
   });
+
+  it("filters the catalog by name, company or description", async () => {
+    renderSection();
+    const list = await screen.findByRole("list", { name: "Available connectors" });
+    const search = screen.getByRole("searchbox", { name: "Search connectors" });
+    fireEvent.change(search, { target: { value: "google" } });
+    const names = within(list)
+      .getAllByRole("listitem")
+      .map((item) => item.querySelector(".connector-catalog-name")?.textContent);
+    expect(names).toEqual(["Gmail", "Google Drive", "Google Calendar", "Google Sheets", "Google Docs"]);
+    fireEvent.change(search, { target: { value: "jira" } });
+    expect(within(list).getByText("Atlassian")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "nothing like this" } });
+    expect(within(list).queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.getByText("No connectors match your search.")).toBeTruthy();
+  });
 });

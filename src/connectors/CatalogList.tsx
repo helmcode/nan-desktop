@@ -1,8 +1,10 @@
 // The "Available" section of Settings → Connectors: known services with
-// their server address ready, each one a click away from the add dialog.
+// their server address ready, a search box over them, and each one a click
+// away from the add dialog.
 
+import { useState } from "react";
 import { useT } from "../i18n";
-import type { CatalogEntry } from "./catalog";
+import { matches, type CatalogEntry } from "./catalog";
 import { CATALOG_LOGOS } from "./catalogLogos";
 
 export function CatalogList({
@@ -13,15 +15,27 @@ export function CatalogList({
   onPick: (entry: CatalogEntry) => void;
 }) {
   const k = useT().connectors.catalog;
+  const [query, setQuery] = useState("");
   if (entries.length === 0) return null;
+  const shown = entries.filter((entry) => matches(entry, query, k.about[entry.key]));
   return (
     <>
-      <h2 className="settings-subtitle" id="connector-catalog-title">
-        {k.title}
-      </h2>
+      <div className="connector-catalog-head">
+        <h2 className="settings-subtitle" id="connector-catalog-title">
+          {k.title}
+        </h2>
+        <input
+          type="search"
+          className="connector-catalog-search"
+          aria-label={k.search}
+          placeholder={k.search}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
       <p className="section-lede">{k.lede}</p>
       <ul className="connector-catalog" aria-labelledby="connector-catalog-title">
-        {entries.map((entry) => (
+        {shown.map((entry) => (
           <li key={entry.key} className="connector-catalog-item">
             <span className="connector-logo-tile" aria-hidden="true">
               <img className="connector-logo" src={CATALOG_LOGOS[entry.key]} alt="" />
@@ -48,6 +62,7 @@ export function CatalogList({
           </li>
         ))}
       </ul>
+      {shown.length === 0 && <p className="grant-empty">{k.noMatch}</p>}
     </>
   );
 }

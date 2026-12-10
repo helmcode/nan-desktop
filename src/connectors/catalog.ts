@@ -96,3 +96,17 @@ function sameAddress(a: string, b: string): boolean {
 export function notAdded(connectors: readonly ConnectorView[]): CatalogEntry[] {
   return CATALOG.filter((entry) => !connectors.some((connector) => sameAddress(connector.url, entry.url)));
 }
+
+function fold(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+}
+
+/** Whether `query` appears in the entry's name, company or description `about`; a blank query matches all. */
+export function matches(entry: CatalogEntry, query: string, about: string): boolean {
+  const wanted = fold(query.trim());
+  if (wanted === "") return true;
+  return [entry.name, entry.publisher, about].some((text) => fold(text).includes(wanted));
+}

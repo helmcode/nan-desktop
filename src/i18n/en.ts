@@ -1253,6 +1253,8 @@ export const en = {
       by: (publisher: string) => `By ${publisher}`,
       connect: (name: string) => `Connect ${name}`,
       connectShort: "Connect",
+      search: "Search connectors",
+      noMatch: "No connectors match your search.",
       automatic: "Automatic sign-in",
       ownClient: "Needs your own client ID",
       ownClientHint: "Create an OAuth client with this service and paste its client ID when asked.",

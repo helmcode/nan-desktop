@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
-import { CATALOG, catalogForm, notAdded } from "./catalog";
+import { CATALOG, catalogForm, matches, notAdded } from "./catalog";
 import { connector } from "./testData";
 
 describe("the connector catalog", () => {
@@ -31,4 +31,13 @@ describe("the connector catalog", () => {
     expect(notAdded(added).map((entry) => entry.key)).toEqual(rest.map((entry) => entry.key));
   });
 
+  it("matches a query against name, company and description, ignoring case and accents", () => {
+    const notion = CATALOG.find((entry) => entry.key === "notion");
+    if (!notion) throw new Error("Notion is in the catalog");
+    expect(matches(notion, "NOT", "")).toBe(true);
+    expect(matches(notion, "  ", "")).toBe(true);
+    expect(matches(notion, "espacio", "Busca y actualiza tu espacio de trabajo")).toBe(true);
+    expect(matches(notion, "trabajó", "trabajo")).toBe(true);
+    expect(matches(notion, "slack", "workspace")).toBe(false);
+  });
 });
