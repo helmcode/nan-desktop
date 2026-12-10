@@ -3191,6 +3191,7 @@ function ChatShell({
               form={skillForm}
               onFormChange={setSkillForm}
               onSaved={onSkillSaved}
+              onUpdated={(saved) => setSkills((prev) => upsertSkill(prev, saved))}
               onDeleted={onSkillDeleted}
               onUse={activateSkill}
               onBack={leaveSettings}

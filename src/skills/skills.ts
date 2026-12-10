@@ -12,6 +12,9 @@ import type { Strings } from "../i18n";
 
 export type ReferenceFile = { name: string; content: string };
 
+/** A file of the skill folder that the form does not edit. */
+export type SkillFileEntry = { path: string; bytes: number; binary: boolean };
+
 export type Skill = {
   id: string;
   /** Generated agentskills name (slug). Never shown to the user. */
@@ -22,6 +25,23 @@ export type Skill = {
   references: ReferenceFile[];
   created_at: number;
   updated_at: number;
+  /** The folder's other files (scripts, data, images), with their size. */
+  files?: SkillFileEntry[];
+  /** Whether the model is told about the skill. */
+  connected?: boolean;
+  /** Entries of the folder that do not fit the layout: never read or shared. */
+  ignored?: string[];
+  /** A record the core could not move into a folder: served read-only. */
+  migration_failed?: { code: string; path?: string };
+};
+
+/** A skill the core knows of but cannot read (it can only be deleted), or a
+ *  folder no skill owns (`id` is null; shown for information only). */
+export type UnreadableSkill = {
+  id: string | null;
+  /** The folder name, when the core knows it. */
+  name: string | null;
+  reason: { code: string; path?: string };
 };
 
 export type SkillInput = {
@@ -362,6 +382,21 @@ function asCoreError(err: unknown): CoreError | null {
   return null;
 }
 
+/** A file size for the files list: B, KB or MB. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Localized text for a refused import: the size caps of a whole folder
+ *  differ from the form's. */
+export function importErrorText(t: Strings, err: unknown): string {
+  const code = asCoreError(err)?.code;
+  if (code === "bundle_too_large" || code === "too_many_files") return t.skills.errors.importTooLarge;
+  return skillErrorText(t, err);
+}
+
 function baseName(path: string): string {
   const slash = path.lastIndexOf("/");
   return slash >= 0 ? path.slice(slash + 1) : path;
@@ -393,7 +428,18 @@ export function skillErrorText(t: Strings, err: unknown): string {
     case "secret_detected":
       return e.secretDetected(core.path ?? "SKILL.md");
     case "file_too_large":
-      return core.path === "SKILL.md" ? e.tooLarge : e.fileTooLarge(name);
+      if (core.path === "SKILL.md") return e.tooLarge;
+      return /^(scripts|assets)\//.test(core.path ?? "") ? e.otherFileTooLarge(name) : e.fileTooLarge(name);
+    case "contains_bom":
+      return e.bom(name);
+    case "content_mismatch":
+      return e.contentMismatch(name);
+    case "not_shareable":
+      return e.notShareable;
+    case "archive_invalid":
+      return e.archiveInvalid;
+    case "front_matter_invalid":
+      return e.frontMatterInvalid;
     case "extension":
     case "extension_not_allowed":
       return e.extension(name);

@@ -9,6 +9,10 @@ import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
+import { importSkill, type ImportSource } from "./api";
+import { SkillFiles } from "./SkillFiles";
+import { UnreadableSkills } from "./UnreadableSkills";
+import { useUnreadableSkills } from "./useUnreadableSkills";
 import {
   REFERENCE_ACCEPT,
   addReferenceFiles,
@@ -18,6 +22,7 @@ import {
   deleteSkill,
   draftFromSkill,
   emptyDraft,
+  importErrorText,
   resolvedTitle,
   skillErrorText,
   updateSkill,
@@ -72,6 +77,8 @@ export type SkillsViewProps = {
   form: SkillFormDraft | null;
   onFormChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
+  /** A skill changed outside the form (files added or removed). */
+  onUpdated?: (skill: Skill) => void;
   onDeleted: (id: string) => void;
   onUse: (skill: Skill) => void;
   onBack: () => void;
@@ -122,6 +129,7 @@ export function SkillsView({
   form,
   onFormChange,
   onSaved,
+  onUpdated = () => {},
   onDeleted,
   onUse,
   onBack,
@@ -138,6 +146,7 @@ export function SkillsView({
   const activeTab: Tab = showTabs ? tab : "mine";
   const formOpen = form !== null;
   const formFilled = form !== null && draftHasContent(form);
+  const { unreadable, refresh: refreshUnreadable } = useUnreadableSkills(skills);
 
   // Round 14 (C2): Esc closes the form before it reaches the Settings surface,
   // which would otherwise exit Settings. Captured, so it runs before the
@@ -170,6 +179,19 @@ export function SkillsView({
   const pickTab = (next: Tab): void => {
     setTab(next);
     setNotice("");
+  };
+
+  const runImport = async (source: ImportSource): Promise<void> => {
+    setListError("");
+    setNotice("");
+    try {
+      const imported = await importSkill(source);
+      if (!imported) return;
+      onSaved(imported);
+      setNotice(s.imported(imported.title));
+    } catch (err) {
+      setListError(importErrorText(t, err));
+    }
   };
 
   return (
@@ -210,7 +232,7 @@ export function SkillsView({
           </p>
         )}
         {form ? (
-          <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} />
+          <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} onUpdated={onUpdated} />
         ) : activeTab === "team" && team ? (
           <TeamPanel
             team={team}
@@ -242,6 +264,7 @@ export function SkillsView({
                 {listError}
               </p>
             )}
+            <UnreadableSkills skills={unreadable} onDeleted={refreshUnreadable} />
             {skills.length === 0 ? (
               <div className="skills-empty">
                 <IconBolt size={28} />
@@ -251,10 +274,12 @@ export function SkillsView({
                   <IconPlus size={16} />
                   {s.create}
                 </button>
+                <ImportButtons onImport={runImport} />
               </div>
             ) : (
               <>
                 <div className="skills-toolbar">
+                  <ImportButtons onImport={runImport} />
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onFormChange(emptyDraft())}>
                     <IconPlus size={16} />
                     {s.newSkill}
@@ -297,6 +322,11 @@ export function SkillsView({
                             </p>
                           )}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
+                          {skill.migration_failed && (
+                            <p className="skill-share-note">
+                              {s.migrationFailed} {skillErrorText(t, skill.migration_failed)}
+                            </p>
+                          )}
                         </div>
                         <div className="grant-actions">
                           <button
@@ -345,15 +375,17 @@ export function SkillsView({
                               {s.team.share}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label={s.editLabel(skill.title)}
-                            onClick={() => onFormChange(draftFromSkill(skill))}
-                          >
-                            <IconPencil size={14} />
-                            {s.edit}
-                          </button>
+                          {!skill.migration_failed && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.editLabel(skill.title)}
+                              onClick={() => onFormChange(draftFromSkill(skill))}
+                            >
+                              <IconPencil size={14} />
+                              {s.edit}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={`btn btn-sm ${armed ? "btn-danger" : "btn-ghost"}`}
@@ -1210,17 +1242,34 @@ function TeamPanel({
 
 // ------------------------------------------------------------- the form --
 
+/** "Import folder" and "Import zip": the core opens the native dialog. */
+function ImportButtons({ onImport }: { onImport: (source: ImportSource) => Promise<void> }) {
+  const s = useT().skills;
+  return (
+    <>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => void onImport("folder")}>
+        {s.importFolder}
+      </button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => void onImport("zip")}>
+        {s.importZip}
+      </button>
+    </>
+  );
+}
+
 function SkillForm({
   form,
   skills,
   onChange,
   onSaved,
+  onUpdated,
 }: {
   form: SkillFormDraft;
   /** Every local skill: a new one with a taken title shows its suffixed name. */
   skills: Skill[];
   onChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
+  onUpdated: (skill: Skill) => void;
 }) {
   const t = useT();
   const s = t.skills;
@@ -1231,6 +1280,7 @@ function SkillForm({
   const set = (patch: Partial<SkillFormDraft>): void => onChange({ ...form, ...patch });
   // Round 15 (F2): only NEW skills are suffixed; an edit keeps its title.
   const resolved = form.id ? "" : resolvedTitle(form.title, skills);
+  const current = form.id ? skills.find((skill) => skill.id === form.id) : undefined;
   const renamed = resolved !== "" && resolved !== cleanTitle(form.title);
 
   const attach = async (list: FileList | null): Promise<void> => {
@@ -1366,6 +1416,7 @@ function SkillForm({
           />
         </div>
       </div>
+      {current && <SkillFiles skill={current} onUpdated={onUpdated} />}
 
       {error && (
         <p className="inline-error" role="alert">
