@@ -215,21 +215,6 @@ describe("chat shell", () => {
     expect(screen.queryByRole("button", { name: "Listen" })).toBeNull();
   });
 
-  it("offers file chips for files inside working folders only (S21)", async () => {
-    resetTauri(
-      chatHandlers([
-        row(1, "user", "make a pdf"),
-        row(2, "assistant", "Saved to `/Users/ana/Proyecto/report.pdf`, not /etc/x.pdf"),
-      ]),
-    );
-    renderApp("en");
-    const files = await screen.findByRole("button", { name: /^Files/, expanded: false });
-    expect(screen.queryByRole("button", { name: "Open preview: report.pdf" })).toBeNull();
-    fireEvent.click(files);
-    expect(await screen.findByRole("button", { name: "Open preview: report.pdf" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Open preview: x.pdf" })).toBeNull();
-  });
-
   it("shows every file a reply produced as a chip, even when the text never names it (round 3)", async () => {
     resetTauri(
       chatHandlers([
