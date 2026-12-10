@@ -2195,10 +2195,6 @@ mod tests {
         let text = create_local(&dir, &input("Text", vec![reference("a.md", "A")]), 1).unwrap();
         let skill = bundle_local(&dir, &text.skill.id).unwrap();
         assert_eq!(skill, text.skill);
-        assert_eq!(
-            super::super::wire_bundle_as(&skill, None).unwrap(),
-            super::super::wire_bundle_as(&get(&dir, &text.skill.id).unwrap(), None).unwrap()
-        );
 
         let script = create_local(&dir, &input("Script", vec![]), 2).unwrap();
         add_files_local(

@@ -1149,10 +1149,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+pub use store::{delete, get};
+
 // Test helpers: the store's form functions without the folder details.
 #[cfg(test)]
 pub use store::{create_at, list, update_at};
-pub use store::{delete, get};
 
 /// The name an edit keeps: when the new title's slug matches the current
 /// name's base (the name without a trailing `-N` counter), the current name
