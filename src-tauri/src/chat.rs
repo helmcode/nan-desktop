@@ -2014,12 +2014,19 @@ pub fn merge_artifacts(
     artifacts.len() > before
 }
 
-/// The files a tool outcome produced, as chat artifacts.
+/// The files the agent wrote with a tool, as chat artifacts. Only tools
+/// that write a file the agent authored make chips; files a command left or
+/// a move renamed appear only through `show_files`.
 pub fn file_artifacts(
+    action_kind: &str,
     outcome: &Result<tools::ToolOutcome, tools::Rejection>,
 ) -> Vec<chat_store::Artifact> {
+    let writes = matches!(
+        action_kind,
+        "write_file" | "replace_file" | "save_image" | tools::website::TOOL_NAME
+    );
     match outcome {
-        Ok(outcome) => outcome
+        Ok(outcome) if writes => outcome
             .produced
             .iter()
             .map(|path| chat_store::Artifact {
@@ -2027,7 +2034,7 @@ pub fn file_artifacts(
                 kind: chat_store::ArtifactKind::File,
             })
             .collect(),
-        Err(_) => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -2167,7 +2174,7 @@ async fn run_tool_call(
             Ok(draft) => tools::write_model_website(app, profile_id, conversation_id, &draft).await,
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
-        let produced = file_artifacts(&outcome);
+        let produced = file_artifacts(tools::website::TOOL_NAME, &outcome);
         let declared = declared_outputs(tools::website::TOOL_NAME, &outcome);
         return (outcome_for_model(outcome), produced, declared);
     }
@@ -2239,7 +2246,7 @@ async fn run_tool_call(
         Ok(action) => {
             let action_kind = action.kind();
             let outcome = tools::run_model_action(app, profile_id, conversation_id, action).await;
-            let produced = file_artifacts(&outcome);
+            let produced = file_artifacts(action_kind, &outcome);
             let declared = declared_outputs(action_kind, &outcome);
             (outcome_for_model(outcome), produced, declared)
         }
@@ -3496,23 +3503,38 @@ mod tests {
             produced: vec!["/Users/me/Descargas/informe/index.html".into()],
             ..Default::default()
         });
-        let artifacts = file_artifacts(&outcome);
-        assert_eq!(
-            artifacts,
-            vec![chat_store::Artifact {
-                path: "/Users/me/Descargas/informe/index.html".into(),
-                kind: chat_store::ArtifactKind::File,
-            }]
-        );
         let value: serde_json::Value =
             serde_json::from_str(&outcome_for_model(outcome)).expect("json");
         assert_eq!(
             value["files"],
             serde_json::json!(["/Users/me/Descargas/informe/index.html"])
         );
-        assert!(file_artifacts(&Err(tools::Rejection::new("io", "x"))).is_empty());
         let none = outcome_for_model(Ok(tools::ToolOutcome::default()));
         assert!(!none.contains("\"files\""));
+    }
+
+    #[test]
+    fn only_files_the_agent_writes_become_chips() {
+        let outcome = Ok(tools::ToolOutcome {
+            produced: vec!["/w/report.md".into()],
+            ..Default::default()
+        });
+        let chip = vec![chat_store::Artifact {
+            path: "/w/report.md".into(),
+            kind: chat_store::ArtifactKind::File,
+        }];
+        for kind in [
+            "write_file",
+            "replace_file",
+            "save_image",
+            tools::website::TOOL_NAME,
+        ] {
+            assert_eq!(file_artifacts(kind, &outcome), chip, "{kind}");
+        }
+        for kind in ["run_command", "move_path", "delete_path", "read_file"] {
+            assert!(file_artifacts(kind, &outcome).is_empty(), "{kind}");
+        }
+        assert!(file_artifacts("write_file", &Err(tools::Rejection::new("io", "x"))).is_empty());
     }
 
     #[test]
@@ -3570,21 +3592,14 @@ mod tests {
     }
 
     #[test]
-    fn file_tools_declare_their_outputs_and_failures_declare_nothing() {
+    fn files_a_command_leaves_are_never_declared_so_they_never_open_by_themselves() {
         let outcome = Ok(tools::ToolOutcome {
             action: "run_command".into(),
             produced: vec!["/w/deck.pdf".into(), "/w/deck.pdf.png".into()],
             ..Default::default()
         });
-        let declared = declared_outputs("run_command", &outcome);
-        assert_eq!(
-            declared,
-            vec![
-                tools::DeclaredOutput::deliverable("/w/deck.pdf", tools::DeliverableKind::Document),
-                tools::DeclaredOutput::byproduct("/w/deck.pdf.png"),
-            ]
-        );
-        assert!(declared_outputs("run_command", &Err(tools::Rejection::new("io", "x"))).is_empty());
+        assert!(declared_outputs("run_command", &outcome).is_empty());
+        assert!(declared_outputs("move_path", &outcome).is_empty());
         assert!(declared_outputs("write_file", &outcome).is_empty());
     }
 
@@ -3604,7 +3619,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            file_artifacts(&outcome),
+            file_artifacts(tools::website::TOOL_NAME, &outcome),
             vec![chat_store::Artifact {
                 path: "/tmp/s/conversation-7/website-hola.html".into(),
                 kind: chat_store::ArtifactKind::File,

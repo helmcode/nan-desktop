@@ -2,10 +2,10 @@
 //! every valid one becomes a file chip on the current reply.
 //!
 //! Chips are structured data: the renderer never parses the reply text for
-//! paths. The files the reply's own tools write are recorded automatically
+//! paths. The files the assistant writes itself are recorded automatically
 //! (`chat::file_artifacts`); this tool adds the others worth a look, such
-//! as a deliverable a subagent produced or an existing file the assistant
-//! points the user to.
+//! as a document a command rendered, a deliverable a subagent produced or
+//! an existing file the assistant points the user to.
 //!
 //! Each path is authorized exactly as `read_file` would authorize it in the
 //! same conversation ([`ActionScope`]), then must pass the preview's own
@@ -15,8 +15,9 @@
 //! paths are recorded by their canonical form, the same form the file tools
 //! report, so the reply's dedupe by path (`chat::merge_artifacts`) also
 //! covers a file `write_file` already recorded. At most [`MAX_PER_REPLY`]
-//! files per reply come from this tool, and a call never touches the disk
-//! for more paths than the reply has room for. Nothing is asked of the
+//! files per reply come from this tool; a path that cannot be shown does
+//! not use a place. A call checks at most [`MAX_CHECKS_PER_CALL`] paths on
+//! disk, and none once the reply is full. Nothing is asked of the
 //! user at any permission level, Ask included: the tool never goes through
 //! the approval decision (`permissions::decide`) and shows no approval
 //! card. It only reads metadata (never contents) of files inside the
@@ -37,7 +38,10 @@ use super::{ActionScope, Rejection, ToolsState};
 pub const TOOL_NAME: &str = "show_files";
 
 /// Files one reply can show through this tool.
-const MAX_PER_REPLY: usize = 10;
+const MAX_PER_REPLY: usize = 3;
+
+/// Paths one call may check on disk; the rest are refused unchecked.
+const MAX_CHECKS_PER_CALL: usize = 20;
 
 /// Paths one call may list; a longer list is an invalid call.
 const MAX_PATHS_PER_CALL: usize = 100;
@@ -49,16 +53,17 @@ const MAX_PATH_BYTES: usize = 4096;
 /// description, so it only rides along when the tool is offered).
 pub const GUIDANCE: &str = "To show the user files they should open (deliverables you or \
 a subagent produced, not intermediate or scratch files), call show_files with their \
-absolute paths. Files your own file tools and commands create or change are already \
-shown. Before telling the user a file is ready, make sure it is shown: call show_files \
-for any deliverable not shown yet, such as one a subagent wrote or an existing file you \
-point to. Do not paste file paths as a list in your reply.";
+absolute paths. Files you write with write_file or replace_file are already shown; \
+files your commands create or change are not. Before telling the user a file is ready, \
+make sure it is shown: call show_files for any deliverable not shown yet, such as a \
+document a command rendered, one a subagent wrote or an existing file you point to. \
+Do not paste file paths as a list in your reply.";
 
 /// The OpenAI function definition offered to the main conversation.
 pub fn tool_definition() -> serde_json::Value {
     serde_json::json!({ "type": "function", "function": {
         "name": TOOL_NAME,
-        "description": format!("Show files to the user as clickable cards under your reply, where they can open, preview or share them. Use it for the files the user should look at (deliverables you or a subagent produced, or existing files you are pointing them to), not for intermediate or scratch files. Files your own file tools and commands create or change are already shown; do not list file paths in your reply text. At most {MAX_PER_REPLY} files per reply."),
+        "description": format!("Show files to the user as clickable cards under your reply, where they can open, preview or share them. Use it for the files the user should look at (deliverables you or a subagent produced, or existing files you are pointing them to), not for intermediate or scratch files. Files you write with write_file or replace_file are already shown; files your commands create are not, so show the ones the user should open. Do not list file paths in your reply text. At most {MAX_PER_REPLY} files per reply."),
         "parameters": { "type": "object", "properties": {
             "paths": {
                 "type": "array",
@@ -100,15 +105,18 @@ enum Refusal {
     Outside,
     NotAFile,
     OverLimit,
+    /// Past the paths one call checks on disk.
+    TooManyChecks,
 }
 
 impl Refusal {
-    const ORDER: [Refusal; 5] = [
+    const ORDER: [Refusal; 6] = [
         Refusal::Invalid,
         Refusal::NotFound,
         Refusal::Outside,
         Refusal::NotAFile,
         Refusal::OverLimit,
+        Refusal::TooManyChecks,
     ];
 
     fn label(self) -> String {
@@ -118,6 +126,9 @@ impl Refusal {
             Refusal::Outside => "Outside the working folders".to_string(),
             Refusal::NotAFile => "Not a file".to_string(),
             Refusal::OverLimit => format!("Limit of {MAX_PER_REPLY} per reply reached, not shown"),
+            Refusal::TooManyChecks => {
+                format!("Only {MAX_CHECKS_PER_CALL} paths are checked per call, not checked")
+            }
         }
     }
 
@@ -201,8 +212,9 @@ fn normalized(raw: &str) -> Option<String> {
 /// Record the valid paths of one call, in order. Every check that needs the
 /// disk goes through `resolve`, which returns the canonical path. Before
 /// any of it, paths are deduped by their normalized spelling, a path
-/// already on the reply (`known`) is accepted as is, and only as many paths
-/// as the reply has room for are resolved: the rest are over the limit.
+/// already on the reply (`known`) is accepted as is. Nothing is resolved
+/// once the reply is full (the rest are over the limit) or after
+/// [`MAX_CHECKS_PER_CALL`] resolutions. Only a new chip uses a place.
 /// `shown`: the files this tool already added this reply, raised for each
 /// new one.
 fn show(
@@ -214,7 +226,7 @@ fn show(
     let is_known = |path: &str| known.iter().any(|artifact| artifact.path == path);
     let mut result = Shown::default();
     let mut seen: Vec<String> = Vec::new();
-    let mut room = MAX_PER_REPLY.saturating_sub(*shown);
+    let mut checks = 0;
     for raw in paths {
         let Some(path) = normalized(raw) else {
             result.refuse(Refusal::Invalid, raw);
@@ -228,11 +240,15 @@ fn show(
             result.accept(path);
             continue;
         }
-        if room == 0 {
+        if *shown >= MAX_PER_REPLY {
             result.refuse(Refusal::OverLimit, raw);
             continue;
         }
-        room -= 1;
+        if checks >= MAX_CHECKS_PER_CALL {
+            result.refuse(Refusal::TooManyChecks, raw);
+            continue;
+        }
+        checks += 1;
         match resolve(&path) {
             Err(reason) => result.refuse(reason, raw),
             Ok(canonical) if result.accepted.contains(&canonical) => {}
@@ -809,16 +825,16 @@ mod tests {
         with_repeats.extend(paths.iter().cloned());
         let known = vec![chip("/w/known.md")];
         let mut resolved: Vec<String> = Vec::new();
-        let mut shown = 7;
+        let mut shown = 1;
         let result = show(&with_repeats, &known, &mut shown, |path| {
             resolved.push(path.to_string());
             Ok(path.to_string())
         });
-        assert_eq!(resolved, vec!["/w/f0.md", "/w/f1.md", "/w/f2.md"]);
+        assert_eq!(resolved, vec!["/w/f0.md", "/w/f1.md"]);
         assert_eq!(shown, MAX_PER_REPLY);
-        assert_eq!(result.added.len(), 3);
+        assert_eq!(result.added.len(), 2);
         assert!(result.accepted.contains(&"/w/known.md".to_string()));
-        assert_eq!(result.refused.len(), 17);
+        assert_eq!(result.refused.len(), 18);
         assert!(
             result
                 .refused
@@ -827,7 +843,7 @@ mod tests {
         );
         let text = result.result_for_model();
         assert!(
-            text.contains("Limit of 10 per reply reached, not shown: /w/f3.md, /w/f4.md"),
+            text.contains("Limit of 3 per reply reached, not shown: /w/f2.md, /w/f3.md"),
             "{text}"
         );
         // A later call of the same reply stays capped.
@@ -836,8 +852,68 @@ mod tests {
             Ok(path.to_string())
         });
         assert!(later.added.is_empty());
-        assert_eq!(resolved.len(), 3);
+        assert_eq!(resolved.len(), 2);
         assert_eq!(shown, MAX_PER_REPLY);
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_shown_does_not_use_a_place() {
+        let paths: Vec<String> = [
+            "/w/gone.md",
+            "/w/key.pem",
+            "/w/a.md",
+            "/w/b.md",
+            "/w/c.md",
+            "/w/d.md",
+        ]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        let mut shown = 0;
+        let result = show(&paths, &[], &mut shown, |path| match path {
+            "/w/gone.md" => Err(Refusal::NotFound),
+            "/w/key.pem" => Err(Refusal::Outside),
+            _ => Ok(path.to_string()),
+        });
+        assert_eq!(shown, MAX_PER_REPLY);
+        assert_eq!(
+            result.added,
+            vec![chip("/w/a.md"), chip("/w/b.md"), chip("/w/c.md")]
+        );
+        assert_eq!(
+            result.refused,
+            vec![
+                (Refusal::NotFound, "/w/gone.md".to_string()),
+                (Refusal::Outside, "/w/key.pem".to_string()),
+                (Refusal::OverLimit, "/w/d.md".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_call_checks_at_most_twenty_paths_on_disk() {
+        let paths: Vec<String> = (0..30).map(|i| format!("/w/missing{i}.md")).collect();
+        let mut resolved = 0;
+        let mut shown = 0;
+        let result = show(&paths, &[], &mut shown, |_| {
+            resolved += 1;
+            Err(Refusal::NotFound)
+        });
+        assert_eq!(resolved, MAX_CHECKS_PER_CALL);
+        assert_eq!(shown, 0);
+        let unchecked: Vec<&(Refusal, String)> = result
+            .refused
+            .iter()
+            .filter(|(reason, _)| *reason == Refusal::TooManyChecks)
+            .collect();
+        assert_eq!(unchecked.len(), 10);
+        assert!(
+            result
+                .result_for_model()
+                .contains("Only 20 paths are checked per call, not checked: /w/missing20.md"),
+            "{}",
+            result.result_for_model()
+        );
     }
 
     #[test]
