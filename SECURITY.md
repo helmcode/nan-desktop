@@ -391,39 +391,25 @@ closed).
 | Send, publish or delete on a website | asks | asks | runs |
 | Sign in, pay, a local-network address, a site on the always-ask list | asks | asks | asks |
 
-¹ **Outside-content guard** (`BrowsingGuard`). Web pages and skills
-written by other people can carry instructions aimed at the assistant. Two
-things mark a conversation: a browser result fed to the model (a failed
-browser call counts too), and the model loading, with `load_skill`, a
-team skill the user did not write or a file of one. These do not mark it:
-the instructions of a skill the user picked for the message (reading one
-of its files with `load_skill` does mark), the user's own skills (local,
-or shared to the team by the user), and a loaded skill repeated in later
-requests of the conversation. Once marked, file changes and commands of
-that conversation ask in Automatic until the user sends their next
-message there (a "Continue" does not end it; the guard ends only once the
-new message has been saved). Reads stay free. In Ask those actions already
-ask; in Full access the guard is off. The card (or the native dialog under
-a computer-wide grant) says it asks because the assistant read outside
-content in this task, naming web pages or a skill someone else wrote, and
-the audit line says so too.
+¹ **Outside-content guard** (`BrowsingGuard`). Web pages can carry
+instructions aimed at the assistant. Once any browser result has been fed
+to the model in a conversation (a failed browser call counts too), file
+changes and commands of that conversation ask in Automatic until the user
+sends their next message there (a "Continue" does not end it; the guard
+ends only once the new message has been saved). Reads stay free. In Ask
+those actions already ask; in Full access the guard is off. The card (or
+the native dialog under a computer-wide grant) says it asks because the
+assistant visited web pages in this task, and the audit line says so too.
 The guard is held in memory only and ends when the conversation is deleted
 or the account switches; it fails closed (an unreadable state counts as
 "browsed"). Browser specifics: [In-app browser](#in-app-browser).
 
-Residual risks of the guard with skills, in plain words:
-
-- The descriptions of other people's skills sit in the skill catalog the
-  model sees on every request. They are framed as data, capped in length
-  and cleaned of the catalog's own tags, but reading them does not mark
-  the guard.
-- A skill someone else wrote that was loaded earlier in the conversation
-  is sent again on later requests. Once the user's next message has ended
-  the guard, that repeated skill does not mark it again.
-- The app cannot tell who wrote a skill that arrives as a file. A zip or
-  folder the user imports, even one someone else made, and a team skill
-  the user duplicates into their own skills count as the user's own and
-  never mark the guard.
+Skills do not mark the guard. Local skills are the user's own, and team
+skills are published inside the user's organization, so both are trusted
+by origin, like a shared repository. The descriptions of team skills in
+the catalog the model sees on every request are framed as data, capped in
+length and cleaned of the catalog's own tags. A zip or folder the user
+imports counts as the user's own skill.
 
 **Always asked, at every level** (Full access included): submitting a
 sign-in, paying or buying, opening a local-network address, using a site on

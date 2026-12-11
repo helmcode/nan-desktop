@@ -31,8 +31,6 @@ export interface ApprovalCardState {
   failed: boolean;
   /// Asked only because the assistant browsed the web in this task.
   afterBrowsing?: true;
-  /// Asked only because the assistant loaded a skill another person wrote.
-  afterSkill?: true;
   /// The core offers "Allow in this chat" on this card.
   allowInChat?: true;
   /// Answered with "Allow in this chat": the resolved line names that scope.
@@ -87,7 +85,6 @@ export function cardFromRequest(request: ApprovalRequest, anchorIndex: number | 
     status: "pending",
     failed: false,
     ...(request.after_browsing === true ? { afterBrowsing: true as const } : {}),
-    ...(request.after_skill === true ? { afterSkill: true as const } : {}),
     ...(request.allow_in_chat === true ? { allowInChat: true as const } : {}),
     ...(share ? { share } : {}),
     ...(actionSummary ? { actionSummary } : {}),

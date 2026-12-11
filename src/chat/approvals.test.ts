@@ -201,8 +201,6 @@ describe("placeCards", () => {
     };
     expect(cardFromRequest({ ...base, after_browsing: true }, 0).afterBrowsing).toBe(true);
     expect(cardFromRequest(base, 0).afterBrowsing).toBeUndefined();
-    expect(cardFromRequest({ ...base, after_skill: true }, 0).afterSkill).toBe(true);
-    expect(cardFromRequest(base, 0).afterSkill).toBeUndefined();
   });
 });
 

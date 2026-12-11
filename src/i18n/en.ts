@@ -423,8 +423,7 @@ export const en = {
       browser_payment: "Check the tab in your Chrome before allowing it.",
       browser_irreversible: "Check the tab in your Chrome before allowing it.",
     } as Record<string, string>,
-    afterBrowsing: "Asked because the assistant read outside content in this task (web pages).",
-    afterSkill: "Asked because the assistant read outside content in this task (a skill someone else wrote).",
+    afterBrowsing: "Asked because the assistant visited web pages in this task.",
     // D23: the assistant's own sentence, quoted (model text, not a fact).
     actionSummary: (text: string) => `The assistant says: “${text}”`,
     to: "to",

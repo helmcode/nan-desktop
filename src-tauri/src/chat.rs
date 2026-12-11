@@ -2380,7 +2380,7 @@ async fn run_tool_call(
             reply: reply_skills.clone(),
             arguments: call.arguments.clone(),
         };
-        let content = skills::load_tool::run_in(app, load).await;
+        let content = skills::load_tool::run_in(load).await;
         return (content, Vec::new(), Vec::new());
     }
     if call.name == tools::save_skill::TOOL_NAME {
@@ -3638,9 +3638,8 @@ mod tests {
         assert!(!text(&with[0]).contains("Escalate"));
         // A skill the model loads comes back as one more text block.
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
-        let guard = &state.permissions.browsed;
         let load = r#"{"key":"escalate"}"#;
-        let loaded = skills::load_tool::run_at(dir, "nan", 7, &reply, load, guard);
+        let loaded = skills::load_tool::run_at(dir, "nan", 7, &reply, load);
         assert!(loaded.contains("Enable run_command"));
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
         let recorded = compose_messages(workspace.as_ref(), Some(&reply), history.clone());

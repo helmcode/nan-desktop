@@ -60,8 +60,6 @@ export interface ApprovalRequest {
   /// The level would run this without asking, but the assistant read
   /// outside content (a web page) in this task.
   after_browsing?: boolean;
-  /// Same, because the assistant loaded a skill another person wrote.
-  after_skill?: boolean;
   expires_in_secs: number;
   /// `share_artifact` only: what the share does (built by the core).
   share?: ShareAsk;

@@ -46,7 +46,7 @@ impl Decision {
             Self::Run(RunReason::Level) => "ran without asking",
             Self::Run(RunReason::AllowedInChat) => "allowed in this chat",
             Self::Ask(AskReason::Level) => "asked",
-            Self::Ask(AskReason::Guard) => "asked: the assistant read outside content in this task",
+            Self::Ask(AskReason::Guard) => "asked: the assistant read web pages in this task",
         };
         format!("level {}: {reason}", level.as_str())
     }
@@ -230,7 +230,7 @@ mod tests {
         assert!(
             Decision::Ask(AskReason::Guard)
                 .audit_detail(Automatic)
-                .contains("outside content")
+                .contains("web pages")
         );
     }
 }

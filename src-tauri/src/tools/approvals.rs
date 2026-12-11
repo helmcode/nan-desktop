@@ -73,9 +73,6 @@ pub struct ApprovalRequest {
     /// The level would run it, but the outside-content guard asks (the
     /// assistant read web pages in this task).
     pub after_browsing: bool,
-    /// The level would run it, but the outside-content guard asks (the
-    /// assistant loaded a skill another person wrote in this task).
-    pub after_skill: bool,
     /// `share_artifact`: what the share does (file, audience, expiry, risk).
     /// Absent on every other action.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -339,15 +336,10 @@ fn proposal_decision(
     )
 }
 
-/// The sentence the native dialog adds when only the guard made it ask
-/// because the assistant read web pages.
+/// The sentence the native dialog adds when only the browsing guard made
+/// it ask.
 pub const AFTER_BROWSING_NOTE: &str =
-    "Se pregunta porque el asistente ha leído contenido externo en esta tarea (páginas web).";
-
-/// The sentence the native dialog adds when only the guard made it ask
-/// because the assistant loaded a skill another person wrote.
-pub const AFTER_SKILL_NOTE: &str = "Se pregunta porque el asistente ha leído contenido externo \
-en esta tarea (una skill que escribió otra persona).";
+    "Se pregunta porque el asistente ha visitado páginas web en esta tarea.";
 
 /// The two user-facing approval affordances. Production: native dialog +
 /// inline card over IPC ([`AppApprover`]); tests: a recording fake.
@@ -392,10 +384,7 @@ pub(crate) async fn approve_proposal<A: Approver>(
             detail: Some(decision.audit_detail(level)),
         },
     )?;
-    let guarded = decision == Decision::Ask(permissions::AskReason::Guard);
-    let browsed = &state.permissions.browsed;
-    let after_browsing = guarded && browsed.read_web(proposal.conversation_id);
-    let after_skill = guarded && browsed.read_skill(proposal.conversation_id);
+    let after_browsing = decision == Decision::Ask(permissions::AskReason::Guard);
     let route = if decision.runs() {
         ApprovalRoute::Auto
     } else if touches_computer_wide(&store, proposal) {
@@ -414,16 +403,12 @@ pub(crate) async fn approve_proposal<A: Approver>(
             if after_browsing {
                 text = format!("{text}\n\n{AFTER_BROWSING_NOTE}");
             }
-            if after_skill {
-                text = format!("{text}\n\n{AFTER_SKILL_NOTE}");
-            }
             approver.native(title, text).await
         }
         ApprovalRoute::Inline => {
             let mut request = approval_request(proposal);
             // The card says why it asks when only the guard made it ask.
             request.after_browsing = after_browsing;
-            request.after_skill = after_skill;
             request.chat_allow = chat_key.map(|key| state.permissions.chat_allows.offer(key));
             approver.inline(request).await
         }
@@ -654,7 +639,6 @@ mod tests {
             permanent: false,
             expires_in_secs: 1,
             after_browsing: false,
-            after_skill: false,
             share: None,
             action_summary: None,
             in_chrome: false,

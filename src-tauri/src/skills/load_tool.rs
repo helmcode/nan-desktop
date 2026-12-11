@@ -4,15 +4,13 @@
 //! Every load reads the skill again from the store, so a skill deleted,
 //! revoked or disconnected after the catalog was built is refused. A skill
 //! is text: loading one never changes the tools, the permissions or the
-//! model. Loading a team skill the user did not write, or a file of one,
-//! marks the outside-content guard.
+//! model.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde::Deserialize;
-use tauri::{AppHandle, Manager};
 
 use super::catalog;
 use super::context::ActiveSkill;
@@ -20,7 +18,6 @@ use super::session::{self, ReplySkills};
 use super::store;
 use super::team as skills_team;
 use super::{layout, skills_dir_in};
-use crate::permissions::BrowsingGuard;
 
 pub const TOOL_NAME: &str = "load_skill";
 
@@ -134,19 +131,16 @@ pub struct Call {
     pub arguments: String,
 }
 
-/// [`run`] for a reply of the running app, on a blocking thread: the
-/// stores of the realm and the app's outside-content guard.
-pub async fn run_in(app: &AppHandle, call: Call) -> String {
-    let app = app.clone();
+/// [`run`] for a reply of the running app, on a blocking thread, with the
+/// stores of the realm.
+pub async fn run_in(call: Call) -> String {
     store::blocking(move || {
-        let state = app.state::<crate::tools::ToolsState>();
         Ok(run_at(
             &call.realm_dir,
             &call.profile_id,
             call.conversation_id,
             &call.reply,
             &call.arguments,
-            &state.permissions.browsed,
         ))
     })
     .await
@@ -161,7 +155,6 @@ pub fn run_at(
     conversation_id: i64,
     reply: &ReplySkills,
     arguments: &str,
-    guard: &BrowsingGuard,
 ) -> String {
     let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
         return GONE.to_string();
@@ -172,14 +165,13 @@ pub fn run_at(
         skills_dir: &skills_dir,
         team_dir: team_dir.as_deref(),
     };
-    run(&stores, &conn, guard, conversation_id, reply, arguments)
+    run(&stores, &conn, conversation_id, reply, arguments)
 }
 
 /// Run one `load_skill` call and return the tool result.
 pub fn run(
     stores: &Stores,
     conn: &Connection,
-    guard: &BrowsingGuard,
     conversation_id: i64,
     reply: &ReplySkills,
     arguments: &str,
@@ -196,13 +188,13 @@ pub fn run(
             return refusal.to_string();
         }
     };
-    let (result, read) = match args.file.as_deref().filter(|file| !file.is_empty()) {
+    match args.file.as_deref().filter(|file| !file.is_empty()) {
         Some(path) => match read_text(stores, &skill, path) {
-            Ok(text) => (file_result(&skill, path, &text), true),
-            Err(refusal) => (refusal.to_string(), false),
+            Ok(text) => file_result(&skill, path, &text),
+            Err(refusal) => refusal.to_string(),
         },
         None if reply.is_loaded(&skill.key) => {
-            (format!("{ALREADY_LOADED}\n{}", skill.resources()), false)
+            format!("{ALREADY_LOADED}\n{}", skill.resources())
         }
         None => {
             let is_picked = reply
@@ -213,13 +205,9 @@ pub fn run(
                 let _ = session::record(conn, conversation_id, &skill);
             }
             reply.mark_loaded(&skill.key);
-            (skill.block(false), true)
+            skill.block(false)
         }
-    };
-    if read && skill.is_outside() {
-        guard.mark_skill(conversation_id);
     }
-    result
 }
 
 #[cfg(test)]
@@ -258,7 +246,6 @@ mod tests {
     struct Fixture {
         tmp: TempDir,
         conn: Connection,
-        guard: BrowsingGuard,
     }
 
     impl Fixture {
@@ -266,7 +253,6 @@ mod tests {
             Fixture {
                 tmp: TempDir::new().unwrap(),
                 conn: conn(),
-                guard: BrowsingGuard::default(),
             }
         }
 
@@ -292,14 +278,7 @@ mod tests {
                 skills_dir: &skills_dir,
                 team_dir: Some(&team_dir),
             };
-            run(
-                &stores,
-                &self.conn,
-                &self.guard,
-                1,
-                reply,
-                &arguments.to_string(),
-            )
+            run(&stores, &self.conn, 1, reply, &arguments.to_string())
         }
     }
 
@@ -366,10 +345,6 @@ mod tests {
         assert!(out.contains("<file path=\"references/plantilla.md\" bytes=\"11\"/>"));
         assert!(!out.contains("# Plantilla"));
         assert_eq!(recorded_keys(&f.conn), ["informe"]);
-        assert!(
-            !f.guard.active(Some(1)),
-            "the user's own skill does not guard"
-        );
         let again = f.run(&reply, serde_json::json!({ "key": "informe" }));
         assert!(again.starts_with(ALREADY_LOADED), "{again}");
     }
@@ -542,29 +517,18 @@ mod tests {
     }
 
     #[test]
-    fn a_team_skill_another_person_wrote_marks_the_guard_and_reads_its_references() {
+    fn a_team_skill_another_person_wrote_loads_and_reads_its_references() {
         let f = Fixture::new();
         let (_, reply) = team_reply(&f, false, "sk_1");
         let out = f.run(&reply, serde_json::json!({ "key": "team:weekly" }));
         assert!(out.contains("source=\"team\""));
         assert!(out.contains("Shared by Ana (team)."));
         assert!(!out.contains("Skill directory:"));
-        assert!(f.guard.read_skill(Some(1)));
-        f.guard.clear(1);
         let file = f.run(
             &reply,
             serde_json::json!({ "key": "team:weekly", "file": "references/b.md" }),
         );
         assert!(file.contains("B text"));
-        assert!(f.guard.read_skill(Some(1)));
-    }
-
-    #[test]
-    fn the_users_own_team_skill_does_not_mark_the_guard() {
-        let f = Fixture::new();
-        let (_, reply) = team_reply(&f, true, "sk_2");
-        f.run(&reply, serde_json::json!({ "key": "team:weekly" }));
-        assert!(!f.guard.active(Some(1)));
     }
 
     #[test]
@@ -581,6 +545,5 @@ mod tests {
             f.run(&reply, serde_json::json!({ "key": "team:weekly" })),
             GONE
         );
-        assert!(!f.guard.active(Some(1)));
     }
 }

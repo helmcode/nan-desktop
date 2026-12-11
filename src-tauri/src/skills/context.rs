@@ -211,8 +211,7 @@ impl ActiveSkill {
         self.team.is_some()
     }
 
-    /// A team skill the user did not write: loading it, or a file of it,
-    /// feeds the model outside content.
+    /// A team skill the user did not write.
     pub fn is_outside(&self) -> bool {
         self.is_team() && !self.mine
     }

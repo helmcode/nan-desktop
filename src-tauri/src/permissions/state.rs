@@ -33,8 +33,7 @@ impl Drop for FullDialogTicket<'_> {
 
 #[derive(Default)]
 pub struct PermissionsState {
-    /// The outside-content guard of [`super::decide`]: conversations fed
-    /// web pages or skill reads the user did not write.
+    /// The outside-content guard of [`super::decide`].
     pub browsed: BrowsingGuard,
     /// "Allow in this chat" answers.
     pub chat_allows: ChatAllows,

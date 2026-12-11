@@ -379,24 +379,22 @@ of `SECURITY.md`:
   canonical cache path, ignoring case on macOS and Windows. The approval
   code asks it before computing the risk of a `run_command`.
 - It is a guard, not a sandbox: a command that copies the script elsewhere
-  first is not detected. The level and the outside-content guard below
+  first is not detected. The level and the outside-content guard
   still apply to that command.
 
-### 11.2 Another person's skill text is outside content (PR 7)
+### 11.2 Team skill text is trusted by origin
 
-Like a web page, a skill written by someone else can carry instructions
-aimed at the model. When `load_skill` (activation or a file) returns the
-content of a team skill the user did not write, the core marks the
-conversation in the outside-content guard (`permissions/guard.rs`). In
-Automatic, file changes and commands then ask until the user's next
-message, as after browsing. The card says why.
+Team skills are published inside the user's organization, so their text is
+trusted like a shared repository: loading one with `load_skill` does not
+mark the outside-content guard (`permissions/guard.rs`). That guard lasts
+one task, while a loaded skill stays in the context for the rest of the
+conversation (section 9), so marking only the turn that loaded it would
+protect one turn and nothing after.
 
-- A skill the user turned on from the picker does not mark the guard:
-  picking it is consent.
-- A loaded skill replayed on later requests (section 9) does not mark it
-  again; only the turn that loaded it does.
-- The guard's wording moves from "visited web pages" to "read outside
-  content" where it is shown, with a specific sentence for skills.
+- The risk grows with scripts (section 11.1): a team script that runs asks
+  as described there, whatever the guard says.
+- A protection for skill text, if it is needed, is designed with PR 7 and
+  must hold for every request the skill stays loaded, restarts included.
 
 ## 12. Team skills: download only on Use (PR 4)
 
@@ -491,9 +489,8 @@ PR 7:
 - Script guard: a command naming another person's team skill folder is
   `SkillScript` (also with different case and through a symlinked path);
   one naming the user's own skill is `RunCommand`.
-- Outside-content guard: a model load of another person's team skill marks
-  the conversation; a picker skill, the user's own skill and a replay do
-  not.
+- Outside-content guard: no skill load marks the conversation (section
+  11.2).
 
 Renderer: the switch (`role="switch"`, label, calls `skills_set_connected`),
 Use / Stop using, the file list in the form, and the scripts notice before
@@ -513,9 +510,8 @@ Use.
 6. Whether another person's script runs without asking in Full access
    (proposed, like every action outside the always-ask list) or asks at
    every level.
-7. Whether an org skill approved by an admin still marks the
-   outside-content guard (proposed: yes; the admin reviews it once, the
-   guard protects each task).
+7. Whether team skill text needs a protection of its own once team
+   scripts land (PR 7), and how it holds while the skill stays loaded.
 
 ## 16. Out of scope
 
