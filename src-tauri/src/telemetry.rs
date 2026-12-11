@@ -192,6 +192,7 @@ pub const TOOL_NAMES: &[&str] = &[
     crate::browser::tools::CONSOLE,
     crate::browser::tools::BATCH,
     crate::browser::tools::NETWORK,
+    crate::subagents::TOOL_NAME,
 ];
 
 /// The registry name for `name`, or `unknown`.
@@ -372,6 +373,43 @@ pub fn turn_end(summary: &TurnSummary) -> EventSpec {
     )
 }
 
+/// The fixed values of `subagent_run`'s `agent` and `status`.
+const SUBAGENT_AGENTS: &[&str] = &["explore", "general", "verifier"];
+const SUBAGENT_STATUSES: &[&str] = &["completed", "error", "cancelled", "interrupted"];
+
+/// `value` when it is one of `allowed`, else `unknown`.
+fn fixed(value: &str, allowed: &[&'static str]) -> &'static str {
+    allowed
+        .iter()
+        .find(|known| **known == value)
+        .copied()
+        .unwrap_or("unknown")
+}
+
+/// `subagent_run`: one settled subagent run. The agent and status come
+/// from fixed sets and the model goes through [`model_id`]; never the
+/// task, the prompt or the result.
+pub fn subagent_run(
+    agent: &str,
+    status: &str,
+    model: &str,
+    rounds: usize,
+    tool_calls: usize,
+    duration_ms: u64,
+) -> EventSpec {
+    spec(
+        "subagent_run",
+        serde_json::json!({
+            "agent": fixed(agent, SUBAGENT_AGENTS),
+            "status": fixed(status, SUBAGENT_STATUSES),
+            "model": model_id(model),
+            "rounds": rounds,
+            "tool_calls": tool_calls,
+            "duration_ms": duration_ms,
+        }),
+    )
+}
+
 /// `tool_call`: registry name, outcome, duration. Never the arguments or
 /// the result.
 pub fn tool_call(name: &str, outcome: ToolOutcome, duration_ms: u64) -> EventSpec {
@@ -506,6 +544,14 @@ pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
             "continued",
         ],
         "tool_call" => &["tool", "outcome", "duration_ms"],
+        "subagent_run" => &[
+            "agent",
+            "status",
+            "model",
+            "rounds",
+            "tool_calls",
+            "duration_ms",
+        ],
         "error_shown" => &["surface", "kind"],
         "crash" => &["source", "location"],
         "attachment_added" => &["kind", "count"],
@@ -1589,6 +1635,12 @@ mod tests {
         out.push(update_not_applied("0.2.19", "0.2.20", "0.2.19"));
         // Anything outside the version grammar is reported as `unknown`.
         out.push(update_install("0.2.19\n/Users/x", ""));
+        for agent in ["explore", "general", "verifier", "made_up"] {
+            for status in ["completed", "error", "cancelled", "interrupted", "running"] {
+                out.push(subagent_run(agent, status, "glm5.3", 4, 7, 9_000));
+            }
+        }
+        out.push(subagent_run("explore", "completed", "made-up", 0, 0, 0));
         out
     }
 
@@ -1631,6 +1683,15 @@ mod tests {
                 s.is_some_and(|v| v == "unknown" || valid_app_version(v))
             }
             ("update_applied", "seconds") => value.is_u64(),
+            ("subagent_run", "agent") => {
+                matches!(s, Some("explore" | "general" | "verifier" | "unknown"))
+            }
+            ("subagent_run", "status") => matches!(
+                s,
+                Some("completed" | "error" | "cancelled" | "interrupted" | "unknown")
+            ),
+            ("subagent_run", "model") => s.is_some_and(|m| model_id(m) == m),
+            ("subagent_run", "rounds" | "tool_calls" | "duration_ms") => value.is_u64(),
             ("crash", "location") => s.is_some_and(|l| {
                 l.len() <= MAX_PROP_STRING_CHARS
                     && l.chars().all(|c| {
@@ -1669,6 +1730,7 @@ mod tests {
                 "update_install",
                 "update_applied",
                 "update_not_applied",
+                "subagent_run",
             ])
         );
         for event in &events {

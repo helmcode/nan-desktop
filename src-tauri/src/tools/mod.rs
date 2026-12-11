@@ -2882,6 +2882,20 @@ pub(crate) async fn run_model_action(
     conversation_id: i64,
     action: ToolAction,
 ) -> Result<ToolOutcome, Rejection> {
+    let turn = crate::process::Owner::Turn;
+    run_model_action_as(app, profile_id, conversation_id, action, turn).await
+}
+
+/// [`run_model_action`] on behalf of `owner`: the commands it runs are
+/// registered under that owner, so stopping the turn or one subagent run
+/// ends only its own commands.
+pub(crate) async fn run_model_action_as(
+    app: &AppHandle,
+    profile_id: &str,
+    conversation_id: i64,
+    action: ToolAction,
+    owner: crate::process::Owner,
+) -> Result<ToolOutcome, Rejection> {
     let dir = data_dir(app).map_err(|err| Rejection::new("io", err))?;
     let proposal = {
         let state = app.state::<ToolsState>();
@@ -2896,6 +2910,7 @@ pub(crate) async fn run_model_action(
     let exec_app = app.clone();
     let proposal_id = proposal.id.clone();
     off_main_thread(move || {
+        let _owner = crate::process::OwnerScope::enter(owner);
         let state = exec_app.state::<ToolsState>();
         execute(&dir, &state, &proposal_id)
     })
