@@ -90,6 +90,18 @@ describe("ConnectorsSettings", () => {
     ]);
   });
 
+  it("turns off and locks the switch of an automatic connector until it is authorized", async () => {
+    current = snapshot({
+      connectors: [connector({ auth: "automatic", status: { state: "needs_authorization" } })],
+    });
+    renderSection();
+    const docs = await card();
+    const toggle = within(docs).getByRole("switch", { name: "Use Docs" });
+    expect(toggle).toHaveProperty("checked", false);
+    expect(toggle).toHaveProperty("disabled", true);
+    expect(within(docs).getByRole("button", { name: "Authorize" })).toBeTruthy();
+  });
+
   it("shows no permission selector", async () => {
     renderSection();
     const docs = await card();

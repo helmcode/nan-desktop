@@ -85,6 +85,18 @@ describe("the Connectors submenu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Tracker: Can't connect" })).toBeTruthy();
   });
 
+  it("shows an automatic connector off and locked until it is authorized", async () => {
+    current = snapshot({
+      connectors: [connector({ name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
+    });
+    setup();
+    const menu = await expand();
+    const notes = await within(menu).findByRole("menuitemcheckbox", { name: /Notes/ });
+    expect(notes.getAttribute("aria-checked")).toBe("false");
+    expect(notes).toHaveProperty("disabled", true);
+    expect(within(menu).getByRole("menuitem", { name: "Notes: Authorize" })).toBeTruthy();
+  });
+
   it("opens on hover and closes when the pointer leaves it", async () => {
     setup();
     const entry = screen.getByRole("menuitem", { name: "Connectors" });

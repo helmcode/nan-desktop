@@ -5,12 +5,14 @@
 // connector with automatic authentication that asks to sign in moves to
 // step 2, where "Continue in browser" authorizes it. Opened to authorize a
 // saved connector, the dialog starts at step 2, and with `startAuthorizing`
-// it opens the browser right away.
+// it opens the browser right away. A connector this dialog created is kept
+// only once it is authorized: closing the dialog before that deletes it.
 
 import { useId, useState, type FormEvent } from "react";
 import { useEscape } from "../escapeLayers";
 import { useT, type Strings } from "../i18n";
 import { IconX } from "../icons";
+import { changeConnectors } from "./api";
 import { authorizeMessage, useAuthorize } from "./useAuthorize";
 import { useStartOnce } from "./useStartOnce";
 import {
@@ -81,6 +83,8 @@ export function AddConnectorDialog({
   const [advanced, setAdvanced] = useState(initial.oauthClientId !== "" || initial.scopes !== "");
   // The name this dialog saved under, which is no longer another connector's.
   const [savedName, setSavedName] = useState<string | null>(null);
+  // The connector this dialog created that is not authorized yet.
+  const [unfinished, setUnfinished] = useState<string | null>(null);
   const authorize = useAuthorize();
   const editing = initial.id !== null;
   const waiting = authorize.state.kind === "waiting";
@@ -98,10 +102,18 @@ export function AddConnectorDialog({
   const others =
     savedName === null ? otherNames : otherNames.filter((name) => name.toLowerCase() !== savedName.toLowerCase());
 
+  const close = (): void => {
+    authorize.cancel();
+    if (unfinished !== null) {
+      void changeConnectors({ kind: "delete", id: unfinished }).catch(() => undefined);
+    }
+    onClose();
+  };
+
   useEscape(true, (e) => {
     e.preventDefault();
     if (waiting) authorize.cancel();
-    else if (!busy) onClose();
+    else if (!busy) close();
   });
 
   const update = (patch: Partial<ConnectorForm>): void => {
@@ -126,6 +138,7 @@ export function AddConnectorDialog({
       if (outcome.result === "saved" && form.auth === "automatic" && outcome.test.state === "needs_authorization") {
         setForm((prev) => ({ ...prev, id: outcome.id }));
         setSavedName(name);
+        if (!editing) setUnfinished(outcome.id);
         authorize.reset();
         setPhase({ kind: "authorize", id: outcome.id, name });
       } else if (outcome.result === "saved") onSaved(name, outcome.test);
@@ -145,7 +158,10 @@ export function AddConnectorDialog({
 
   const continueInBrowser = async (id: string, name: string): Promise<void> => {
     const outcome = await authorize.start(id);
-    if (outcome.result === "authorized") onAuthorized(name);
+    if (outcome.result === "authorized") {
+      setUnfinished(null);
+      onAuthorized(name);
+    }
     else if (outcome.result === "no_registration" && canEdit) {
       setAdvanced(true);
       setPhase({ kind: "editing" });
@@ -155,11 +171,6 @@ export function AddConnectorDialog({
   useStartOnce(authorizeFirst && startAuthorizing && initial.id !== null, () => {
     if (initial.id !== null) void continueInBrowser(initial.id, initial.name);
   });
-
-  const close = (): void => {
-    authorize.cancel();
-    onClose();
-  };
 
   const authorizeError = authorizeMessage(authorize.state, c.authorize);
 
@@ -193,7 +204,7 @@ export function AddConnectorDialog({
   const scopesError = fieldError("scopes");
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={() => !busy && onClose()}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={() => !busy && close()}>
       <div
         className="modal connector-dialog"
         role="dialog"
@@ -228,7 +239,7 @@ export function AddConnectorDialog({
               </p>
             )}
             <div className="modal-actions">
-              <button type="button" className="btn btn-ghost" onClick={waiting ? authorize.cancel : onClose}>
+              <button type="button" className="btn btn-ghost" onClick={waiting ? authorize.cancel : close}>
                 {d.cancel}
               </button>
               <button
@@ -454,7 +465,7 @@ export function AddConnectorDialog({
             </p>
           )}
           <div className="modal-actions">
-            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+            <button type="button" className="btn btn-ghost" onClick={close} disabled={busy}>
               {d.cancel}
             </button>
             {phase.kind === "failed" && (
