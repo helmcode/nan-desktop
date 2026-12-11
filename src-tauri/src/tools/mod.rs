@@ -39,7 +39,7 @@ pub mod approvals;
 pub mod audit;
 pub mod diff;
 pub mod grants;
-pub mod save_skill;
+pub use crate::skills::save_tool as save_skill;
 pub mod share_artifact;
 pub mod show_files;
 use action_scope::ActionScope;

@@ -1,0 +1,549 @@
+//! `load_skill` (SPEC section 8): the model loads a skill from the catalog,
+//! or one text file of a skill in context.
+//!
+//! Every load reads the skill again from the store, so a skill deleted,
+//! revoked or disconnected after the catalog was built is refused. A skill
+//! is text: loading one never changes the tools, the permissions or the
+//! model.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use serde::Deserialize;
+
+use super::catalog;
+use super::context::ActiveSkill;
+use super::session::{self, ReplySkills};
+use super::store;
+use super::team as skills_team;
+use super::{layout, skills_dir_in};
+
+pub const TOOL_NAME: &str = "load_skill";
+
+pub const UNKNOWN_KEY: &str = "load_skill: unknown key. Use a key from the available skills list.";
+pub const NOT_PERMITTED: &str =
+    "load_skill: this skill cannot be loaded (the user disconnected it).";
+pub const GONE: &str = "load_skill: this skill is no longer available.";
+pub const NOT_IN_INDEX: &str = "load_skill: that file is not in the skill's resource list.";
+pub const BINARY: &str = "load_skill: that file is binary; only text files can be read.";
+/// The longest file text a result carries, in characters.
+pub const MAX_FILE_CHARS: usize = crate::chat::MAX_TOOL_RESULT_CHARS;
+pub const TRUNCATED: &str =
+    "load_skill: the file is longer than the result limit; only its start is shown above.";
+pub const ALREADY_LOADED: &str = "load_skill: this skill is already loaded in this conversation. \
+Its instructions are in your context; its resources:";
+
+/// The tool offered to the model; `keys` are the keys it accepts.
+pub fn tool_definition(keys: &[String]) -> serde_json::Value {
+    serde_json::json!({ "type": "function", "function": {
+        "name": TOOL_NAME,
+        "description": "Load one of the user's skills by its key from the available skills list, before you start a task that matches its description. With `file`, read one text file of a skill instead.",
+        "parameters": { "type": "object", "properties": {
+            "key": { "type": "string", "enum": keys, "description": "The skill's key." },
+            "file": { "type": "string", "description": "Optional. A text file from the skill's resource list, e.g. references/template.md" }
+        }, "required": ["key"] }
+    }})
+}
+
+#[derive(Debug, Deserialize)]
+struct Arguments {
+    key: String,
+    #[serde(default)]
+    file: Option<String>,
+}
+
+/// Where the reply's skills live: the local skills folder and the active
+/// profile's team cache.
+pub struct Stores<'a> {
+    pub skills_dir: &'a Path,
+    pub team_dir: Option<&'a Path>,
+}
+
+/// The skill `key` read again from its store. The picked skill loads
+/// whether it is connected or not; any other must still be connected.
+fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill, &'static str> {
+    let picked = reply.forced.as_ref().filter(|skill| skill.key == key);
+    let target = picked
+        .or_else(|| reply.catalog.find(key))
+        .ok_or(UNKNOWN_KEY)?;
+    let id = target.skill.id.as_str();
+    let skill = if target.is_team() {
+        let dir = stores.team_dir.ok_or(GONE)?;
+        let skill = skills_team::active(dir, id).map_err(|_| GONE)?;
+        if picked.is_none() && !catalog::connected(skills_team::is_connected(dir, id), true) {
+            return Err(NOT_PERMITTED);
+        }
+        skill
+    } else {
+        let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
+        let candidate = catalog::local_candidate(stores.skills_dir, local);
+        if picked.is_none() && !candidate.connected {
+            return Err(NOT_PERMITTED);
+        }
+        candidate.skill
+    };
+    Ok(skill.with_key(key.to_string()))
+}
+
+/// The text of `path` in `skill`: it must be in the index, pass the layout
+/// rules and be UTF-8 text.
+fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String, &'static str> {
+    let entry = skill
+        .files
+        .iter()
+        .find(|entry| entry.path == path)
+        .ok_or(NOT_IN_INDEX)?;
+    if entry.binary {
+        return Err(BINARY);
+    }
+    layout::check_path(path).map_err(|_| NOT_IN_INDEX)?;
+    if skill.dir.is_none() {
+        return skill
+            .reference_text(path)
+            .map(str::to_string)
+            .ok_or(NOT_IN_INDEX);
+    }
+    let bytes = store::read_file(stores.skills_dir, &skill.skill.id, path).map_err(|_| GONE)?;
+    match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => Ok(text),
+        _ => Err(BINARY),
+    }
+}
+
+/// The result for the file `path` of `skill`: its block, cut to
+/// [`MAX_FILE_CHARS`] characters with [`TRUNCATED`] after it when longer.
+fn file_result(skill: &ActiveSkill, path: &str, text: &str) -> String {
+    let start = crate::chat::cap_chars(text, MAX_FILE_CHARS, "");
+    if start.len() < text.len() {
+        format!("{}\n{TRUNCATED}", skill.file_block(path, &start))
+    } else {
+        skill.file_block(path, text)
+    }
+}
+
+/// One call of the running app, run off the async runtime.
+pub struct Call {
+    pub realm_dir: PathBuf,
+    pub profile_id: String,
+    pub conversation_id: i64,
+    pub reply: Arc<ReplySkills>,
+    pub arguments: String,
+}
+
+/// [`run`] for a reply of the running app, on a blocking thread, with the
+/// stores of the realm.
+pub async fn run_in(call: Call) -> String {
+    store::blocking(move || {
+        Ok(run_at(
+            &call.realm_dir,
+            &call.profile_id,
+            call.conversation_id,
+            &call.reply,
+            &call.arguments,
+        ))
+    })
+    .await
+    .unwrap_or_else(|_| GONE.to_string())
+}
+
+/// [`run`] with the stores of `realm_dir` for `profile_id` and its
+/// database.
+pub fn run_at(
+    realm_dir: &Path,
+    profile_id: &str,
+    conversation_id: i64,
+    reply: &ReplySkills,
+    arguments: &str,
+) -> String {
+    let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
+        return GONE.to_string();
+    };
+    let skills_dir = skills_dir_in(realm_dir);
+    let team_dir = catalog::team_dir(realm_dir, profile_id);
+    let stores = Stores {
+        skills_dir: &skills_dir,
+        team_dir: team_dir.as_deref(),
+    };
+    run(&stores, &conn, conversation_id, reply, arguments)
+}
+
+/// Run one `load_skill` call and return the tool result.
+pub fn run(
+    stores: &Stores,
+    conn: &Connection,
+    conversation_id: i64,
+    reply: &ReplySkills,
+    arguments: &str,
+) -> String {
+    let Ok(args) = serde_json::from_str::<Arguments>(arguments) else {
+        return "load_skill needs a key".to_string();
+    };
+    let skill = match fresh(stores, reply, &args.key) {
+        Ok(skill) => skill,
+        Err(refusal) => {
+            if refusal != UNKNOWN_KEY {
+                let _ = session::forget(conn, conversation_id, &args.key);
+            }
+            return refusal.to_string();
+        }
+    };
+    match args.file.as_deref().filter(|file| !file.is_empty()) {
+        Some(path) => match read_text(stores, &skill, path) {
+            Ok(text) => file_result(&skill, path, &text),
+            Err(refusal) => refusal.to_string(),
+        },
+        None if reply.is_loaded(&skill.key) => {
+            format!("{ALREADY_LOADED}\n{}", skill.resources())
+        }
+        None => {
+            let is_picked = reply
+                .forced
+                .as_ref()
+                .is_some_and(|forced| forced.key == skill.key);
+            if !is_picked {
+                let _ = session::record(conn, conversation_id, &skill);
+            }
+            reply.mark_loaded(&skill.key);
+            skill.block(false)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skills::{ReferenceFile, SkillInput};
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    const PROFILE: &str = "nan";
+
+    fn conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::chat_store::ensure_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO conversations (id, profile_id, created_at, updated_at) \
+             VALUES (1, 'nan', 't', 't')",
+            params![],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn input(title: &str) -> SkillInput {
+        SkillInput {
+            title: title.into(),
+            description: format!("{title}. Use when: {title}."),
+            instructions: format!("{title} steps."),
+            references: vec![ReferenceFile {
+                name: "plantilla.md".into(),
+                content: "# Plantilla".into(),
+            }],
+        }
+    }
+
+    struct Fixture {
+        tmp: TempDir,
+        conn: Connection,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Fixture {
+                tmp: TempDir::new().unwrap(),
+                conn: conn(),
+            }
+        }
+
+        fn skills_dir(&self) -> std::path::PathBuf {
+            skills_dir_in(self.tmp.path())
+        }
+
+        fn create(&self, title: &str) -> String {
+            store::create_local(&self.skills_dir(), &input(title), 1)
+                .unwrap()
+                .skill
+                .id
+        }
+
+        fn reply(&self, forced: Option<ActiveSkill>) -> ReplySkills {
+            ReplySkills::build(self.tmp.path(), &self.conn, PROFILE, 1, forced)
+        }
+
+        fn run(&self, reply: &ReplySkills, arguments: serde_json::Value) -> String {
+            let skills_dir = self.skills_dir();
+            let team_dir = self.tmp.path().join("team");
+            let stores = Stores {
+                skills_dir: &skills_dir,
+                team_dir: Some(&team_dir),
+            };
+            run(&stores, &self.conn, 1, reply, &arguments.to_string())
+        }
+    }
+
+    fn recorded_keys(conn: &Connection) -> Vec<String> {
+        session::recorded(conn, 1)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.key)
+            .collect()
+    }
+
+    #[test]
+    fn a_file_over_the_result_limit_is_cut_and_says_so() {
+        let f = Fixture::new();
+        f.create("Informe");
+        let long = format!("{}{}", "ñ".repeat(MAX_FILE_CHARS), "tail");
+        std::fs::write(
+            f.skills_dir().join("informe/references/plantilla.md"),
+            &long,
+        )
+        .unwrap();
+        let reply = f.reply(None);
+        let out = f.run(
+            &reply,
+            serde_json::json!({ "key": "informe", "file": "references/plantilla.md" }),
+        );
+        assert!(
+            out.ends_with(&format!("</skill_content>\n{TRUNCATED}")),
+            "{}",
+            &out[out.len() - 200..]
+        );
+        assert!(out.contains(&"ñ".repeat(MAX_FILE_CHARS)));
+        assert!(!out.contains("tail"));
+        assert!(out.chars().count() < MAX_FILE_CHARS + 300);
+    }
+
+    #[test]
+    fn a_skill_left_out_of_the_catalog_budget_still_loads() {
+        let f = Fixture::new();
+        for n in 0..80 {
+            let mut skill = input(&format!("S{n:02}"));
+            skill.description = format!("{}. Use when: {}.", "d".repeat(1000), n);
+            store::create_local(&f.skills_dir(), &skill, 1).unwrap();
+        }
+        let reply = f.reply(None);
+        assert!(!reply.catalog.listed_keys().contains(&"s79".to_string()));
+        assert!(reply.keys().contains(&"s79".to_string()));
+        let out = f.run(&reply, serde_json::json!({ "key": "s79" }));
+        assert!(out.starts_with("<skill_content key=\"s79\""), "{out}");
+    }
+
+    #[test]
+    fn activation_returns_the_block_and_records_the_key() {
+        let f = Fixture::new();
+        f.create("Informe");
+        let reply = f.reply(None);
+        let out = f.run(&reply, serde_json::json!({ "key": "informe" }));
+        assert!(out.starts_with("<skill_content key=\"informe\""), "{out}");
+        assert!(out.contains("Informe steps."));
+        assert!(out.contains(&format!(
+            "Skill directory: {}",
+            f.skills_dir().join("informe").display()
+        )));
+        assert!(out.contains("<file path=\"references/plantilla.md\" bytes=\"11\"/>"));
+        assert!(!out.contains("# Plantilla"));
+        assert_eq!(recorded_keys(&f.conn), ["informe"]);
+        let again = f.run(&reply, serde_json::json!({ "key": "informe" }));
+        assert!(again.starts_with(ALREADY_LOADED), "{again}");
+    }
+
+    #[test]
+    fn a_recorded_skill_stays_in_context_and_is_already_loaded() {
+        let f = Fixture::new();
+        f.create("Informe");
+        f.run(&f.reply(None), serde_json::json!({ "key": "informe" }));
+        let next = f.reply(None);
+        let messages = next.messages();
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Informe steps.")
+        );
+        let out = f.run(&next, serde_json::json!({ "key": "informe" }));
+        assert!(out.starts_with(ALREADY_LOADED));
+    }
+
+    #[test]
+    fn the_picked_skill_is_already_loaded_and_not_recorded() {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).unwrap();
+        let reply = f.reply(Some(picked));
+        let out = f.run(&reply, serde_json::json!({ "key": "informe" }));
+        assert!(out.starts_with(ALREADY_LOADED));
+        assert!(out.contains("references/plantilla.md"));
+        assert!(recorded_keys(&f.conn).is_empty());
+    }
+
+    #[test]
+    fn a_file_is_read_by_its_index_path_and_never_sticks() {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        std::fs::create_dir_all(f.skills_dir().join("informe/assets")).unwrap();
+        std::fs::write(
+            f.skills_dir().join("informe/assets/logo.png"),
+            [0x89, b'P', b'N', b'G', 0, 1, 2],
+        )
+        .unwrap();
+        let reply = f.reply(None);
+        let out = f.run(
+            &reply,
+            serde_json::json!({ "key": "informe", "file": "references/plantilla.md" }),
+        );
+        assert_eq!(
+            out,
+            "<skill_content key=\"informe\" file=\"references/plantilla.md\">\n# Plantilla\n</skill_content>"
+        );
+        assert!(recorded_keys(&f.conn).is_empty());
+        let binary = f.run(
+            &reply,
+            serde_json::json!({ "key": "informe", "file": "assets/logo.png" }),
+        );
+        assert_eq!(binary, BINARY);
+        let outside = f.run(
+            &reply,
+            serde_json::json!({ "key": "informe", "file": "../../etc/passwd" }),
+        );
+        assert_eq!(outside, NOT_IN_INDEX);
+        let missing = f.run(
+            &reply,
+            serde_json::json!({ "key": "informe", "file": "references/other.md" }),
+        );
+        assert_eq!(missing, NOT_IN_INDEX);
+        assert!(!id.is_empty());
+    }
+
+    #[test]
+    fn unknown_disconnected_and_deleted_skills_are_refused() {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        let other = f.create("Notas");
+        let reply = f.reply(None);
+        assert_eq!(
+            f.run(&reply, serde_json::json!({ "key": "nope" })),
+            UNKNOWN_KEY
+        );
+        assert_eq!(
+            f.run(&reply, serde_json::json!({})),
+            "load_skill needs a key"
+        );
+
+        store::set_connected(&f.skills_dir(), &id, false).unwrap();
+        assert_eq!(
+            f.run(&reply, serde_json::json!({ "key": "informe" })),
+            NOT_PERMITTED
+        );
+        assert_eq!(
+            f.run(&f.reply(None), serde_json::json!({ "key": "informe" })),
+            UNKNOWN_KEY,
+            "a disconnected skill is not in the next catalog even if the key is guessed"
+        );
+
+        store::delete(&f.skills_dir(), &other).unwrap();
+        assert_eq!(f.run(&reply, serde_json::json!({ "key": "notas" })), GONE);
+    }
+
+    #[test]
+    fn turning_a_recorded_skill_off_drops_it_and_the_picker_still_works() {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        f.run(&f.reply(None), serde_json::json!({ "key": "informe" }));
+        store::set_connected(&f.skills_dir(), &id, false).unwrap();
+        let next = f.reply(None);
+        assert!(next.messages().is_empty());
+        assert!(!next.offers_tool());
+        assert!(recorded_keys(&f.conn).is_empty());
+        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).unwrap();
+        let with_picker = f.reply(Some(picked));
+        assert_eq!(with_picker.messages().len(), 1);
+        let out = f.run(
+            &with_picker,
+            serde_json::json!({ "key": "informe", "file": "references/plantilla.md" }),
+        );
+        assert!(out.contains("# Plantilla"));
+    }
+
+    fn team_reply(f: &Fixture, mine: bool, remote: &str) -> (std::path::PathBuf, ReplySkills) {
+        let team = f.tmp.path().join("team");
+        let meta = skills_team::TeamMeta {
+            id: remote.into(),
+            name: "weekly".into(),
+            title: "Weekly".into(),
+            description: "Weekly report".into(),
+            status: skills_team::APPROVED.into(),
+            author_name: "Ana".into(),
+            updated_at: serde_json::json!("t1"),
+            mine,
+            ..Default::default()
+        };
+        skills_team::store_list(&team, None, vec![meta.clone()]).unwrap();
+        skills_team::adopt(
+            &team,
+            skills_team::WireSkill {
+                meta,
+                files: vec![
+                    crate::skills::WireFile {
+                        path: crate::skills::SKILL_MD.into(),
+                        content: crate::skills::skill_md("weekly", "Weekly report", "Use bullets."),
+                    },
+                    crate::skills::WireFile {
+                        path: "references/b.md".into(),
+                        content: "B text".into(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let candidates = skills_team::adopted(&team)
+            .unwrap()
+            .skills
+            .into_iter()
+            .map(|(skill, on)| catalog::Candidate {
+                skill,
+                connected: on,
+            })
+            .collect();
+        let reply = ReplySkills::from_catalog(
+            catalog::Catalog::from_candidates(candidates),
+            &f.conn,
+            1,
+            None,
+        );
+        (team, reply)
+    }
+
+    #[test]
+    fn a_team_skill_another_person_wrote_loads_and_reads_its_references() {
+        let f = Fixture::new();
+        let (_, reply) = team_reply(&f, false, "sk_1");
+        let out = f.run(&reply, serde_json::json!({ "key": "team:weekly" }));
+        assert!(out.contains("source=\"team\""));
+        assert!(out.contains("Shared by Ana (team)."));
+        assert!(!out.contains("Skill directory:"));
+        let file = f.run(
+            &reply,
+            serde_json::json!({ "key": "team:weekly", "file": "references/b.md" }),
+        );
+        assert!(file.contains("B text"));
+    }
+
+    #[test]
+    fn a_team_skill_revoked_or_disconnected_after_the_catalog_was_built_is_refused() {
+        let f = Fixture::new();
+        let (team, reply) = team_reply(&f, false, "sk_3");
+        skills_team::set_connected(&team, "sk_3", false).unwrap();
+        assert_eq!(
+            f.run(&reply, serde_json::json!({ "key": "team:weekly" })),
+            NOT_PERMITTED
+        );
+        skills_team::store_list(&team, None, vec![]).unwrap();
+        assert_eq!(
+            f.run(&reply, serde_json::json!({ "key": "team:weekly" })),
+            GONE
+        );
+    }
+}

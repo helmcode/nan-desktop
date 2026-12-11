@@ -204,6 +204,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     crate::message_edit::migrate(conn)?;
     // Subagent runs.
     crate::subagents::store::migrate(conn)?;
+    crate::skills::session::migrate(conn)?;
     ensure_column(conn, "messages", "connector_calls", "TEXT")?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;

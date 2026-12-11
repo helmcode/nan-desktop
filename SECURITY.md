@@ -420,6 +420,13 @@ The guard is held in memory only and ends when the conversation is deleted
 or the account switches; it fails closed (an unreadable state counts as
 "browsed"). Browser specifics: [In-app browser](#in-app-browser).
 
+Skills do not mark the guard. Local skills are the user's own, and team
+skills are published inside the user's organization, so both are trusted
+by origin, like a shared repository. The descriptions of team skills in
+the catalog the model sees on every request are framed as data, capped in
+length and cleaned of the catalog's own tags. A zip or folder the user
+imports counts as the user's own skill.
+
 **Always asked, at every level** (Full access included): submitting a
 sign-in, paying or buying, opening a local-network address, using a site on
 the always-ask list (sign-in providers, payment gateways, banks, password
