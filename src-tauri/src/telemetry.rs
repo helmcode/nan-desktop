@@ -215,10 +215,7 @@ pub fn model_id(raw: &str) -> String {
     let shaped = matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
         && raw.len() <= 64
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
-    let known = crate::chat::chat_models_config()
-        .models
-        .iter()
-        .any(|model| model == raw);
+    let known = crate::models::catalog().contains(raw);
     if shaped && known {
         raw.to_string()
     } else {

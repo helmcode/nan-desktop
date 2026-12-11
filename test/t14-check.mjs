@@ -30,7 +30,6 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const cargoDir = join(repoRoot, "src-tauri");
-const isWindows = process.platform === "win32";
 
 const REQUIRED_RUST = [
   "images::tests::generation_url_is_the_desktop_route_on_both_tenants",
@@ -113,10 +112,12 @@ const outDir = mkdtempSync(join(tmpdir(), "nan-desktop-t14-"));
 try {
   const report = join(outDir, "vitest.json");
   console.log("t14-check: vitest (round-4 UI flows) …");
+  // Node runs vitest's own entry file, with no shell or npx shim in between,
+  // so the same command works on every OS.
   const vitest = spawnSync(
-    isWindows ? "npx.cmd" : "npx",
-    ["vitest", "run", ...UI_FILES, "--reporter=json", `--outputFile=${report}`],
-    { cwd: repoRoot, env, encoding: "utf8", shell: isWindows },
+    process.execPath,
+    [join(repoRoot, "node_modules", "vitest", "vitest.mjs"), "run", ...UI_FILES, "--reporter=json", `--outputFile=${report}`],
+    { cwd: repoRoot, env, encoding: "utf8" },
   );
   if (vitest.error) fail(`cannot run vitest: ${vitest.error.message}`);
   let results;

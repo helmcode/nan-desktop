@@ -44,6 +44,8 @@ mod links;
 mod memory;
 // Editing a sent user message: replaces it and removes every later message.
 mod message_edit;
+// The chat-model catalog: allowlist, capabilities and limits of each model.
+mod models;
 // Centralized notifications (NaN only): in-app channel + local images.
 mod notifications;
 // Native host transport to the browser extension (F1): framing, protocol,
@@ -429,7 +431,8 @@ pub fn run() {
             chat::chat_send,
             chat::chat_stop,
             subagents::subagents_stop,
-            chat::models_list,
+            models::models_list,
+            models::models_catalog,
             chat::conversation_list,
             chat::conversation_create,
             chat::conversation_delete,

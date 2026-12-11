@@ -125,11 +125,12 @@ fn unavailable() -> ToolError {
 
 fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent), ToolError> {
     let task = agents::parse_task(arguments)?;
-    let model = agents::resolve_model(
-        task.model.as_deref(),
-        &parent.model,
-        &chat::chat_models_config().models,
-    )?;
+    let offered: Vec<String> = crate::models::catalog()
+        .models
+        .iter()
+        .map(|model| model.id.clone())
+        .collect();
+    let model = agents::resolve_model(task.model.as_deref(), &parent.model, &offered)?;
     let workspace = crate::tools::workspace_for(app, &parent.profile_id, parent.conversation_id);
     let tools = agents::child_tools(&chat::tool_definitions(workspace.as_ref()), task.agent);
     let system = prompts::system_prompt(task.agent, workspace.as_ref(), &prompts::today());

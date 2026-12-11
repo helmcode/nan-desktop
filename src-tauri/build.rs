@@ -20,6 +20,7 @@ const APP_COMMANDS: &[&str] = &[
     "chat_stop",
     "subagents_stop",
     "models_list",
+    "models_catalog",
     "conversation_list",
     "conversation_create",
     "conversation_delete",
