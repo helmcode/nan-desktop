@@ -343,7 +343,7 @@ describe("Using a skill in the chat", () => {
     // enabled again for the second message.
     await act(async () => emit("chat://done", { conversation_id: 7 }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop using Tone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off Tone in this chat" }));
     expect(screen.queryByText("Using: Tone")).toBeNull();
     await sendMessage("second");
     await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(2));

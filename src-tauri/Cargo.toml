@@ -59,6 +59,10 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # base64 decoding of the OpenAI images `b64_json` reply. Both are already in
 # the dependency tree transitively (tauri uses uuid; reqwest/tauri use base64).
 uuid = { version = "1", features = ["v4"] }
+# Skill import (`src/skills/import.rs`): reads a skill zip. Already in the
+# lock file through the updater; deflate through flate2/zlib-rs, which are
+# already in the tree.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.23"
 # Local skills (T14/S1): NFC checks on bundle paths and accent folding for
 # the generated skill name. Already in the tree transitively (url -> idna).
@@ -118,6 +122,9 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImage", "NSImageRep"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKSnapshotConfiguration", "WKWebView"] }
+# Quarantine on imported skill files (`src/skills/store.rs`). Already in the
+# lock file through tar.
+xattr = "1"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
@@ -132,6 +139,3 @@ cairo-rs = { version = "0.18", features = ["png"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-# R-V1: reads back the hand-written export zip in tests (already in the
-# lock file through the updater).
-zip = { version = "9", default-features = false }
