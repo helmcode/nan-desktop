@@ -872,6 +872,7 @@ export const en = {
     intro: "Instructions you write once and turn on in any chat. They are saved on this computer only.",
     back: "Back to chat",
     newSkill: "New skill",
+    manage: "Manage skills",
     emptyTitle: "You have no skills yet",
     emptyHint: "Create one, or use \"Save as skill\" on a chat you want to repeat.",
     create: "Create a skill",

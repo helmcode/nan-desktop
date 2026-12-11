@@ -130,10 +130,12 @@ import {
   setLink,
   syncTeam,
   teamAsSkill,
+  TEAM_PREFIX,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
 } from "./skills/team";
+import { withTeamConnected } from "./skills/connected";
 import {
   activeSkillFor,
   adoptActiveSkill,
@@ -939,7 +941,6 @@ function ChatShell({
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const [skillForm, setSkillForm] = useState<SkillFormDraft | null>(null);
   const [activeSkills, setActiveSkills] = useState<ActiveSkills>(() => new Map());
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
 
@@ -2580,12 +2581,11 @@ function ChatShell({
   // ---- skills -------------------------------------------------------------
   // While a reply runs a leading "/" is plain text: skills wait too.
   const slash = imageMode || imageEdit.editing || slashDismissed || composerBusy ? null : slashQuery(composer);
-  const pickerVisible = view === "chat" && !composerBusy && (skillPickerOpen || slash !== null);
+  const pickerVisible = view === "chat" && !composerBusy && slash !== null;
   const pickerItems = pickerVisible ? filterSkills(pickerSkills, slash ?? "") : [];
   const pickerActive = Math.min(pickerIndex, Math.max(pickerItems.length - 1, 0));
 
   const closeSkillPicker = useCallback((): void => {
-    setSkillPickerOpen(false);
     setPickerIndex(0);
   }, []);
 
@@ -2593,7 +2593,6 @@ function ChatShell({
   const activateSkill = useCallback(
     (skill: Skill): void => {
       setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, skill.id));
-      setSkillPickerOpen(false);
       setPickerIndex(0);
       // A "/query" typed to find it is not part of the message.
       setComposer((prev) => (slashQuery(prev) !== null ? "" : prev));
@@ -2607,9 +2606,16 @@ function ChatShell({
     setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, null));
   }, []);
 
+  // The "View skills" submenu changed a skill's "Connected" switch.
+  const setConnectedLocally = useCallback((id: string, connected: boolean): void => {
+    if (id.startsWith(TEAM_PREFIX)) {
+      const teamId = id.slice(TEAM_PREFIX.length);
+      setTeamState((prev) => ({ ...prev, view: withTeamConnected(prev.view, teamId, connected) }));
+    } else setSkills((prev) => prev.map((skill) => (skill.id === id ? { ...skill, connected } : skill)));
+  }, []);
+
   const openSkills = useCallback(
     (form: SkillFormDraft | null): void => {
-      setSkillPickerOpen(false);
       setSkillForm(form);
       openSettings("skills");
     },
@@ -3576,11 +3582,16 @@ function ChatShell({
                   {!imageEdit.editing && (
                     <ComposerAddMenu
                       imageMode={imageMode}
-                      skillsOpen={pickerVisible}
+                      skills={{
+                        skills,
+                        team: teamState.view,
+                        onConnected: setConnectedLocally,
+                        onCreate: () => openSkills(emptyDraft()),
+                        onManage: () => openSkills(null),
+                      }}
                       disabled={imageGeneratingActive}
                       uploadOnly={streamingActive}
                       onUpload={() => void attach.pick()}
-                      onSkills={() => setSkillPickerOpen(true)}
                       onSaveSkill={
                         messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
                           ? () => void saveChatAsSkill()

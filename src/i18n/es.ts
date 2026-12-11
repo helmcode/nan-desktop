@@ -864,6 +864,7 @@ export const es: Strings = {
     intro: "Instrucciones que escribes una vez y activas en cualquier chat. Se guardan solo en este ordenador.",
     back: "Volver al chat",
     newSkill: "Nueva skill",
+    manage: "Gestionar skills",
     emptyTitle: "Todavía no tienes skills",
     emptyHint: "Crea una, o usa «Guardar como skill» en un chat que quieras repetir.",
     create: "Crear una skill",
