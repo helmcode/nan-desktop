@@ -130,11 +130,12 @@ import {
   setLink,
   syncTeam,
   teamAsSkill,
-  teamLibrary,
+  TEAM_PREFIX,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
 } from "./skills/team";
+import { withTeamConnected } from "./skills/connected";
 import {
   activeSkillFor,
   adoptActiveSkill,
@@ -940,7 +941,6 @@ function ChatShell({
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const [skillForm, setSkillForm] = useState<SkillFormDraft | null>(null);
   const [activeSkills, setActiveSkills] = useState<ActiveSkills>(() => new Map());
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
 
@@ -948,13 +948,13 @@ function ChatShell({
   // library as the core caches it plus the last sync problem, and the org's
   // `skills_sharing` flag (the share actions). A team skill turns on like a
   // local one; its id is `team:<id>` and the core reads the cached bundle.
+  // Only team skills in use resolve for the picker and the pill, so a skill
+  // the user stopped using (or the org revoked) drops out of the composer.
   const teamProfile = overview.active_profile === TEAM_PROFILE ? TEAM_PROFILE : null;
   const [teamState, setTeamState] = useState<TeamState>({ view: EMPTY_VIEW, problem: null });
   const [skillsSharing, setSkillsSharing] = useState<boolean | null>(null);
-  const teamSkills = useMemo(() => teamLibrary(teamState.view).map(teamAsSkill), [teamState.view]);
   const pickerSkills = useMemo(() => [...skills, ...usableTeamSkills(teamState.view)], [skills, teamState.view]);
-  const knownSkills = useMemo(() => [...skills, ...teamSkills], [skills, teamSkills]);
-  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, knownSkills);
+  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
 
   // Shared artifacts (design 5.1): whether the share action shows for the
   // active profile (Helmcode org flag, community capability) and whether
@@ -2581,12 +2581,11 @@ function ChatShell({
   // ---- skills -------------------------------------------------------------
   // While a reply runs a leading "/" is plain text: skills wait too.
   const slash = imageMode || imageEdit.editing || slashDismissed || composerBusy ? null : slashQuery(composer);
-  const pickerVisible = view === "chat" && !composerBusy && (skillPickerOpen || slash !== null);
+  const pickerVisible = view === "chat" && !composerBusy && slash !== null;
   const pickerItems = pickerVisible ? filterSkills(pickerSkills, slash ?? "") : [];
   const pickerActive = Math.min(pickerIndex, Math.max(pickerItems.length - 1, 0));
 
   const closeSkillPicker = useCallback((): void => {
-    setSkillPickerOpen(false);
     setPickerIndex(0);
   }, []);
 
@@ -2594,7 +2593,6 @@ function ChatShell({
   const activateSkill = useCallback(
     (skill: Skill): void => {
       setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, skill.id));
-      setSkillPickerOpen(false);
       setPickerIndex(0);
       // A "/query" typed to find it is not part of the message.
       setComposer((prev) => (slashQuery(prev) !== null ? "" : prev));
@@ -2608,9 +2606,16 @@ function ChatShell({
     setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, null));
   }, []);
 
+  // The "View skills" submenu changed a skill's "Connected" switch.
+  const setConnectedLocally = useCallback((id: string, connected: boolean): void => {
+    if (id.startsWith(TEAM_PREFIX)) {
+      const teamId = id.slice(TEAM_PREFIX.length);
+      setTeamState((prev) => ({ ...prev, view: withTeamConnected(prev.view, teamId, connected) }));
+    } else setSkills((prev) => prev.map((skill) => (skill.id === id ? { ...skill, connected } : skill)));
+  }, []);
+
   const openSkills = useCallback(
     (form: SkillFormDraft | null): void => {
-      setSkillPickerOpen(false);
       setSkillForm(form);
       openSettings("skills");
     },
@@ -3191,6 +3196,7 @@ function ChatShell({
               form={skillForm}
               onFormChange={setSkillForm}
               onSaved={onSkillSaved}
+              onUpdated={(saved) => setSkills((prev) => upsertSkill(prev, saved))}
               onDeleted={onSkillDeleted}
               onUse={activateSkill}
               onBack={leaveSettings}
@@ -3392,8 +3398,8 @@ function ChatShell({
                     <button
                       type="button"
                       className="skill-pill-x"
-                      aria-label={t.skills.stopUsing(activeSkill.title)}
-                      title={t.skills.stopUsing(activeSkill.title)}
+                      aria-label={t.skills.turnOff(activeSkill.title)}
+                      title={t.skills.turnOff(activeSkill.title)}
                       onClick={deactivateSkill}
                     >
                       <IconX size={13} />
@@ -3576,11 +3582,16 @@ function ChatShell({
                   {!imageEdit.editing && (
                     <ComposerAddMenu
                       imageMode={imageMode}
-                      skillsOpen={pickerVisible}
+                      skills={{
+                        skills,
+                        team: teamState.view,
+                        onConnected: setConnectedLocally,
+                        onCreate: () => openSkills(emptyDraft()),
+                        onManage: () => openSkills(null),
+                      }}
                       disabled={imageGeneratingActive}
                       uploadOnly={streamingActive}
                       onUpload={() => void attach.pick()}
-                      onSkills={() => setSkillPickerOpen(true)}
                       onSaveSkill={
                         messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
                           ? () => void saveChatAsSkill()

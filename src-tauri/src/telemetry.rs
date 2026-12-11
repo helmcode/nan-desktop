@@ -169,6 +169,7 @@ pub const TOOL_NAMES: &[&str] = &[
     crate::web_search::TOOL_NAME,
     crate::images::TOOL_NAME,
     crate::tools::save_skill::TOOL_NAME,
+    crate::skills::load_tool::TOOL_NAME,
     crate::tools::website::TOOL_NAME,
     crate::video::tool::CREATE,
     crate::video::tool::EDIT,

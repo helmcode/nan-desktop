@@ -18,33 +18,41 @@
 //!   reply is handed back as `{status, etag, body}`; the renderer owns the
 //!   sync decisions (ETag, 304, purge), which keeps them unit-testable.
 //! - The offline cache: `app_data/skills-cache/<profile>/index.json` (the
-//!   last list + its ETag, the cached bundles, the local->shared links) and
-//!   one `<id>/<sha>.json` per cached team bundle, so "Use" works offline.
-//!   Every write is atomic. Revocation is effective: storing a list purges
-//!   every cached bundle whose id is no longer listed as approved, and a
-//!   bundle can only be cached or read while its id is listed as approved.
+//!   last list + its ETag, the skills in use, the cached bundles, the
+//!   local->shared links) and one folder `<id>/<sha>/` per team skill in
+//!   use ([`team_folder`](super::team_folder)), so a skill works offline.
+//!   Storing a list downloads nothing: only "Use" ([`adopt`]) caches a
+//!   bundle and records the skill as in use, and "Stop using"
+//!   ([`stop_using`]) removes both. Every write is atomic. Revocation is
+//!   effective: storing a list purges every skill in use that is no longer
+//!   served, with its bundle and its switch state, and a bundle can only be
+//!   cached or read while its id is served.
 //!
 //! Security posture (design section 5): a team skill is TEXT, exactly like
 //! a local one. [`resolve_active`] turns a cached bundle into one delimited
 //! system block with its provenance; tools, folder grants, approvals and
 //! the model are never touched (`chat::tests` pins it for team skills too).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::skills::{self, ActiveSkill, SkillError, WireFile};
+use crate::skills::{self, ActiveSkill, SkillError, WireFile, team_folder};
 
 /// Folder under the app data dir holding one sub-folder per profile.
 pub const CACHE_DIR: &str = "skills-cache";
 /// The per-profile cache index.
 pub const INDEX_FILE: &str = "index.json";
 /// Index schema version; anything else is reset (a cache, never data),
-/// except the previous version, which is migrated (see [`migrate_index`]).
-pub const INDEX_VERSION: u32 = 2;
+/// except the previous versions, which are migrated (see [`migrate_index`]).
+pub const INDEX_VERSION: u32 = 3;
+/// The index before skills were in use only after "Use": every cached
+/// bundle had been downloaded by the sync.
+const INDEX_VERSION_V2: u32 = 2;
 /// The index before the rows carried `mine` / `audience` /
 /// `shared_with_me` / `recipients`: migrated by dropping only its ETag.
 const INDEX_VERSION_V1: u32 = 1;
@@ -256,6 +264,14 @@ struct Index {
     entries: BTreeMap<String, CacheEntry>,
     #[serde(default)]
     links: BTreeMap<String, ShareLink>,
+    /// The team skills the user disconnected from the model. Local to the
+    /// device: never sent to the server and never part of a bundle.
+    #[serde(default)]
+    disconnected: BTreeSet<String>,
+    /// The team skills the user pressed "Use" on (adopted). Only these are
+    /// cached, offered in the picker and listed in the catalog.
+    #[serde(default)]
+    adopted: BTreeSet<String>,
 }
 
 impl Index {
@@ -266,6 +282,8 @@ impl Index {
             skills: Vec::new(),
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
+            disconnected: BTreeSet::new(),
+            adopted: BTreeSet::new(),
         }
     }
 
@@ -277,13 +295,16 @@ impl Index {
 }
 
 /// What the renderer reads: the last list, its ETag, which bundles are
-/// cached (id -> the `updated_at` they were cached for) and the links.
+/// cached (id -> the `updated_at` they were cached for), the links, the
+/// switch state and the skills in use.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CacheView {
     pub etag: Option<String>,
     pub skills: Vec<TeamMeta>,
     pub cached: BTreeMap<String, serde_json::Value>,
     pub links: BTreeMap<String, ShareLink>,
+    pub disconnected: Vec<String>,
+    pub adopted: Vec<String>,
 }
 
 impl From<&Index> for CacheView {
@@ -297,6 +318,8 @@ impl From<&Index> for CacheView {
                 .map(|(id, entry)| (id.clone(), entry.updated_at.clone()))
                 .collect(),
             links: index.links.clone(),
+            disconnected: index.disconnected.iter().cloned().collect(),
+            adopted: index.adopted.iter().cloned().collect(),
         }
     }
 }
@@ -597,28 +620,50 @@ pub async fn send(
 
 // ------------------------------------------------------------ the cache --
 
+/// The stored index, fresh when it cannot be read.
 fn load_index(dir: &Path) -> Index {
-    std::fs::read_to_string(dir.join(INDEX_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Index>(&raw).ok())
-        .and_then(migrate_index)
-        .unwrap_or_else(Index::fresh)
+    read_index(dir).unwrap_or_else(|_| Index::fresh())
 }
 
-/// Bring a stored index to [`INDEX_VERSION`]. A v1 index keeps its links
-/// (the local -> shared map is user data), its cached bundles and its rows,
-/// but loses its ETag: its rows lack the fields this version reads, and a
-/// 304 would keep serving them, so the first sync after the upgrade must be
-/// a full 200. Any other version is dropped (the caller starts fresh).
+/// Bring a stored index to [`INDEX_VERSION`]. A v1 or v2 index keeps its
+/// links (the local -> shared map is user data), its cached bundles, its
+/// switch state and its rows. Every bundle it caches counts as in use: the
+/// sync downloaded them before "Use" did, and the user may be using any of
+/// them, so an upgrade removes no skill. It loses its ETag, so the first
+/// sync after the upgrade is a full 200 (a v1 row lacks the fields this
+/// version reads) and rewrites the single-file records as folders. Any
+/// other version is dropped (the caller starts fresh).
 fn migrate_index(mut index: Index) -> Option<Index> {
     match index.version {
         INDEX_VERSION => Some(index),
-        INDEX_VERSION_V1 => {
+        INDEX_VERSION_V1 | INDEX_VERSION_V2 => {
             index.version = INDEX_VERSION;
             index.etag = None;
+            index.adopted = index.entries.keys().cloned().collect();
             Some(index)
         }
         _ => None,
+    }
+}
+
+/// Every read-modify-write of an index holds this lock, so two writers in
+/// the process never lose each other's change.
+static INDEX_LOCK: Mutex<()> = Mutex::new(());
+
+fn index_lock() -> MutexGuard<'static, ()> {
+    INDEX_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The stored index, or `Io` when it exists but cannot be read. A missing
+/// or outdated index reads as fresh.
+fn read_index(dir: &Path) -> Result<Index, TeamError> {
+    match std::fs::read_to_string(dir.join(INDEX_FILE)) {
+        Ok(raw) => Ok(serde_json::from_str::<Index>(&raw)
+            .ok()
+            .and_then(migrate_index)
+            .unwrap_or_else(Index::fresh)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Index::fresh()),
+        Err(_) => Err(TeamError::Io),
     }
 }
 
@@ -654,69 +699,121 @@ pub fn view(dir: &Path) -> CacheView {
     CacheView::from(&load_index(dir))
 }
 
-/// Store a fresh list (a `200` of `GET /api/skills`) and its ETag, then
-/// purge every cached bundle that is no longer listed as approved
+/// Store a fresh list (a `200` of `GET /api/skills`) and its ETag. No
+/// bundle is downloaded or written, except that a bundle cached as a
+/// single-file record is rewritten as its folder. Every skill in use that
+/// is no longer served is purged with its bundle and its switch state
 /// (revocation: rejected, hidden, deleted or the user left the org).
 pub fn store_list(
     dir: &Path,
     etag: Option<String>,
     skills: Vec<TeamMeta>,
 ) -> Result<CacheView, TeamError> {
+    let _lock = index_lock();
     let mut index = load_index(dir);
     index.etag = etag.as_deref().and_then(clean_etag);
     index.skills = skills
         .into_iter()
         .filter(|meta| is_valid_remote_id(&meta.id))
         .collect();
-    let keep: Vec<String> = index
-        .entries
-        .keys()
-        .filter(|id| index.approved(id).is_some())
-        .cloned()
+    let served: BTreeSet<String> = index
+        .skills
+        .iter()
+        .filter(|meta| meta.is_served())
+        .map(|meta| meta.id.clone())
         .collect();
-    index.entries.retain(|id, _| keep.contains(id));
+    index.adopted.retain(|id| served.contains(id));
+    index.entries.retain(|id, _| index.adopted.contains(id));
+    index.disconnected.retain(|id| index.adopted.contains(id));
     save_index(dir, &index)?;
     sweep_orphans(dir, &index);
+    for (id, entry) in &index.entries {
+        team_folder::upgrade(&dir.join(id), &entry.sha);
+    }
     Ok(CacheView::from(&index))
 }
 
-/// Cache one fetched bundle (`GET /api/skills/{id}` -> `skill`). Refused
-/// unless the id is currently listed as approved, so a slow fetch can never
-/// resurrect a revoked skill. Validated with the shared rules first.
-pub fn put(dir: &Path, wire: WireSkill) -> Result<TeamSkill, TeamError> {
-    let mut index = load_index(dir);
+/// A fetched bundle (`GET /api/skills/{id}` -> `skill`) checked with the
+/// shared rules: the skill, its served row and its files in canonical
+/// order. `NotFound` unless the id is currently served, so a slow fetch can
+/// never resurrect a revoked skill.
+fn validated(
+    index: &Index,
+    wire: WireSkill,
+) -> Result<(skills::Skill, TeamMeta, Vec<WireFile>), TeamError> {
     let id = wire.meta.id.clone();
-    let folder = bundle_dir(dir, &id)?;
+    if !is_valid_remote_id(&id) {
+        return Err(TeamError::NotFound);
+    }
     let listed = index.approved(&id).cloned().ok_or(TeamError::NotFound)?;
     let mut files = wire.files;
     skills::canonical_order(&mut files);
     let skill = skills::skill_from_bundle(&id, &listed.title, &files, 0)
         .map_err(|reason| TeamError::Bundle { reason })?;
-    let sha = skills::bundle_sha(&files);
-    let record = WireSkill {
-        meta: listed.clone(),
-        files,
-    };
-    let raw = serde_json::to_vec(&record).map_err(|_| TeamError::Io)?;
-    let file_name = format!("{sha}.json");
-    skills::write_atomic(&folder.join(&file_name), &raw).map_err(|_| TeamError::Io)?;
-    // Only the current content stays.
-    if let Ok(entries) = std::fs::read_dir(&folder) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_str() != Some(file_name.as_str()) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    Ok((skill, listed, files))
+}
+
+/// Write `files` as the cached folder of the served row `meta` and record
+/// its hash.
+fn cache_bundle(
+    dir: &Path,
+    index: &mut Index,
+    meta: &TeamMeta,
+    files: &[WireFile],
+) -> Result<(), TeamError> {
+    let sha = skills::bundle_sha(files);
+    team_folder::write(&bundle_dir(dir, &meta.id)?, &sha, files)?;
     index.entries.insert(
-        id,
+        meta.id.clone(),
         CacheEntry {
             sha,
-            updated_at: listed.updated_at.clone(),
+            updated_at: meta.updated_at.clone(),
         },
     );
-    save_index(dir, &index)?;
+    Ok(())
+}
+
+/// One fetched bundle, validated. It is cached (replacing the older
+/// version) only when the skill is in use; any other bundle ("View" or
+/// "Duplicate" of a skill not in use) is returned and never written.
+pub fn put(dir: &Path, wire: WireSkill) -> Result<TeamSkill, TeamError> {
+    let _lock = index_lock();
+    let mut index = load_index(dir);
+    let (skill, listed, files) = validated(&index, wire)?;
+    if index.adopted.contains(&listed.id) {
+        cache_bundle(dir, &mut index, &listed, &files)?;
+        save_index(dir, &index)?;
+    }
     Ok(team_skill(&skill, &listed))
+}
+
+/// "Use": cache the fetched bundle of a served skill as its folder and
+/// record the skill as in use.
+pub fn adopt(dir: &Path, wire: WireSkill) -> Result<CacheView, TeamError> {
+    let _lock = index_lock();
+    let mut index = load_index(dir);
+    let (_, listed, files) = validated(&index, wire)?;
+    cache_bundle(dir, &mut index, &listed, &files)?;
+    index.adopted.insert(listed.id.clone());
+    save_index(dir, &index)?;
+    Ok(CacheView::from(&index))
+}
+
+/// "Stop using": forget that the skill `id` is in use, with its cached
+/// folder and its switch state. A folder that cannot be removed now is
+/// removed by the next stored list.
+pub fn stop_using(dir: &Path, id: &str) -> Result<CacheView, TeamError> {
+    let folder = bundle_dir(dir, id)?;
+    let _lock = index_lock();
+    let mut index = load_index(dir);
+    index.adopted.remove(id);
+    index.entries.remove(id);
+    index.disconnected.remove(id);
+    save_index(dir, &index)?;
+    if folder.exists() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    Ok(CacheView::from(&index))
 }
 
 fn team_skill(skill: &skills::Skill, meta: &TeamMeta) -> TeamSkill {
@@ -732,32 +829,27 @@ fn team_skill(skill: &skills::Skill, meta: &TeamMeta) -> TeamSkill {
 
 /// A cached team skill, re-validated on every read. `NotFound` when it is
 /// not cached or no longer listed as approved.
-fn load(dir: &Path, id: &str) -> Result<(skills::Skill, TeamMeta), TeamError> {
+fn load(dir: &Path, id: &str) -> Result<(skills::Skill, TeamMeta, String), TeamError> {
     let index = load_index(dir);
     let folder = bundle_dir(dir, id)?;
     let meta = index.approved(id).cloned().ok_or(TeamError::NotFound)?;
     let entry = index.entries.get(id).ok_or(TeamError::NotFound)?;
-    let raw = std::fs::read_to_string(folder.join(format!("{}.json", entry.sha)))
-        .map_err(|_| TeamError::NotFound)?;
-    let record: WireSkill = serde_json::from_str(&raw).map_err(|_| TeamError::NotFound)?;
-    if record.meta.id != id || skills::bundle_sha(&record.files) != entry.sha {
-        return Err(TeamError::NotFound);
-    }
-    let skill = skills::skill_from_bundle(id, &meta.title, &record.files, 0)
+    let files = team_folder::load(&folder, &entry.sha)?;
+    let skill = skills::skill_from_bundle(id, &meta.title, &files, 0)
         .map_err(|reason| TeamError::Bundle { reason })?;
-    Ok((skill, meta))
+    Ok((skill, meta, entry.sha.clone()))
 }
 
 /// A cached team skill for "View" and "Duplicate".
 pub fn get(dir: &Path, id: &str) -> Result<TeamSkill, TeamError> {
-    let (skill, meta) = load(dir, id)?;
+    let (skill, meta, _) = load(dir, id)?;
     Ok(team_skill(&skill, &meta))
 }
 
 /// The active skill for a `team:<id>` the user turned on: the cached bundle
 /// with its author as provenance.
 pub fn active(dir: &Path, id: &str) -> Result<ActiveSkill, TeamError> {
-    let (skill, meta) = load(dir, id)?;
+    let (skill, meta, sha) = load(dir, id)?;
     let author = if meta.author().trim().is_empty() {
         "a teammate".to_string()
     } else {
@@ -770,15 +862,82 @@ pub fn active(dir: &Path, id: &str) -> Result<ActiveSkill, TeamError> {
     } else {
         skills::TeamScope::SharedWithMe
     };
-    Ok(ActiveSkill::team_scoped(skill, author, scope))
+    Ok(ActiveSkill::team_scoped(skill, author, scope, meta.mine).with_sha(sha))
 }
 
-/// Drop the whole cache of a profile (the org turned sharing off).
+/// Whether the model is told about the team skill `id` (on unless the user
+/// turned it off). An index that cannot be read means not connected.
+pub fn is_connected(dir: &Path, id: &str) -> bool {
+    read_index(dir).is_ok_and(|index| !index.disconnected.contains(id))
+}
+
+/// Turn the model's view of the team skill in use `id` on or off. Only the
+/// index changes: the cached bundle and its hash stay as they are.
+pub fn set_connected(dir: &Path, id: &str, connected: bool) -> Result<(), TeamError> {
+    let _lock = index_lock();
+    let mut index = load_index(dir);
+    if !index.adopted.contains(id) {
+        return Err(TeamError::NotFound);
+    }
+    let changed = if connected {
+        index.disconnected.remove(id)
+    } else {
+        index.disconnected.insert(id.to_string())
+    };
+    if changed {
+        save_index(dir, &index)?;
+    }
+    Ok(())
+}
+
+/// The team skills the catalog reads: every served team skill in use with
+/// its cached bundle (with whether the user left it connected), the ids in
+/// use whose bundle could not be read, and the remote ids local skills are
+/// linked to.
+#[derive(Debug, Default)]
+pub struct Adopted {
+    pub skills: Vec<(ActiveSkill, bool)>,
+    pub unreadable: BTreeSet<String>,
+    pub links: BTreeMap<String, String>,
+}
+
+/// The adopted team skills; `Io` when the index cannot be read.
+pub fn adopted(dir: &Path) -> Result<Adopted, TeamError> {
+    let index = read_index(dir)?;
+    let mut adopted = Adopted {
+        links: index
+            .links
+            .iter()
+            .map(|(local, link)| (local.clone(), link.remote_id.clone()))
+            .collect(),
+        ..Adopted::default()
+    };
+    for id in &index.adopted {
+        if index.approved(id).is_none() {
+            continue;
+        }
+        match active(dir, id) {
+            Ok(skill) => adopted
+                .skills
+                .push((skill, !index.disconnected.contains(id))),
+            Err(_) => {
+                adopted.unreadable.insert(id.clone());
+            }
+        }
+    }
+    Ok(adopted)
+}
+
+/// Drop the whole cache of a profile, the skills in use included (the org
+/// turned sharing off). The links stay.
 pub fn clear(dir: &Path) -> Result<(), TeamError> {
+    let _lock = index_lock();
     let mut index = load_index(dir);
     index.etag = None;
     index.skills.clear();
     index.entries.clear();
+    index.adopted.clear();
+    index.disconnected.clear();
     save_index(dir, &index)?;
     sweep_orphans(dir, &index);
     Ok(())
@@ -793,6 +952,7 @@ pub fn set_link(
     if !skills::is_valid_id(local_id) {
         return Err(TeamError::RequestInvalid);
     }
+    let _lock = index_lock();
     let mut index = load_index(dir);
     match link {
         Some(link)
@@ -866,41 +1026,49 @@ pub async fn skills_team_request(
 }
 
 #[tauri::command]
-pub fn skills_team_cache_load(app: AppHandle, profile_id: String) -> Result<CacheView, TeamError> {
-    Ok(view(&cache_dir(&app, &profile_id)?))
+pub async fn skills_team_cache_load(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<CacheView, TeamError> {
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || Ok(view(&dir))).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_store_list(
+pub async fn skills_team_cache_store_list(
     app: AppHandle,
     profile_id: String,
     etag: Option<String>,
     skills: Vec<TeamMeta>,
 ) -> Result<CacheView, TeamError> {
-    store_list(&cache_dir(&app, &profile_id)?, etag, skills)
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || store_list(&dir, etag, skills)).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_put(
+pub async fn skills_team_cache_put(
     app: AppHandle,
     profile_id: String,
     skill: WireSkill,
 ) -> Result<TeamSkill, TeamError> {
-    put(&cache_dir(&app, &profile_id)?, skill)
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || put(&dir, skill)).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_get(
+pub async fn skills_team_cache_get(
     app: AppHandle,
     profile_id: String,
     id: String,
 ) -> Result<TeamSkill, TeamError> {
-    get(&cache_dir(&app, &profile_id)?, &id)
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || get(&dir, &id)).await
 }
 
 #[tauri::command]
-pub fn skills_team_cache_clear(app: AppHandle, profile_id: String) -> Result<(), TeamError> {
-    clear(&cache_dir(&app, &profile_id)?)
+pub async fn skills_team_cache_clear(app: AppHandle, profile_id: String) -> Result<(), TeamError> {
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || clear(&dir)).await
 }
 
 #[tauri::command]
@@ -911,6 +1079,44 @@ pub fn skills_team_link(
     link: Option<ShareLink>,
 ) -> Result<CacheView, TeamError> {
     set_link(&cache_dir(&app, &profile_id)?, &local_id, link)
+}
+
+/// "Use" from the renderer: the fetched bundle of a served skill.
+#[derive(Debug, Deserialize)]
+pub struct UseRequest {
+    pub profile_id: String,
+    pub skill: WireSkill,
+}
+
+/// "Stop using" from the renderer.
+#[derive(Debug, Deserialize)]
+pub struct StopUsingRequest {
+    pub profile_id: String,
+    pub id: String,
+}
+
+/// Run a cache job off the async runtime's worker threads.
+async fn on_disk<T, F>(job: F) -> Result<T, TeamError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, TeamError> + Send + 'static,
+{
+    super::blocking(job, || TeamError::Io).await
+}
+
+#[tauri::command]
+pub async fn skills_team_use(app: AppHandle, request: UseRequest) -> Result<CacheView, TeamError> {
+    let dir = cache_dir(&app, &request.profile_id)?;
+    on_disk(move || adopt(&dir, request.skill)).await
+}
+
+#[tauri::command]
+pub async fn skills_team_stop_using(
+    app: AppHandle,
+    request: StopUsingRequest,
+) -> Result<CacheView, TeamError> {
+    let dir = cache_dir(&app, &request.profile_id)?;
+    on_disk(move || stop_using(&dir, &request.id)).await
 }
 
 // --------------------------------------------------------------- tests --
@@ -1471,7 +1677,8 @@ mod tests {
             vec![meta(REMOTE, APPROVED, "t1")],
         )
         .unwrap();
-        let cached = put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let cached = get(dir, REMOTE).unwrap();
         assert_eq!(cached.title, "Weekly report");
         assert_eq!(cached.author_name, "Ana");
         assert_eq!(cached.instructions, "Use bullets.");
@@ -1482,16 +1689,150 @@ mod tests {
         assert_eq!(view.etag.as_deref(), Some("\"v1\""));
         assert_eq!(view.cached.get(REMOTE), Some(&serde_json::json!("t1")));
         let sha = skills::bundle_sha(&files("Use bullets."));
-        assert_eq!(cached_files(dir, REMOTE), vec![format!("{sha}.json")]);
+        assert_eq!(cached_files(dir, REMOTE), vec![sha]);
 
         let active = active(dir, REMOTE).unwrap();
-        assert_eq!(active.shared_by.as_deref(), Some("Ana"));
+        assert_eq!(
+            active.team.as_ref().map(|team| team.author.as_str()),
+            Some("Ana")
+        );
         let block = active.context_message();
         let content = block["content"].as_str().unwrap();
         assert!(content.contains("source=\"team\""));
         assert!(content.contains("Shared by Ana (team)."));
         assert!(content.contains("Use bullets."));
-        assert!(content.ends_with("</skill>"));
+        assert!(content.ends_with("</skill_content>"));
+        assert!(content.contains("<file path=\"references/b.md\" bytes=\"1\"/>"));
+        assert!(!active.mine);
+    }
+
+    #[test]
+    fn an_unreadable_index_means_not_connected() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        assert!(is_connected(dir, REMOTE));
+        std::fs::remove_file(dir.join(INDEX_FILE)).unwrap();
+        std::fs::create_dir(dir.join(INDEX_FILE)).unwrap();
+        assert!(!is_connected(dir, REMOTE));
+    }
+
+    #[test]
+    fn a_team_skill_is_connected_until_turned_off_and_its_bundle_is_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let before = cached_files(dir, REMOTE);
+        assert!(is_connected(dir, REMOTE));
+        assert_eq!(adopted(dir).unwrap().skills.len(), 1);
+        assert!(adopted(dir).unwrap().skills[0].1);
+
+        set_connected(dir, REMOTE, false).unwrap();
+        assert!(!is_connected(dir, REMOTE));
+        assert_eq!(view(dir).disconnected, vec![REMOTE.to_string()]);
+        assert!(!adopted(dir).unwrap().skills[0].1);
+        assert_eq!(cached_files(dir, REMOTE), before);
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
+
+        set_connected(dir, REMOTE, true).unwrap();
+        assert!(is_connected(dir, REMOTE));
+        assert_eq!(
+            set_connected(dir, "sk_other", false),
+            Err(TeamError::NotFound)
+        );
+
+        set_connected(dir, REMOTE, false).unwrap();
+        store_list(dir, None, vec![]).unwrap();
+        assert!(view(dir).disconnected.is_empty());
+    }
+
+    #[test]
+    fn adopted_holds_only_served_skills_in_use_and_names_the_unreadable_ones() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let pending_served = TeamMeta {
+            approved_sha256: Some("abc".into()),
+            ..meta("sk_pending", "pending", "t1")
+        };
+        let ids = ["sk_cached", "sk_hidden", "sk_broken", "sk_pending"];
+        let rows = |hidden: &str| {
+            vec![
+                meta("sk_cached", APPROVED, "t1"),
+                meta("sk_hidden", hidden, "t1"),
+                meta("sk_broken", APPROVED, "t1"),
+                pending_served.clone(),
+                meta("sk_uncached", APPROVED, "t1"),
+                meta("sk_first", "pending", "t1"),
+                meta("sk_viewed", APPROVED, "t1"),
+            ]
+        };
+        store_list(dir, None, rows(APPROVED)).unwrap();
+        for id in ids {
+            let mut wire = wire(id, "Use bullets.");
+            if id == "sk_pending" {
+                wire.meta = pending_served.clone();
+            }
+            adopt(dir, wire).unwrap();
+        }
+        put(dir, wire("sk_viewed", "Only viewed.")).unwrap();
+        store_list(dir, None, rows(HIDDEN)).unwrap();
+        for name in cached_files(dir, "sk_broken") {
+            std::fs::write(dir.join("sk_broken").join(name).join("SKILL.md"), "{}").unwrap();
+        }
+        set_link(
+            dir,
+            &"a".repeat(32),
+            Some(ShareLink {
+                remote_id: "sk_cached".into(),
+                remote_name: None,
+                sha: "s".into(),
+                local_updated_at: 1,
+            }),
+        )
+        .unwrap();
+
+        let adopted = adopted(dir).unwrap();
+        let ids: Vec<&str> = adopted
+            .skills
+            .iter()
+            .map(|(skill, _)| skill.skill.id.as_str())
+            .collect();
+        assert_eq!(ids, ["sk_cached", "sk_pending"]);
+        assert!(
+            adopted
+                .skills
+                .iter()
+                .all(|(skill, on)| *on && skill.sha.is_some())
+        );
+        assert_eq!(
+            adopted.unreadable,
+            BTreeSet::from(["sk_broken".to_string()])
+        );
+        assert_eq!(adopted.links[&"a".repeat(32)], "sk_cached");
+
+        let unreadable = TempDir::new().unwrap();
+        std::fs::create_dir(unreadable.path().join(INDEX_FILE)).unwrap();
+        assert!(super::adopted(unreadable.path()).is_err());
+        assert!(
+            super::adopted(&unreadable.path().join("none"))
+                .unwrap()
+                .skills
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_index_without_the_disconnected_field_reads_as_all_connected() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        let path = dir.join(INDEX_FILE);
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("disconnected");
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(is_connected(dir, REMOTE));
     }
 
     /// QA1: an index written by the previous release (v1: rows without
@@ -1507,7 +1848,7 @@ mod tests {
             vec![meta(REMOTE, APPROVED, "t1")],
         )
         .unwrap();
-        put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
         let local = "0123456789abcdef0123456789abcdef";
         set_link(
             dir,
@@ -1524,6 +1865,7 @@ mod tests {
         let raw = std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap();
         let mut json: serde_json::Value = serde_json::from_str(&raw).unwrap();
         json["version"] = serde_json::json!(1);
+        json.as_object_mut().unwrap().remove("adopted");
         for row in json["skills"].as_array_mut().unwrap() {
             let row = row.as_object_mut().unwrap();
             for key in ["mine", "audience", "shared_with_me", "recipients"] {
@@ -1540,6 +1882,7 @@ mod tests {
         );
         assert_eq!(migrated.skills.len(), 1);
         assert!(migrated.cached.contains_key(REMOTE));
+        assert_eq!(migrated.adopted, vec![REMOTE.to_string()]);
         assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
         // An unknown version still resets.
         json["version"] = serde_json::json!(99);
@@ -1562,7 +1905,8 @@ mod tests {
             ..meta(REMOTE, APPROVED, "t1")
         };
         store_list(dir, None, vec![row]).unwrap();
-        let cached = put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        let cached = get(dir, REMOTE).unwrap();
         assert_eq!(cached.author_name, "luis@example.com");
         let active = active(dir, REMOTE).unwrap();
         let content = active.context_message()["content"]
@@ -1593,7 +1937,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
         store_list(dir, None, vec![served(APPROVED, Some("abc"))]).unwrap();
-        put(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
         let pending = TeamMeta {
             pending_audience: Some("org".into()),
             audience: "people".into(),
@@ -1636,7 +1980,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
         store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
-        put(dir, wire(REMOTE, "v1")).unwrap();
+        adopt(dir, wire(REMOTE, "v1")).unwrap();
         store_list(dir, None, vec![meta(REMOTE, APPROVED, "t2")]).unwrap();
         let mut second = wire(REMOTE, "v2");
         second.meta.updated_at = serde_json::json!("t2");
@@ -1659,8 +2003,8 @@ mod tests {
             ],
         )
         .unwrap();
-        put(dir, wire(REMOTE, "gone soon")).unwrap();
-        put(dir, wire("sk_other", "stays")).unwrap();
+        adopt(dir, wire(REMOTE, "gone soon")).unwrap();
+        adopt(dir, wire("sk_other", "stays")).unwrap();
 
         // The next list no longer has REMOTE: purged from disk and index.
         let view = store_list(dir, None, vec![meta("sk_other", APPROVED, "t1")]).unwrap();
@@ -1696,7 +2040,7 @@ mod tests {
             vec![meta(REMOTE, APPROVED, "t1")],
         )
         .unwrap();
-        put(dir, wire(REMOTE, "x")).unwrap();
+        adopt(dir, wire(REMOTE, "x")).unwrap();
         let local = "0123456789abcdef0123456789abcdef";
         set_link(
             dir,
@@ -1732,9 +2076,9 @@ mod tests {
         assert_eq!(put(dir, traversal), Err(TeamError::NotFound));
 
         // A cache file edited on disk no longer matches its hash.
-        put(dir, wire(REMOTE, "honest")).unwrap();
+        adopt(dir, wire(REMOTE, "honest")).unwrap();
         let name = cached_files(dir, REMOTE).remove(0);
-        let path = dir.join(REMOTE).join(name);
+        let path = dir.join(REMOTE).join(name).join(skills::SKILL_MD);
         let raw = std::fs::read_to_string(&path)
             .unwrap()
             .replace("honest", "evil");
@@ -1807,6 +2151,210 @@ mod tests {
         );
     }
 
+    // ---- Use / Stop using (download only on Use) ---------------------------
+
+    #[test]
+    fn storing_a_list_downloads_nothing_and_puts_no_skill_in_use() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let view = store_list(
+            dir,
+            Some("\"e\"".into()),
+            vec![meta(REMOTE, APPROVED, "t1"), meta("sk_2", APPROVED, "t1")],
+        )
+        .unwrap();
+        assert_eq!(view.skills.len(), 2);
+        assert!(view.cached.is_empty() && view.adopted.is_empty());
+        assert!(!dir.join(REMOTE).exists() && !dir.join("sk_2").exists());
+        assert!(adopted(dir).unwrap().skills.is_empty());
+    }
+
+    #[test]
+    fn a_bundle_fetched_for_a_skill_not_in_use_is_returned_and_never_cached() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        let shown = put(dir, wire(REMOTE, "Only a look.")).unwrap();
+        assert_eq!(shown.instructions, "Only a look.");
+        assert!(!dir.join(REMOTE).exists());
+        assert!(view(dir).cached.is_empty() && view(dir).adopted.is_empty());
+        assert_eq!(get(dir, REMOTE), Err(TeamError::NotFound));
+        assert_eq!(set_connected(dir, REMOTE, false), Err(TeamError::NotFound));
+    }
+
+    #[test]
+    fn use_caches_the_bundle_as_a_folder_and_records_the_skill_in_use() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        let used = adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        assert_eq!(used.adopted, vec![REMOTE.to_string()]);
+        assert_eq!(used.cached.get(REMOTE), Some(&serde_json::json!("t1")));
+        let sha = skills::bundle_sha(&files("Use bullets."));
+        let folder = dir.join(REMOTE).join(&sha);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("references/b.md")).unwrap(),
+            "B"
+        );
+        assert!(folder.join(skills::SKILL_MD).is_file());
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "Use bullets.");
+        assert_eq!(
+            active(dir, REMOTE).unwrap().sha.as_deref(),
+            Some(sha.as_str())
+        );
+        assert_eq!(adopted(dir).unwrap().skills.len(), 1);
+
+        // A skill that is not served, or a bundle the validator refuses, is
+        // never put in use.
+        assert_eq!(
+            adopt(dir, wire("sk_unlisted", "x")),
+            Err(TeamError::NotFound)
+        );
+        let mut bad = wire(REMOTE, "x");
+        bad.files.push(WireFile {
+            path: "notes.md".into(),
+            content: "outside the roots".into(),
+        });
+        assert!(matches!(adopt(dir, bad), Err(TeamError::Bundle { .. })));
+        assert_eq!(view(dir).adopted, vec![REMOTE.to_string()]);
+    }
+
+    #[test]
+    fn stop_using_removes_the_adoption_its_folder_and_its_switch() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        set_connected(dir, REMOTE, false).unwrap();
+
+        let view = stop_using(dir, REMOTE).unwrap();
+        assert!(view.adopted.is_empty() && view.cached.is_empty());
+        assert!(view.disconnected.is_empty());
+        assert_eq!(view.skills.len(), 1);
+        assert!(!dir.join(REMOTE).exists());
+        assert_eq!(get(dir, REMOTE), Err(TeamError::NotFound));
+        assert!(adopted(dir).unwrap().skills.is_empty());
+        assert!(stop_using(dir, REMOTE).is_ok());
+        assert_eq!(stop_using(dir, ".."), Err(TeamError::NotFound));
+
+        // Using it again starts connected.
+        adopt(dir, wire(REMOTE, "Use bullets.")).unwrap();
+        assert!(is_connected(dir, REMOTE));
+    }
+
+    #[test]
+    fn a_skill_in_use_takes_the_newest_served_version_without_a_new_use() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let people = |updated_at: &str| TeamMeta {
+            audience: "people".into(),
+            shared_with_me: true,
+            ..meta(REMOTE, APPROVED, updated_at)
+        };
+        store_list(dir, None, vec![people("t1")]).unwrap();
+        adopt(dir, wire(REMOTE, "v1")).unwrap();
+        let old_sha = skills::bundle_sha(&files("v1"));
+
+        let listed = store_list(dir, None, vec![people("t2")]).unwrap();
+        assert_eq!(listed.adopted, vec![REMOTE.to_string()]);
+        assert_eq!(listed.cached.get(REMOTE), Some(&serde_json::json!("t1")));
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "v1");
+
+        let mut newer = wire(REMOTE, "v2");
+        newer.meta = people("t2");
+        put(dir, newer).unwrap();
+        let new_sha = skills::bundle_sha(&files("v2"));
+        assert_eq!(cached_files(dir, REMOTE), vec![new_sha]);
+        assert!(!dir.join(REMOTE).join(old_sha).exists());
+        assert_eq!(get(dir, REMOTE).unwrap().instructions, "v2");
+        assert_eq!(view(dir).cached.get(REMOTE), Some(&serde_json::json!("t2")));
+        assert_eq!(view(dir).adopted, vec![REMOTE.to_string()]);
+    }
+
+    #[test]
+    fn a_skill_no_longer_served_is_purged_with_its_adoption_and_its_switch() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        store_list(
+            dir,
+            None,
+            vec![meta(REMOTE, APPROVED, "t1"), meta("sk_2", APPROVED, "t1")],
+        )
+        .unwrap();
+        adopt(dir, wire(REMOTE, "x")).unwrap();
+        adopt(dir, wire("sk_2", "y")).unwrap();
+        set_connected(dir, REMOTE, false).unwrap();
+
+        let view = store_list(
+            dir,
+            None,
+            vec![meta(REMOTE, HIDDEN, "t1"), meta("sk_2", APPROVED, "t1")],
+        )
+        .unwrap();
+        assert_eq!(view.adopted, vec!["sk_2".to_string()]);
+        assert!(!view.cached.contains_key(REMOTE));
+        assert!(view.disconnected.is_empty());
+        assert!(!dir.join(REMOTE).exists());
+        assert!(dir.join("sk_2").exists());
+
+        // Served again later: it is not in use until the next "Use".
+        let back = store_list(
+            dir,
+            None,
+            vec![meta(REMOTE, APPROVED, "t1"), meta("sk_2", APPROVED, "t1")],
+        )
+        .unwrap();
+        assert_eq!(back.adopted, vec!["sk_2".to_string()]);
+    }
+
+    /// The release before "Use" cached every served bundle as one
+    /// `<id>/<sha>.json` record (index v2): on upgrade every cached skill is
+    /// in use, it reads before any sync, and the next stored list rewrites
+    /// the record as its folder.
+    #[test]
+    fn a_v2_cache_upgrades_with_every_cached_skill_in_use_and_its_records_as_folders() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let bundle = files("Cached by the old sync.");
+        let sha = skills::bundle_sha(&bundle);
+        let row = meta(REMOTE, APPROVED, "t1");
+        std::fs::create_dir_all(dir.join(REMOTE)).unwrap();
+        let record = serde_json::json!({ "id": REMOTE, "files": bundle });
+        std::fs::write(
+            dir.join(REMOTE).join(format!("{sha}.json")),
+            record.to_string(),
+        )
+        .unwrap();
+        let index = serde_json::json!({
+            "version": 2,
+            "etag": "\"old\"",
+            "skills": [row],
+            "entries": { REMOTE: { "sha": sha, "updated_at": "t1" } },
+            "links": {},
+            "disconnected": [REMOTE],
+        });
+        std::fs::write(dir.join(INDEX_FILE), index.to_string()).unwrap();
+
+        let upgraded = view(dir);
+        assert_eq!(upgraded.adopted, vec![REMOTE.to_string()]);
+        assert_eq!(upgraded.disconnected, vec![REMOTE.to_string()]);
+        assert_eq!(upgraded.etag, None);
+        assert_eq!(
+            get(dir, REMOTE).unwrap().instructions,
+            "Cached by the old sync."
+        );
+        assert_eq!(adopted(dir).unwrap().skills.len(), 1);
+
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
+        assert_eq!(cached_files(dir, REMOTE), vec![sha.clone()]);
+        assert!(dir.join(REMOTE).join(&sha).join(skills::SKILL_MD).is_file());
+        assert_eq!(
+            get(dir, REMOTE).unwrap().instructions,
+            "Cached by the old sync."
+        );
+        assert_eq!(view(dir).adopted, vec![REMOTE.to_string()]);
+    }
+
     #[test]
     fn resolve_active_only_handles_team_ids() {
         let tmp = TempDir::new().unwrap();
@@ -1815,11 +2363,14 @@ mod tests {
         );
         let dir = cache_dir_in(tmp.path(), "helmcode").unwrap();
         store_list(&dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
-        put(&dir, wire(REMOTE, "x")).unwrap();
+        adopt(&dir, wire(REMOTE, "x")).unwrap();
         let resolved = resolve_active(tmp.path(), "helmcode", &format!("team:{REMOTE}"))
             .unwrap()
             .unwrap();
-        assert_eq!(resolved.shared_by.as_deref(), Some("Ana"));
+        assert_eq!(
+            resolved.team.as_ref().map(|team| team.author.as_str()),
+            Some("Ana")
+        );
         assert!(matches!(
             resolve_active(tmp.path(), "helmcode", "team:sk_missing"),
             Some(Err(TeamError::NotFound))

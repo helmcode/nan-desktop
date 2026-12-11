@@ -6,14 +6,17 @@
 // through `skills_team_request` (a closed route allowlist: /api/auth/me and
 // /api/skills[/{id}], GET /api/skills/people) and the core adds the Bearer. The sync DECISIONS live
 // here (ETag / 304, purge, error states) and the core keeps the offline
-// cache (app_data/skills-cache/<profile>/): the last list, its ETag, one
-// file per cached team bundle and the local -> shared links.
+// cache (app_data/skills-cache/<profile>/): the last list, its ETag, the
+// skills in use, one folder per cached team bundle and the local -> shared
+// links. The sync downloads no bundle on its own: "Use" downloads one and
+// puts the skill in use, and the sync then keeps it on the newest version.
 //
 // A team skill is text exactly like a local one: "Use" sends `team:<id>` as
 // the skill id and the core injects the cached bundle as the same delimited
 // block, with a "Shared by <author> (team)" provenance line.
 
 import { invoke } from "@tauri-apps/api/core";
+import { startUsingTeamSkill as cacheAndStartUsing } from "./api";
 import { createSkill, fold, type ReferenceFile, type Skill } from "./skills";
 
 /** The only tenant with orgs (and so with a team library). */
@@ -103,6 +106,10 @@ export type CacheView = {
   skills: TeamMeta[];
   cached: Record<string, unknown>;
   links: Record<string, ShareLink>;
+  /** Team skills the user turned off for the model (absent: none). */
+  disconnected?: string[];
+  /** Team skills the user pressed "Use" on (absent: none). */
+  adopted?: string[];
 };
 
 /** A cached team skill (View, Use, Duplicate). */
@@ -536,9 +543,15 @@ export function isBundleCached(view: CacheView, meta: TeamMeta): boolean {
   return meta.id in view.cached && sameVersion(view.cached[meta.id], meta.updated_at);
 }
 
-/** Approved rows whose bundle is missing from the cache or outdated. */
+/** Whether the user pressed "Use" on the team skill `id` (it is in use). */
+export function isAdopted(view: CacheView, id: string): boolean {
+  return (view.adopted ?? []).includes(id);
+}
+
+/** Served rows in use whose bundle is missing from the cache or outdated:
+ *  the only bundles a sync downloads. */
 export function bundlesToFetch(view: CacheView): TeamMeta[] {
-  return view.skills.filter((meta) => isServed(meta) && !isBundleCached(view, meta));
+  return view.skills.filter((meta) => isServed(meta) && isAdopted(view, meta.id) && !isBundleCached(view, meta));
 }
 
 /**
@@ -595,8 +608,8 @@ export function parseBundleResponse(body: unknown): WireSkill | null {
   return { ...meta, files: files.map(({ path, content }) => ({ path, content })) };
 }
 
-/** Fetch and cache one approved bundle. */
-async function fetchBundle(profileId: string, id: string): Promise<{ skill: TeamSkill } | { problem: TeamProblem }> {
+/** Fetch one approved bundle. */
+async function fetchWire(profileId: string, id: string): Promise<{ wire: WireSkill } | { problem: TeamProblem }> {
   let res: TeamResponse;
   try {
     res = await request(profileId, "GET", bundlePath(id));
@@ -609,8 +622,34 @@ async function fetchBundle(profileId: string, id: string): Promise<{ skill: Team
   // the row stays "Preparing" and the banner says the library failed.
   const wire = parseBundleResponse(res.body);
   if (!wire || wire.id !== id) return { problem: "invalid" };
+  return { wire };
+}
+
+/** Fetch one approved bundle and hand it to the core, which validates it
+ *  and caches it only when the skill is in use. */
+async function fetchBundle(profileId: string, id: string): Promise<{ skill: TeamSkill } | { problem: TeamProblem }> {
+  const fetched = await fetchWire(profileId, id);
+  if ("problem" in fetched) return fetched;
   try {
-    return { skill: await cachePut(profileId, wire) };
+    return { skill: await cachePut(profileId, fetched.wire) };
+  } catch (err) {
+    return { problem: problemForError(err) };
+  }
+}
+
+/**
+ * "Use" on a team skill: download its approved bundle; the core caches it
+ * as a folder and records the skill as in use. The view it returns holds
+ * the skill in use and its cached version.
+ */
+export async function startUsingTeamSkill(
+  profileId: string,
+  id: string,
+): Promise<{ view: CacheView } | { problem: TeamProblem }> {
+  const fetched = await fetchWire(profileId, id);
+  if ("problem" in fetched) return fetched;
+  try {
+    return { view: await cacheAndStartUsing(profileId, fetched.wire) };
   } catch (err) {
     return { problem: problemForError(err) };
   }
@@ -618,10 +657,13 @@ async function fetchBundle(profileId: string, id: string): Promise<{ skill: Team
 
 /**
  * One sync of the team library: `GET /api/skills` with the stored ETag.
- * 304 keeps the cache; 200 stores the list (the core purges every bundle no
- * longer listed as approved: revocation is effective) and fetches the
- * missing or outdated approved bundles so "Use" works offline. 404 (the org
- * turned sharing off) clears the cache. Other failures keep the cache.
+ * 304 keeps the cache; 200 stores the list (titles, descriptions, status;
+ * the core purges every skill in use that is no longer served, with its
+ * bundle and its switch: revocation is effective). It downloads no bundle
+ * for a skill nobody pressed "Use" on: only the skills in use whose cached
+ * bundle is missing or outdated, so they stay on the newest served version.
+ * 404 (the org turned sharing off) clears the cache. Other failures keep
+ * the cache.
  */
 export async function syncTeam(profileId: string): Promise<TeamState> {
   let view = await loadCache(profileId);
@@ -655,14 +697,15 @@ export async function syncTeam(profileId: string): Promise<TeamState> {
       // The others still report (the first one wins) so a missing bundle is
       // never silent: the row keeps "Preparing" and the banner explains.
       problem = problem ?? fetched.problem;
-      continue;
     }
-    view = { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } };
   }
-  return { view, problem };
+  // A fresh read: a Use or Stop using done while this sync was fetching is
+  // in the cache, and the view returned here replaces the renderer's.
+  return { view: await loadCache(profileId), problem };
 }
 
-/** A team skill for View / Use / Duplicate: the cache, else a fetch. */
+/** A team skill for View / Use / Duplicate: the cache, else a fetch (the
+ *  core caches it only when the skill is in use). */
 export async function loadTeamSkill(
   profileId: string,
   id: string,
@@ -894,10 +937,11 @@ export function teamLibrary(view: CacheView): TeamMeta[] {
   return [...approved.filter((meta) => meta.featured), ...approved.filter((meta) => !meta.featured)];
 }
 
-/** Cached team skills as activatable entries for the pill and the picker. */
+/** Team skills in use with a cached bundle, as activatable entries for the
+ *  pill and the picker's team section. */
 export function usableTeamSkills(view: CacheView): Skill[] {
   return teamLibrary(view)
-    .filter((meta) => meta.id in view.cached)
+    .filter((meta) => isAdopted(view, meta.id) && meta.id in view.cached)
     .map((meta) => teamAsSkill(meta));
 }
 

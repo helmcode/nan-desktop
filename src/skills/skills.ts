@@ -12,6 +12,9 @@ import type { Strings } from "../i18n";
 
 export type ReferenceFile = { name: string; content: string };
 
+/** A file of the skill folder that the form does not edit. */
+export type SkillFileEntry = { path: string; bytes: number; binary: boolean };
+
 export type Skill = {
   id: string;
   /** Generated agentskills name (slug). Never shown to the user. */
@@ -22,6 +25,23 @@ export type Skill = {
   references: ReferenceFile[];
   created_at: number;
   updated_at: number;
+  /** The folder's other files (scripts, data, images), with their size. */
+  files?: SkillFileEntry[];
+  /** Whether the model is told about the skill. */
+  connected?: boolean;
+  /** Entries of the folder that do not fit the layout: never read or shared. */
+  ignored?: string[];
+  /** A record the core could not move into a folder: served read-only. */
+  migration_failed?: CoreError;
+};
+
+/** A skill the core knows of but cannot read (it can only be deleted), or a
+ *  folder no skill owns (`id` is null; shown for information only). */
+export type UnreadableSkill = {
+  id: string | null;
+  /** The folder name, when the core knows it. */
+  name: string | null;
+  reason: CoreError;
 };
 
 export type SkillInput = {
@@ -355,11 +375,78 @@ export async function addReferenceFiles(
 // --------------------------------------------------------------- errors --
 
 /** The core's refusal shape `{ code, path? }`, or a local `{ code, name }`. */
-type CoreError = { code: string; path?: string; name?: string };
+export type CoreError = { code: string; path?: string; name?: string };
 
 function asCoreError(err: unknown): CoreError | null {
   if (err && typeof err === "object" && typeof (err as CoreError).code === "string") return err as CoreError;
   return null;
+}
+
+/** A file size for the files list: B, KB or MB. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The limits of a skill folder, the same as `src-tauri/src/skills/layout.rs`.
+ *  The form's limits (5 references of 64 KB) apply to the form only. */
+export const FOLDER_LIMITS = {
+  files: 100,
+  skillBytes: 8 * 1024 * 1024,
+  textBytes: 256 * 1024,
+  imageBytes: 2 * 1024 * 1024,
+  depth: 3,
+} as const;
+
+/** The extensions each folder of a skill allows, as in `layout.rs`. */
+export const FOLDER_EXTENSIONS = {
+  references: ["md", "txt", "json", "yaml", "yml", "csv"],
+  scripts: ["py", "sh", "bash", "js", "mjs", "cjs", "ts", "sql"],
+  assets: ["md", "txt", "json", "yaml", "yml", "csv", "html", "css", "xml", "png", "jpg", "jpeg", "gif", "webp"],
+} as const;
+
+/** A size limit as people write it: whole MB, else whole KB. */
+function limitText(bytes: number): string {
+  const mb = 1024 * 1024;
+  return bytes % mb === 0 ? `${bytes / mb} MB` : `${Math.round(bytes / 1024)} KB`;
+}
+
+function extensionList(extensions: readonly string[]): string {
+  return extensions.map((ext) => `.${ext}`).join(", ");
+}
+
+/** Localized text for a refused folder flow (an import, "Add files"): the
+ *  folder's limits, its allowed files, and every file by its full path. */
+export function folderErrorText(t: Strings, err: unknown): string {
+  const e = t.skills.errors;
+  const core = asCoreError(err);
+  if (!core) return e.generic;
+  const path = core.path ?? core.name ?? "";
+  switch (core.code) {
+    case "too_many_files":
+      return e.folderTooManyFiles(FOLDER_LIMITS.files);
+    case "bundle_too_large":
+      return e.folderTooLarge(limitText(FOLDER_LIMITS.skillBytes));
+    case "file_too_large":
+      return path === "SKILL.md"
+        ? e.skillMdTooLarge(limitText(MAX_SKILL_MD_BYTES))
+        : e.folderFileTooLarge(path, limitText(FOLDER_LIMITS.textBytes), limitText(FOLDER_LIMITS.imageBytes));
+    case "path_invalid":
+      return path === "SKILL.md" ? e.noSkillMd : e.folderNotAllowed(path, FOLDER_LIMITS.depth);
+    case "path_not_nfc":
+      return e.folderNotAllowed(path, FOLDER_LIMITS.depth);
+    case "extension_not_allowed":
+      return `${e.folderNotAllowed(path, FOLDER_LIMITS.depth)} ${e.folderExtensions(
+        extensionList(FOLDER_EXTENSIONS.references),
+        extensionList(FOLDER_EXTENSIONS.scripts),
+        extensionList(FOLDER_EXTENSIONS.assets),
+      )}`;
+    case "name_invalid":
+      return e.nameInvalid;
+    default:
+      return coreErrorText(t, core, path);
+  }
 }
 
 function baseName(path: string): string {
@@ -369,10 +456,14 @@ function baseName(path: string): string {
 
 /** Localized text for a form problem, a file problem or a core refusal. */
 export function skillErrorText(t: Strings, err: unknown): string {
-  const e = t.skills.errors;
   const core = asCoreError(err);
-  if (!core) return e.generic;
-  const name = baseName(core.path ?? core.name ?? "");
+  if (!core) return t.skills.errors.generic;
+  return coreErrorText(t, core, baseName(core.path ?? core.name ?? ""));
+}
+
+/** The text for `core`, naming its file `name`. */
+function coreErrorText(t: Strings, core: CoreError, name: string): string {
+  const e = t.skills.errors;
   switch (core.code) {
     case "title_empty":
       return e.titleEmpty;
@@ -393,7 +484,20 @@ export function skillErrorText(t: Strings, err: unknown): string {
     case "secret_detected":
       return e.secretDetected(core.path ?? "SKILL.md");
     case "file_too_large":
-      return core.path === "SKILL.md" ? e.tooLarge : e.fileTooLarge(name);
+      if (core.path === "SKILL.md") return e.tooLarge;
+      return /^(scripts|assets)\//.test(core.path ?? "")
+        ? e.folderFileTooLarge(core.path ?? name, limitText(FOLDER_LIMITS.textBytes), limitText(FOLDER_LIMITS.imageBytes))
+        : e.fileTooLarge(name);
+    case "contains_bom":
+      return e.bom(name);
+    case "content_mismatch":
+      return e.contentMismatch(name);
+    case "not_shareable":
+      return e.notShareable;
+    case "archive_invalid":
+      return e.archiveInvalid;
+    case "front_matter_invalid":
+      return e.frontMatterInvalid;
     case "extension":
     case "extension_not_allowed":
       return e.extension(name);

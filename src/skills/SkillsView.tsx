@@ -9,6 +9,13 @@ import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
+import { importSkill, stopUsingTeamSkill, type ImportSource } from "./api";
+import { isTeamConnected, withTeamConnected } from "./connected";
+import { ConnectedSwitch } from "./ConnectedSwitch";
+import { SkillFiles } from "./SkillFiles";
+import { UnreadableSkills } from "./UnreadableSkills";
+import { useArmedDelete } from "./useArmedDelete";
+import { useUnreadableSkills } from "./useUnreadableSkills";
 import {
   REFERENCE_ACCEPT,
   addReferenceFiles,
@@ -18,6 +25,7 @@ import {
   deleteSkill,
   draftFromSkill,
   emptyDraft,
+  folderErrorText,
   resolvedTitle,
   skillErrorText,
   updateSkill,
@@ -25,11 +33,14 @@ import {
   type SkillDraft,
 } from "./skills";
 import {
+  startUsingTeamSkill,
   fetchPeople,
   filterPeople,
   peopleComplete,
+  isAdopted,
   isBundleCached,
   loadTeamSkill,
+  problemForError,
   MAX_RECIPIENTS,
   MAX_SHARED_TITLE_CHARS,
   ownTeamSkillForEdit,
@@ -57,7 +68,8 @@ export type TeamProps = {
   state: TeamState;
   onState: (state: TeamState) => void;
   onRetry: () => void;
-  /** Turn a team skill on in the chat (its bundle is cached first). */
+  /** Turn a team skill on in the chat (it is put in use and its bundle
+   *  cached first). */
   onUse: (meta: TeamMeta) => void;
   /** The session-expired flow. */
   onSignIn: () => void;
@@ -72,6 +84,8 @@ export type SkillsViewProps = {
   form: SkillFormDraft | null;
   onFormChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
+  /** A skill changed outside the form (files added or removed). */
+  onUpdated: (skill: Skill) => void;
   onDeleted: (id: string) => void;
   onUse: (skill: Skill) => void;
   onBack: () => void;
@@ -122,6 +136,7 @@ export function SkillsView({
   form,
   onFormChange,
   onSaved,
+  onUpdated,
   onDeleted,
   onUse,
   onBack,
@@ -130,14 +145,16 @@ export function SkillsView({
   const t = useT();
   const s = t.skills;
   const [tab, setTab] = useState<Tab>("mine");
-  const [armedId, setArmedId] = useState<string | null>(null);
+  const armedDelete = useArmedDelete();
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
+  const [importing, setImporting] = useState<ImportSource | null>(null);
   const [sharing, setSharing] = useState<{ skill: Skill; mode: ShareMode; state: ShareState } | null>(null);
   const showTabs = !form && team !== null;
   const activeTab: Tab = showTabs ? tab : "mine";
   const formOpen = form !== null;
   const formFilled = form !== null && draftHasContent(form);
+  const { unreadable, refresh: refreshUnreadable } = useUnreadableSkills(skills);
 
   // Round 14 (C2): Esc closes the form before it reaches the Settings surface,
   // which would otherwise exit Settings. Captured, so it runs before the
@@ -153,11 +170,7 @@ export function SkillsView({
   });
 
   const remove = async (skill: Skill): Promise<void> => {
-    if (armedId !== skill.id) {
-      setArmedId(skill.id);
-      return;
-    }
-    setArmedId(null);
+    if (!armedDelete.confirm(skill.id)) return;
     try {
       await deleteSkill(skill.id);
       setListError("");
@@ -170,6 +183,23 @@ export function SkillsView({
   const pickTab = (next: Tab): void => {
     setTab(next);
     setNotice("");
+  };
+
+  const runImport = async (source: ImportSource): Promise<void> => {
+    if (importing) return;
+    setImporting(source);
+    setListError("");
+    setNotice("");
+    try {
+      const imported = await importSkill(source);
+      if (!imported) return;
+      onSaved(imported);
+      setNotice(s.imported(imported.title));
+    } catch (err) {
+      setListError(folderErrorText(t, err));
+    } finally {
+      setImporting(null);
+    }
   };
 
   return (
@@ -210,7 +240,7 @@ export function SkillsView({
           </p>
         )}
         {form ? (
-          <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} />
+          <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} onUpdated={onUpdated} />
         ) : activeTab === "team" && team ? (
           <TeamPanel
             team={team}
@@ -242,6 +272,7 @@ export function SkillsView({
                 {listError}
               </p>
             )}
+            <UnreadableSkills skills={unreadable} onDeleted={refreshUnreadable} />
             {skills.length === 0 ? (
               <div className="skills-empty">
                 <IconBolt size={28} />
@@ -251,10 +282,12 @@ export function SkillsView({
                   <IconPlus size={16} />
                   {s.create}
                 </button>
+                <ImportButtons importing={importing} onImport={runImport} />
               </div>
             ) : (
               <>
                 <div className="skills-toolbar">
+                  <ImportButtons importing={importing} onImport={runImport} />
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onFormChange(emptyDraft())}>
                     <IconPlus size={16} />
                     {s.newSkill}
@@ -267,8 +300,12 @@ export function SkillsView({
                 )}
                 <ul className="grant-list skills-list" aria-label={s.title}>
                   {skills.map((skill) => {
-                    const armed = armedId === skill.id;
-                    const state: ShareState | null = team?.sharing ? shareStateFor(skill, team.state.view) : null;
+                    const armed = armedDelete.isArmed(skill.id);
+                    // A record that could not move into a folder is read-only:
+                    // no Edit, no Share, no Connected switch.
+                    const readOnly = Boolean(skill.migration_failed);
+                    const state: ShareState | null =
+                      team?.sharing && !readOnly ? shareStateFor(skill, team.state.view) : null;
                     const canShare = state !== null && state.kind === "local";
                     const canReshare = state !== null && state.kind !== "local" && state.edited;
                     // People sharing needs no review: who can see it changes
@@ -277,7 +314,7 @@ export function SkillsView({
                       state !== null && state.kind === "approved" && state.audience === "people" && !state.edited;
                     // Round 15 (F3): on Helmcode the action is always visible;
                     // with the org flag off it is disabled and says why.
-                    const shareOff = team !== null && team.sharing === false;
+                    const shareOff = team !== null && team.sharing === false && !readOnly;
                     return (
                       <li key={skill.id} className="grant-card skill-card">
                         <div className="skill-text">
@@ -297,6 +334,15 @@ export function SkillsView({
                             </p>
                           )}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
+                          {readOnly && <p className="skill-share-note">{s.migrationFailed}</p>}
+                          {!readOnly && (
+                            <ConnectedSwitch
+                              id={skill.id}
+                              title={skill.title}
+                              connected={skill.connected !== false}
+                              onChanged={(connected) => onUpdated({ ...skill, connected })}
+                            />
+                          )}
                         </div>
                         <div className="grant-actions">
                           <button
@@ -345,21 +391,32 @@ export function SkillsView({
                               {s.team.share}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label={s.editLabel(skill.title)}
-                            onClick={() => onFormChange(draftFromSkill(skill))}
-                          >
-                            <IconPencil size={14} />
-                            {s.edit}
-                          </button>
+                          {readOnly ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.duplicateLabel(skill.title)}
+                              onClick={() => onFormChange({ ...draftFromSkill(skill), id: null })}
+                            >
+                              {s.duplicateAsNew}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.editLabel(skill.title)}
+                              onClick={() => onFormChange(draftFromSkill(skill))}
+                            >
+                              <IconPencil size={14} />
+                              {s.edit}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={`btn btn-sm ${armed ? "btn-danger" : "btn-ghost"}`}
                             aria-label={armed ? s.deleteArmedLabel(skill.title) : s.deleteLabel(skill.title)}
                             onClick={() => void remove(skill)}
-                            onBlur={() => armed && setArmedId(null)}
+                            onBlur={() => armed && armedDelete.disarm()}
                           >
                             {armed ? s.deleteArmed : <IconTrash size={14} />}
                           </button>
@@ -975,6 +1032,7 @@ function TeamPanel({
   const [viewing, setViewing] = useState<{ meta: TeamMeta; skill: TeamSkill } | null>(null);
   const [problem, setProblem] = useState<TeamProblem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [duplicateError, setDuplicateError] = useState("");
   const library = teamLibrary(team.state.view);
   const syncProblem = team.state.problem;
@@ -1000,7 +1058,7 @@ function TeamPanel({
       return null;
     }
     const { view } = team.state;
-    if (!(meta.id in view.cached)) {
+    if (isAdopted(view, meta.id) && !(meta.id in view.cached)) {
       team.onState({ ...team.state, view: { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } } });
     }
     return result.skill;
@@ -1011,8 +1069,47 @@ function TeamPanel({
     if (skill) setViewing({ meta, skill });
   };
 
+  /** "Use": a skill not in use yet is downloaded and put in use first;
+   *  either way it is turned on in the chat. */
   const use = async (meta: TeamMeta): Promise<void> => {
-    if (await load(meta)) onUseTeam(meta);
+    setDownloadingId(meta.id);
+    try {
+      await startUsing(meta);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const startUsing = async (meta: TeamMeta): Promise<void> => {
+    if (isAdopted(team.state.view, meta.id)) {
+      if (await load(meta)) onUseTeam(meta);
+      return;
+    }
+    setBusyId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    const result = await startUsingTeamSkill(team.profileId, meta.id);
+    setBusyId(null);
+    if ("problem" in result) {
+      setProblem(result.problem);
+      return;
+    }
+    team.onState({ ...team.state, view: result.view });
+    onUseTeam(meta);
+  };
+
+  const stopUsing = async (meta: TeamMeta): Promise<void> => {
+    setBusyId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    try {
+      const view = await stopUsingTeamSkill(team.profileId, meta.id);
+      team.onState({ ...team.state, view });
+    } catch (err) {
+      setProblem(problemForError(err));
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const editOwn = async (meta: TeamMeta): Promise<void> => {
@@ -1061,11 +1158,23 @@ function TeamPanel({
         type="button"
         className="btn btn-primary btn-sm"
         aria-label={s.useLabel(meta.title)}
+        aria-busy={downloadingId === meta.id}
         disabled={busyId === meta.id}
         onClick={() => void use(meta)}
       >
-        {s.use}
+        {downloadingId === meta.id ? s.downloading : s.use}
       </button>
+      {isAdopted(team.state.view, meta.id) && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={s.stopUsingLabel(meta.title)}
+          disabled={busyId === meta.id}
+          onClick={() => void stopUsing(meta)}
+        >
+          {s.stopUsing}
+        </button>
+      )}
       {/* The author edits their own skill (its files too) and shares the
           new version to the same row; anyone else duplicates it. */}
       {meta.mine ? (
@@ -1157,9 +1266,10 @@ function TeamPanel({
         <ul className="grant-list skills-list" aria-label={s.tabTeam}>
           {library.map((meta) => {
             const date = formatDate(meta.updated_at, locale);
-            // Approved but not cached yet: the round that fetches the bundle
-            // has not finished, so the skill is not usable in the chat yet.
-            const preparing = !isBundleCached(team.state.view, meta);
+            // In use but its current version is not cached yet: the round
+            // that fetches the bundle has not finished.
+            const inUse = isAdopted(team.state.view, meta.id);
+            const preparing = inUse && !isBundleCached(team.state.view, meta);
             return (
               <li key={meta.id} className="grant-card skill-card">
                 <div className="skill-text">
@@ -1186,6 +1296,16 @@ function TeamPanel({
                     {provenanceFor(s, meta)}
                     {date && ` · ${s.updated(date)}`}
                   </p>
+                  {inUse && !preparing && (
+                    <ConnectedSwitch
+                      id={`team:${meta.id}`}
+                      title={meta.title}
+                      connected={isTeamConnected(team.state.view, meta.id)}
+                      onChanged={(on) =>
+                        team.onState({ ...team.state, view: withTeamConnected(team.state.view, meta.id, on) })
+                      }
+                    />
+                  )}
                 </div>
                 <div className="grant-actions">
                   <button
@@ -1210,17 +1330,52 @@ function TeamPanel({
 
 // ------------------------------------------------------------- the form --
 
+/** "Import folder" and "Import zip": the core opens the native dialog. */
+/** "Import folder" and "Import zip". While an import runs both say they
+ *  are busy and ignore clicks, and the one pressed reads "Importing…". */
+function ImportButtons({
+  importing,
+  onImport,
+}: {
+  importing: ImportSource | null;
+  onImport: (source: ImportSource) => Promise<void>;
+}) {
+  const s = useT().skills;
+  const sources: Array<{ source: ImportSource; label: string }> = [
+    { source: "folder", label: s.importFolder },
+    { source: "zip", label: s.importZip },
+  ];
+  return (
+    <>
+      {sources.map(({ source, label }) => (
+        <button
+          key={source}
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={label}
+          aria-busy={importing !== null}
+          onClick={() => void onImport(source)}
+        >
+          {importing === source ? s.importing : label}
+        </button>
+      ))}
+    </>
+  );
+}
+
 function SkillForm({
   form,
   skills,
   onChange,
   onSaved,
+  onUpdated,
 }: {
   form: SkillFormDraft;
   /** Every local skill: a new one with a taken title shows its suffixed name. */
   skills: Skill[];
   onChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
+  onUpdated: (skill: Skill) => void;
 }) {
   const t = useT();
   const s = t.skills;
@@ -1231,6 +1386,7 @@ function SkillForm({
   const set = (patch: Partial<SkillFormDraft>): void => onChange({ ...form, ...patch });
   // Round 15 (F2): only NEW skills are suffixed; an edit keeps its title.
   const resolved = form.id ? "" : resolvedTitle(form.title, skills);
+  const current = form.id ? skills.find((skill) => skill.id === form.id) : undefined;
   const renamed = resolved !== "" && resolved !== cleanTitle(form.title);
 
   const attach = async (list: FileList | null): Promise<void> => {
@@ -1366,6 +1522,7 @@ function SkillForm({
           />
         </div>
       </div>
+      {current && <SkillFiles skill={current} onUpdated={onUpdated} />}
 
       {error && (
         <p className="inline-error" role="alert">

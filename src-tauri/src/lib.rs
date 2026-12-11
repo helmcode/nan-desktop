@@ -59,10 +59,10 @@ mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
 mod realm;
-// Local skills (T14/S1): store, bundle validation and the context block.
+// Skills: local store, bundle validation, the context block, the team
+// library and the save_chat_as_skill tool.
 mod skills;
-// Shared skills (S4): org library API passthrough + offline team cache.
-mod skills_team;
+use skills::team as skills_team;
 // Incremental SSE parser shared by the streaming chat surface.
 mod sse;
 mod stt;
@@ -433,10 +433,15 @@ pub fn run() {
             memory::memory_set_mode,
             memory::memory_sync,
             skills::skills_list,
+            skills::skills_unreadable,
             skills::skills_create,
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
+            skills::import::skills_import,
+            skills::import::skills_add_files,
+            skills::import::skills_remove_file,
+            skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
             skills_team::skills_team_cache_load,
             skills_team::skills_team_cache_store_list,
@@ -444,6 +449,8 @@ pub fn run() {
             skills_team::skills_team_cache_get,
             skills_team::skills_team_cache_clear,
             skills_team::skills_team_link,
+            skills_team::skills_team_use,
+            skills_team::skills_team_stop_using,
             artifacts::artifacts_request,
             artifacts::artifact_share,
             notifications::notify_unseen,
