@@ -3,7 +3,7 @@
 // and a submenu opened by hover closes when the pointer leaves it) with the
 // visible connectors, each with a switch to use it in chats and a status
 // shortcut when it needs attention (Authorize, for automatic connectors
-// that need it), then "Add connector" and "Manage connectors". The list
+// that need it, whose switch shows off and is locked until then), then "Add connector" and "Manage connectors". The list
 // loads only once the entry is expanded. Adding and authorizing happen in a
 // dialog over the whole window, which stays open once the menu closes.
 
@@ -14,7 +14,7 @@ import { IconChevronDown, IconPlug, IconPlus, IconGear } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
 import { useEscape } from "../escapeLayers";
 import { ConnectorMark } from "./ConnectorMark";
-import { EMPTY_FORM, formFor, overToolLimit, type ConnectorView } from "./types";
+import { awaitsAuthorization, EMPTY_FORM, formFor, overToolLimit, type ConnectorView } from "./types";
 import { useConnectors } from "./useConnectors";
 import "./connectors.css";
 
@@ -161,7 +161,9 @@ function ConnectorRow({
   const m = t.connectors.menu;
   const a = t.connectors.authorize;
   const origin = connector.origin === "org" ? m.org : connector.origin === "shared" ? m.shared : null;
-  const authorizable = connector.auth === "automatic" && connector.status.state === "needs_authorization";
+  // Off and locked until authorized; the Authorize shortcut below stands in for it.
+  const authorizable = awaitsAuthorization(connector);
+  const on = connector.enabled && !authorizable;
   const attention =
     connector.status.state === "needs_authorization"
       ? t.connectors.status.needsAuthorization
@@ -173,15 +175,16 @@ function ConnectorRow({
       <button
         type="button"
         role="menuitemcheckbox"
-        aria-checked={connector.enabled}
+        aria-checked={on}
         className="composer-add-item"
+        disabled={authorizable}
         autoFocus={autoFocus}
         onClick={onToggle}
       >
         <ConnectorMark name={connector.name} url={connector.url} />
         <span className="connector-menu-grow">{connector.name}</span>
         {origin && <span className="connector-menu-origin">{origin}</span>}
-        <span className={`connector-menu-switch${connector.enabled ? " on" : ""}`} aria-hidden="true" />
+        <span className={`connector-menu-switch${on ? " on" : ""}`} aria-hidden="true" />
       </button>
       {authorizable && (
         <button

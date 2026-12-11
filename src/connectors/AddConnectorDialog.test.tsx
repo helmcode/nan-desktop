@@ -300,6 +300,49 @@ describe("AddConnectorDialog", () => {
     expect(secret.getAttribute("placeholder")).toBe("");
   });
 
+  it("removes a new connector that leaves the dialog unauthorized", async () => {
+    resetTauri({ connectors_authorize: () => ({ result: "cancelled" }) });
+    const { onClose } = renderDialog(needsSignIn);
+    fill("Docs", "https://docs.example/mcp");
+    connect();
+    fireEvent.click(await screen.findByRole("button", { name: "Continue in browser" }));
+    expect(await screen.findByText("Authorization cancelled.")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(invokedWith("connectors_change")).toEqual([{ change: { kind: "delete", id: "c7" } }]));
+  });
+
+  it("keeps a new connector once it is authorized", async () => {
+    resetTauri({ connectors_authorize: () => ({ result: "authorized" }) });
+    const { onAuthorized } = renderDialog(needsSignIn);
+    fill("Docs", "https://docs.example/mcp");
+    connect();
+    fireEvent.click(await screen.findByRole("button", { name: "Continue in browser" }));
+    await waitFor(() => expect(onAuthorized).toHaveBeenCalledWith("Docs"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(invokedWith("connectors_change")).toEqual([]);
+  });
+
+  it("never removes a saved connector it was opened to authorize", () => {
+    const onClose = vi.fn();
+    render(
+      <I18nProvider initial="en">
+        <AddConnectorDialog
+          initial={formFor(connector({ auth: "automatic", status: { state: "needs_authorization" } }))}
+          authorizeFirst
+          otherNames={[]}
+          onSave={vi.fn()}
+          onSaved={vi.fn()}
+          onAuthorized={vi.fn()}
+          onClose={onClose}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    expect(invokedWith("connectors_change")).toEqual([]);
+  });
+
   it("closes on Escape", () => {
     const { onClose } = renderDialog(async () => ({
       result: "invalid",

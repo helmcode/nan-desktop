@@ -1,13 +1,14 @@
 // One connector of "My connectors": its status, the on/off switch, its
 // tools and the actions on it. Delete asks first. Connectors with
-// automatic authentication are authorized in the browser.
+// automatic authentication are authorized in the browser; until then their
+// switch shows off and is locked.
 
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../video/ConfirmDialog";
 import { useT } from "../i18n";
 import { IconPencil, IconTrash } from "../icons";
-import type { Change, ConnectorView } from "./types";
+import { awaitsAuthorization, type Change, type ConnectorView } from "./types";
 import { authorizeMessage, useAuthorize } from "./useAuthorize";
 
 export function ConnectorCard({
@@ -28,6 +29,7 @@ export function ConnectorCard({
   const authorize = useAuthorize();
   const automatic = connector.auth === "automatic";
   const unauthorized = status.state === "needs_authorization";
+  const locked = awaitsAuthorization(connector);
   const authorizeError = authorizeMessage(authorize.state, c.authorize);
 
   const statusText = (() => {
@@ -50,7 +52,8 @@ export function ConnectorCard({
       <div className="connector-card-head">
         <Switch
           label={k.enabled(name)}
-          checked={connector.enabled}
+          checked={connector.enabled && !locked}
+          disabled={locked}
           onChange={(enabled) => onChange({ kind: "set_enabled", id, enabled })}
         >
           <strong>{name}</strong>
@@ -172,11 +175,13 @@ export function ConnectorCard({
 function Switch({
   label,
   checked,
+  disabled = false,
   onChange,
   children,
 }: {
   label: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
   children: ReactNode;
 }) {
@@ -188,6 +193,7 @@ function Switch({
           role="switch"
           aria-label={label}
           checked={checked}
+          disabled={disabled}
           onChange={(e) => onChange(e.currentTarget.checked)}
         />
         <span className="switch-track" aria-hidden="true" />
