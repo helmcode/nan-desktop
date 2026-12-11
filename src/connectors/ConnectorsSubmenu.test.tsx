@@ -85,6 +85,30 @@ describe("the Connectors submenu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Tracker: Can't connect" })).toBeTruthy();
   });
 
+  it("opens on hover and closes when the pointer leaves it", async () => {
+    setup();
+    const entry = screen.getByRole("menuitem", { name: "Connectors" });
+    fireEvent.mouseEnter(entry.parentElement ?? entry);
+    const menu = await screen.findByRole("menu", { name: "Connectors" });
+    expect(entry.getAttribute("aria-expanded")).toBe("true");
+    await within(menu).findByRole("menuitemcheckbox", { name: /Docs/ });
+    fireEvent.mouseLeave(entry.parentElement ?? entry);
+    expect(screen.queryByRole("menu", { name: "Connectors" })).toBeNull();
+  });
+
+  it("shows the logo of a catalog service, and the initial otherwise", async () => {
+    current = snapshot({
+      connectors: [connector({ name: "My Notion", url: "https://mcp.notion.com/mcp/" }), connector({ id: "c2", name: "mail" })],
+    });
+    setup();
+    const menu = await expand();
+    const notion = await within(menu).findByRole("menuitemcheckbox", { name: /My Notion/ });
+    expect(notion.querySelector("img.connector-menu-logo")).not.toBeNull();
+    const mail = within(menu).getByRole("menuitemcheckbox", { name: /mail/ });
+    expect(mail.querySelector("img")).toBeNull();
+    expect(mail.textContent).toContain("M");
+  });
+
   it("opens beside the menu with the keyboard, and Arrow Left goes back", async () => {
     setup();
     const entry = screen.getByRole("menuitem", { name: "Connectors" });

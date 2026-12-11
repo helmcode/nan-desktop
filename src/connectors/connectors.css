@@ -89,6 +89,21 @@
   list-style: none;
 }
 
+.connector-icon-actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.connector-icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.connector-icon-btn-danger:hover:not(:disabled) {
+  color: var(--warn);
+}
+
 .connector-actions {
   flex-wrap: wrap;
 }
@@ -209,6 +224,26 @@
     0 18px 48px rgba(0, 0, 0, 0.45),
     0 2px 8px rgba(0, 0, 0, 0.2);
   animation: connector-flyout-in 0.14s ease-out;
+}
+
+/* Covers the gap to the entry, so the pointer can cross it without closing the submenu. */
+.connector-flyout::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 0.75rem;
+}
+
+.connector-menu-logo {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 6px;
+  background: #fff;
+  object-fit: contain;
 }
 
 @keyframes connector-flyout-in {
