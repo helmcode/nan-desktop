@@ -92,6 +92,11 @@ function sameAddress(a: string, b: string): boolean {
   return a.trim().replace(/\/+$/, "").toLowerCase() === b.trim().replace(/\/+$/, "").toLowerCase();
 }
 
+/** The catalog entry whose address is `url`, if any. */
+export function catalogEntryFor(url: string): CatalogEntry | undefined {
+  return CATALOG.find((entry) => sameAddress(url, entry.url));
+}
+
 /** The catalog entries whose address none of `connectors` uses. */
 export function notAdded(connectors: readonly ConnectorView[]): CatalogEntry[] {
   return CATALOG.filter((entry) => !connectors.some((connector) => sameAddress(connector.url, entry.url)));

@@ -146,7 +146,11 @@ describe("ConnectorsSettings", () => {
   it("opens Edit with the connector's settings", async () => {
     renderSection();
     const docs = await card();
-    fireEvent.click(within(docs).getByRole("button", { name: "Edit" }));
+    const edit = within(docs).getByRole("button", { name: "Edit" });
+    expect(edit.textContent).toBe("");
+    expect(edit.getAttribute("title")).toBe("Edit");
+    expect(within(docs).getByRole("button", { name: "Delete" }).textContent).toBe("");
+    fireEvent.click(edit);
     const dialog = screen.getByRole("dialog", { name: "Edit connector" });
     expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveProperty("value", "Docs");
   });

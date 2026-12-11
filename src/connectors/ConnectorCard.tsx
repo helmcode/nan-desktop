@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../video/ConfirmDialog";
 import { useT } from "../i18n";
+import { IconPencil, IconTrash } from "../icons";
 import type { Change, ConnectorView } from "./types";
 import { authorizeMessage, useAuthorize } from "./useAuthorize";
 
@@ -141,14 +142,26 @@ export function ConnectorCard({
           </button>
         )}
         {connector.owner && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEdit(connector)}>
-            {k.edit}
-          </button>
-        )}
-        {connector.owner && (
-          <button type="button" className="btn btn-ghost btn-warn btn-sm" onClick={() => setConfirming(true)}>
-            {k.delete}
-          </button>
+          <span className="connector-icon-actions">
+            <button
+              type="button"
+              className="icon-btn connector-icon-btn"
+              aria-label={k.edit}
+              title={k.edit}
+              onClick={() => onEdit(connector)}
+            >
+              <IconPencil size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn connector-icon-btn connector-icon-btn-danger"
+              aria-label={k.delete}
+              title={k.delete}
+              onClick={() => setConfirming(true)}
+            >
+              <IconTrash size={16} />
+            </button>
+          </span>
         )}
       </div>
     </li>

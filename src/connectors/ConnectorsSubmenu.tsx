@@ -1,5 +1,6 @@
 // The "Connectors" entry of the composer's "+" menu. It opens a submenu
-// beside the menu (click, Enter or Arrow Right; Arrow Left goes back) with the
+// beside the menu (hover, click, Enter or Arrow Right; Arrow Left goes back,
+// and a submenu opened by hover closes when the pointer leaves it) with the
 // visible connectors, each with a switch to use it in chats and a status
 // shortcut when it needs attention (Authorize, for automatic connectors
 // that need it), then "Add connector" and "Manage connectors". The list
@@ -12,7 +13,7 @@ import { useT } from "../i18n";
 import { IconChevronDown, IconPlug, IconPlus, IconGear } from "../icons";
 import { AddConnectorDialog, savedNotice } from "./AddConnectorDialog";
 import { useEscape } from "../escapeLayers";
-import { ConnectorLetter } from "./ConnectorLetter";
+import { ConnectorMark } from "./ConnectorMark";
 import { EMPTY_FORM, formFor, overToolLimit, type ConnectorView } from "./types";
 import { useConnectors } from "./useConnectors";
 import "./connectors.css";
@@ -33,7 +34,11 @@ export function ConnectorsSubmenu({ onAdd, onAuthorize, onManage }: MenuActions)
     entryRef.current?.focus();
   };
   return (
-    <div className="connector-submenu">
+    <div
+      className="connector-submenu"
+      onMouseEnter={() => setOpen((current) => current ?? "pointer")}
+      onMouseLeave={() => setOpen((current) => (current === "pointer" ? null : current))}
+    >
       <button
         ref={entryRef}
         type="button"
@@ -173,7 +178,7 @@ function ConnectorRow({
         autoFocus={autoFocus}
         onClick={onToggle}
       >
-        <ConnectorLetter name={connector.name} />
+        <ConnectorMark name={connector.name} url={connector.url} />
         <span className="connector-menu-grow">{connector.name}</span>
         {origin && <span className="connector-menu-origin">{origin}</span>}
         <span className={`connector-menu-switch${connector.enabled ? " on" : ""}`} aria-hidden="true" />
