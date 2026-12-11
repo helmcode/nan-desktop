@@ -36,12 +36,20 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13.5", features = ["json", "stream", "multipart"] }
+# MCP connectors (issue #99): the official Rust SDK, client side only, over
+# our own reqwest client (no extra TLS stack, no server code). `auth`: OAuth
+# discovery, registration, PKCE and token refresh for connectors.
+rmcp = { version = "=3.12.1", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
+# rmcp's `CredentialStore` is an `async_trait`; the connector vault store
+# implements it. Already in the tree transitively.
+async-trait = "0.1"
 # `sync`: oneshot channels for the inline approval broker (S14).
 # Native host transport (browser extension, F1): `net` for the local IPC
 # (Unix socket / Windows named pipe), `io-util` for the framing, `rt` +
 # `io-std` for the relay process's own runtime over Chrome's stdio. All are
-# features of the tokio already in the tree (no new crate).
-tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "io-std"] }
+# features of the tokio already in the tree (no new crate). `macros` for the
+# `select!` the MCP connector supervisors wait on.
+tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "io-std", "macros"] }
 # Native audio playback (T6, S5): rodio with only the wav decoder enabled —
 # kokoro is requested as `response_format: "wav"` so no mp3/ogg/flac decoder
 # dependency is pulled in. `playback` is the cpal output stream itself.

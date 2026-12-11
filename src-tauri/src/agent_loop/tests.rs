@@ -633,7 +633,7 @@ fn each_round_hands_the_host_the_trace_so_far() -> Result<(), String> {
     assert!(
         serde_json::to_string(screenshot)
             .map_err(|e| e.to_string())?
-            .contains("Screenshot from browser_screenshot"),
+            .contains("Image from the last tool result"),
         "the test model is text-only, so the request carries the image as text"
     );
     assert_eq!(outcome.end, kept(TurnEndReason::Completed));

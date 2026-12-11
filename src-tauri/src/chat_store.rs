@@ -204,6 +204,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     crate::message_edit::migrate(conn)?;
     // Subagent runs.
     crate::subagents::store::migrate(conn)?;
+    ensure_column(conn, "messages", "connector_calls", "TEXT")?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
     conn.execute_batch(
@@ -1342,6 +1343,7 @@ struct KeptLocal {
     tool_trace: Option<String>,
     attachments: Option<String>,
     shares: Option<String>,
+    connector_calls: Option<String>,
 }
 
 impl KeptLocal {
@@ -1402,10 +1404,10 @@ pub fn write_remote_conversation(
             }
             {
                 let mut stmt = tx.prepare(
-                    "SELECT role, content, created_at, artifacts, end_reason, tool_trace, attachments, shares FROM messages
+                    "SELECT role, content, created_at, artifacts, end_reason, tool_trace, attachments, shares, connector_calls FROM messages
                      WHERE conversation_id = ?1 AND media_path IS NULL
                        AND (artifacts IS NOT NULL OR end_reason IS NOT NULL OR tool_trace IS NOT NULL
-                            OR attachments IS NOT NULL OR shares IS NOT NULL)",
+                            OR attachments IS NOT NULL OR shares IS NOT NULL OR connector_calls IS NOT NULL)",
                 )?;
                 let rows = stmt.query_map([id], |row| {
                     Ok(KeptLocal {
@@ -1417,6 +1419,7 @@ pub fn write_remote_conversation(
                         tool_trace: row.get(5)?,
                         attachments: row.get(6)?,
                         shares: row.get(7)?,
+                        connector_calls: row.get(8)?,
                     })
                 })?;
                 for row in rows {
@@ -1451,28 +1454,31 @@ pub fn write_remote_conversation(
         let kept = matched.map(|index| kept_local.swap_remove(index));
         // A row with attachments keeps its LOCAL text (the remote copy has
         // the placeholders appended) and its attachments.
-        let (content, artifacts, end_reason, tool_trace, attachments, shares) = match kept {
-            Some(kept) if kept.attachments.is_some() => (
-                kept.content,
-                kept.artifacts,
-                kept.end_reason,
-                kept.tool_trace,
-                kept.attachments,
-                kept.shares,
-            ),
-            Some(kept) => (
-                message.content.clone(),
-                kept.artifacts,
-                kept.end_reason,
-                kept.tool_trace,
-                None,
-                kept.shares,
-            ),
-            None => (message.content.clone(), None, None, None, None, None),
-        };
+        let (content, artifacts, end_reason, tool_trace, attachments, shares, connector_calls) =
+            match kept {
+                Some(kept) if kept.attachments.is_some() => (
+                    kept.content,
+                    kept.artifacts,
+                    kept.end_reason,
+                    kept.tool_trace,
+                    kept.attachments,
+                    kept.shares,
+                    kept.connector_calls,
+                ),
+                Some(kept) => (
+                    message.content.clone(),
+                    kept.artifacts,
+                    kept.end_reason,
+                    kept.tool_trace,
+                    None,
+                    kept.shares,
+                    kept.connector_calls,
+                ),
+                None => (message.content.clone(), None, None, None, None, None, None),
+            };
         tx.execute(
-            "INSERT INTO messages (conversation_id, role, content, model, created_at, status, sources, artifacts, end_reason, tool_trace, attachments, shares)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO messages (conversation_id, role, content, model, created_at, status, sources, artifacts, end_reason, tool_trace, attachments, shares, connector_calls)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             rusqlite::params![
                 id,
                 message.role,
@@ -1485,7 +1491,8 @@ pub fn write_remote_conversation(
                 end_reason,
                 tool_trace,
                 attachments,
-                shares
+                shares,
+                connector_calls
             ],
         )?;
     }

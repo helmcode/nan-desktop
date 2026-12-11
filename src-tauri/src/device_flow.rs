@@ -340,7 +340,10 @@ pub fn device_logout(app: AppHandle, profile_id: String) -> Result<(), String> {
     stop_realm_tasks(&app);
     let mut store = profile::load_or_seed(&dir)?;
     store.clear_active_profile();
-    profile::save(&dir, &store)
+    profile::save(&dir, &store)?;
+    // Connector sessions follow the active realm, which is now none.
+    crate::connectors::sync_in_background(&app);
+    Ok(())
 }
 
 /// Every vault account a sign-out of `profile_id` deletes: the bound user's
@@ -371,6 +374,10 @@ fn stop_realm_tasks(app: &AppHandle) {
         .reset_for_realm_switch();
     // The previous user's sandboxed site previews go with their realm.
     app.state::<crate::site_preview::SiteRegistry>().clear();
+    // Connector call results kept for MCP App views go with it too.
+    if let Some(results) = app.try_state::<crate::connectors::apps::Results>() {
+        results.clear();
+    }
     // The assistant's browser closes and forgets its site approvals.
     crate::browser::reset_for_realm_switch(app);
     // A previous user's rejected session must not park the next user's
@@ -453,7 +460,10 @@ fn bind_realm(
 ) -> Result<bool, ErrorKind> {
     let root = app.path().app_data_dir().map_err(|_| ErrorKind::Protocol)?;
     let vault = crate::credentials::store().map_err(credential_error)?;
-    bind_and_store(&root, vault, profile_id, identity, api_key, session_token)
+    let fresh = bind_and_store(&root, vault, profile_id, identity, api_key, session_token)?;
+    // Connector sessions follow the active realm, which is now this user's.
+    crate::connectors::sync_in_background(app);
+    Ok(fresh)
 }
 
 /// Credential-storage failures are local device failures, not server errors.

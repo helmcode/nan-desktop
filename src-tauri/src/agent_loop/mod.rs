@@ -117,7 +117,8 @@ pub struct Outcome {
 /// order: per round `before_round`, then after the first accepted response
 /// `begin_reply` once, `on_text`/`flush` while the round streams,
 /// `dispatch` per tool call and `after_round`; `finish` once at the end.
-/// `prefix`, `drop_images` and `images_rejected` only run on a 400.
+/// `prefix`, `drop_tools`, `drop_images` and `images_rejected` only run on
+/// a 400.
 pub trait Host: Send {
     /// What [`run`] returns.
     type Output;
@@ -156,6 +157,9 @@ pub trait Host: Send {
     /// The retry without images got past the 400: those images were the
     /// cause.
     fn images_rejected(&mut self, images: &[(i64, String)]);
+
+    /// The server rejected the tools: the rest of the run offers none.
+    fn drop_tools(&mut self) {}
 
     /// The step-budget note before round `next_round`: the turn's
     /// [`turn::budget_note`] by default.
@@ -276,6 +280,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
             match turn::retry_after_400(round, offer_tools, traces_dropped, replayed_traces) {
                 turn::Retry400::WithoutTraces => {}
                 turn::Retry400::WithoutTools => {
+                    host.drop_tools();
                     offered_tools.clear();
                     offer_tools = false;
                 }

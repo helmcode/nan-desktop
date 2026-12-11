@@ -20,7 +20,7 @@ use super::page::{Description, ScrollDirection, Snapshot};
 use super::screenshot::Shot;
 use super::url_policy;
 use super::{Ask, BrowserError, Gates};
-use crate::permissions::{PermissionLevel, Risk};
+use crate::permissions::{ChatAllowKey, PermissionLevel, Risk};
 
 /// A browser that does what the test scripted and records every primitive
 /// the core asked for (in order, without arguments that vary per run).
@@ -256,10 +256,10 @@ impl Gates for MockGates {
         self.level
     }
 
-    fn allowed_in_chat(&self, _conversation_id: i64, risk: Risk, origin: &str) -> bool {
+    fn allowed_in_chat(&self, key: &ChatAllowKey) -> bool {
         self.chat_allowed
             .iter()
-            .any(|(allowed, allowed_origin)| *allowed == risk && allowed_origin == origin)
+            .any(|(risk, origin)| *risk == key.risk && *origin == key.resource)
     }
 
     fn audit(&self, event: &str, action: &str, host: &str, detail: &str) -> Result<(), String> {
@@ -272,7 +272,13 @@ impl Gates for MockGates {
         Ok(())
     }
 
-    async fn ask(&self, _conversation_id: i64, ask: Ask, page: &url_policy::ParsedUrl) -> bool {
+    async fn ask(
+        &self,
+        _conversation_id: i64,
+        ask: Ask,
+        page: &url_policy::ParsedUrl,
+        _key: Option<ChatAllowKey>,
+    ) -> bool {
         self.asks.borrow_mut().push((ask, page.host.clone()));
         let current = self.current.borrow().clone();
         self.summaries.borrow_mut().push(current);

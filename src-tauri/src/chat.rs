@@ -1327,7 +1327,7 @@ pub fn chat_send(
     // Only once the user's message is persisted (a send that failed before
     // this point changes nothing): a new message (not a "continue") lets a
     // browser the user closed be used again and ends this conversation's
-    // post-browsing guard.
+    // outside-content guard.
     if send_starts_new_task(continuation) {
         crate::browser::user_message_sent(&app);
         app.state::<tools::ToolsState>()
@@ -1540,10 +1540,12 @@ pub(crate) async fn run_chat_stream(
     // Read once per reply: the offered tools and the browser guidance
     // follow the backend chosen when the reply started.
     let browser_backend = crate::tools::browser_backend(&app);
+    let connector_tools = crate::connectors::chat::ChatTools::for_reply(&app, &model, &dir).await;
     let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model, browser_backend);
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
+    offered_tools.extend(connector_tools.definitions());
 
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
@@ -1577,6 +1579,7 @@ pub(crate) async fn run_chat_stream(
         artifacts: Vec::new(),
         shares: tools::share_artifact::ShareTurn::new(has_workspace),
         shown_files: 0,
+        connector_tools,
     };
     let traced_history = host.history(true);
     let replayed_traces = traced_history.len() != host.history(false).len();
@@ -1651,6 +1654,8 @@ struct TurnHost {
     shares: tools::share_artifact::ShareTurn,
     /// How many chips `show_files` added this reply (capped per reply).
     shown_files: usize,
+    /// The connector tools offered this reply.
+    connector_tools: crate::connectors::chat::ChatTools,
 }
 
 impl TurnHost {
@@ -1666,16 +1671,16 @@ impl TurnHost {
         request_history(&self.rows, traces, image_url)
     }
 
-    /// Every rebuild of the request prefix goes through here, so the share
-    /// and browser guidance ride along with their tools.
+    /// Every rebuild of the request prefix goes through here, so the share,
+    /// browser and connector guidance ride along with their tools.
     fn compose(&self, history: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
-        let mut messages = with_browser_guidance(
+        let mut messages = self.connector_tools.with_guidance(with_browser_guidance(
             with_share_guidance(
                 compose_messages(self.workspace.as_ref(), self.skill.as_ref(), history),
                 self.share_offer,
             ),
             self.browser_backend,
-        );
+        ));
         if let Some(note) = &self.video_note {
             crate::video::context::insert_note(&mut messages, note);
         }
@@ -1757,6 +1762,21 @@ impl crate::agent_loop::Host for TurnHost {
                 &call.arguments,
             )
             .await;
+            screenshot = run.image;
+            (run.content, Vec::new(), Vec::new())
+        } else if self.connector_tools.handles(&call.name) {
+            let input = crate::connectors::chat::CallInput {
+                conversation_id: self.conversation_id,
+                // `dispatch` runs after `begin_reply`, so the row is set.
+                message_id: self.row.unwrap_or_default(),
+                profile_id: &self.profile_id,
+                call_id: &call.id,
+                name: &call.name,
+                arguments: &call.arguments,
+                images: self.images,
+                view: false,
+            };
+            let run = self.connector_tools.call(&self.app, &input).await;
             screenshot = run.image;
             (run.content, Vec::new(), Vec::new())
         } else if call.name == crate::subagents::TOOL_NAME {
@@ -1846,6 +1866,11 @@ impl crate::agent_loop::Host for TurnHost {
 
     fn prefix(&mut self, traces: bool) -> Vec<serde_json::Value> {
         self.compose(self.history(traces))
+    }
+
+    fn drop_tools(&mut self) {
+        self.connector_tools
+            .skipped(&self.app, self.conversation_id);
     }
 
     fn drop_images(&mut self) -> Vec<(i64, String)> {

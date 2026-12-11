@@ -42,10 +42,7 @@ use super::{
     PROPOSAL_TTL, PendingProposal, Rejection, ToolsState, approval_request, audit_event,
     confirmation_text, deny, load_store, native_confirm, off_main_thread,
 };
-use crate::permissions::{
-    self, ChatAllowKey, ChatAllows, ChatOffer, CommitError, Context, Decision, PermissionLevel,
-    Risk,
-};
+use crate::permissions::{self, ChatAllowKey, ChatAllows, ChatOffer, CommitError, Decision, Risk};
 
 /// `tools://approval-request` payload: everything the card shows. Built by
 /// the core from the STORED proposal (never from renderer input). `title`
@@ -71,7 +68,7 @@ pub struct ApprovalRequest {
     pub permanent: bool,
     pub expires_in_secs: u64,
     /// The level would run it, but the outside-content guard asks (the
-    /// assistant read web pages in this task).
+    /// assistant read web pages or connector results in this task).
     pub after_browsing: bool,
     /// `share_artifact`: what the share does (file, audience, expiry, risk).
     /// Absent on every other action.
@@ -316,30 +313,9 @@ fn chat_allow_key(proposal: &PendingProposal, risk: Risk) -> Option<ChatAllowKey
     )
 }
 
-/// The decision for a proposal of `risk` at `level`, from the level, the
-/// risk, the browsing guard and the chat allows; no I/O.
-fn proposal_decision(
-    level: PermissionLevel,
-    risk: Risk,
-    chat_key: Option<&ChatAllowKey>,
-    browsed: bool,
-    allows: &ChatAllows,
-) -> Decision {
-    let allowed_in_chat = chat_key.is_some_and(|key| allows.allows(key));
-    permissions::decide(
-        level,
-        risk,
-        Context {
-            guard: browsed,
-            allowed_in_chat,
-        },
-    )
-}
-
 /// The sentence the native dialog adds when only the browsing guard made
 /// it ask.
-pub const AFTER_BROWSING_NOTE: &str =
-    "Se pregunta porque el asistente ha visitado páginas web en esta tarea.";
+pub const AFTER_BROWSING_NOTE: &str = "Se pregunta porque el asistente ha leído páginas web o resultados de conectores en esta tarea.";
 
 /// The two user-facing approval affordances. Production: native dialog +
 /// inline card over IPC ([`AppApprover`]); tests: a recording fake.
@@ -365,12 +341,12 @@ pub(crate) async fn approve_proposal<A: Approver>(
     let level = store.permission_level;
     let risk = Risk::from_kind(proposal.action.kind());
     let chat_key = chat_allow_key(proposal, risk);
-    let decision = proposal_decision(
+    let decision = permissions::decide_keyed(
         level,
         risk,
         chat_key.as_ref(),
         state.permissions.browsed.active(proposal.conversation_id),
-        &state.permissions.chat_allows,
+        |key| state.permissions.chat_allows.allows(key),
     );
     audit_event(
         dir,

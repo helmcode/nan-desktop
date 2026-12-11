@@ -1,12 +1,12 @@
 //! [`decide`]: the decision table from risk class and level to run or ask.
 
-use super::{PermissionLevel, Risk};
+use super::{ChatAllowKey, PermissionLevel, Risk};
 
 /// What the caller knows about the moment of the action.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Context {
-    /// The assistant read outside content (web pages) in the current task
-    /// of this conversation.
+    /// The assistant read outside content (web pages or connector results)
+    /// in the current task of this conversation.
     pub guard: bool,
     /// The user chose "Allow in this chat" for this action class on this
     /// resource in this conversation.
@@ -46,7 +46,9 @@ impl Decision {
             Self::Run(RunReason::Level) => "ran without asking",
             Self::Run(RunReason::AllowedInChat) => "allowed in this chat",
             Self::Ask(AskReason::Level) => "asked",
-            Self::Ask(AskReason::Guard) => "asked: the assistant read web pages in this task",
+            Self::Ask(AskReason::Guard) => {
+                "asked: the assistant read web pages or connector results in this task"
+            }
         };
         format!("level {}: {reason}", level.as_str())
     }
@@ -56,13 +58,15 @@ impl Decision {
 /// "Allow in this chat". Pure.
 const fn level_runs(level: PermissionLevel, risk: Risk) -> bool {
     match risk {
-        Risk::Read | Risk::BrowserSite => true,
-        Risk::FileChange | Risk::RunCommand | Risk::BrowserDevtools => {
+        Risk::Read | Risk::BrowserSite | Risk::ConnectorRead => true,
+        Risk::FileChange | Risk::RunCommand | Risk::BrowserDevtools | Risk::ConnectorWrite => {
             !matches!(level, PermissionLevel::Ask)
         }
-        Risk::MoveOrDelete | Risk::Share | Risk::BrowserSendOrPublish | Risk::BrowserDelete => {
-            matches!(level, PermissionLevel::Full)
-        }
+        Risk::MoveOrDelete
+        | Risk::Share
+        | Risk::BrowserSendOrPublish
+        | Risk::BrowserDelete
+        | Risk::ConnectorDestructive => matches!(level, PermissionLevel::Full),
         Risk::AlwaysAsk => false,
     }
 }
@@ -82,6 +86,28 @@ pub fn decide(level: PermissionLevel, risk: Risk, context: Context) -> Decision 
         return Decision::Ask(AskReason::Guard);
     }
     Decision::Run(RunReason::Level)
+}
+
+/// [`decide`] for an action whose "Allow in this chat" key is `key` (`None`
+/// when its risk cannot be allowed in a chat): `allows` answers whether the
+/// user chose "Allow in this chat" for the key, and `guard` is the
+/// outside-content guard. Pure apart from `allows`.
+pub fn decide_keyed(
+    level: PermissionLevel,
+    risk: Risk,
+    key: Option<&ChatAllowKey>,
+    guard: bool,
+    allows: impl FnOnce(&ChatAllowKey) -> bool,
+) -> Decision {
+    let allowed_in_chat = key.is_some_and(allows);
+    decide(
+        level,
+        risk,
+        Context {
+            guard,
+            allowed_in_chat,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -110,14 +136,22 @@ mod tests {
             &["browser_login", "browser_payment", "browser_local_site"],
             [A, A, A],
         ),
+        (&["connector_read"], [R, R, R]),
+        (&["connector_write"], [A, R, R]),
+        (&["connector_destructive"], [A, A, R]),
     ];
 
     /// The risk production code gives each row's action: tool kinds go
     /// through [`Risk::from_kind`], browser steps through
-    /// [`Risk::for_browser`], and `share_artifact` is always [`Risk::Share`].
+    /// [`Risk::for_browser`], connector tools through
+    /// [`Risk::for_connector`], and `share_artifact` is always
+    /// [`Risk::Share`].
     fn risk_of(kind: &str) -> Risk {
         match kind {
             "share_artifact" => Risk::Share,
+            "connector_read" => Risk::for_connector(true, false),
+            "connector_write" => Risk::for_connector(false, false),
+            "connector_destructive" => Risk::for_connector(false, true),
             "browser_site" => Risk::for_browser(BrowserStep::Site, false),
             "browser_devtools" => Risk::for_browser(BrowserStep::Devtools, false),
             "browser_send_or_publish" => Risk::for_browser(BrowserStep::SendOrPublish, false),
@@ -142,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_asks_only_in_automatic_and_only_for_changes_and_commands() {
+    fn the_guard_asks_only_in_automatic_and_only_for_changes_commands_and_connector_writes() {
         let guard = Context {
             guard: true,
             allowed_in_chat: false,
@@ -153,6 +187,7 @@ mod tests {
             "save_image",
             "write_website",
             "run_command",
+            "connector_write",
         ] {
             let risk = risk_of(kind);
             assert_eq!(
@@ -171,7 +206,12 @@ mod tests {
                 "{kind}"
             );
         }
-        for kind in ["read_file", "browser_site", "browser_devtools"] {
+        for kind in [
+            "read_file",
+            "browser_site",
+            "browser_devtools",
+            "connector_read",
+        ] {
             assert!(decide(Automatic, risk_of(kind), guard).runs(), "{kind}");
         }
     }
@@ -187,6 +227,7 @@ mod tests {
                 Risk::FileChange,
                 Risk::RunCommand,
                 Risk::BrowserSendOrPublish,
+                Risk::ConnectorWrite,
             ] {
                 assert_eq!(
                     decide(level, risk, allowed),
@@ -199,7 +240,12 @@ mod tests {
                 Decision::Ask(AskReason::Level)
             );
         }
-        for risk in [Risk::MoveOrDelete, Risk::BrowserDelete, Risk::Share] {
+        for risk in [
+            Risk::MoveOrDelete,
+            Risk::BrowserDelete,
+            Risk::Share,
+            Risk::ConnectorDestructive,
+        ] {
             assert_eq!(
                 decide(Ask, risk, allowed),
                 Decision::Ask(AskReason::Level),
@@ -211,6 +257,30 @@ mod tests {
                 "{risk:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_keyed_decision_asks_allows_only_for_its_key_and_passes_the_guard() {
+        let key = ChatAllowKey::new(4, Risk::FileChange, "g1");
+        let allowed = |asked: &ChatAllowKey| *asked == key;
+        let write = Risk::FileChange;
+        assert_eq!(
+            decide_keyed(Ask, write, Some(&key), false, allowed),
+            Decision::Run(RunReason::AllowedInChat)
+        );
+        let other = ChatAllowKey::new(4, Risk::FileChange, "g2");
+        assert_eq!(
+            decide_keyed(Ask, write, Some(&other), false, allowed),
+            Decision::Ask(AskReason::Level)
+        );
+        assert_eq!(
+            decide_keyed(Ask, write, None, false, |_| true),
+            Decision::Ask(AskReason::Level)
+        );
+        assert_eq!(
+            decide_keyed(Automatic, write, None, true, |_| false),
+            Decision::Ask(AskReason::Guard)
+        );
     }
 
     #[test]
