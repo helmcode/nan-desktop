@@ -19,7 +19,7 @@ const pdf = vi.hoisted(() => ({ destroy: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
-vi.mock("pdfjs-dist", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => ({
     promise: Promise.resolve({
@@ -32,7 +32,7 @@ vi.mock("pdfjs-dist", () => ({
     destroy: pdf.destroy,
   }),
 }));
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
 
 import App from "./App";
 import { I18nProvider } from "./i18n";
