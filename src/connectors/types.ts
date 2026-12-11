@@ -279,7 +279,7 @@ export function isConnectorAction(action: string): boolean {
 }
 
 /** An automatic connector that cannot be used until it is authorized in the
- *  browser: its switch shows off and is locked, and Authorize stands in for it. */
+ *  browser: its switch shows off, and turning it on starts the authorization. */
 export function awaitsAuthorization(connector: ConnectorView): boolean {
   return connector.auth === "automatic" && connector.status.state === "needs_authorization";
 }
