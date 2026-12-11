@@ -1353,7 +1353,7 @@ export const es: Strings = {
       cancel: "Cancelar",
       waiting: "Esperando a que termines en el navegador…",
       done: (name: string) => `${name} está autorizado.`,
-      hint: "Aún no está autorizado, o la autorización ha caducado y no se ha podido renovar. Autorízalo para usar sus herramientas.",
+      hint: "Aún no está autorizado, o la autorización ha caducado y no se ha podido renovar. Actívalo para autorizarlo en el navegador.",
       cancelled: "Autorización cancelada.",
       timedOut: "La autorización ha tardado demasiado. Inténtalo de nuevo.",
       rejected: "El servidor no ha autorizado la app.",

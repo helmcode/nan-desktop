@@ -501,9 +501,3 @@
   align-items: center;
   gap: 0.3rem;
 }
-
-/* A switch that is locked until the connector is authorized. */
-.connector-card .switch input:disabled + .switch-track {
-  opacity: 0.45;
-  cursor: not-allowed;
-}

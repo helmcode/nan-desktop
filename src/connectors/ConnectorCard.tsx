@@ -1,7 +1,7 @@
 // One connector of "My connectors": its status, the on/off switch, its
 // tools and the actions on it. Delete asks first. Connectors with
-// automatic authentication are authorized in the browser; until then their
-// switch shows off and is locked.
+// automatic authentication are authorized in the browser: until then their
+// switch shows off, and turning it on starts the authorization.
 
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -29,7 +29,7 @@ export function ConnectorCard({
   const authorize = useAuthorize();
   const automatic = connector.auth === "automatic";
   const unauthorized = status.state === "needs_authorization";
-  const locked = awaitsAuthorization(connector);
+  const awaiting = awaitsAuthorization(connector);
   const authorizeError = authorizeMessage(authorize.state, c.authorize);
 
   const statusText = (() => {
@@ -52,9 +52,11 @@ export function ConnectorCard({
       <div className="connector-card-head">
         <Switch
           label={k.enabled(name)}
-          checked={connector.enabled && !locked}
-          disabled={locked}
-          onChange={(enabled) => onChange({ kind: "set_enabled", id, enabled })}
+          checked={connector.enabled && !awaiting}
+          onChange={(enabled) => {
+            if (awaiting) void authorize.start(id);
+            else onChange({ kind: "set_enabled", id, enabled });
+          }}
         >
           <strong>{name}</strong>
         </Switch>
@@ -129,9 +131,9 @@ export function ConnectorCard({
             {k.refresh}
           </button>
         )}
-        {automatic && authorize.state.kind !== "waiting" && (
+        {automatic && !unauthorized && authorize.state.kind !== "waiting" && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => void authorize.start(id)}>
-            {unauthorized ? c.authorize.authorize : c.authorize.again}
+            {c.authorize.again}
           </button>
         )}
         {connector.enabled && (status.state === "error" || (unauthorized && !automatic)) && (
@@ -175,13 +177,11 @@ export function ConnectorCard({
 function Switch({
   label,
   checked,
-  disabled = false,
   onChange,
   children,
 }: {
   label: string;
   checked: boolean;
-  disabled?: boolean;
   onChange: (checked: boolean) => void;
   children: ReactNode;
 }) {
@@ -193,7 +193,6 @@ function Switch({
           role="switch"
           aria-label={label}
           checked={checked}
-          disabled={disabled}
           onChange={(e) => onChange(e.currentTarget.checked)}
         />
         <span className="switch-track" aria-hidden="true" />

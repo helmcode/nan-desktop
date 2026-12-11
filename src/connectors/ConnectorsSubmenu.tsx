@@ -1,9 +1,9 @@
 // The "Connectors" entry of the composer's "+" menu. It opens a submenu
 // beside the menu (hover, click, Enter or Arrow Right; Arrow Left goes back,
 // and a submenu opened by hover closes when the pointer leaves it) with the
-// visible connectors, each with a switch to use it in chats and a status
-// shortcut when it needs attention (Authorize, for automatic connectors
-// that need it, whose switch shows off and is locked until then), then "Add connector" and "Manage connectors". The list
+// visible connectors, each with a switch to use it in chats (on an automatic
+// connector that needs authorizing, the switch shows off and starts the
+// authorization) and a status shortcut when it needs attention, then "Add connector" and "Manage connectors". The list
 // loads only once the entry is expanded. Adding and authorizing happen in a
 // dialog over the whole window, which stays open once the menu closes.
 
@@ -159,9 +159,8 @@ function ConnectorRow({
 }) {
   const t = useT();
   const m = t.connectors.menu;
-  const a = t.connectors.authorize;
   const origin = connector.origin === "org" ? m.org : connector.origin === "shared" ? m.shared : null;
-  // Off and locked until authorized; the Authorize shortcut below stands in for it.
+  // Off until authorized; turning it on starts the authorization.
   const authorizable = awaitsAuthorization(connector);
   const on = connector.enabled && !authorizable;
   const attention =
@@ -177,26 +176,14 @@ function ConnectorRow({
         role="menuitemcheckbox"
         aria-checked={on}
         className="composer-add-item"
-        disabled={authorizable}
         autoFocus={autoFocus}
-        onClick={onToggle}
+        onClick={authorizable ? onAuthorize : onToggle}
       >
         <ConnectorMark name={connector.name} url={connector.url} />
         <span className="connector-menu-grow">{connector.name}</span>
         {origin && <span className="connector-menu-origin">{origin}</span>}
         <span className={`connector-menu-switch${on ? " on" : ""}`} aria-hidden="true" />
       </button>
-      {authorizable && (
-        <button
-          type="button"
-          role="menuitem"
-          className="connector-menu-status"
-          aria-label={t.connectors.connectedNotice(connector.name, a.authorize)}
-          onClick={onAuthorize}
-        >
-          {a.authorize}
-        </button>
-      )}
       {attention && !authorizable && (
         <button
           type="button"
@@ -229,6 +216,7 @@ export function AddConnectorFromMenu({ connector, onClose }: { connector?: Conne
       <AddConnectorDialog
         initial={connector ? formFor(connector) : EMPTY_FORM}
         authorizeFirst={connector !== undefined}
+        startAuthorizing={connector !== undefined}
         canEdit={connector?.owner ?? true}
         otherNames={otherNames}
         onSave={save}

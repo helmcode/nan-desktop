@@ -90,16 +90,22 @@ describe("ConnectorsSettings", () => {
     ]);
   });
 
-  it("turns off and locks the switch of an automatic connector until it is authorized", async () => {
+  it("shows an unauthorized automatic connector off, and its switch authorizes it", async () => {
     current = snapshot({
       connectors: [connector({ auth: "automatic", status: { state: "needs_authorization" } })],
     });
+    resetTauri({
+      connectors_list: () => current,
+      connectors_authorize: () => ({ result: "authorized" }),
+    });
     renderSection();
     const docs = await card();
+    expect(within(docs).queryByRole("button", { name: "Authorize" })).toBeNull();
     const toggle = within(docs).getByRole("switch", { name: "Use Docs" });
     expect(toggle).toHaveProperty("checked", false);
-    expect(toggle).toHaveProperty("disabled", true);
-    expect(within(docs).getByRole("button", { name: "Authorize" })).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c1" } }]));
+    expect(invokedWith("connectors_change")).toEqual([]);
   });
 
   it("shows no permission selector", async () => {
@@ -167,7 +173,7 @@ describe("ConnectorsSettings", () => {
     expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveProperty("value", "Docs");
   });
 
-  it("authorizes an automatic connector from its card and reports how it ended", async () => {
+  it("authorizes an automatic connector from its switch and reports how it ended", async () => {
     current = snapshot({
       connectors: [connector({ auth: "automatic", status: { state: "needs_authorization" } })],
     });
@@ -180,7 +186,7 @@ describe("ConnectorsSettings", () => {
     expect(within(docs).getByText(/authorization expired and could not be refreshed/)).toBeTruthy();
     expect(within(docs).queryByRole("button", { name: "Reconnect" })).toBeNull();
     expect(invokedWith("connectors_authorize")).toEqual([]);
-    fireEvent.click(within(docs).getByRole("button", { name: "Authorize" }));
+    fireEvent.click(within(docs).getByRole("switch", { name: "Use Docs" }));
     expect(await within(docs).findByText("Authorization took too long. Try again.")).toBeTruthy();
     expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c1" } }]);
   });

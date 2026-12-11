@@ -85,16 +85,20 @@ describe("the Connectors submenu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Tracker: Can't connect" })).toBeTruthy();
   });
 
-  it("shows an automatic connector off and locked until it is authorized", async () => {
+  it("shows an unauthorized automatic connector off, and its switch opens the browser to authorize it", async () => {
     current = snapshot({
       connectors: [connector({ name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
     });
+    resetTauri({ connectors_list: () => current, connectors_authorize: () => new Promise(() => undefined) });
     setup();
     const menu = await expand();
     const notes = await within(menu).findByRole("menuitemcheckbox", { name: /Notes/ });
     expect(notes.getAttribute("aria-checked")).toBe("false");
-    expect(notes).toHaveProperty("disabled", true);
-    expect(within(menu).getByRole("menuitem", { name: "Notes: Authorize" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: "Notes: Authorize" })).toBeNull();
+    fireEvent.click(notes);
+    await waitFor(() => expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c1" } }]));
+    expect(invokedWith("connectors_change")).toEqual([]);
+    expect(await screen.findByText("Waiting for you to finish in the browser…")).toBeTruthy();
   });
 
   it("opens on hover and closes when the pointer leaves it", async () => {
@@ -192,7 +196,7 @@ describe("the Connectors submenu", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("authorizes an automatic connector from its row in a dialog that outlives the menu", async () => {
+  it("authorizes an automatic connector from its switch in a dialog that outlives the menu", async () => {
     current = snapshot({
       connectors: [connector({ id: "c5", name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],
     });
@@ -202,10 +206,9 @@ describe("the Connectors submenu", () => {
     });
     const onManage = setup();
     const menu = await expand();
-    fireEvent.click(await within(menu).findByRole("menuitem", { name: "Notes: Authorize" }));
+    fireEvent.click(await within(menu).findByRole("menuitemcheckbox", { name: /Notes/ }));
     expect(screen.queryByRole("menu")).toBeNull();
     const dialog = screen.getByRole("dialog", { name: "Authorize" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue in browser" }));
     expect(await within(dialog).findByText("The server did not authorize the app.")).toBeTruthy();
     expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c5" } }]);
     expect(onManage).not.toHaveBeenCalled();
@@ -221,9 +224,8 @@ describe("the Connectors submenu", () => {
     });
     setup();
     const menu = await expand();
-    fireEvent.click(await within(menu).findByRole("menuitem", { name: "Notes: Authorize" }));
+    fireEvent.click(await within(menu).findByRole("menuitemcheckbox", { name: /Notes/ }));
     const dialog = screen.getByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue in browser" }));
     expect(await within(dialog).findByRole("heading", { name: "Edit connector" })).toBeTruthy();
     expect(within(dialog).getByText(/Set an OAuth client ID in Advanced/)).toBeTruthy();
     expect(within(dialog).getByLabelText(/OAuth client ID/)).toBeTruthy();
@@ -239,9 +241,8 @@ describe("the Connectors submenu", () => {
       connectors_authorize_cancel: () => null,
     });
     setup();
-    fireEvent.click(await within(await expand()).findByRole("menuitem", { name: "Notes: Authorize" }));
+    fireEvent.click(await within(await expand()).findByRole("menuitemcheckbox", { name: /Notes/ }));
     const dialog = screen.getByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue in browser" }));
     expect(await within(dialog).findByRole("status")).toBeTruthy();
     const [, cancel] = within(dialog).getAllByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
