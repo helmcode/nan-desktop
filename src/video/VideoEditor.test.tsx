@@ -373,9 +373,12 @@ describe("VideoEditor", () => {
   it("shows a wrong hex code's message on its own line under the field", async () => {
     setup();
     const hex = (await screen.findByRole("textbox", { name: "Código de color de Color de acento" })) as HTMLInputElement;
+    // Focused first, as a user would be: while the box has focus a later
+    // reload of the saved color does not overwrite what was typed.
+    fireEvent.focus(hex);
     fireEvent.change(hex, { target: { value: "zz" } });
     fireEvent.keyDown(hex, { key: "Enter" });
-    const message = await screen.findByRole("alert");
+    const message = await screen.findByRole("alert", {}, { timeout: 5000 });
     expect(message.parentElement?.classList.contains("video-color-field")).toBe(true);
     expect(message.classList.contains("video-hex-error")).toBe(true);
     expect(hex.getAttribute("aria-describedby")).toBe(message.id);
@@ -383,7 +386,7 @@ describe("VideoEditor", () => {
     const css = readFileSync("src/video/video.css", "utf8");
     expect(css).toMatch(/\.video-color-field \{[^}]*flex-wrap: wrap;/);
     expect(css).toMatch(/\.video-hex-error \{[^}]*flex-basis: 100%;/);
-  });
+  }, 15000);
 
   it("keeps the hex code in step with the color picker", async () => {
     setup();

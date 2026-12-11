@@ -11,7 +11,27 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 import App from "../App";
 import { I18nProvider } from "../i18n";
 
-function setup() {
+function rank(id: string, intelligence: number) {
+  return {
+    id,
+    display_name: null,
+    mode: "chat",
+    intelligence,
+    vision: false,
+    audio_input: null,
+    function_calling: null,
+    tool_choice: null,
+    reasoning: null,
+    response_schema: null,
+    reasoning_effort_levels: null,
+    context_window: null,
+    max_output_tokens: null,
+  };
+}
+
+const CATALOG = [rank("deepseek-v4-flash", 2), rank("glm5.3", 3), rank("glm5.3-flash", 1)];
+
+function setup(extra: Record<string, () => unknown> = {}) {
   resetTauri({
     profiles_load: () => ({
       profiles: [{ id: "helmcode", name: "Helmcode", has_key: true, key_mask: "sk-…abcd" }],
@@ -22,11 +42,13 @@ function setup() {
     messages_list: () => [],
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash", "glm5.3", "glm5.3-flash"],
+    models_catalog: () => CATALOG,
     tools_grant_list: () => [],
     tts_stop: () => undefined,
     skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
     chat_send: () => undefined,
+    ...extra,
   });
   render(
     <I18nProvider initial="en">
@@ -59,5 +81,15 @@ describe("intelligence level in the chat", () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
     await waitFor(() => expect(invokedWith("chat_send")[0]?.model).toBe("glm5.3"));
+  });
+
+  it("orders the slider by the catalog's intelligence", async () => {
+    setup({ models_catalog: () => [rank("glm5.3", 1), rank("deepseek-v4-flash", 2), rank("glm5.3-flash", 3)] });
+    fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
+    const slider = screen.getByRole("slider", { name: "Intelligence level" });
+    fireEvent.keyDown(slider, { key: "End" });
+    await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("High, glm5.3-flash"));
+    fireEvent.keyDown(slider, { key: "Home" });
+    await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("Low, glm5.3"));
   });
 });

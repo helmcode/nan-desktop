@@ -9,7 +9,7 @@ import { useState } from "react";
 import { I18nProvider, type Lang } from "../i18n";
 import { IntelligencePicker } from "./IntelligencePicker";
 
-const MODELS = ["deepseek-v4-flash", "glm5.3", "glm5.3-flash"];
+const MODELS = ["glm5.3-flash", "deepseek-v4-flash", "glm5.3"];
 
 function Harness({ onChange }: { onChange: (model: string) => void }) {
   const [model, setModel] = useState("deepseek-v4-flash");
