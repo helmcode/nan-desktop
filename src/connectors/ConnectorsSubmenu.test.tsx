@@ -131,7 +131,7 @@ describe("the Connectors submenu", () => {
     entry.focus();
     fireEvent.keyDown(entry, { key: "ArrowRight" });
     const menu = await screen.findByRole("menu", { name: "Connectors" });
-    expect(menu.className).toContain("connector-flyout");
+    expect(menu.className).toContain("submenu-flyout");
     const docs = await within(menu).findByRole("menuitemcheckbox", { name: /Docs/ });
     await waitFor(() => expect(document.activeElement).toBe(docs));
     fireEvent.keyDown(docs, { key: "ArrowDown" });

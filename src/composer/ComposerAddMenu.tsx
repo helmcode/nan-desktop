@@ -68,7 +68,11 @@ export function ComposerAddMenu({
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (step === 0) return;
     e.preventDefault();
-    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>(
+        ":scope > button:not(:disabled), :scope > .submenu > button:not(:disabled)",
+      ),
+    );
     if (items.length === 0) return;
     const at = items.findIndex((b) => b === document.activeElement);
     items[(at + step + items.length) % items.length]?.focus();
