@@ -183,7 +183,7 @@ describe("ConnectorsSettings", () => {
     });
     renderSection();
     const docs = await card();
-    expect(within(docs).getByText(/authorization expired and could not be refreshed/)).toBeTruthy();
+    expect(within(docs).queryByText(/authorization expired/)).toBeNull();
     expect(within(docs).queryByRole("button", { name: "Reconnect" })).toBeNull();
     expect(invokedWith("connectors_authorize")).toEqual([]);
     fireEvent.click(within(docs).getByRole("switch", { name: "Use Docs" }));
@@ -283,6 +283,22 @@ describe("ConnectorsSettings", () => {
     expect((within(dialog).getByRole("textbox", { name: /Server URL/ }) as HTMLInputElement).value).toBe(
       "https://mcp.linear.app/mcp",
     );
+  });
+
+  it("shows each connector card with the logo of its service, or its initial", async () => {
+    current = snapshot({
+      connectors: [
+        connector({ id: "c1", name: "Notion", url: "https://mcp.notion.com/mcp" }),
+        connector({ id: "c2", name: "Docs", url: "https://docs.example.com/mcp" }),
+      ],
+    });
+    resetTauri({ connectors_list: () => current });
+    renderSection();
+    const notion = (await screen.findByRole("switch", { name: "Use Notion" })).closest("li") as HTMLElement;
+    expect(notion.querySelector("img.connector-menu-logo")?.getAttribute("src")).toMatch(/notion/);
+    const docs = screen.getByRole("switch", { name: "Use Docs" }).closest("li") as HTMLElement;
+    expect(docs.querySelector("img")).toBeNull();
+    expect(docs.querySelector(".connector-letter")?.textContent).toBe("D");
   });
 
   it("shows each catalog service with its logo", async () => {

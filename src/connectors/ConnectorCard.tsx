@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../video/ConfirmDialog";
 import { useT } from "../i18n";
 import { IconPencil, IconTrash } from "../icons";
+import { ConnectorMark } from "./ConnectorMark";
 import { awaitsAuthorization, type Change, type ConnectorView } from "./types";
 import { authorizeMessage, useAuthorize } from "./useAuthorize";
 
@@ -58,6 +59,7 @@ export function ConnectorCard({
             else onChange({ kind: "set_enabled", id, enabled });
           }}
         >
+          <ConnectorMark name={name} url={connector.url} />
           <strong>{name}</strong>
         </Switch>
         <span className="connector-status" role="status">
@@ -69,7 +71,6 @@ export function ConnectorCard({
         {connector.url}
       </code>
       {status.state === "error" && <p className="connector-reason">{c.reason[status.reason]}</p>}
-      {automatic && unauthorized && <p className="connector-reason">{c.authorize.hint}</p>}
       {authorize.state.kind === "waiting" ? (
         <div className="connector-authorizing" role="status">
           <span>{c.authorize.waiting}</span>
