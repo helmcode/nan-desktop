@@ -4,9 +4,9 @@
 // core answers, the switch stays focusable, says it is busy and ignores
 // clicks.
 
-import { useId, useState } from "react";
+import { useId } from "react";
 import { useT } from "../i18n";
-import { setSkillConnected } from "./api";
+import { useConnectedToggle } from "./useConnectedToggle";
 
 export type ConnectedSwitchProps = {
   /** The core's id: a local skill id, or `team:<id>` for a team skill. */
@@ -18,23 +18,8 @@ export type ConnectedSwitchProps = {
 
 export function ConnectedSwitch({ id, title, connected, onChanged }: ConnectedSwitchProps) {
   const s = useT().skills;
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { busy, failed, toggle } = useConnectedToggle(id, onChanged);
   const hintId = useId();
-
-  async function toggle(next: boolean) {
-    if (busy) return;
-    setBusy(true);
-    setFailed(false);
-    try {
-      await setSkillConnected(id, next);
-      onChanged(next);
-    } catch {
-      setFailed(true);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const state = connected ? s.connected : s.disconnected;
   return (

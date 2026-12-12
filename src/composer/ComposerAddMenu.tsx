@@ -1,5 +1,5 @@
 // The composer's "+" button. It opens a menu with "Upload image or file",
-// "Skills", "Save as skill" (when the chat has something to save),
+// "View skills" (a submenu that connects or disconnects each skill), "Save as skill" (when the chat has something to save),
 // "Create an image" and, when the app offers them, "Connectors". While the image mode is on, a chip next to
 // the button shows it and turns it off with one click. Arrow keys move
 // through the menu; Escape or a click outside closes it.
@@ -7,33 +7,32 @@
 import { useCallback, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconBolt, IconBook, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
+import { IconBolt, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
 import { AddConnectorFromMenu, ConnectorsSubmenu } from "../connectors/ConnectorsSubmenu";
 import type { ConnectorView } from "../connectors/types";
+import { SkillsSubmenu, type SkillsMenu } from "../skills/SkillsSubmenu";
 import "./composer.css";
 
 export function ComposerAddMenu({
   imageMode,
-  skillsOpen,
+  skills,
   disabled,
   uploadOnly,
   onUpload,
-  onSkills,
   onSaveSkill,
   onToggleImage,
   onManageConnectors,
 }: {
   /** The composer sends to the image generator. */
   imageMode: boolean;
-  /** The skill picker is showing. */
-  skillsOpen: boolean;
+  /** The skills listed in the "View skills" submenu, and its actions. */
+  skills: SkillsMenu;
   /** A reply or an image is on its way: nothing can be added. */
   disabled: boolean;
   /** A reply is streaming: files can still join the next message, nothing else. */
   uploadOnly: boolean;
   onUpload: () => void;
-  onSkills: () => void;
   /** Saves the chat as a skill; absent while the chat has nothing to save. */
   onSaveSkill?: () => void;
   onToggleImage: () => void;
@@ -68,6 +67,7 @@ export function ComposerAddMenu({
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (step === 0) return;
     e.preventDefault();
+    // The menu's own items: an open submenu moves through its flyout itself.
     const items = Array.from(
       e.currentTarget.querySelectorAll<HTMLButtonElement>(
         ":scope > button:not(:disabled), :scope > .submenu > button:not(:disabled)",
@@ -113,16 +113,12 @@ export function ComposerAddMenu({
             <IconPaperclip size={18} />
             <span>{s.upload}</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={`composer-add-item${skillsOpen ? " active" : ""}`}
-            onClick={choose(onSkills)}
+          <SkillsSubmenu
+            {...skills}
             disabled={imageMode || uploadOnly}
-          >
-            <IconBook size={18} />
-            <span>{s.skills}</span>
-          </button>
+            onCreate={choose(skills.onCreate)}
+            onManage={choose(skills.onManage)}
+          />
           {onSaveSkill && (
             <button
               type="button"

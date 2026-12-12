@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 
 import { ComposerAddMenu } from "../composer/ComposerAddMenu";
 import { I18nProvider } from "../i18n";
+import { EMPTY_VIEW } from "../skills/team";
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { connector, snapshot } from "./testData";
 import type { Snapshot } from "./types";
@@ -41,11 +42,10 @@ function setup(withConnectors = true) {
     <I18nProvider initial="en">
       <ComposerAddMenu
         imageMode={false}
-        skillsOpen={false}
         disabled={false}
         uploadOnly={false}
         onUpload={vi.fn()}
-        onSkills={vi.fn()}
+        skills={{ skills: [], team: EMPTY_VIEW, onConnected: vi.fn(), onCreate: vi.fn(), onManage: vi.fn() }}
         onToggleImage={vi.fn()}
         onManageConnectors={withConnectors ? onManageConnectors : undefined}
       />
