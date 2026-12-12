@@ -363,12 +363,12 @@ command approvals (`src-tauri/src/tools/approvals.rs`), `share_artifact`
 live in `src/permissions/`.
 
 One setting per signed-in user decides when the assistant asks before
-acting, for files, commands, sharing and the browser alike:
+acting, for files, commands, sharing, the browser and connectors alike:
 
 | Level | What it does |
 |---|---|
 | **Ask** | Reads and browses without asking; asks before anything that changes something. |
-| **Automatic** (default) | Works on its own inside the user's folders; asks before deleting, moving, sharing, sending or publishing, and after reading outside content in the current task. |
+| **Automatic** (default) | Works on its own inside the user's folders; asks before deleting, moving, sharing, sending or publishing, before connector tools their server marks destructive, and after reading outside content in the current task. |
 | **Full access** | Does everything without asking. Signing in, paying and the local network still ask. |
 
 The level is set in Settings > Permissions or from the chip under the
@@ -386,20 +386,35 @@ closed).
 | Move or delete files (`move_path`, `delete_path`) | asks | asks | runs |
 | Run a command (`run_command`, only while its switch is on) | asks | runs ¹ | runs |
 | Share a file as a link (`share_artifact`) | asks | asks | runs |
+| Use a connector tool its server marks read-only (`readOnlyHint: true`, `ConnectorRead`) | runs | runs | runs |
+| Use any other connector tool, including tools with no annotations (`ConnectorWrite`) | asks | runs ¹ | runs |
+| Use a connector tool its server marks destructive (`destructiveHint: true`, `ConnectorDestructive`; this wins over read-only) | asks | asks | runs |
 | Use a public website | runs | runs | runs |
 | Read a site's console and network activity | asks | runs | runs |
 | Send, publish or delete on a website | asks | asks | runs |
 | Sign in, pay, a local-network address, a site on the always-ask list | asks | asks | asks |
 
-¹ **Outside-content guard** (`BrowsingGuard`). Web pages can carry
-instructions aimed at the assistant. Once any browser result has been fed
-to the model in a conversation (a failed browser call counts too), file
-changes and commands of that conversation ask in Automatic until the user
-sends their next message there (a "Continue" does not end it; the guard
-ends only once the new message has been saved). Reads stay free. In Ask
+A connector tool's class is its server's own claim, read from the core's
+listing of that server at call time, never from the model or the
+renderer. A server that misstates it is trusted: a tool it marks
+read-only runs without asking at every level. The audit line of each
+call records the class used. Unlike the MCP default, a tool with no
+annotations counts as a write, not as destructive.
+
+¹ **Outside-content guard** (`BrowsingGuard`). Web pages and connector
+results can carry instructions aimed at the assistant. Once any browser
+result or connector tool result has been fed to the model in a
+conversation (a failed browser call counts too), file changes, commands
+and connector tools that write ask in Automatic in that conversation
+until the user sends their next message there (a "Continue" does not end
+it; the guard ends only once the new message has been saved). A
+connector's own result guards its next write too. Reads stay free. In Ask
 those actions already ask; in Full access the guard is off. The card (or
 the native dialog under a computer-wide grant) says it asks because the
-assistant visited web pages in this task, and the audit line says so too.
+assistant read web pages or connector results in this task, and the audit
+line says so too. A call
+an MCP App view makes counts as made after outside content: in Automatic
+a write from a view asks.
 The guard is held in memory only and ends when the conversation is deleted
 or the account switches; it fails closed (an unreadable state counts as
 "browsed"). Browser specifics: [In-app browser](#in-app-browser).
@@ -431,10 +446,13 @@ outside-content guard is on:
 - file changes in one working folder (keyed by the folder grant);
 - commands in one working folder (keyed by the folder grant);
 - sending or publishing on one website, keyed by the verified page's
-  origin (scheme, host and port), never by what the page claims.
+  origin (scheme, host and port), never by what the page claims;
+- one connector tool on one server (keyed by the connector, the server's
+  host and the tool name).
 
-It is never offered for moves, deletes (files or on a website), shares or
-anything that always asks, nor on native dialogs. The core chooses what a
+It is never offered for moves, deletes (files or on a website), shares,
+destructive connector tools or anything that always asks, nor on native
+dialogs. The core chooses what a
 card would allow when it creates the card, never the renderer; the answer
 is audited first and committed only if the account and the conversation
 are still the ones the card was shown for. The allows live in memory only,
@@ -444,10 +462,11 @@ account switches or the app quits. A lock failure reads as "not allowed".
 **Full access needs a native confirmation.** Raising the level to Full
 access opens a native dialog from the Rust core (the app window cannot
 fake or click it) that says the assistant will create, change, move and
-delete files, run commands, share files as links and send, publish or
-delete on websites without asking, that web content can try to trick it,
-and what still asks. Cancelling keeps the stored level and is audited.
-Lowering the level never asks.
+delete files, run commands, use connector tools, including connector
+tools that can change or delete data, share files as links and send,
+publish or delete on websites without asking, that web content can try to
+trick it, and what still asks. Cancelling keeps the stored level and is
+audited. Lowering the level never asks.
 
 **Storage.** The level is stored per account as `permission_level` (`ask`,
 `automatic`, `full`) in the realm's `tools.json`, next to a one-shot
@@ -469,12 +488,18 @@ them.
 - file and command proposals: event `approve` with the action kind,
   outcome `ok` (runs) or `asked`, and a detail naming the level and the
   reason (`ran without asking`, `allowed in this chat`, `asked`, or asked
-  because the assistant read web pages in this task); a declined card is
+  because the assistant read web pages or connector results in this task);
+  a declined card is
   recorded as a deny;
 - browser steps: a `decide` line with the level and reason before a step
   runs or its card opens, then `approve` or `deny` with the host; every
   browser action is recorded as `run` with the level before it runs. An
   audit line that cannot be written refuses the step;
+- connector calls: a `decide` line with the level, the reason, the risk
+  class, the connector name, its host and the tool before the call runs
+  or asks; `approve` only when the user answered a card, `deny` when they
+  refused, then `execute`. Never arguments or results, and a `decide`
+  line that cannot be written refuses the call;
 - `share_artifact`: `approve` or `deny` with the level and reason, before
   anything is uploaded;
 - "Allow in this chat": event `approve`, action `allow_in_chat`, outcome

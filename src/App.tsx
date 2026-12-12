@@ -97,6 +97,7 @@ import {
   IconWarning,
   IconX,
   IconShare,
+  IconPlug,
 } from "./icons";
 import { Markdown } from "./Markdown";
 import { targetKey, type PreviewTarget } from "./preview/kind";
@@ -116,6 +117,11 @@ import { useImageEdit } from "./imageEdit/useImageEdit";
 import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
 import { SkillsView, type SkillFormDraft } from "./skills/SkillsView";
+import { ConnectorsSettings } from "./connectors/ConnectorsSettings";
+import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
+import { useConnectorCalls } from "./connectors/useConnectorCalls";
+import { McpAppPanel } from "./connectors/apps/McpAppPanel";
+import { useMcpApps } from "./connectors/apps/useMcpApps";
 import { fetchAccess, shareSourceFor, type ArtifactsAccess, type ShareSource } from "./artifacts/artifacts";
 import { SharedLinkCards } from "./artifacts/SharedLinkCards";
 import { ShareArtifactDialog } from "./artifacts/ShareArtifactDialog";
@@ -187,7 +193,7 @@ import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
 import { useNotifyUnseen } from "./notify/useNotifyUnseen";
 import { ExtensionMissingCards } from "./browserExtension/ExtensionMissingCards";
-import { cardsAt as extensionCardsAt } from "./browserExtension/extensionMissing";
+import { cardsAt } from "./browserExtension/extensionMissing";
 import { useExtensionMissing } from "./browserExtension/useExtensionMissing";
 import { FeedbackModal } from "./feedback/FeedbackModal";
 import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
@@ -279,6 +285,7 @@ const SETTINGS_SECTIONS: readonly SettingsPane[] = [
   "memory",
   "language",
   "skills",
+  "connectors",
   "links",
 ];
 
@@ -299,6 +306,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
       return t.settings.language.title;
     case "skills":
       return t.skills.title;
+    case "connectors":
+      return t.connectors.title;
     case "links":
       return t.artifacts.links.title;
   }
@@ -321,6 +330,8 @@ function SettingsSectionIcon({ section }: { section: SettingsPane }) {
       return <IconGlobe size={16} />;
     case "skills":
       return <IconBolt size={16} />;
+    case "connectors":
+      return <IconPlug size={16} />;
     case "links":
       return <IconShare size={16} />;
   }
@@ -2334,10 +2345,13 @@ function ChatShell({
     setView("settings");
   }, []);
   const openFolderSettings = useCallback((): void => openSettings("folders"), [openSettings]);
-  // The Chrome extension cannot act: a card in the chat (browserExtension/).
-  const extensionMissing = useExtensionMissing((id) =>
-    activeConvRef.current === id ? messageCountRef.current : null,
-  );
+  // Chat cards from core events: the Chrome extension cannot act
+  // (browserExtension/), and connector tool calls (connectors/).
+  const anchorFor = (id: number): number | null => (activeConvRef.current === id ? messageCountRef.current : null);
+  const extensionMissing = useExtensionMissing(anchorFor);
+  const connectorCalls = useConnectorCalls(anchorFor, activeConvId);
+  const mcpApps = useMcpApps(connectorCalls.state.cards, activeConvId, setComposer, closePreview);
+  const appsShown = mcpApps.shown && !preview?.open;
 
   // Centralized notifications: NaN only. In Helmcode nothing below mounts
   // and no notify command is ever called.
@@ -2831,12 +2845,21 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
-  const extensionCardsFor = (slot: number): ReactNode => (
-    <ExtensionMissingCards
-      cards={extensionCardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
-      onOpenSettings={() => openSettings("browser")}
-      onDismiss={extensionMissing.dismiss}
-    />
+  const chatCardsFor = (slot: number): ReactNode => (
+    <>
+      <ConnectorCallCards
+        calls={connectorCalls}
+        conversationId={activeConvId}
+        slot={slot}
+        messages={messages}
+        onOpenApp={mcpApps.open}
+      />
+      <ExtensionMissingCards
+        cards={cardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
+        onOpenSettings={() => openSettings("browser")}
+        onDismiss={extensionMissing.dismiss}
+      />
+    </>
   );
   const workspaceError = grantErrorLabel(t, workspace.error);
 
@@ -3184,6 +3207,8 @@ function ChatShell({
               onNotice={artifactsNotice}
               onSignIn={onSignOut}
             />
+          ) : settingsSection === "connectors" ? (
+            <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
             <SkillsView
               skills={skills}
@@ -3243,7 +3268,7 @@ function ChatShell({
         >
         <div
           ref={previewWidth.areaRef}
-          className={`chat-area${preview?.open ? " with-preview" : ""}`}
+          className={`chat-area${preview?.open || appsShown ? " with-preview" : ""}`}
           style={previewWidth.areaStyle}
         >
           <section className="chat-main">
@@ -3291,7 +3316,7 @@ function ChatShell({
                   onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
                 />
-                {messages.length > 0 && extensionCardsFor(0)}
+                {messages.length > 0 && chatCardsFor(0)}
                 {messages.map((m, index) => (
                   <Fragment key={m.id}>
                     <ErrorBoundary
@@ -3309,7 +3334,7 @@ function ChatShell({
                       onRespond={respondApproval}
                       onAllowInChat={allowApprovalInChat}
                     />
-                    {index + 1 < messages.length && extensionCardsFor(index + 1)}
+                    {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
                 ))}
                 <ApprovalCards
@@ -3317,7 +3342,7 @@ function ChatShell({
                   onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
                 />
-                {extensionCardsFor(messages.length)}
+                {chatCardsFor(messages.length)}
                 {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}
                 {streamingActive && visibleDraft !== undefined && (
                   <article className="msg msg-assistant streaming" aria-live="polite">
@@ -3587,6 +3612,7 @@ function ChatShell({
                           : undefined
                       }
                       onToggleImage={toggleImageMode}
+                      onManageConnectors={() => openSettings("connectors")}
                     />
                   )}
                   <FolderPicker
@@ -3699,8 +3725,9 @@ function ChatShell({
                 />
               </Suspense>
             )}
+            {appsShown && <McpAppPanel apps={mcpApps} />}
           </ErrorBoundary>
-          {preview?.open && <PreviewDivider width={previewWidth} />}
+          {(preview?.open || appsShown) && <PreviewDivider width={previewWidth} />}
         </div>
         </ErrorBoundary>
       )}

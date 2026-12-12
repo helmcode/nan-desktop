@@ -875,16 +875,16 @@ result goes back to the model**.
 ### Permission level (`src-tauri/src/permissions/`)
 
 One global setting per account decides when the assistant asks, for files,
-commands, sharing and the browser. Security description: SECURITY.md,
-"Permission level".
+commands, sharing, the browser and connectors. Security description:
+SECURITY.md, "Permission level".
 
 | File | Role |
 |---|---|
 | `level.rs` | `PermissionLevel`: `ask`, `automatic` (default), `full`. Strict `parse` for IPC; an unknown stored value deserializes as `Ask` |
-| `risk.rs` | `Risk`: `Read`, `FileChange`, `MoveOrDelete`, `RunCommand`, `Share`, `BrowserSite`, `BrowserDevtools`, `BrowserSendOrPublish`, `BrowserDelete`, `AlwaysAsk`. `from_kind` maps a `ToolAction` kind (unknown kinds are `AlwaysAsk`); `for_browser` maps a browser step (sign-in, payment, and any step on a local-network or always-ask page, are `AlwaysAsk`) |
+| `risk.rs` | `Risk`: `Read`, `FileChange`, `MoveOrDelete`, `RunCommand`, `Share`, `BrowserSite`, `BrowserDevtools`, `BrowserSendOrPublish`, `BrowserDelete`, `ConnectorRead`, `ConnectorWrite`, `ConnectorDestructive`, `AlwaysAsk`. `from_kind` maps a `ToolAction` kind (unknown kinds are `AlwaysAsk`); `for_browser` maps a browser step (sign-in, payment, and any step on a local-network or always-ask page, are `AlwaysAsk`); `for_connector` maps a connector tool's annotations (destructive wins over read-only) |
 | `decide.rs` | `decide(level, risk, Context { guard, allowed_in_chat })`: the pure decision table, tested cell by cell; returns `Run(Level / AllowedInChat)` or `Ask(Level / Guard)` and the audit detail |
-| `chat_allow.rs` | `ChatAllows`: "Allow in this chat", keyed by conversation, risk and resource (grant id, or page origin in the browser); offered by the core when it registers a card, committed under one lock only while the epoch (account) and conversation are unchanged; in memory only |
-| `guard.rs` | `BrowsingGuard`: conversations whose current task fed browser results to the model; in memory only, a poisoned lock reads as "browsed" |
+| `chat_allow.rs` | `ChatAllows`: "Allow in this chat", keyed by conversation, risk and resource (grant id, page origin in the browser, or connector, server host and tool for a connector tool); offered by the core when it registers a card, committed under one lock only while the epoch (account) and conversation are unchanged; in memory only |
+| `guard.rs` | `BrowsingGuard`: conversations whose current task fed web pages or connector results to the model; in memory only, a poisoned lock reads as "browsed" |
 | `state.rs` | `PermissionsState` (guard + allows) held by `ToolsState`; cleared on a realm switch, per conversation on delete |
 | `store.rs` | `current_level` (an unreadable store reads as `Ask`), `save_level` (audits first), `migrate_level` (the one-shot migration) |
 | `audit.rs` | The audit lines of level changes and "Allow in this chat" |
@@ -895,18 +895,22 @@ changes, commands and console/network capture ask at Ask and run at
 Automatic and Full; moves, deletes, shares and sending, publishing or
 deleting on a website ask at Ask and Automatic and run at Full;
 `AlwaysAsk` (sign-in, payment, local network, the always-ask site list,
-unknown kinds) asks at every level. "Allow in this chat" lets
-`FileChange`, `RunCommand` and `BrowserSendOrPublish` run at any level
-(it is never offered for `MoveOrDelete`, `BrowserDelete`, `Share` or
-`AlwaysAsk`). The guard only matters in Automatic, only for `FileChange`
-and `RunCommand`, and only when no chat allow covers the action: it turns
+unknown kinds) asks at every level. A connector call follows its class:
+`ConnectorRead` like a read, `ConnectorWrite` like a file change,
+`ConnectorDestructive` like a move or delete. "Allow in this chat" lets
+`FileChange`, `RunCommand`, `BrowserSendOrPublish` and `ConnectorWrite`
+run at any level (it is never offered for `MoveOrDelete`,
+`BrowserDelete`, `Share`, `ConnectorDestructive` or `AlwaysAsk`). The
+guard only matters in Automatic, only for `FileChange`, `RunCommand` and
+`ConnectorWrite`, and only when no chat allow covers the action: it turns
 the run into `Ask(Guard)`.
 
 **Guard lifetime.** The browser tool runner marks the conversation
 (`permissions.browsed.mark`) before a browser action runs, so a failed call
-counts too. `chat_send` clears it once a real user message (not a
-"Continue") has been persisted. A deleted conversation and a realm switch
-clear it as well.
+counts too, and a connector call marks it when a result comes back, a
+server error included. `chat_send` clears it once a real user message (not
+a "Continue") has been persisted. A deleted conversation and a realm
+switch clear it as well.
 
 **Storage and migration.** `GrantsStore::permission_level` with the marker
 `permission_level_promoted` in `tools.json`. `grants::parse_store` calls

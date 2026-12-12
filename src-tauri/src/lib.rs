@@ -24,6 +24,8 @@ mod browser;
 mod chat;
 mod chat_store;
 mod conn_test;
+// MCP connectors (issue #99): Settings → Connectors and their sessions.
+mod connectors;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;
@@ -194,6 +196,7 @@ fn profiles_load(app: AppHandle) -> Result<ProfileOverview, String> {
     let dir = profiles_dir(&app)?;
     let store = profile::load_or_seed(&dir)?;
     purge_legacy_credentials();
+    connectors::sync_in_background(&app);
     store_overview(&store)
 }
 
@@ -299,6 +302,7 @@ pub fn run() {
         .manage(memory::MemoryState::default())
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
+        .manage(connectors::apps::Results::default())
         .manage(browser::BrowserState::default())
         .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
@@ -351,6 +355,7 @@ pub fn run() {
             // Browser extension (F1): the local IPC server the native host
             // relay connects to. Background; never fails startup.
             native_host::init(app);
+            connectors::init(app.handle());
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
@@ -509,7 +514,17 @@ pub fn run() {
             native_host::extension_status,
             native_host::extension_store_url,
             // Browser extension UX (F5).
-            tools::tools_set_browser_backend
+            tools::tools_set_browser_backend,
+            // MCP connectors (issue #99).
+            connectors::commands::connectors_list,
+            connectors::commands::connectors_save,
+            connectors::commands::connectors_change,
+            connectors::commands::connectors_authorize,
+            connectors::commands::connectors_authorize_cancel,
+            connectors::history::connectors_call_history,
+            connectors::apps::connectors_app_open,
+            connectors::apps::connectors_app_call,
+            connectors::apps::connectors_app_open_link
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

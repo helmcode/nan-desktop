@@ -16,14 +16,23 @@ import { ThemeSwitch } from "../theme/ThemeSwitch";
 import { UpdateAction } from "./UpdateAction";
 
 /** One of the sections the Settings surface shows (its sidebar lists them). */
-export type SettingsPane = "permissions" | "account" | "folders" | "browser" | "memory" | "language" | "skills" | "links";
+export type SettingsPane =
+  | "permissions"
+  | "account"
+  | "folders"
+  | "browser"
+  | "memory"
+  | "language"
+  | "skills"
+  | "connectors"
+  | "links";
 
 /** A section to open: a pane, or null for Account. */
 export type SettingsSection = SettingsPane | null;
 
 /** What an account-menu entry asks for: one of the sections it names, or
  *  null for Account. */
-export type SettingsTarget = Exclude<SettingsPane, "skills"> | null;
+export type SettingsTarget = Exclude<SettingsPane, "skills" | "connectors"> | null;
 
 /** The newer version the updater found: the same check the banner reads. */
 export type UserMenuUpdate = {

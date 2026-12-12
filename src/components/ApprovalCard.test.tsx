@@ -31,6 +31,11 @@ function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), 
   return onRespond;
 }
 
+/** The rendered permission card. */
+function permissionCard(): HTMLElement {
+  return screen.getByRole("group", { name: "Permission request" });
+}
+
 describe("ApprovalCard (S14)", () => {
   it("shows the action summary, target and both choices while pending", () => {
     renderCard();
@@ -131,28 +136,28 @@ describe("ApprovalCard (S14)", () => {
     renderCard({ action: "browser_payment", target: "shop.example" });
     expect(screen.getByText("Pay or buy on this website")).toBeTruthy();
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
-    expect(screen.getByRole("group").className).toContain("danger");
+    expect(permissionCard().className).toContain("danger");
     cleanup();
     renderCard({ action: "browser_irreversible", target: "mail.example" });
     expect(screen.getByText("Send, publish or delete on this website")).toBeTruthy();
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
-    expect(screen.getByRole("group").className).toContain("danger");
+    expect(permissionCard().className).toContain("danger");
     cleanup();
     renderCard({ action: "browser_devtools", target: "shop.example" });
     expect(screen.getByText("Read this website's console and network activity")).toBeTruthy();
     expect(
       screen.getByText("Messages and addresses only, with tokens hidden; never form data."),
     ).toBeTruthy();
-    expect(screen.getByRole("group").className).not.toContain("danger");
+    expect(permissionCard().className).not.toContain("danger");
     cleanup();
     renderCard({ action: "browser_login", target: "mail.example" });
     expect(screen.getByText("Sign in to your account")).toBeTruthy();
-    expect(screen.getByRole("group").className).not.toContain("danger");
+    expect(permissionCard().className).not.toContain("danger");
     cleanup();
     // Local network: neutral style, plain-words copy.
     renderCard({ action: "browser_local_site", target: "192.168.1.1" });
     expect(screen.getByText("Open an address on your local network (router, NAS…)")).toBeTruthy();
-    expect(screen.getByRole("group").className).not.toContain("danger");
+    expect(permissionCard().className).not.toContain("danger");
     cleanup();
     // File actions get no detail line.
     renderCard();
@@ -161,7 +166,7 @@ describe("ApprovalCard (S14)", () => {
 
   it("shows the assistant's own words next to the host, as its claim (D23)", () => {
     renderCard({ action: "browser_payment", target: "shop.example", actionSummary: "Pay for the order" });
-    const group = screen.getByRole("group", { name: "Permission request" });
+    const group = permissionCard();
     // The core's localized action and the host stay first; the sentence is
     // quoted and attributed to the assistant, never presented as fact.
     expect(group.textContent).toMatch(/Pay or buy on this website.*shop\.example.*The assistant says: “Pay for the order”/);
@@ -217,10 +222,26 @@ describe("ApprovalCard (S14)", () => {
 
   it("says why it asks when only the browsing protection made it ask", () => {
     renderCard({ action: "write_file", target: "/Users/ana/a.txt", afterBrowsing: true });
-    expect(screen.getByText("Asked because the assistant visited web pages in this task.")).toBeTruthy();
+    expect(
+      screen.getByText("Asked because the assistant read web pages or connector results in this task."),
+    ).toBeTruthy();
     cleanup();
     renderCard({ action: "write_file", target: "/Users/ana/a.txt" });
-    expect(screen.queryByText(/visited web pages/)).toBeNull();
+    expect(screen.queryByText(/read web pages/)).toBeNull();
+  });
+
+  it("asks for a connector tool with its arguments, and warns for a destructive one", () => {
+    const diffPreview = '{\n  "q": "invoices"\n}';
+    renderCard({ action: "connector_tool", target: "Docs · search", diffPreview });
+    expect(screen.getByText("Use a connector tool")).toBeTruthy();
+    expect(screen.getByText("Docs · search")).toBeTruthy();
+    expect(screen.getByText("See what it sends")).toBeTruthy();
+    expect(permissionCard().className).not.toContain("danger");
+    cleanup();
+    renderCard({ action: "connector_destructive", target: "Docs · delete_page", diffPreview });
+    expect(screen.getByText("Use a connector tool that can change or delete data")).toBeTruthy();
+    expect(screen.getByText("The server marks this tool as able to change or delete data.")).toBeTruthy();
+    expect(permissionCard().className).toContain("danger");
   });
 });
 

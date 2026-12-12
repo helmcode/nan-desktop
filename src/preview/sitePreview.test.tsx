@@ -305,7 +305,11 @@ describe("the site policy (core source and app config)", () => {
   });
 
   it("is sent as a header with a sandbox directive, and injected as a meta only when absent", () => {
-    expect(core).toContain('"Content-Security-Policy",\n            format!("{SITE_CSP}; sandbox allow-scripts")');
+    expect(core).toContain("fn site_csp() -> Arc<str> {\n    Arc::from(SITE_CSP)\n}");
+    for (const ring of ["sites", "documents", "videos", "probes"]) {
+      expect(core).toContain(`push(&self.${ring}, bytes, site_csp(), MAX_`);
+    }
+    expect(core).toContain('"Content-Security-Policy",\n            format!("{csp}; sandbox allow-scripts")');
     expect(core).toMatch(/pub fn with_csp_meta[\s\S]*?if has_csp_meta\(html\) \{\n\s*return html\.to_string\(\);/);
   });
 

@@ -25,6 +25,12 @@ pub enum Risk {
     /// Signing in, paying, a local-network address, the always-ask site
     /// list, and any kind this version does not know: asked at every level.
     AlwaysAsk,
+    /// A connector tool the server marks `readOnlyHint: true`.
+    ConnectorRead,
+    /// A connector tool that writes, or has no annotations.
+    ConnectorWrite,
+    /// A connector tool the server marks `destructiveHint: true`.
+    ConnectorDestructive,
 }
 
 /// What a browser step does, as far as its risk goes.
@@ -68,6 +74,19 @@ impl Risk {
         }
     }
 
+    /// The risk of a connector tool from its annotations. Only explicit
+    /// hints count; a tool marked both read-only and destructive is
+    /// destructive (fail closed). Pure.
+    pub const fn for_connector(read_only: bool, destructive: bool) -> Self {
+        if destructive {
+            Self::ConnectorDestructive
+        } else if read_only {
+            Self::ConnectorRead
+        } else {
+            Self::ConnectorWrite
+        }
+    }
+
     /// A stable name for audit lines.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -81,22 +100,29 @@ impl Risk {
             Self::BrowserSendOrPublish => "browser_send_or_publish",
             Self::BrowserDelete => "browser_delete",
             Self::AlwaysAsk => "always_ask",
+            Self::ConnectorRead => "connector_read",
+            Self::ConnectorWrite => "connector_write",
+            Self::ConnectorDestructive => "connector_destructive",
         }
     }
 
     /// Covered by the outside-content guard in Automatic: after the
-    /// assistant read web pages in the current task, these ask until the
-    /// user's next message.
+    /// assistant read web pages or connector results in the current task,
+    /// these ask until the user's next message.
     pub const fn guarded(self) -> bool {
-        matches!(self, Self::FileChange | Self::RunCommand)
+        matches!(
+            self,
+            Self::FileChange | Self::RunCommand | Self::ConnectorWrite
+        )
     }
 
     /// "Allow in this chat" may be offered for it. Never for deletes and
-    /// moves (files or web), shares, or what always asks.
+    /// moves (files, web or destructive connector tools), shares, or what
+    /// always asks.
     pub const fn chat_allowable(self) -> bool {
         matches!(
             self,
-            Self::FileChange | Self::RunCommand | Self::BrowserSendOrPublish
+            Self::FileChange | Self::RunCommand | Self::BrowserSendOrPublish | Self::ConnectorWrite
         )
     }
 }
@@ -151,13 +177,27 @@ mod tests {
     }
 
     #[test]
-    fn only_changes_and_commands_are_guarded_and_deletes_are_never_allowed_in_a_chat() {
+    fn connector_annotations_map_to_their_risk_and_destructive_wins() {
+        assert_eq!(Risk::for_connector(true, false), Risk::ConnectorRead);
+        assert_eq!(Risk::for_connector(false, false), Risk::ConnectorWrite);
+        assert_eq!(Risk::for_connector(false, true), Risk::ConnectorDestructive);
+        assert_eq!(Risk::for_connector(true, true), Risk::ConnectorDestructive);
+        assert_eq!(Risk::ConnectorRead.as_str(), "connector_read");
+        assert_eq!(Risk::ConnectorWrite.as_str(), "connector_write");
+        assert_eq!(Risk::ConnectorDestructive.as_str(), "connector_destructive");
+    }
+
+    #[test]
+    fn changes_commands_and_connector_writes_are_guarded_and_deletes_are_never_allowed_in_a_chat() {
         assert!(Risk::FileChange.guarded() && Risk::RunCommand.guarded());
+        assert!(Risk::ConnectorWrite.guarded());
         for risk in [
             Risk::MoveOrDelete,
             Risk::Share,
             Risk::BrowserSendOrPublish,
             Risk::Read,
+            Risk::ConnectorRead,
+            Risk::ConnectorDestructive,
         ] {
             assert!(!risk.guarded(), "{risk:?}");
         }
@@ -165,6 +205,7 @@ mod tests {
             Risk::FileChange,
             Risk::RunCommand,
             Risk::BrowserSendOrPublish,
+            Risk::ConnectorWrite,
         ] {
             assert!(risk.chat_allowable(), "{risk:?}");
         }
@@ -174,6 +215,8 @@ mod tests {
             Risk::Share,
             Risk::AlwaysAsk,
             Risk::Read,
+            Risk::ConnectorRead,
+            Risk::ConnectorDestructive,
         ] {
             assert!(!risk.chat_allowable(), "{risk:?}");
         }

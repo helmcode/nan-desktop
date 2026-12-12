@@ -110,6 +110,15 @@ const APP_COMMANDS: &[&str] = &[
     "extension_status",
     "extension_store_url",
     "tools_set_browser_backend",
+    "connectors_list",
+    "connectors_save",
+    "connectors_change",
+    "connectors_authorize",
+    "connectors_authorize_cancel",
+    "connectors_call_history",
+    "connectors_app_open",
+    "connectors_app_call",
+    "connectors_app_open_link",
 ];
 
 /// R-V1: embed every file under `video-templates/` (the bundled template

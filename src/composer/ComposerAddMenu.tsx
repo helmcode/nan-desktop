@@ -1,6 +1,6 @@
 // The composer's "+" button. It opens a menu with "Upload image or file",
-// "Skills", "Save as skill" (when the chat has something to save) and
-// "Create an image". While the image mode is on, a chip next to
+// "Skills", "Save as skill" (when the chat has something to save),
+// "Create an image" and, when the app offers them, "Connectors". While the image mode is on, a chip next to
 // the button shows it and turns it off with one click. Arrow keys move
 // through the menu; Escape or a click outside closes it.
 
@@ -9,6 +9,8 @@ import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconBolt, IconBook, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
+import { AddConnectorFromMenu, ConnectorsSubmenu } from "../connectors/ConnectorsSubmenu";
+import type { ConnectorView } from "../connectors/types";
 import "./composer.css";
 
 export function ComposerAddMenu({
@@ -20,6 +22,7 @@ export function ComposerAddMenu({
   onSkills,
   onSaveSkill,
   onToggleImage,
+  onManageConnectors,
 }: {
   /** The composer sends to the image generator. */
   imageMode: boolean;
@@ -34,10 +37,14 @@ export function ComposerAddMenu({
   /** Saves the chat as a skill; absent while the chat has nothing to save. */
   onSaveSkill?: () => void;
   onToggleImage: () => void;
+  /** Opens Settings → Connectors; absent: the menu has no Connectors entry. */
+  onManageConnectors?: () => void;
 }) {
   const t = useT();
   const s = t.composerAdd;
   const [open, setOpen] = useState(false);
+  // The connector dialog opened from the menu: adding one, or authorizing `connector`.
+  const [connectorDialog, setConnectorDialog] = useState<{ connector?: ConnectorView } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
@@ -61,7 +68,11 @@ export function ComposerAddMenu({
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (step === 0) return;
     e.preventDefault();
-    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>(
+        ":scope > button:not(:disabled), :scope > .submenu > button:not(:disabled)",
+      ),
+    );
     if (items.length === 0) return;
     const at = items.findIndex((b) => b === document.activeElement);
     items[(at + step + items.length) % items.length]?.focus();
@@ -135,7 +146,17 @@ export function ComposerAddMenu({
             <IconImage size={18} />
             <span>{s.createImage}</span>
           </button>
+          {onManageConnectors && (
+            <ConnectorsSubmenu
+              onAdd={choose(() => setConnectorDialog({}))}
+              onAuthorize={(connector) => choose(() => setConnectorDialog({ connector }))()}
+              onManage={choose(onManageConnectors)}
+            />
+          )}
         </div>
+      )}
+      {connectorDialog && (
+        <AddConnectorFromMenu connector={connectorDialog.connector} onClose={() => setConnectorDialog(null)} />
       )}
       {imageMode && (
         <button

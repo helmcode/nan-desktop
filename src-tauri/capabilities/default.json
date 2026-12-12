@@ -109,6 +109,15 @@
     "allow-attachments-internal-drag",
     "allow-extension-status",
     "allow-extension-store-url",
-    "allow-tools-set-browser-backend"
+    "allow-tools-set-browser-backend",
+    "allow-connectors-list",
+    "allow-connectors-save",
+    "allow-connectors-change",
+    "allow-connectors-authorize",
+    "allow-connectors-authorize-cancel",
+    "allow-connectors-call-history",
+    "allow-connectors-app-open",
+    "allow-connectors-app-call",
+    "allow-connectors-app-open-link"
   ]
 }

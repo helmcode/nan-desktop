@@ -306,6 +306,7 @@ describe("Settings as a surface (round 14, S2)", () => {
       "Memory",
       "Language",
       "Skills",
+      "Connectors",
     ]);
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
     expect(within(nav).getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");
