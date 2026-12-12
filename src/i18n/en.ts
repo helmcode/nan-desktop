@@ -1422,7 +1422,6 @@ export const en = {
       cancel: "Cancel",
       waiting: "Waiting for you to finish in the browser…",
       done: (name: string) => `${name} is authorized.`,
-      hint: "Not authorized yet, or the authorization expired and could not be refreshed. Turn it on to authorize it in the browser.",
       cancelled: "Authorization cancelled.",
       timedOut: "Authorization took too long. Try again.",
       rejected: "The server did not authorize the app.",
