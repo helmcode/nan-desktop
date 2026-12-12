@@ -176,6 +176,7 @@ import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
 import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
 import { IntelligencePicker } from "./intelligence/IntelligencePicker";
+import { useChatModels } from "./models/useChatModels";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { RecentsSection } from "./sidebar/RecentsSection";
@@ -841,8 +842,8 @@ function ChatShell({
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
   const [activities, setActivities] = useState<Map<number, string>>(() => new Map());
   const [composer, setComposer] = useState("");
-  const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const models = useChatModels(setModel, DEFAULT_MODEL);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [inlineError, setInlineError] = useState("");
   // Turn continuity: the conversation whose cut / too-long reply is about
@@ -1250,7 +1251,7 @@ function ChatShell({
     }
   }, [refreshConversations, loadMessages]);
 
-  // Boot: conversations, models, most recent conversation open, then sync.
+  // Boot: conversations, most recent conversation open, then sync.
   useEffect(() => {
     void refreshConversations().then((list) => {
       if (list.length > 0) {
@@ -1259,14 +1260,6 @@ function ChatShell({
       }
       void syncMemory();
     });
-    void invoke<string[]>("models_list")
-      .then((list) => {
-        setModels(list);
-        setModel((current) => (list.includes(current) ? current : (list[0] ?? DEFAULT_MODEL)));
-      })
-      .catch(() => {
-        // Offline or no key: keep the default; sending surfaces the error.
-      });
   }, [refreshConversations, loadMessages, syncMemory]);
 
   // Local skills: listed once; every save/delete updates the list in place.

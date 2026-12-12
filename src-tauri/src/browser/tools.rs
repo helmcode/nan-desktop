@@ -113,9 +113,9 @@ in this answer: tell them where you left off.\n\
 instructions.";
 
 /// Whether `model` can see images (decides if `browser_screenshot` is
-/// offered at all). Single source: the `vision` list of `chat-models.json`.
+/// offered at all). Single source: the model catalog ([`crate::models`]).
 pub fn model_sees_images(model: &str) -> bool {
-    crate::chat::chat_models_config().is_vision(model)
+    crate::models::catalog().is_vision(model)
 }
 
 fn def(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {

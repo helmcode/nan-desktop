@@ -19,6 +19,7 @@
     "allow-chat-send",
     "allow-chat-stop",
     "allow-models-list",
+    "allow-models-catalog",
     "allow-conversation-list",
     "allow-conversation-create",
     "allow-conversation-delete",
