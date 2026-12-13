@@ -396,6 +396,12 @@ describe("compiled website selection", () => {
   it("does not show an incomplete head or body when a website build was interrupted", () => {
     expect(lastProducedTarget(turn("Build a website", fragments))).toBeNull();
   });
+  it("keeps the preview closed when an interrupted website produces only a head fragment", () => {
+    expect(lastProducedTarget([
+      row(1, "user", { content: "Build a website" }),
+      row(2, "assistant", { partial: true, content: "", artifacts: [{ kind: "file", path: "/w/site kit-head.html" }] }),
+    ])).toBeNull();
+  });
   it("prefers the assembled page if a download was also built during the turn", () => {
     expect(lastProducedTarget(turn("Haz un artifact con un PDF para descargar", [built, "sheet.pdf", ...fragments]), [
       { path: "sheet.pdf", role: "deliverable", kind: "document" },
