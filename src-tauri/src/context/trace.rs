@@ -29,11 +29,9 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
     format!("{head}>>>\n{prefix}…{end}")
 }
 
-/// A browser result cut in the trace can lose its closing marker. Such a
-/// result is wrapped again between fresh markers under the website warning,
-/// so replayed history always holds complete pairs. Other messages are
-/// returned unchanged.
-pub(crate) fn project_round(round: &[Value]) -> Vec<Value> {
+/// Protect browser results whose stored markers are incomplete or whose
+/// JSON needs a further cut to fit the replay budget.
+pub(crate) fn project_round(round: &[Value], max: Option<usize>) -> Vec<Value> {
     let browser: HashSet<&str> = round
         .first()
         .and_then(|message| message["tool_calls"].as_array())
@@ -54,7 +52,7 @@ pub(crate) fn project_round(round: &[Value]) -> Vec<Value> {
                 .as_str()
                 .filter(|id| browser.contains(id))
                 .and(message["content"].as_str())
-                .and_then(rewrap);
+                .and_then(|text| rewrap(text, max));
             if let Some(wrapped) = wrapped {
                 message["content"] = wrapped.into();
             }
@@ -63,14 +61,32 @@ pub(crate) fn project_round(round: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// Website content in browser results only ever sits between app markers, so
-/// unequal counts of opening and closing markers mean the cut lost a closing one.
-fn rewrap(text: &str) -> Option<String> {
+fn rewrap(text: &str, max: Option<usize>) -> Option<String> {
     let data = text.strip_prefix(TRACE_RESULT_MARKER)?;
-    if data.starts_with(WEB_WARNING)
-        || data.matches("<<<PAGE ").count() == data.matches("<<<END PAGE ").count()
-    {
+    if !data.contains("<<<") {
+        return None;
+    }
+    // The truncator reserves both markers for a standalone fragment.
+    let cut_json = !data.starts_with(WEB_WARNING)
+        && max.is_some_and(|limit| text.chars().nth(limit).is_some());
+    if !cut_json && complete_pairs(data) {
         return None;
     }
     Some(format!("{TRACE_RESULT_MARKER}{}", wrap_fragment(data)))
+}
+
+fn complete_pairs(data: &str) -> bool {
+    let mut markers = data.split("<<<").skip(1);
+    while let Some(open) = markers.next() {
+        let Some((nonce, _)) = open.strip_prefix("PAGE ").and_then(|s| s.split_once(">>>")) else {
+            return false;
+        };
+        let Some(close) = markers.next() else {
+            return false;
+        };
+        if nonce.is_empty() || !close.starts_with(&format!("END PAGE {nonce}>>>")) {
+            return false;
+        }
+    }
+    true
 }

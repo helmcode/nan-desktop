@@ -51,9 +51,9 @@ pub enum TurnEndReason {
     /// The user pressed Stop (or a new send / realm switch replaced the
     /// stream).
     UserStop,
-    /// A failure AFTER tool work was done (a later request was rejected or
-    /// failed, e.g. the context grew too long): the text and the tool trace
-    /// are kept and the user can continue. Never resumed automatically.
+    /// A failure after tool work or a reply with text but no runnable calls
+    /// because all indices exceeded the limit. The user can continue with
+    /// the received text and any completed tool rounds.
     Interrupted,
     /// A classified failure (`chat://error`) before any tool work; the reply
     /// is not kept.
@@ -381,7 +381,7 @@ pub fn shrink_round(round: &[serde_json::Value], budget: usize) -> Option<Vec<se
     // character cost more than a byte, so shrink until it fits.
     let mut per_result = (budget - fixed) / results;
     while per_result >= 64 {
-        let mut shrunk = round.to_vec();
+        let mut shrunk = crate::context::trace::project_round(round, Some(per_result));
         for message in shrunk.iter_mut().filter(|m| m["role"] == "tool") {
             let text = message["content"].as_str().unwrap_or_default();
             message["content"] = crate::context::trace::truncate(text, per_result).into();
@@ -403,7 +403,7 @@ pub fn tail_rounds(trace: &[serde_json::Value], budget: usize) -> (Vec<serde_jso
     let mut kept: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut used = 0;
     for round in split_rounds(trace).into_iter().rev() {
-        let round = crate::context::trace::project_round(round);
+        let round = crate::context::trace::project_round(round, None);
         let size = json_len(&round);
         if used + size <= budget {
             used += size;

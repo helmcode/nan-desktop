@@ -1,13 +1,15 @@
 use crate::browser::{DIALOG_TEXT_LABEL, page::wrap_fragment};
 use serde_json::{Map, Value};
 
+/// Long or marker-bearing messages stay inside the bounded data fragment.
+const MAX_MESSAGE_BYTES: usize = 1_024;
+
 /// Fields of a browser result that the app writes itself: status, errors,
 /// progress and notices that tell the model how to help the user.
-const APP_FIELDS: [&str; 9] = [
+const APP_FIELDS: [&str; 8] = [
     "ok",
     "summary",
     "error",
-    "message",
     "timed_out",
     "done",
     "of",
@@ -29,6 +31,13 @@ pub(super) fn preview(content: &str, chars: usize) -> String {
         if let Some(value) = site.remove(key) {
             app.insert(key.to_owned(), value);
         }
+    }
+    if let Some(Value::String(message)) = site.get("message")
+        && message.len() <= MAX_MESSAGE_BYTES
+        && !message.contains("<<<")
+        && let Some(value) = site.remove("message")
+    {
+        app.insert("message".to_owned(), value);
     }
     if let Some(Value::Array(notes)) = site.get_mut("dialogs") {
         let mut guidance = Vec::new();

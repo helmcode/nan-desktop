@@ -1475,8 +1475,7 @@ async fn run_chat_stream(
     // This reply's shares: the links created (cards under the reply) and
     // the approval-fatigue state (stops after a "no" or 3 questions).
     let mut shares = tools::share_artifact::ShareTurn::default();
-    let mut failed: Option<ErrorKind> = None;
-    let mut ended: Option<TurnEndReason> = None;
+    let mut outcome = Ok(TurnEndReason::Completed);
     // This turn's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<serde_json::Value> = Vec::new();
 
@@ -1507,7 +1506,7 @@ async fn run_chat_stream(
             {
                 Ok(response) => response,
                 Err(err) => {
-                    failed = Some(err);
+                    outcome = Err(err);
                     break 'rounds;
                 }
             };
@@ -1521,7 +1520,7 @@ async fn run_chat_stream(
             }
             if status != 400 {
                 if !(200..300).contains(&status) {
-                    failed = Some(classify_chat_status(status));
+                    outcome = Err(classify_chat_status(status));
                     break 'rounds;
                 }
                 break response;
@@ -1561,7 +1560,7 @@ async fn run_chat_stream(
                     }
                 }
                 turn::Retry400::GiveUp => {
-                    failed = Some(classify_chat_status(status));
+                    outcome = Err(classify_chat_status(status));
                     break 'rounds;
                 }
             }
@@ -1576,7 +1575,7 @@ async fn run_chat_stream(
                         id
                     }
                     Err(_) => {
-                        failed = Some(ErrorKind::Protocol);
+                        outcome = Err(ErrorKind::Protocol);
                         break;
                     }
                 }
@@ -1595,17 +1594,12 @@ async fn run_chat_stream(
         {
             Ok(round_out) => round_out,
             Err(kind) => {
-                failed = Some(kind);
+                outcome = Err(kind);
                 break;
             }
         };
-        if let Some(reason) = turn::turn_end_after_round(
-            round_out.end,
-            !round_out.tool_calls.is_empty(),
-            offer_tools,
-            final_round,
-        ) {
-            ended = Some(reason);
+        if let Some(reason) = round_out.turn_end(offer_tools, final_round) {
+            outcome = Ok(reason);
             break;
         }
         // Ids the app synthesized must not repeat across rounds or turns
@@ -1711,58 +1705,29 @@ async fn run_chat_stream(
         );
     }
 
-    // A failure after tool work was done keeps the reply and lets the user
-    // continue (`interrupted`); a cut before anything arrived is a plain
-    // network failure (nothing to keep or continue).
-    let mut kept_error: Option<ErrorKind> = None;
-    if let Some(kind) = failed
-        && row_id.is_some()
-        && turn::keeps_reply_on_error(kind, !trace.is_empty())
-    {
-        failed = None;
-        kept_error = Some(kind);
-        ended = Some(TurnEndReason::Interrupted);
-    }
-    if failed.is_none()
-        && let Some(kind) = turn::cut_outcome(ended, &accumulated, trace.is_empty())
-    {
-        failed = Some(kind);
-    }
-
-    // ---- persist + notify --------------------------------------------------
-    match (failed, row_id) {
-        (Some(kind), row) => {
-            // A failed stream drops the partial text by design (unchanged
-            // from T4): remove the in-progress row, then report the error.
-            if let Some(row) = row {
-                let _ = chat_store::delete_message(&conn, row);
-            }
+    match crate::context::finish_turn(
+        &conn,
+        conversation_id,
+        row_id,
+        &accumulated,
+        &sources,
+        !trace.is_empty(),
+        outcome,
+    ) {
+        Err(kind) => {
             emit_error(kind);
             tracker.finish(TurnEndReason::Error, Some(kind));
         }
-        (None, Some(row)) => {
-            let reason = ended.unwrap_or(TurnEndReason::Completed);
-            match persist_turn_end(&conn, conversation_id, row, &accumulated, &sources, reason) {
-                Ok(()) => {
-                    let _ = window.emit(
-                        "chat://done",
-                        DonePayload {
-                            conversation_id,
-                            reason,
-                            error_kind: kept_error,
-                        },
-                    );
-                    tracker.finish(reason, kept_error);
-                }
-                Err(_) => {
-                    emit_error(ErrorKind::Protocol);
-                    tracker.finish(TurnEndReason::Error, Some(ErrorKind::Protocol));
-                }
-            }
-        }
-        (None, None) => {
-            emit_error(ErrorKind::Protocol);
-            tracker.finish(TurnEndReason::Error, Some(ErrorKind::Protocol));
+        Ok((reason, error_kind)) => {
+            let _ = window.emit(
+                "chat://done",
+                DonePayload {
+                    conversation_id,
+                    reason,
+                    error_kind,
+                },
+            );
+            tracker.finish(reason, error_kind);
         }
     }
     commands.disarm();
@@ -1981,6 +1946,20 @@ pub(crate) struct RoundOutput {
     end: RoundEnd,
 }
 
+impl RoundOutput {
+    pub(crate) fn turn_end(&self, offer_tools: bool, final_round: bool) -> Option<TurnEndReason> {
+        if self.end == RoundEnd::Clean && self.skipped_calls && self.tool_calls.is_empty() {
+            return Some(TurnEndReason::Interrupted);
+        }
+        turn::turn_end_after_round(
+            self.end,
+            !self.tool_calls.is_empty(),
+            offer_tools,
+            final_round,
+        )
+    }
+}
+
 /// Stream one SSE reply into `row`, forwarding text deltas as
 /// `chat://delta` (see [`consume_round`]).
 async fn stream_round(
@@ -2090,11 +2069,11 @@ where
     // Persist the final round text (the tail, and anything the in-loop
     // flush did not cover).
     chat_store::update_message_content(&conn, row, accumulated).map_err(|_| ErrorKind::Protocol)?;
-    // Every requested call was out of range: nothing can run, so the round failed.
-    if skipped_calls && tool_calls.is_empty() {
+    let end = turn::round_end(finished, finish_reason.as_deref());
+    // A clean reply with neither runnable calls nor text has nothing to keep.
+    if end == RoundEnd::Clean && skipped_calls && tool_calls.is_empty() && text.trim().is_empty() {
         return Err(ErrorKind::Protocol);
     }
-    let end = turn::round_end(finished, finish_reason.as_deref());
     Ok(RoundOutput {
         text,
         tool_calls,
