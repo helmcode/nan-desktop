@@ -449,3 +449,15 @@ fn upload_without_matching_pull_retires_markers_on_reopen() -> Test {
     assert!(markers(&reopened)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn uneven_chunks_fit_exactly_without_allocating_past_the_budget() -> Test {
+    let chunks = ["123456789", "0123456"];
+    let stream = futures_util::stream::iter(chunks.map(Ok::<_, std::io::Error>));
+    let response = tauri::http::Response::new(reqwest::Body::wrap_stream(stream));
+    let bytes = tauri::async_runtime::block_on(super::sync::read_bounded(response.into(), 16))
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(bytes, b"1234567890123456");
+    assert!(bytes.capacity() <= 16);
+    Ok(())
+}

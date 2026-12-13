@@ -221,9 +221,16 @@ fresh IDs for unmatched turns. Explicit UUIDs take priority.
 UUID, role, normalized creation time and projected text, including
 attachment placeholders. A later edit can replace a same-named file.
 
-Uploads start under the same lock that publishes a mode change. Switching
-to Local cancels a prepared upload before dispatch. An in-flight upload
-can finish. Acknowledgements are limited to 4 KiB. Both profiles require
+The desktop limits encoded history responses to 64 MiB for NaN and
+512 MiB for Enterprise. It checks the declared length and each chunk
+before decoding individual conversations. An oversized download leaves
+the local history intact and the migration pending. A mode change that
+merges new data refreshes the sidebar and the open chat.
+
+Uploads and deletions start under the same lock that publishes a mode
+change. Switching to Local cancels prepared writes before dispatch and
+keeps pending deletions for a later sync. In-flight writes can finish.
+Acknowledgements are limited to 4 KiB. Both profiles require
 `accepted` to equal the batch size. NaN also requires `skipped` and
 `evicted`. Enterprise may omit both. Either counter, when present, must
 be zero. A partial acknowledgement keeps the batch pending and the UI

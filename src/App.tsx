@@ -1260,6 +1260,12 @@ function ChatShell({
     settleSkillTurn(conversationId, rows);
   }, [settleSkillTurn]);
 
+  const refreshMemory = useCallback(async (): Promise<void> => {
+    await refreshConversations();
+    const current = activeConvRef.current;
+    if (current !== null) await loadMessages(current);
+  }, [refreshConversations, loadMessages]);
+
   // Account memory: reconcile with the account in the background. Silent
   // by design: any failure keeps the local copy; nothing is ever shown.
   const syncMemory = useCallback(async (): Promise<void> => {
@@ -1267,15 +1273,11 @@ function ChatShell({
     if (!profileId) return;
     try {
       const changed = await invoke<boolean>("memory_sync", { profileId });
-      if (changed) {
-        await refreshConversations();
-        const current = activeConvRef.current;
-        if (current !== null) void loadMessages(current);
-      }
+      if (changed) await refreshMemory();
     } catch {
       // Silent: memory sync never interrupts the user.
     }
-  }, [refreshConversations, loadMessages]);
+  }, [refreshMemory]);
 
   // Boot: conversations, most recent conversation open, then sync.
   useEffect(() => {
@@ -3282,6 +3284,7 @@ function ChatShell({
           ) : (
             <Settings
               profile={activeProfile}
+              onMemoryChanged={refreshMemory}
               workspace={workspace}
               permission={permission}
               voice={voice}

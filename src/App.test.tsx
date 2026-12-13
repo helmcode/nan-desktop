@@ -292,6 +292,38 @@ describe("Settings as a surface (round 14, S2)", () => {
     return nav;
   }
 
+  it("refreshes history and the open chat when Local takes over a pending download", async () => {
+    let cancelDownload!: (changed: boolean) => void;
+    const download = new Promise<boolean>((resolve) => { cancelDownload = resolve; });
+    let migrated = false;
+    const initial = chatHandlers([]);
+    resetTauri({
+      ...initial,
+      ...settingsHandlers,
+      memory_sync: () => download,
+      memory_set_mode: async () => {
+        await download;
+        migrated = true;
+        return { mode: "local", changed: true };
+      },
+      conversation_list: () => migrated
+        ? [{ id: 9, title: "Downloaded chat", updated_at: "", last_message: null }, ...initial.conversation_list()]
+        : initial.conversation_list(),
+      messages_list: () => [row(1, "user", migrated ? "Updated report" : "Original report")],
+    });
+    renderApp("en");
+    await screen.findByText("Original report");
+    expect(invokedWith("memory_sync")).toEqual([{ profileId: "nan" }]);
+    await openSettings("Memory");
+    fireEvent.click(await screen.findByRole("radio", { name: /Only on this device/ }));
+    expect(invokedWith("memory_set_mode")).toEqual([{ profileId: "nan", mode: "local" }]);
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
+    await act(async () => cancelDownload(false));
+    expect(await screen.findByRole("button", { name: "Downloaded chat" })).toBeTruthy();
+    expect(await screen.findByText("Updated report")).toBeTruthy();
+    expect(invokedWith("memory_sync")).toHaveLength(1);
+  });
+
   it("swaps the chat history for the section list and opens the Account section", async () => {
     resetTauri({ ...chatHandlers([row(1, "user", "Keep this chat")]), ...settingsHandlers });
     const { container } = renderApp("en");

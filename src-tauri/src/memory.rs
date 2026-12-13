@@ -34,7 +34,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::chat_store::{self, MessageRecord};
-use crate::message_uuid::sync::{SyncGate, check_upsert, decode_record, reuse_prefix};
+#[cfg(test)]
+pub(crate) use crate::message_uuid::history::parse_list_body;
+use crate::message_uuid::history::read_list;
+use crate::message_uuid::sync::{MemoryModeResult, SyncGate, check_upsert, reuse_prefix};
 use crate::profile;
 
 /// Settings file name inside the app data dir.
@@ -184,7 +187,12 @@ pub trait MemoryBackend {
         records: &[ConversationRecord],
         gate: &SyncGate<'_, impl Fn() -> bool>,
     ) -> Result<(), MemoryError>;
-    async fn delete(&self, profile_id: &str, remote_id: &str) -> Result<(), MemoryError>;
+    async fn delete(
+        &self,
+        profile_id: &str,
+        remote_id: &str,
+        gate: &SyncGate<'_, impl Fn() -> bool>,
+    ) -> Result<(), MemoryError>;
 }
 
 /// Remote ids are path segments: only a conservative charset is accepted.
@@ -263,7 +271,13 @@ impl MemoryBackend for LocalMemory {
         self.merge(profile_id, records).map(|_| ())
     }
 
-    async fn delete(&self, profile_id: &str, remote_id: &str) -> Result<(), MemoryError> {
+    async fn delete(
+        &self,
+        profile_id: &str,
+        remote_id: &str,
+        gate: &SyncGate<'_, impl Fn() -> bool>,
+    ) -> Result<(), MemoryError> {
+        let _guard = gate.enter()?;
         let conn = self.open()?;
         if let Some((id, owner)) = chat_store::find_by_remote_id(&conn, remote_id)?
             && owner == profile_id
@@ -443,29 +457,6 @@ pub fn classify_status(status: u16) -> Result<(), MemoryError> {
     }
 }
 
-/// Parse a `GET` body: either a bare JSON array of records or
-/// `{"conversations":[...]}`. Malformed records are skipped; a malformed
-/// body is `Unavailable`.
-pub fn parse_list_body(
-    profile_id: &str,
-    body: &str,
-) -> Result<Vec<ConversationRecord>, MemoryError> {
-    let value: serde_json::Value =
-        serde_json::from_str(body).map_err(|_| MemoryError::Unavailable)?;
-    let items = match &value {
-        serde_json::Value::Array(items) => items,
-        serde_json::Value::Object(map) => map
-            .get("conversations")
-            .and_then(|v| v.as_array())
-            .ok_or(MemoryError::Unavailable)?,
-        _ => return Err(MemoryError::Unavailable),
-    };
-    Ok(items
-        .iter()
-        .filter_map(|item| decode_record(profile_id, item.clone()))
-        .collect())
-}
-
 /// The `PUT` body.
 pub fn upsert_body(device_id: &str, records: &[ConversationRecord]) -> serde_json::Value {
     serde_json::json!({ "device_id": device_id, "conversations": records })
@@ -519,12 +510,7 @@ impl MemoryBackend for RemoteMemory {
             .send()
             .await
             .map_err(|_| MemoryError::Unavailable)?;
-        classify_status(response.status().as_u16())?;
-        let body = response
-            .text()
-            .await
-            .map_err(|_| MemoryError::Unavailable)?;
-        parse_list_body(profile_id, &body)
+        read_list(profile_id, response).await
     }
 
     async fn upsert(
@@ -547,18 +533,23 @@ impl MemoryBackend for RemoteMemory {
         check_upsert(profile_id, response, records.len()).await
     }
 
-    async fn delete(&self, _profile_id: &str, remote_id: &str) -> Result<(), MemoryError> {
+    async fn delete(
+        &self,
+        _profile_id: &str,
+        remote_id: &str,
+        gate: &SyncGate<'_, impl Fn() -> bool>,
+    ) -> Result<(), MemoryError> {
         if !is_valid_remote_id(remote_id) {
             // Cannot exist remotely (we never upload such ids): done.
             return Ok(());
         }
-        let response = self
+        let request = self
             .client
             .delete(format!("{}/{remote_id}", self.url()))
-            .bearer_auth(&self.session_token)
-            .send()
-            .await
-            .map_err(|_| MemoryError::Unavailable)?;
+            .bearer_auth(&self.session_token);
+        let response = gate
+            .dispatch(async { request.send().await.map_err(|_| MemoryError::Unavailable) })
+            .await?;
         match response.status().as_u16() {
             // Already gone remotely: the deletion is complete.
             404 => Ok(()),
@@ -676,6 +667,7 @@ async fn sync_locked<R: MemoryBackend>(
     let pulled = remote.list(profile_id).await?;
     drop(gate.enter()?);
     *changed = local.merge(profile_id, &pulled)?;
+    drop(pulled);
     if mode == MemoryMode::Local {
         return Ok(());
     }
@@ -693,8 +685,7 @@ async fn sync_locked<R: MemoryBackend>(
         }
     }
     for remote_id in local.tombstones(profile_id)? {
-        drop(gate.enter()?);
-        remote.delete(profile_id, &remote_id).await?;
+        remote.delete(profile_id, &remote_id, gate).await?;
         local.forget_tombstone(&remote_id)?;
     }
     outcome
@@ -868,9 +859,9 @@ pub async fn memory_set_mode(
     state: State<'_, MemoryState>,
     profile_id: String,
     mode: MemoryMode,
-) -> Result<MemorySettingsView, String> {
-    run_sync(&app, &state, &profile_id, Some(mode)).await?;
-    Ok(MemorySettingsView { mode })
+) -> Result<MemoryModeResult, String> {
+    let changed = run_sync(&app, &state, &profile_id, Some(mode)).await?;
+    Ok(MemoryModeResult { mode, changed })
 }
 
 /// Reconcile the local store with the account (remote mode) or finish a
@@ -1919,7 +1910,7 @@ mod tests {
                 .await
                 .expect("upsert");
             remote
-                .delete("nan", "a")
+                .delete("nan", "a", &sync_tests::test_gate())
                 .await
                 .expect("404 on delete = already gone");
             assert_eq!(

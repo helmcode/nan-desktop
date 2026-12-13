@@ -24,7 +24,9 @@ pub(super) struct FakeRemote {
     pub(super) pause_put: Option<Arc<tokio::sync::Notify>>,
     pub(super) pause_list: Option<Arc<tokio::sync::Notify>>,
     pub(super) list_reply: Option<&'static str>,
+    pub(super) list_response: Option<Arc<Mutex<Option<reqwest::Response>>>>,
     pub(super) pause_prepared: Option<Arc<tokio::sync::Notify>>,
+    pub(super) pause_delete: Option<Arc<tokio::sync::Notify>>,
     pub(super) oversized: Option<bool>,
     pub(super) fail: bool,
 }
@@ -39,6 +41,14 @@ impl MemoryBackend for FakeRemote {
         }
         if let Some(body) = self.list_reply {
             return parse_list_body(profile, body);
+        }
+        if let Some(reply) = &self.list_response {
+            let response = reply
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .take()
+                .ok_or(MemoryError::Unavailable)?;
+            return read_list(profile, response).await;
         }
         Ok(self
             .records
@@ -84,19 +94,30 @@ impl MemoryBackend for FakeRemote {
         }
         Ok(())
     }
-    async fn delete(&self, _: &str, remote_id: &str) -> Result<(), MemoryError> {
+    async fn delete(
+        &self,
+        _: &str,
+        remote_id: &str,
+        gate: &SyncGate<'_, impl Fn() -> bool>,
+    ) -> Result<(), MemoryError> {
         if self.fail {
             return Err(MemoryError::Unavailable);
         }
-        self.records
-            .lock()
-            .map_err(|_| MemoryError::Unavailable)?
-            .retain(|r| r.id != remote_id);
-        self.deleted
-            .lock()
-            .map_err(|_| MemoryError::Unavailable)?
-            .push(remote_id.to_string());
-        Ok(())
+        if let Some(resume) = &self.pause_delete {
+            resume.notified().await;
+        }
+        gate.dispatch(async {
+            self.deleted
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .push(remote_id.to_string());
+            self.records
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .retain(|r| r.id != remote_id);
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -286,6 +307,46 @@ fn local_after_preparation_prevents_dispatch() -> Test {
 }
 
 #[test]
+fn local_after_delete_preparation_keeps_tombstone_without_dispatch() -> Test {
+    use futures_util::FutureExt;
+    let dir = TempDir::new()?;
+    let id = dirty_chat(&dir, NAN)?;
+    assert_eq!(pending(&dir, NAN)?, 1);
+    let db = chat_store::open_db(dir.path())?;
+    chat_store::delete_conversation(&db, id)?;
+    let pending_ids = chat_store::list_tombstones(&db, NAN)?;
+    assert_eq!(pending_ids.len(), 1);
+    let state = MemoryState::default();
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let remote = FakeRemote {
+        pause_delete: Some(resume.clone()),
+        ..FakeRemote::default()
+    };
+    let sync = |mode| {
+        run_sync_in(
+            &state,
+            NAN,
+            mode,
+            || Ok(dir.path().to_owned()),
+            |_, _| Ok(remote.clone()),
+        )
+    };
+    block_on(async {
+        let mut flush = std::pin::pin!(sync(None));
+        assert!(flush.as_mut().now_or_never().is_none());
+        let mut switch = std::pin::pin!(sync(Some(MemoryMode::Local)));
+        assert!(switch.as_mut().now_or_never().is_none());
+        assert_eq!(load_settings(dir.path())?.mode, MemoryMode::Local);
+        resume.notify_one();
+        flush.await?;
+        switch.await?;
+        assert!(remote.deleted.lock().map_err(|_| "deleted")?.is_empty());
+        assert_eq!(chat_store::list_tombstones(&db, NAN)?, pending_ids);
+        Ok(())
+    })
+}
+
+#[test]
 fn partial_upload_reports_download_and_keeps_migration_pending() -> Test {
     let dir = TempDir::new()?;
     dirty_chat(&dir, NAN)?;
@@ -318,6 +379,72 @@ fn oversized_reply(declared: bool) -> Result<reqwest::Response, MemoryError> {
         .body(reqwest::Body::wrap_stream(stream))
         .map(Into::into)
         .map_err(|_| MemoryError::Unavailable)
+}
+
+const HISTORY: &str = r#"[{"id":"download","updated_at":"2026-01-01T00:00:00Z","messages":[{"uuid":"16a89a40-fc07-4519-a679-3b288571c772","role":"user","content":"downloaded"}]}]"#;
+
+fn reject_large_history(profile: &str, response: reqwest::Response) -> Test {
+    let dir = TempDir::new()?;
+    let id = dirty_chat(&dir, profile)?;
+    let db = chat_store::open_db(dir.path())?;
+    let before = chat_store::export_messages(&db, id)?;
+    let remote = FakeRemote {
+        list_response: Some(Arc::new(Mutex::new(Some(response)))),
+        ..FakeRemote::default()
+    };
+    let state = MemoryState::default();
+    assert!(!run(
+        &dir,
+        &state,
+        profile,
+        &remote,
+        Some(MemoryMode::Local)
+    )?);
+    assert!(state.is_unavailable(profile));
+    assert!(load_settings(dir.path())?.needs_migration(profile));
+    assert_eq!(chat_store::export_messages(&db, id)?, before);
+    assert!(chat_store::find_by_remote_id(&db, "download")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn excessive_history_length_keeps_migration_pending_without_reading() -> Test {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (profile, mib) in [(ENTERPRISE, 512), (NAN, 64)] {
+        let read = Arc::new(AtomicBool::new(false));
+        let observed = read.clone();
+        let stream = futures_util::stream::once(async move {
+            observed.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(HISTORY)
+        });
+        let response = tauri::http::Response::builder()
+            .header("Content-Length", mib * 1024 * 1024 + 1)
+            .body(reqwest::Body::wrap_stream(stream))?;
+        reject_large_history(profile, response.into())?;
+        assert!(!read.load(Ordering::SeqCst));
+    }
+    Ok(())
+}
+
+#[test]
+fn chunked_history_over_budget_keeps_migration_pending() -> Test {
+    let chunks =
+        std::iter::once(HISTORY.to_owned()).chain((0..64).map(|_| " ".repeat(1024 * 1024)));
+    let stream = futures_util::stream::iter(chunks.map(Ok::<_, std::io::Error>));
+    let response = tauri::http::Response::new(reqwest::Body::wrap_stream(stream));
+    reject_large_history(NAN, response.into())
+}
+
+#[test]
+fn history_rejects_repeated_uuid_fields_and_explicit_null() -> Test {
+    for profile in [NAN, ENTERPRISE] {
+        for replacement in [r#""uuid":null,"uuid":"#, r#""uuid":null,"ignored":"#] {
+            let body = HISTORY.replace(r#""uuid":"#, replacement);
+            let records = parse_list_body(profile, &body).map_err(|e| format!("{e:?}"))?;
+            assert!(records.is_empty());
+        }
+    }
+    Ok(())
 }
 
 fn reject_large_reply(declared: bool) -> Test {

@@ -1,34 +1,16 @@
-//! Profile-specific memory responses and upload dispatch.
+//! Profile-specific memory responses and write dispatch.
 
 use crate::chat_store::{self, MessageRecord};
-use crate::memory::{ConversationRecord, MemoryError, classify_status};
+use crate::memory::{MemoryError, classify_status};
 use crate::profile;
 use serde::Deserialize;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-/// Enterprise messages may omit the UUID. Only absent fields receive
-/// provisional IDs. Supplied fields use the same strict decoder as NaN.
-pub(crate) fn decode_record(
-    profile_id: &str,
-    mut item: serde_json::Value,
-) -> Option<ConversationRecord> {
-    let mut generated = HashSet::new();
-    if profile_id == profile::HELMCODE_ID
-        && let Some(messages) = item.get_mut("messages").and_then(|v| v.as_array_mut())
-    {
-        for message in messages {
-            let fields = message.as_object_mut()?;
-            if !fields.contains_key("uuid") {
-                let id = Uuid::new_v4();
-                generated.insert(id);
-                fields.insert("uuid".into(), id.to_string().into());
-            }
-        }
-    }
-    let mut record: ConversationRecord = serde_json::from_value(item).ok()?;
-    record.generated = generated;
-    Some(record)
+#[derive(serde::Serialize)]
+pub(crate) struct MemoryModeResult {
+    pub(crate) mode: crate::memory::MemoryMode,
+    pub(crate) changed: bool,
 }
 
 /// A missing identity can follow the same ordered prefix as a local
@@ -62,25 +44,17 @@ pub(crate) fn reuse_prefix(
 
 const MAX_ACK_BYTES: usize = 4096;
 
-pub(crate) async fn check_upsert(
-    profile_id: &str,
+pub(super) async fn read_bounded(
     mut response: reqwest::Response,
-    sent: usize,
-) -> Result<(), MemoryError> {
-    #[derive(Deserialize)]
-    struct Counts {
-        accepted: usize,
-        skipped: Option<usize>,
-        evicted: Option<usize>,
-    }
-
+    limit: usize,
+) -> Result<Vec<u8>, MemoryError> {
     classify_status(response.status().as_u16())?;
     if let Some(length) = response.headers().get(reqwest::header::CONTENT_LENGTH)
         && length
             .to_str()
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
-            .is_none_or(|len| len > MAX_ACK_BYTES)
+            .is_none_or(|len| len > limit)
     {
         return Err(MemoryError::Unavailable);
     }
@@ -90,11 +64,34 @@ pub(crate) async fn check_upsert(
         .await
         .map_err(|_| MemoryError::Unavailable)?
     {
-        if chunk.len() > MAX_ACK_BYTES - body.len() {
+        if chunk.len() > limit - body.len() {
             return Err(MemoryError::Unavailable);
+        }
+        // Bound geometric growth even when chunks have uneven sizes.
+        let needed = body.len() + chunk.len();
+        if needed > body.capacity() {
+            let target = body.capacity().saturating_mul(2).clamp(needed, limit);
+            body.try_reserve_exact(target - body.len())
+                .map_err(|_| MemoryError::Unavailable)?;
         }
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+pub(crate) async fn check_upsert(
+    profile_id: &str,
+    response: reqwest::Response,
+    sent: usize,
+) -> Result<(), MemoryError> {
+    #[derive(Deserialize)]
+    struct Counts {
+        accepted: usize,
+        skipped: Option<usize>,
+        evicted: Option<usize>,
+    }
+
+    let body = read_bounded(response, MAX_ACK_BYTES).await?;
     let counts: Counts = serde_json::from_slice(&body).map_err(|_| MemoryError::Unavailable)?;
     if profile_id != profile::HELMCODE_ID && (counts.skipped.is_none() || counts.evicted.is_none())
     {
@@ -111,7 +108,7 @@ pub(crate) async fn check_upsert(
 }
 
 /// A mode selection increments the revision under the same lock used
-/// to start an upload. The binding and session must still be active.
+/// to start a PUT or DELETE. The binding and session must still be active.
 pub(crate) struct SyncGate<'a, F> {
     pub(crate) revision: &'a std::sync::Mutex<u64>,
     pub(crate) expected: u64,
