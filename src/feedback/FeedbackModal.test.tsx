@@ -164,7 +164,7 @@ describe("FeedbackModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const error = await screen.findByTestId("feedback-error");
     expect(error.textContent).toBe("You have sent a lot of feedback recently. Try again later.");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Send" })));
     expect(screen.queryByRole("button", { name: /retry|try again/i })).toBeNull();
     expect(onSent).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
