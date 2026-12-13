@@ -5,25 +5,19 @@
 - Start a chat, attach a file or describe an image from the opening screen. The plus menu still offers skills and attachments during a conversation. Search recent chats by title. Scroll up during a reply to pause following it. Jump to latest resumes following.
 - Open Projects in the sidebar. Create a project and link a chat, a picture from a conversation, a video from the library or another project. Removing a link leaves the original in place. A missing original can be unlinked. Projects are local to the account and device, and to the active organization on Helmcode. Verifying the organization requires a connection. A link does not give the assistant access to another conversation.
 - Attach a ZIP to a message by picking it or dropping it on the window. The assistant gets a directory listing and a temporary copy it can work with using local tools. Attach it again after restarting or switching accounts. Limits are 20 MiB per archive, 1,024 entries and 200 MiB declared expanded size. Encrypted archives and unsafe paths are refused. Direct sharing of a standalone ZIP is outside this flow.
-- Open HTML across the window. Use Show beside chat to edit with the page still open. PDFs, spreadsheets and other documents retain their viewers. The web page must contain its styles and assets. It can offer downloads and play inline media, including on shared links after the corresponding server update. In Desktop, select Save and choose a new file name in the system dialog. Embedded downloads are limited to 20 MiB. Only open downloaded files you trust.
+- Open HTML beside the conversation. Expand the page on demand and return to the chat without reloading the site. PDFs, spreadsheets and other documents retain their viewers. The web page must contain its styles and assets. It can offer downloads and play inline media, including on shared links after the corresponding server update. In Desktop, select Save and choose a new file name in the system dialog. Embedded downloads are limited to 20 MiB. Only open downloaded files you trust.
 - If image creation fails, review the description in the original conversation before sending again. A timeout does not prove that the server discarded the original request. The app does not automatically resubmit it.
 - Edit your own shared skill. If the linked local copy is missing, the editor retrieves the latest submission. A pending version stays separate from the approved version used by teammates.
 
-## Recommended next steps
+## Finding and reusing results
 
-These recommendations come from a code and interface review with local fixtures. They still need validation with people using their own workflows.
-
-| Priority | Workflow | Friction and proposed change | How to check it |
-| --- | --- | --- | --- |
-| First | Sign in and start | People may not know which account to choose. Show who provided access and give a visible way to switch accounts after returning from the browser. | A first-time user signs in and identifies the active organization unaided. |
-| First | Work with files | The folder picker can suggest that permanent access is needed for a one-off task. Explain the difference between attaching a copy and granting access to a folder. | A user summarizes a ZIP without granting access to the whole computer. |
-| First | Reuse work | Adding a picture currently requires remembering the source chat. Offer Add to project on the image, video and chat menus, with a recent-project list. | Save a picture to an existing project from its original chat in two choices. |
-| First | Publish a page | Users need to understand when a shared copy stops tracking edits. Show the audience, expiration and snapshot date together before confirming. | A user shares privately, makes a local edit and knows what the recipient sees. |
-| Next | Create images | The aspect selector and technical errors can imply a result the service cannot guarantee. Show the effective aspect ratio when available and distinguish waiting, retrying and quota exhaustion. | After a simulated delay, users can explain whether they should resubmit. |
-| Next | Edit video | A failed export can require understanding scene diagnostics. Highlight the affected scene and offer the existing repair action there. | A user repairs and exports without copying an error into chat. |
-| Next | Share skills | The label Skills assumes familiarity with the feature. Pair it with a short example of a reusable task and show who can use the current version. | An author can distinguish a private draft, a pending change and the live version. |
-| Next | Permissions and browser | Users need to know why control is requested. Show the specific site or folder, intended action and duration before the choice. Keep the existing confirmation requirements. | A user can refuse one action and continue working in the same chat. |
-| Next | Settings, updates and feedback | Recovery actions live in several places. Link relevant errors directly to the existing settings pane or feedback form, with a review step for attachments. | A user can report a failed image without sharing a conversation or local paths. |
+- In a chat, use Add to project to link the conversation or create a project. Recent chats display their project names. Individual results can be linked separately. Links refer to the original item and do not preserve copies. A file in the temporary workspace may become unavailable after a restart.
+- Gallery combines the current profile’s generated file and image references with the device’s video library. Search by result or conversation name or filter by type. Files reopen with their original chat and use the same permission checks as the preview. Videos open in the editor.
+- Choose whether a video change applies to the whole project or a specific scene. Complete the request in chat. Queued requests retain the target. Use the export check to repair layout problems.
+- Check the active organization in the account menu when the service provides it. To switch accounts, sign out and choose the provider on the next sign-in.
+- Attach a copy for a one-off task. Select a working folder for ongoing work. Advanced options in Working folders cover command execution and whole-computer access. Automatic mode follows the existing permission rules and keeps explicit confirmation for sensitive actions.
+- Review who can open a shared copy and when the link expires. Further edits require sharing a new copy. A skill’s pending version and the version available to others are shown separately.
+- Use Report a problem on an image or update failure. Select a screenshot to inspect it before sending. The form does not automatically attach chat content.
 
 ## Release checks that require the installed app
 

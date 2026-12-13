@@ -1,6 +1,6 @@
 // Links hold only identifiers. Resolve paths and captions from the active
 // account's library when the project opens, never from renderer storage.
-export const kinds = ["project", "chat", "image", "video"] as const;
+export const kinds = ["project", "chat", "image", "video", "file"] as const;
 export type Kind = typeof kinds[number];
 export type Link = { kind: Kind; id: string };
 export type Project = { id: string; title: string; links: Link[] };

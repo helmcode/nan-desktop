@@ -51,6 +51,7 @@ export function Settings({
   onSignOut,
   signingOut,
   focusSection = null,
+  onReport,
   update = null,
 }: {
   profile: ProfileView | undefined;
@@ -64,6 +65,7 @@ export function Settings({
   onSignOut: () => void;
   signingOut: boolean;
   focusSection?: SettingsSection;
+  onReport?: () => void;
   /// Round 14 (C6): the newer version, when the update check found one. The
   /// same busy state as the banner and the account menu (one install at a
   /// time), so the Account section offers the update without leaving chat.
@@ -300,6 +302,15 @@ export function Settings({
               <IconPlus size={16} />
               {f.add}
             </button>
+          </div>
+          {errorText && (
+            <p className="inline-error" role="alert">
+              {errorText}
+            </p>
+          )}
+
+          <details className="settings-advanced">
+            <summary>{t.settings.advanced}</summary>
             {!workspace.computerWide && (
               <button
                 type="button"
@@ -311,34 +322,28 @@ export function Settings({
                 {f.giveWide}
               </button>
             )}
-          </div>
-          {errorText && (
-            <p className="inline-error" role="alert">
-              {errorText}
-            </p>
-          )}
-
-          <div className="danger-option">
-            <label className="switch-row">
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={runCommand}
-                  onChange={(e) => void toggleRunCommand(e.currentTarget.checked)}
-                  disabled={runCommandBusy}
-                />
-                <span className="switch-track" aria-hidden="true" />
-              </span>
-              <span className="switch-label">
-                <strong>{t.settings.commands.title}</strong>
-              </span>
-            </label>
-            <p className="danger-note">
-              <IconWarning size={16} />
-              <span>{t.settings.commands.body}</span>
-            </p>
-          </div>
+            <div className="danger-option">
+              <label className="switch-row">
+                <span className="switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={runCommand}
+                    onChange={(e) => void toggleRunCommand(e.currentTarget.checked)}
+                    disabled={runCommandBusy}
+                  />
+                  <span className="switch-track" aria-hidden="true" />
+                </span>
+                <span className="switch-label">
+                  <strong>{t.settings.commands.title}</strong>
+                </span>
+              </label>
+              <p className="danger-note">
+                <IconWarning size={16} />
+                <span>{t.settings.commands.body}</span>
+              </p>
+            </div>
+          </details>
         </section>
 
         {/* ---- Browser (F5) --------------------------------------------- */}
@@ -479,7 +484,7 @@ export function Settings({
           </dl>
           {update && (
             <div className="about-update">
-              <UpdateAction version={update.version} onUpdate={update.onUpdate} busy={update.busy} />
+              <UpdateAction onReport={onReport} version={update.version} onUpdate={update.onUpdate} busy={update.busy} />
             </div>
           )}
           <div className="about-links">

@@ -924,6 +924,8 @@ export type ShareState =
   | { kind: "local" }
   | {
       kind: "pending" | "approved" | "rejected" | "hidden";
+      /** There is a version available to this audience, even during review. */
+      live: boolean;
       edited: boolean;
       reason: string | null;
       /** Who the row reaches; "org" for a server without audiences. */
@@ -943,6 +945,7 @@ export function shareStateFor(skill: Skill, view: CacheView): ShareState {
   const kind = row.status === "approved" || row.status === "rejected" || row.status === "hidden" ? row.status : "pending";
   return {
     kind,
+    live: isServed(row),
     edited: skill.updated_at > link.local_updated_at,
     reason: row.reject_reason ?? null,
     audience: row.audience === "people" ? "people" : "org",

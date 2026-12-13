@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.26 - 2026-12-13 - Gallery and project shortcuts
+
+### Added
+- Find generated documents, websites, pictures and video projects in Gallery. Filter by type or search for the result or conversation.
+- Organize a conversation or its results directly in a project. Recent chats show their project names.
+- Request changes to an entire video or one scene, and start repairs from export checks.
+
+### Changed
+- Keep the conversation visible when a website opens. Expand the page when needed without reloading it.
+- Save images directly from the editor, see their actual dimensions and follow generation progress.
+- Check link recipients and expiration, review screenshots before sending feedback and see which reusable tasks teammates can use.
+- Distinguish attaching a copy from giving folder access and keep advanced file options out of the way.
+
+### Fixed
+- Preserve the selected video when a change request waits for a reply in progress.
+
 ## 0.2.25 - 2026-12-13 - Projects, website downloads and chat improvements
 
 ### Added

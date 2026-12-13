@@ -1,0 +1,18 @@
+/* A long share action must leave room for the version and audience. */
+.skills-view .skill-card {
+  flex-wrap: wrap;
+}
+
+.skills-view .skill-text {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+
+.skills-view .skill-card .grant-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.skills-view .skill-card .skill-share-note {
+  color: var(--text-2);
+}

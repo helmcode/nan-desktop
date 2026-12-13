@@ -2,7 +2,7 @@
 // R-V1: the Videos surface: the library, the template gallery and
 // "Use this template" in the chosen format.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
@@ -11,7 +11,9 @@ vi.mock("@hyperframes/player", () => ({}));
 import { I18nProvider } from "../i18n";
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { VideosSurface } from "./VideosSurface";
-import { PREVIEW, PROJECT_ID } from "./fixtures";
+import { PREVIEW, PROJECT_ID, project } from "./fixtures";
+import { ProjectProvider } from "../projects/ProjectProvider";
+import { readProjects, writeProjects } from "../projects/store";
 
 const TEMPLATE = {
   id: "social-ad",
@@ -24,18 +26,18 @@ const TEMPLATE = {
   attribution: null,
 };
 
-function renderSurface(open = vi.fn(), projects: unknown[] = []) {
+function renderSurface(open = vi.fn(), projects: unknown[] = [], ask = vi.fn(), create: () => string | Promise<string> = () => PROJECT_ID) {
   resetTauri({
     video_list: () => projects,
     video_templates: () => [TEMPLATE, { ...TEMPLATE, id: "decision-tree", title: "Árbol", attribution: "Based on HyperFrames (Apache-2.0)" }],
     video_template_preview: () => PREVIEW,
-    video_create_from_template: () => PROJECT_ID,
+    video_create_from_template: create,
     video_delete: () => null,
     preview_release_site: () => null,
   });
   render(
     <I18nProvider initial="es">
-      <VideosSurface profileId="nan" active projectId={null} onOpenProject={open} onClose={() => {}} onAskAssistant={() => {}} />
+      <VideosSurface profileId="nan" active projectId={null} onOpenProject={open} onClose={() => {}} onAskAssistant={ask} />
     </I18nProvider>,
   );
   return open;
@@ -73,6 +75,64 @@ describe("VideosSurface", () => {
       expect(invokedWith("video_create_from_template")).toEqual([{ profileId: "nan", templateId: "social-ad", aspect: "1:1", locale: "es" }]),
     );
     await waitFor(() => expect(open).toHaveBeenCalledWith(PROJECT_ID));
+  });
+
+  it("starts a whole-template draft on a new copy in the chosen format", async () => {
+    const ask = vi.fn();
+    const open = renderSurface(vi.fn(), [], ask);
+    fireEvent.click(await screen.findByRole("button", { name: "Vista previa de Anuncio para redes" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Cuadrado 1:1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pedir cambios en una copia de la plantilla" }));
+    await waitFor(() => expect(ask).toHaveBeenCalledWith("En todo el vídeo, ", { project_id: PROJECT_ID, title: TEMPLATE.title }));
+    expect(invokedWith("video_create_from_template")).toEqual([{ profileId: "nan", templateId: "social-ad", aspect: "1:1", locale: "es" }]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("keeps the template available for retry when it cannot create a copy", async () => {
+    const ask = vi.fn();
+    renderSurface(vi.fn(), [], ask, () => { throw new Error("failed"); });
+    fireEvent.click(await screen.findByRole("button", { name: "Vista previa de Anuncio para redes" }));
+    const button = screen.getByRole("button", { name: "Pedir cambios en una copia de la plantilla" }) as HTMLButtonElement;
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("does not interrupt a different task if template creation finishes after leaving", async () => {
+    let finish!: (id: string) => void;
+    const ask = vi.fn();
+    renderSurface(vi.fn(), [], ask, () => new Promise<string>((resolve) => { finish = resolve; }));
+    fireEvent.click(await screen.findByRole("button", { name: "Vista previa de Anuncio para redes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pedir cambios en una copia de la plantilla" }));
+    expect((screen.getByRole("button", { name: "Usar la plantilla Anuncio para redes" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Todas las plantillas" }));
+    await act(async () => finish(PROJECT_ID));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([null, PROJECT_ID])("links the right video from the library or editor (editor id %s)", async (projectId) => {
+    const open = vi.fn();
+    writeProjects("nan", "ana", [{ id: "p", title: "Marketing", links: [] }]);
+    resetTauri({
+      video_list: () => [{ id: PROJECT_ID, title: "Promo", duration: 12, scenes: 3, aspect: "16:9" }],
+      video_templates: () => [],
+      video_get: () => project(),
+      video_preview: () => PREVIEW,
+      video_export_quota: () => ({ included_seconds: 0, used_seconds: 0, remaining_seconds: 0, period_end: null }),
+      preview_release_site: () => null,
+    });
+    render(
+      <I18nProvider initial="en">
+        <ProjectProvider profileId="nan" realm="ana">
+          <VideosSurface profileId="nan" active projectId={projectId} onOpenProject={open} onClose={() => {}} onAskAssistant={() => {}} />
+        </ProjectProvider>
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Add to project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Marketing" }));
+    expect(readProjects("nan", "ana")?.[0].links).toEqual([{ kind: "video", id: PROJECT_ID }]);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("moves between tabs and formats with the arrow keys", async () => {

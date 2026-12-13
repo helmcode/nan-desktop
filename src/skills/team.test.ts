@@ -601,6 +601,7 @@ describe("derived state", () => {
     expect(shareStateFor(skill, withRow("approved"))).toMatchObject({ kind: "approved", edited: false });
     expect(shareStateFor(skill, withRow("rejected", "Too vague"))).toEqual({
       kind: "rejected",
+      live: false,
       edited: false,
       reason: "Too vague",
       audience: "org",
@@ -801,6 +802,7 @@ describe("share with people: the row fields", () => {
     expect(teamLibrary(v).map((m) => m.id)).toEqual(["sk"]);
     expect(shareStateFor(local(), v)).toEqual({
       kind: "approved",
+      live: true,
       edited: false,
       reason: null,
       audience: "people",

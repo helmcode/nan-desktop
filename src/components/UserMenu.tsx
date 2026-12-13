@@ -46,6 +46,7 @@ export type UserMenuUpdate = {
 
 export function UserMenu({
   accountName,
+  organization,
   update = null,
   onOpenSettings,
   onSignOut,
@@ -54,6 +55,7 @@ export function UserMenu({
   feedbackShortcut,
 }: {
   accountName: string;
+  organization?: string;
   update?: UserMenuUpdate | null;
   onOpenSettings: (section: SettingsTarget) => void;
   onSignOut: () => void;
@@ -101,6 +103,7 @@ export function UserMenu({
       {open && (
         <div className="user-menu-pop" role="menu" aria-label={t.userMenu.open}>
           <p className="user-menu-email">{accountName}</p>
+          {organization && <p className="user-menu-email">{organization}</p>}
           <ThemeSwitch />
           {update && (
             <div className="user-menu-update">
@@ -111,6 +114,7 @@ export function UserMenu({
                 version={update.version}
                 onUpdate={update.onUpdate}
                 busy={update.busy}
+                onReport={onFeedback && (() => { setOpen(false); onFeedback(); })}
                 menuItem
               />
             </div>
@@ -136,6 +140,7 @@ export function UserMenu({
             <IconGear size={15} />
             <span className="ws-menu-text">{t.userMenu.settings}</span>
           </button>
+          <p className="user-menu-email">{t.userMenu.switchHint}</p>
           <button
             type="button"
             role="menuitem"
@@ -160,7 +165,9 @@ export function UserMenu({
         aria-label={`${t.userMenu.open}: ${accountName}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="user-chip-name">{accountName}</span>
+        <span className="user-chip-name">{accountName}
+          {organization && <small title={organization}>{organization}</small>}
+        </span>
         <IconChevronDown size={14} />
       </button>
     </div>

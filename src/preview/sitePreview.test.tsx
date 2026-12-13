@@ -128,11 +128,13 @@ describe("PreviewPane: a user's own HTML renders for real (R22)", () => {
     ...extra,
   });
 
-  it("opens a full page, switches to split view without reloading and restores on Escape", async () => {
+  it("opens beside the chat, expands on request and restores on Escape without reloading", async () => {
     resetTauri({ preview_read_file: document_(), preview_release_site: () => null });
     renderPane(USER_PATH);
     const frame = await screen.findByTitle("Sitio web website-panaderia-ana.html");
     const pane = screen.getByRole("complementary");
+    expect(pane.classList.contains("preview-expanded")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pantalla completa" }));
     expect(pane.classList.contains("preview-expanded")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Ver junto al chat" }));
     expect(pane.classList.contains("preview-expanded")).toBe(false);

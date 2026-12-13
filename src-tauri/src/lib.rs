@@ -445,6 +445,7 @@ pub fn run() {
             chat::conversation_delete,
             chat::conversation_rename,
             chat::messages_list,
+            chat::gallery_list,
             message_edit::message_edit_check,
             attachments::attachments_pick,
             attachments::attachments_stage_bytes,

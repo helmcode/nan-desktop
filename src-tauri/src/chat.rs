@@ -2469,6 +2469,17 @@ pub fn conversation_rename(
     rename_conversation(&conn, conversation_id, &title)
 }
 
+/// List result references in the signed-in profile without loading chat text.
+#[tauri::command]
+pub fn gallery_list(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<Vec<chat_store::GalleryRow>, String> {
+    let dir = crate::realm::dir_for(&app, &profile_id)?;
+    let conn = chat_store::open_db(&dir)?;
+    chat_store::gallery_list(&conn, &profile_id).map_err(|err| err.to_string())
+}
+
 /// Load a conversation's transcript (ascending id order).
 #[tauri::command]
 pub fn messages_list(app: AppHandle, conversation_id: i64) -> Result<Vec<ChatMessageRow>, String> {

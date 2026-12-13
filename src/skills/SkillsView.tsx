@@ -5,6 +5,7 @@
 // the user never sees the generated SKILL.md or its frontmatter.
 
 import { useEffect, useRef, useState } from "react";
+import "./skills.css";
 import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
@@ -215,6 +216,7 @@ export function SkillsView({
         </button>
         <h1 id="skills-title">{form ? (form.id ? s.formEditTitle : s.formNewTitle) : s.title}</h1>
         {!form && <p className="section-lede">{activeTab === "team" ? s.team.intro : s.intro}</p>}
+        {form && <p className="skill-hint">{team?.sharing ? s.team.draftHint : s.privateCopy}</p>}
         {showTabs && (
           <div className="skills-tabs" role="tablist" aria-label={s.team.tabsLabel}>
             {(["mine", "team"] as const).map((key) => (
@@ -289,6 +291,9 @@ export function SkillsView({
                   {s.create}
                 </button>
                 <ImportButtons importing={importing} onImport={runImport} />
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onFormChange({ ...emptyDraft(), ...s.weeklyExample })}>
+                  {s.tryExample}
+                </button>
               </div>
             ) : (
               <>
@@ -303,6 +308,9 @@ export function SkillsView({
                   <p className="skill-hint" id="skills-share-off">
                     {s.team.shareOff}
                   </p>
+                )}
+                {team?.sharing && team.state.problem && (
+                  <p className="skill-hint" role="status">{s.team.visibilityUnknown}</p>
                 )}
                 <ul className="grant-list skills-list" aria-label={s.title}>
                   {skills.map((skill) => {
@@ -332,13 +340,8 @@ export function SkillsView({
                           {state && state.kind !== "local" && state.kind !== "pending" && state.reason && (
                             <p className="skill-share-note">{s.team.rejectReason(state.reason)}</p>
                           )}
-                          {state && state.kind !== "local" && state.audience === "people" && state.recipients.length > 0 && (
-                            <p className="skill-share-note">
-                              {state.kind === "pending" && state.pendingAudience === "org"
-                                ? s.team.pendingOrgFromPeople(state.recipients.length)
-                                : s.team.sharedWithNames(state.recipients.map(recipientLabel).join(", "))}
-                            </p>
-                          )}
+                          {!team && <p className="skill-share-note">{s.privateCopy}</p>}
+                          {state && !team?.state.problem && <ShareVersion state={state} />}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
                           {readOnly && <p className="skill-share-note">{s.migrationFailed}</p>}
                           {!readOnly && (
@@ -486,6 +489,22 @@ function TeamSharingDeclined() {
   return <span className="skill-badge skill-badge-rejected">{s.teamSharingDeclined}</span>;
 }
 
+// The badge describes the latest submission. Its audience can still
+// have access to an older approved version while that change is pending.
+function ShareVersion({ state }: { state: ShareState }) {
+  const { skills } = useT();
+  const s = skills.team;
+  let note: string;
+  if (state.kind === "local") note = skills.privateCopy;
+  else if (!state.live) note = state.kind === "pending" ? s.notLive : s.unavailable;
+  else if (state.audience === "people") {
+    if (!state.recipients.length) note = s.peopleLive;
+    else if (state.kind === "pending" && state.pendingAudience === "org") note = s.pendingOrgFromPeople(state.recipients.length);
+    else note = s.sharedWithNames(state.recipients.map(recipientLabel).join(", "));
+  } else note = state.kind === "approved" && !state.edited ? s.live : s.previousLive;
+  return <p className="skill-share-note">{note}</p>;
+}
+
 function ShareBadge({ state }: { state: ShareState }) {
   const s = useT().skills.team;
   const label =
@@ -494,7 +513,7 @@ function ShareBadge({ state }: { state: ShareState }) {
       : state.kind === "pending"
         ? s.statusPending
         : state.kind === "approved"
-          ? s.statusApproved
+          ? (state.edited ? s.statusEdited : s.statusApproved)
           : state.kind === "rejected"
             ? s.statusRejected
             : s.statusHidden;
@@ -507,10 +526,11 @@ function ShareBadge({ state }: { state: ShareState }) {
     return <span className="skill-badge skill-badge-approved">{s.statusSharedWith(state.recipients.length)}</span>;
   }
   if (state.kind === "pending") {
+    const hint = state.live ? s.pendingVersionHint : s.pendingHint;
     return (
-      <span className="skill-badge skill-badge-pending" title={s.pendingHint} data-testid="share-pending">
+      <span className="skill-badge skill-badge-pending" title={hint} data-testid="share-pending">
         {label}
-        <span className="visually-hidden">. {s.pendingHint}</span>
+        <span className="visually-hidden">. {hint}</span>
       </span>
     );
   }

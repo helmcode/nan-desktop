@@ -325,8 +325,16 @@ describe("Keeping the user's place", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/image service/i);
     const input = screen.getByRole("textbox", { name: "Image description" }) as HTMLTextAreaElement;
     expect(input.value).toBe("a red fox");
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create image" }));
     await waitFor(() => expect(invokedWith("image_generate")).toHaveLength(2));
+    expect(await screen.findByText(/Trying to create the image again/)).toBeTruthy();
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "rate_limited" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("this month's image limit");
+    expect(invokedWith("image_generate")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Report a problem" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(invokedWith("feedback_send")).toHaveLength(0);
   });
 });
 

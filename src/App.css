@@ -932,24 +932,38 @@ button:disabled {
   border-left: 1px solid var(--border);
 }
 
-.preview-header {
+.preview-header,
+.preview-end-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
+}
+
+.preview-header {
   padding: 0.55rem 0.6rem 0.55rem 1rem;
   border-bottom: 1px solid var(--border);
 }
 
+/* Keep Share, Show in folder and Close together when they move to a new line. */
+.preview-end-actions {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+
 .preview-title {
   flex: 1;
-  min-width: 0;
+  min-width: 7rem;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
+  font-size: 0.9rem;
+}
+
+.preview-title > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.9rem;
 }
 
 .preview-body {
@@ -1530,8 +1544,9 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* Follows the window: 420px when there is room, never below 80px. */
-  height: clamp(80px, calc(100vh - 470px), 420px);
+  /* Fit the base image so a wide shot leaves room to read the chat. */
+  min-height: 80px;
+  max-height: clamp(80px, calc(100vh - 470px), 420px);
   flex: none;
   overflow: hidden;
   border-radius: var(--radius);
@@ -1541,7 +1556,7 @@ button:disabled {
 .edit-image {
   display: block;
   max-width: 100%;
-  max-height: 100%;
+  max-height: inherit;
   object-fit: contain;
 }
 
@@ -4225,3 +4240,27 @@ button:disabled {
   border-radius: var(--radius-sm);
   color: var(--text);
 }
+
+.user-chip-name small {
+  display: block;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-advanced summary {
+  cursor: pointer;
+  padding: .8rem 0;
+  font-weight: 500;
+}
+
+.feedback-review {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.feedback-shot[data-expanded=true] { flex-basis: 100%; }
+.feedback-shot[data-expanded=true] .feedback-review { width: 100%; cursor: zoom-out; }
+.feedback-shot[data-expanded=true] .feedback-thumb { width: 100%; height: auto; }

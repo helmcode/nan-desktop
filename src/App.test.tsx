@@ -215,6 +215,24 @@ describe("chat shell", () => {
     expect(screen.queryByRole("button", { name: "Listen" })).toBeNull();
   });
 
+  it("expands Files to show only recorded artifacts (S21)", async () => {
+    resetTauri(
+      chatHandlers([
+        row(1, "user", "make a pdf"),
+        {
+          ...row(2, "assistant", "Saved to `/Users/ana/Proyecto/report.pdf`, not /etc/x.pdf"),
+          artifacts: [{ path: "/Users/ana/Proyecto/report.pdf", kind: "file" }],
+        },
+      ]),
+    );
+    renderApp("en");
+    const files = await screen.findByRole("button", { name: /^Files\s*\d/, expanded: false });
+    expect(screen.queryByRole("button", { name: "Open preview: report.pdf" })).toBeNull();
+    fireEvent.click(files);
+    expect(await screen.findByRole("button", { name: "Open preview: report.pdf" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open preview: x.pdf" })).toBeNull();
+  });
+
   it("shows every file a reply produced as a chip, even when the text never names it (round 3)", async () => {
     resetTauri(
       chatHandlers([
@@ -483,6 +501,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await screen.findByText("hi");
     await openSettings("Working folders");
 
+    fireEvent.click(screen.getByText("Advanced options"));
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -501,6 +520,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await screen.findByText("hi");
     await openSettings("Working folders");
 
+    fireEvent.click(screen.getByText("Advanced options"));
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();

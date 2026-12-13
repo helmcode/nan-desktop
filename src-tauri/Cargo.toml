@@ -1,6 +1,6 @@
 [package]
 name = "nan-desktop"
-version = "0.2.25"
+version = "0.2.26"
 description = "nan-desktop — native desktop app for the NaN and Helmcode inference platforms (Tauri v2, no third parties)"
 authors = ["Helmcode S.L."]
 edition = "2024"
@@ -75,6 +75,7 @@ base64 = "0.23"
 icu_normalizer = "2"
 # Unicode case folding for searches in tool output and attached documents.
 unicase = "2.10"
+unicode-segmentation = "1"
 # Shared skills (S4): content hash of a bundle (share link + the offline
 # cache file name). Already in the tree transitively.
 sha2 = "0.11"

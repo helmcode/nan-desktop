@@ -184,3 +184,45 @@ it("separates the same Helmcode account's projects by current organization even 
   click("Try again");
   expect(await screen.findByText("Private campaign")).toBeTruthy();
 });
+
+it("resolves linked web pages and documents from the original message even after reordering", async () => {
+  const { webcrypto } = await import("node:crypto");
+  vi.stubGlobal("crypto", webcrypto);
+  const onFile = vi.fn();
+  let messageId = 12;
+  const files = ["/private/one/site.html", "/private/two/report.pdf"].map(path => ({ kind: "file", path }));
+  resetTauri({
+    video_list: () => [],
+    messages_list: () => [
+      { id: messageId, conversation_id: 8, artifacts: files },
+      { id: messageId + 1, conversation_id: 8, artifacts: files },
+      { id: 12, conversation_id: 9, artifacts: [{ kind: "file", path: "/other/other.pdf" }] },
+    ],
+  });
+  const ui = () => render(<I18nProvider initial="en">
+    <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} onFile={onFile}
+      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+  </I18nProvider>);
+  const first = ui();
+  create("Files");
+  click("Link file");
+  await screen.findByRole("button", { name: "site.html" });
+  expect(screen.queryByText("other.pdf")).toBeNull();
+  expect(screen.queryByRole("img", { hidden: true })).toBeNull();
+  click("site.html");
+  expect(JSON.stringify(readProjects("nan", "ana"))).not.toMatch(/private|site/);
+  first.unmount();
+  messageId = 42; // Sync replaces text rows with newly allocated ids.
+  files.reverse();
+  const second = ui();
+  click("Files");
+  fireEvent.click(await screen.findByRole("button", { name: "site.html" }));
+  expect(onFile).toHaveBeenCalledWith("/private/one/site.html", 8);
+  second.unmount();
+  files.pop();
+  ui();
+  click("Files");
+  fireEvent.click(await screen.findByRole("button", { name: "Unlink Unavailable file" }));
+  expect(readProjects("nan", "ana")?.[0].links).toEqual([]);
+  vi.unstubAllGlobals();
+});

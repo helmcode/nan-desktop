@@ -51,6 +51,7 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize, Serializer};
+use unicode_segmentation::UnicodeSegmentation;
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -870,14 +871,35 @@ pub struct AttachmentInput {
     pub id: String,
     #[serde(default)]
     pub text: Option<String>,
+    /// The extractor omitted part of the document before sending its text.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
-/// Cut `text` to at most `max` characters; `true` when something was cut.
+/// Keep whole graphemes within a Unicode scalar budget.
 pub(crate) fn cap_text(text: &str, max: usize) -> (String, bool) {
-    match text.char_indices().nth(max) {
-        Some((cut, _)) => (text[..cut].to_string(), true),
-        None => (text.to_string(), false),
+    if text.len() > max {
+        let mut remaining = max;
+        for (index, grapheme) in text.grapheme_indices(true) {
+            let Some(next) = remaining.checked_sub(grapheme.chars().count()) else {
+                return (text[..index].to_string(), true);
+            };
+            remaining = next;
+        }
     }
+    (text.to_string(), false)
+}
+
+/// Strip trailing whitespace only at grapheme boundaries.
+fn trim_document_end(text: &str) -> &str {
+    let mut end = text.len();
+    for grapheme in text.graphemes(true).rev() {
+        if !grapheme.chars().all(char::is_whitespace) {
+            break;
+        }
+        end -= grapheme.len();
+    }
+    &text[..end]
 }
 
 /// Turn the composer's staged attachments into stored records, in order:
@@ -931,9 +953,10 @@ pub fn commit(
             }
             .replace('\0', "");
             let limit = MAX_DOC_CHARS.min(doc_budget);
-            let (text, cut) = cap_text(raw.trim_end(), limit);
+            let (mut text, cut) = cap_text(&raw, limit);
+            text.truncate(trim_document_end(&text).len());
             doc_budget -= text.chars().count();
-            record.truncated = cut;
+            record.truncated = cut || (entry.kind != AttachmentKind::Zip && input.truncated);
             record.text = Some(text);
         }
         records.push(record);
@@ -1110,11 +1133,11 @@ pub const UNTRUSTED_NOTE: &str = "Text inside <attached_file> blocks and image d
 
 /// The delimited block of a document's extracted text.
 pub fn document_block(record: &AttachmentRecord) -> String {
-    let text = record.text.as_deref().unwrap_or("").trim_end();
-    let body = if text.trim().is_empty() {
-        "[no readable text was found in this file]".to_string()
-    } else if record.truncated {
+    let text = trim_document_end(record.text.as_deref().unwrap_or_default());
+    let body = if record.truncated {
         format!("{text}\n{TRUNCATED_NOTE}")
+    } else if text.is_empty() {
+        "[no readable text was found in this file]".to_string()
     } else {
         text.to_string()
     };
@@ -1892,6 +1915,7 @@ mod tests {
         let mut records = commit(
             &state,
             &[AttachmentInput {
+                truncated: false,
                 id: id.clone(),
                 text: Some("ignored".into()),
             }],
@@ -1976,6 +2000,66 @@ mod tests {
     }
 
     #[test]
+    fn cap_text_keeps_only_whole_graphemes_within_the_scalar_budget() {
+        for cluster in ["e\u{301}", "👩‍💻", "🇪🇸", "👍🏽", "\r\n"] {
+            let text = format!("🌊{cluster}x");
+            let limit = 1 + cluster.chars().count();
+            assert_eq!(cap_text(&text, limit - 1), ("🌊".into(), true));
+            assert_eq!(cap_text(&text, limit), (format!("🌊{cluster}"), true));
+        }
+    }
+
+    #[test]
+    fn commit_preserves_whitespace_inside_the_last_grapheme() -> Result<(), String> {
+        let (_tmp, app) = app();
+        let state = AttachmentsState::default();
+        let prefix = format!("{}\u{600} ", "a".repeat(MAX_DOC_CHARS - 2));
+        let input = AttachmentInput {
+            id: staged(&state, &app, "text.txt", b"x"),
+            text: Some(format!("{prefix}x")),
+            truncated: false,
+        };
+        let records = commit(&state, &[input]).map_err(|err| err.as_str())?;
+        assert!(records[0].truncated);
+        assert!(records[0].text.as_deref() == Some(prefix.as_str()));
+        assert!(document_block(&records[0]).contains(&format!("{prefix}\n{TRUNCATED_NOTE}")));
+        Ok(())
+    }
+
+    #[test]
+    fn commit_detects_whitespace_past_the_limit() -> Result<(), String> {
+        let (_tmp, app) = app();
+        let state = AttachmentsState::default();
+        let id = staged(&state, &app, "long.txt", b"x");
+        let prefix = "a".repeat(MAX_DOC_CHARS);
+        let input = serde_json::from_value(serde_json::json!({
+            "id": id, "text": format!("{prefix} ")
+        }))
+        .map_err(|err| err.to_string())?;
+        let records = commit(&state, &[input]).map_err(|err| err.as_str())?;
+        assert_eq!(records[0].text.as_deref(), Some(prefix.as_str()));
+        assert!(records[0].truncated);
+        assert!(document_block(&records[0]).contains(TRUNCATED_NOTE));
+        Ok(())
+    }
+
+    #[test]
+    fn sheet_extraction_cut_reaches_history_and_model() -> Result<(), String> {
+        let (_tmp, app) = app();
+        let state = AttachmentsState::default();
+        let id = staged(&state, &app, "rows.xlsx", b"PK");
+        let input = serde_json::from_value(serde_json::json!({
+            "id": id, "text": "item", "truncated": true
+        }))
+        .map_err(|err| err.to_string())?;
+        let records = commit(&state, &[input]).map_err(|err| err.as_str())?;
+        let stored = decode_records(encode_records(&records));
+        assert!(stored[0].view().truncated);
+        assert!(document_block(&stored[0]).contains(TRUNCATED_NOTE));
+        Ok(())
+    }
+
+    #[test]
     fn commit_moves_images_caps_text_and_consumes_the_staged_entries() {
         let (_tmp, app) = app();
         let state = AttachmentsState::default();
@@ -1987,10 +2071,12 @@ mod tests {
             &state,
             &[
                 AttachmentInput {
+                    truncated: false,
                     id: img.clone(),
                     text: Some("ignored".into()),
                 },
                 AttachmentInput {
+                    truncated: false,
                     id: doc.clone(),
                     text: Some(long),
                 },
@@ -2016,6 +2102,7 @@ mod tests {
             commit(
                 &state,
                 &[AttachmentInput {
+                    truncated: false,
                     id: img.clone(),
                     text: None
                 }]
@@ -2032,6 +2119,7 @@ mod tests {
             commit(
                 &state,
                 &[AttachmentInput {
+                    truncated: false,
                     id: img,
                     text: None
                 }]
@@ -2046,6 +2134,7 @@ mod tests {
         let state = AttachmentsState::default();
         let many: Vec<AttachmentInput> = (0..11)
             .map(|i| AttachmentInput {
+                truncated: false,
                 id: format!("x{i}"),
                 text: None,
             })
@@ -2055,6 +2144,7 @@ mod tests {
             commit(
                 &state,
                 &[AttachmentInput {
+                    truncated: false,
                     id: "nope".into(),
                     text: None
                 }]
@@ -2067,10 +2157,12 @@ mod tests {
                 &state,
                 &[
                     AttachmentInput {
+                        truncated: false,
                         id: a.clone(),
                         text: None
                     },
                     AttachmentInput {
+                        truncated: false,
                         id: a.clone(),
                         text: None
                     }
@@ -2087,6 +2179,7 @@ mod tests {
         let inputs: Vec<AttachmentInput> = ids
             .iter()
             .map(|id| AttachmentInput {
+                truncated: false,
                 id: id.clone(),
                 text: Some("z".repeat(MAX_DOC_CHARS)),
             })
@@ -2124,6 +2217,7 @@ mod tests {
         let inputs: Vec<AttachmentInput> = ids
             .iter()
             .map(|id| AttachmentInput {
+                truncated: false,
                 id: id.clone(),
                 text: None,
             })
