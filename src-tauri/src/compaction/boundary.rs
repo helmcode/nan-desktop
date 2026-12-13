@@ -88,10 +88,11 @@ pub fn over_threshold(measured: u64, window: Option<u64>) -> bool {
 pub fn project(
     conn: &Connection,
     conversation_id: i64,
-    rows: Vec<ChatMessageRow>,
+    mut rows: Vec<ChatMessageRow>,
     window: Option<u64>,
     mut measure: impl FnMut(&[ChatMessageRow]) -> u64,
 ) -> Vec<ChatMessageRow> {
+    attachments::explain_synced_documents(&mut rows);
     let Some(tail) = tail_start(&rows) else {
         return rows;
     };

@@ -1429,9 +1429,7 @@ async fn run_chat_stream(
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
-    if read_attachment::offered(&rows) {
-        offered_tools.push(read_attachment::tool_definition());
-    }
+    read_attachment::offer(&rows, &mut offered_tools);
     // Past the trim threshold, older documents travel as references.
     let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
     // The loader is borrowed only inside this block, so the reply stays Send.
@@ -1577,41 +1575,43 @@ async fn run_chat_stream(
         let mut screenshots: Vec<String> = Vec::new();
         for call in &round_out.tool_calls {
             let tool_started = std::time::Instant::now();
-            let (content, produced, declared) =
-                if crate::browser::tools::is_browser_tool(&call.name) {
-                    let _ = window.emit(
-                        "chat://activity",
-                        ActivityPayload {
-                            conversation_id,
-                            activity: Some(activity_for_tool(&call.name)),
-                        },
-                    );
-                    let run = crate::browser::run_model_tool(
-                        &app,
-                        &profile_id,
-                        conversation_id,
-                        crate::browser::tools::Offer::new(&model, browser_backend),
-                        &browser_title,
-                        &call.name,
-                        &call.arguments,
-                    )
-                    .await;
-                    screenshots.extend(run.image);
-                    (run.content, Vec::new(), Vec::new())
-                } else {
-                    run_tool_call(
-                        &app,
-                        &window,
-                        &dir,
-                        &profile_id,
-                        conversation_id,
-                        call,
-                        &mut sources,
-                        share_tool,
-                        &mut shares,
-                    )
-                    .await
-                };
+            let _ = window.emit(
+                "chat://activity",
+                ActivityPayload {
+                    conversation_id,
+                    activity: Some(activity_for_tool(&call.name)),
+                },
+            );
+            let (content, produced, declared) = if call.name == read_attachment::TOOL_NAME {
+                let content = read_attachment::run(&conn, conversation_id, &call.arguments);
+                (content, Vec::new(), Vec::new())
+            } else if crate::browser::tools::is_browser_tool(&call.name) {
+                let run = crate::browser::run_model_tool(
+                    &app,
+                    &profile_id,
+                    conversation_id,
+                    crate::browser::tools::Offer::new(&model, browser_backend),
+                    &browser_title,
+                    &call.name,
+                    &call.arguments,
+                )
+                .await;
+                screenshots.extend(run.image);
+                (run.content, Vec::new(), Vec::new())
+            } else {
+                run_tool_call(
+                    &app,
+                    &window,
+                    &dir,
+                    &profile_id,
+                    conversation_id,
+                    call,
+                    &mut sources,
+                    share_tool,
+                    &mut shares,
+                )
+                .await
+            };
             tracker.tool_calls += 1;
             // Metadata only: registry name, outcome class, duration. Capped
             // per turn (the rest is counted in `turn_end.tool_calls`).
@@ -2180,18 +2180,6 @@ async fn run_tool_call(
     Vec<chat_store::Artifact>,
     Vec<tools::DeclaredOutput>,
 ) {
-    let activity = activity_for_tool(&call.name);
-    let _ = window.emit(
-        "chat://activity",
-        ActivityPayload {
-            conversation_id,
-            activity: Some(activity),
-        },
-    );
-    if call.name == read_attachment::TOOL_NAME {
-        let content = read_attachment::run(app_data, conversation_id, &call.arguments);
-        return (content, Vec::new(), Vec::new());
-    }
     if call.name == web_search::TOOL_NAME {
         let results = match web_search::parse_query(&call.arguments) {
             Some(query) => web_search::search(profile_id, &query).await,

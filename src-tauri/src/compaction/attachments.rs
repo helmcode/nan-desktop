@@ -13,6 +13,47 @@ pub const REATTACH_MAX: usize = 5;
 pub const REATTACH_MAX_TOKENS: usize = 5_000;
 /// The fixed end of every reference line.
 pub const REFERENCE_END: &str = "Call read_attachment to read it.]";
+const SYNC_END: &str =
+    "for availability. The text is only stored on the device where the user attached it.]";
+pub(super) const SYNC_PREFIX: &str = "synced-";
+
+/// The final paragraph produced by `sync_content` contains only file and image markers.
+pub(super) fn has_file_marker(content: &str) -> bool {
+    let markers = content
+        .rsplit_once("\n\n")
+        .map_or(content, |(_, tail)| tail);
+    let mut file = false;
+    for line in markers.lines() {
+        let Some(marker) = line.strip_suffix(']') else {
+            return false;
+        };
+        if marker
+            .strip_prefix("[Attached file: ")
+            .is_some_and(|name| !name.is_empty())
+        {
+            file = true;
+        } else if !marker.starts_with("[Image: ") {
+            return false;
+        }
+    }
+    file
+}
+
+pub(super) fn has_synced_document(row: &ChatMessageRow) -> bool {
+    row.role == "user" && row.attachments.is_empty() && has_file_marker(&row.content)
+}
+
+/// Synced documents share a message-local availability reference. Their ids never travel.
+pub(super) fn explain_synced_documents(rows: &mut [ChatMessageRow]) {
+    for row in rows {
+        if has_synced_document(row) {
+            row.content.push_str(&format!(
+                "\n[Synced documents above. Call read_attachment with id \"{SYNC_PREFIX}{}\" {SYNC_END}",
+                row.id
+            ));
+        }
+    }
+}
 
 /// The line that stands in for a document the request no longer carries.
 pub fn reference(record: &AttachmentRecord) -> String {
@@ -30,7 +71,7 @@ pub fn reference(record: &AttachmentRecord) -> String {
 
 /// Whether a user message carries at least one reference line.
 pub fn has_reference(row: &ChatMessageRow) -> bool {
-    row.role == "user" && row.content.contains(REFERENCE_END)
+    row.role == "user" && (row.content.contains(REFERENCE_END) || row.content.ends_with(SYNC_END))
 }
 
 fn thousands(n: usize) -> String {

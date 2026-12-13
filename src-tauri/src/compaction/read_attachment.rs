@@ -1,14 +1,13 @@
 //! `read_attachment`: the model reads back a document of the current
 //! conversation that the request carries only as a reference line.
 
-use std::path::Path;
-
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::attachments::{AttachmentRecord, UNTRUSTED_NOTE, decode_records, neutralize_delimiters};
-use crate::chat_store::{self, ChatMessageRow};
+use super::attachments::{SYNC_PREFIX, has_file_marker, has_synced_document};
+use crate::attachments::{AttachmentRecord, UNTRUSTED_NOTE, neutralize_delimiters};
+use crate::chat_store::ChatMessageRow;
 
 pub const TOOL_NAME: &str = "read_attachment";
 /// Most characters one call returns, and the default.
@@ -27,6 +26,7 @@ pub fn tool_definition() -> Value {
             "name": TOOL_NAME,
             "description": "Read a document the user attached earlier in this conversation, \
                 named in the history by a line like [Document \"name\" (N characters), id ...]. \
+                For synced documents, use the id by the file markers to check availability. \
                 Returns up to `limit` characters from `offset`. With `match`, returns only the \
                 lines that contain that text (case-insensitive), each with its character offset; \
                 a matching line longer than `limit` is cut.",
@@ -58,10 +58,17 @@ pub fn tool_definition() -> Value {
 
 /// Offered once a user message of the conversation has a document, so the
 /// tool list stays the same from then on.
-pub fn offered(rows: &[ChatMessageRow]) -> bool {
+pub(super) fn offered(rows: &[ChatMessageRow]) -> bool {
     rows.iter().any(|row| {
-        row.role == "user" && row.attachments.iter().any(|record| !record.kind.is_image())
+        has_synced_document(row)
+            || (row.role == "user" && row.attachments.iter().any(|record| !record.kind.is_image()))
     })
+}
+
+pub fn offer(rows: &[ChatMessageRow], tools: &mut Vec<Value>) {
+    if offered(rows) {
+        tools.push(tool_definition());
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,7 +83,7 @@ struct Arguments {
 }
 
 /// The tool result for the model's raw `arguments`.
-pub fn run(dir: &Path, conversation_id: i64, arguments: &str) -> String {
+pub fn run(conn: &Connection, conversation_id: i64, arguments: &str) -> String {
     let Ok(arguments) = serde_json::from_str::<Arguments>(arguments) else {
         return failure(
             "invalid_call",
@@ -84,8 +91,8 @@ pub fn run(dir: &Path, conversation_id: i64, arguments: &str) -> String {
              offset and limit, when given, must be non-negative integers.",
         );
     };
-    match chat_store::open_db(dir) {
-        Ok(conn) => read(&conn, conversation_id, &arguments),
+    match read(conn, conversation_id, &arguments) {
+        Ok(result) => result,
         Err(_) => failure(
             "unavailable",
             "The conversation could not be read. Try again.",
@@ -93,20 +100,60 @@ pub fn run(dir: &Path, conversation_id: i64, arguments: &str) -> String {
     }
 }
 
-fn read(conn: &Connection, conversation_id: i64, arguments: &Arguments) -> String {
-    let rows = chat_store::list_messages(conn, conversation_id).unwrap_or_default();
-    let found = rows
-        .iter()
-        .filter(|row| row.role == "user")
-        .flat_map(|row| row.attachments.iter())
-        .find(|record| record.id == arguments.id);
-    let Some(record) = found else {
-        return if has_local_text(&rows) || elsewhere(conn, conversation_id, &arguments.id) {
-            failure("not_found", NOT_FOUND)
-        } else {
-            failure("not_on_device", NOT_ON_DEVICE)
-        };
-    };
+fn read(
+    conn: &Connection,
+    conversation_id: i64,
+    arguments: &Arguments,
+) -> rusqlite::Result<String> {
+    if let Some(message_id) = arguments
+        .id
+        .strip_prefix(SYNC_PREFIX)
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        let marker = conn
+            .query_row(
+                "SELECT content FROM messages WHERE conversation_id = ?1 AND id = ?2
+                 AND role = 'user' AND attachments IS NULL",
+                (conversation_id, message_id),
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if marker.as_deref().is_some_and(has_file_marker) {
+            return Ok(failure("not_on_device", NOT_ON_DEVICE));
+        }
+    }
+
+    let mut stmt = conn.prepare_cached(
+        "SELECT attachments FROM messages
+         WHERE conversation_id = ?1 AND role = 'user' AND attachments IS NOT NULL
+         ORDER BY id",
+    )?;
+    let mut rows = stmt.query([conversation_id])?;
+    let mut has_local_text = false;
+    while let Some(row) = rows.next()? {
+        let raw = row.get_ref(0)?.as_str()?;
+        let records: Vec<AttachmentRecord> = serde_json::from_str(raw).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        for record in &records {
+            if record.id == arguments.id {
+                return Ok(page(record, arguments));
+            }
+            has_local_text |= !record.kind.is_image() && record.text.is_some();
+        }
+    }
+    Ok(if has_local_text {
+        failure("not_found", NOT_FOUND)
+    } else {
+        failure("not_on_device", NOT_ON_DEVICE)
+    })
+}
+
+fn page(record: &AttachmentRecord, arguments: &Arguments) -> String {
     if record.kind.is_image() {
         return failure(
             "not_a_document",
@@ -134,13 +181,18 @@ fn read(conn: &Connection, conversation_id: i64, arguments: &Arguments) -> Strin
             (body.to_string(), (end < total).then_some(end), None)
         }
     };
+    let body = if matches.is_some() {
+        body.trim_end()
+    } else {
+        &body
+    };
     let mut result = json!({
         "ok": true,
         "name": record.name,
         "total_chars": total,
         "offset": offset,
         "next_offset": next,
-        "content": block(record, &body),
+        "content": block(record, body),
         "note": UNTRUSTED_NOTE,
     });
     if let Some(matches) = matches {
@@ -150,36 +202,6 @@ fn read(conn: &Connection, conversation_id: i64, arguments: &Arguments) -> Strin
         result["cut_when_attached"] = json!(true);
     }
     result.to_string()
-}
-
-/// Whether a user message of this conversation has a document with its
-/// text on this device, so an unknown id is a wrong id rather than a
-/// document attached on another device.
-fn has_local_text(rows: &[ChatMessageRow]) -> bool {
-    rows.iter()
-        .filter(|row| row.role == "user")
-        .flat_map(|row| row.attachments.iter())
-        .any(|record| !record.kind.is_image() && record.text.is_some())
-}
-
-/// Whether another local conversation has an attachment with this id.
-fn elsewhere(conn: &Connection, conversation_id: i64, id: &str) -> bool {
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT attachments FROM messages
-         WHERE conversation_id != ?1 AND role = 'user' AND instr(attachments, ?2) > 0",
-    ) else {
-        return false;
-    };
-    let Ok(columns) = stmt.query_map(rusqlite::params![conversation_id, id], |row| {
-        row.get::<_, Option<String>>(0)
-    }) else {
-        return false;
-    };
-    columns.flatten().any(|raw| {
-        decode_records(raw)
-            .iter()
-            .any(|record: &AttachmentRecord| record.id == id)
-    })
 }
 
 /// Up to `limit` characters of `text` from character `offset`.
@@ -232,7 +254,7 @@ fn block(record: &AttachmentRecord, body: &str) -> String {
     format!(
         "<attached_file name=\"{}\">\n{}\n</attached_file>",
         record.name,
-        neutralize_delimiters(body.trim_end())
+        neutralize_delimiters(body)
     )
 }
 
