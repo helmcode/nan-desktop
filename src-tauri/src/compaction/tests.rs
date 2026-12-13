@@ -6,7 +6,7 @@ use super::attachments::{REATTACH_MAX, has_reference, project, reference};
 use super::{boundary, read_attachment};
 use crate::attachments::{AttachmentKind, AttachmentRecord, UNTRUSTED_NOTE};
 use crate::chat_store::{self, ChatMessageRow};
-use crate::context::usage;
+use crate::context::{estimate, usage};
 
 const LARGE: usize = 50_000;
 const SMALL: usize = 2_000;
@@ -133,6 +133,28 @@ fn reattach_keeps_the_five_newest_small_documents() {
 }
 
 #[test]
+fn reattach_keeps_5000_rendered_tokens_and_references_5001() {
+    let (_dir, conn, conv) = db();
+    let at_limit = doc("limit", 15_334);
+    let above = doc("above", 15_335);
+    for (record, expected) in [(&at_limit, 5_000), (&above, 5_001)] {
+        let block = crate::attachments::document_block(record);
+        assert_eq!(estimate::tokens(block.chars().count()), expected);
+    }
+
+    let kept = turn(&conn, conv, &[at_limit]);
+    let masked = turn(&conn, conv, std::slice::from_ref(&above));
+    let before = turn(&conn, conv, &[]);
+    let stored = rows(&conn, conv);
+    let projected = project(&stored, Some(before));
+
+    assert_eq!(find(&projected, kept), find(&stored, kept));
+    let row = find(&projected, masked);
+    assert!(row.attachments.is_empty());
+    assert_eq!(row.content, format!("look\n\n{}", reference(&above)));
+}
+
+#[test]
 fn mixed_documents_keep_their_order_in_the_request() {
     let (_dir, conn, conv) = db();
     let records = [
@@ -219,6 +241,28 @@ fn below_the_threshold_the_request_is_unchanged() {
     let out = boundary::project(&conn, conv, stored.clone(), window, tokens);
     assert_eq!(out, stored);
     assert_eq!(boundary::load(&conn, conv), None);
+}
+
+#[test]
+fn boundary_stays_put_at_60_percent_and_advances_at_61() {
+    let (_dir, conn, conv) = db();
+    let old = doc("old", LARGE);
+    let first = turn(&conn, conv, std::slice::from_ref(&old));
+    let tail = turn(&conn, conv, &[doc("tail", LARGE)]);
+    turn(&conn, conv, &[]);
+    turn(&conn, conv, &[]);
+    let stored = rows(&conn, conv);
+
+    let at_limit = boundary::project(&conn, conv, stored.clone(), Some(100), |_| 60);
+    assert_eq!(boundary::load(&conn, conv), None);
+    assert_eq!(at_limit, stored);
+
+    let above = boundary::project(&conn, conv, stored.clone(), Some(100), |_| 61);
+    assert_eq!(boundary::load(&conn, conv), Some(tail));
+    let row = find(&above, first);
+    assert!(row.attachments.is_empty());
+    assert_eq!(row.content, format!("look\n\n{}", reference(&old)));
+    assert_eq!(find(&above, tail), find(&stored, tail));
 }
 
 #[test]
