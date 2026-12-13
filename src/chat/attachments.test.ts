@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 const pdf = vi.hoisted(() => ({
+  pages: 2,
+  body: undefined as string | undefined,
   destroy: vi.fn(async () => {}),
   items: vi.fn((n: number) => [{ str: `Page ${n} line`, hasEOL: true }, { str: "end" }]),
 }));
@@ -8,9 +10,9 @@ vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => ({
     promise: Promise.resolve({
-      numPages: 2,
+      numPages: pdf.pages,
       getPage: async (n: number) => ({
-        getTextContent: async () => ({ items: pdf.items(n) }),
+        getTextContent: async () => ({ items: pdf.body !== undefined ? [{ str: pdf.body }] : pdf.items(n) }),
       }),
     }),
     destroy: pdf.destroy,
@@ -31,7 +33,7 @@ import {
   pendingAsMessageAttachments,
   withTimeout,
   clipboardImages,
-  extractText,
+  extractDocument,
   fileToBase64,
   formatSize,
   pastedName,
@@ -39,7 +41,7 @@ import {
 
 describe("attachment helpers", () => {
   async function extractFile(kind: "text" | "sheet", bytes: Uint8Array) {
-    const extracted = await extractText(kind, bytes);
+    const extracted = await extractDocument(kind, bytes);
     const item = { id: "doc", name: "file", kind, size: bytes.length, previewPath: null, status: "ready", ...extracted } as const;
     return { payload: attachmentPayload([item])[0], chip: pendingAsMessageAttachments([item])[0] };
   }
@@ -79,7 +81,7 @@ describe("attachment helpers", () => {
 
   it("keeps spaces joined to graphemes at PDF page boundaries", async () => {
     pdf.items.mockReturnValueOnce([{ str: "  \u0301text\u0600  " }]);
-    const result = await extractText("pdf", new Uint8Array([1]));
+    const result = await extractDocument("pdf", new Uint8Array([1]));
     expect(result.text).toBe(" \u0301text\u0600 \n\nPage 2 line\nend");
   });
 
@@ -165,24 +167,65 @@ describe("attachment helpers", () => {
 
   it("extracts plain text, PDF pages, Word text and every sheet locally", async () => {
     const enc = new TextEncoder();
-    expect((await extractText("text", enc.encode("hola\u0000 mundo"))).text).toBe("hola mundo");
-    expect((await extractText("other", enc.encode("{\"a\":1}"))).text).toBe('{"a":1}');
-    expect((await extractText("pdf", new Uint8Array([1]))).text).toBe("Page 1 line\nend\n\nPage 2 line\nend");
+    expect((await extractDocument("text", enc.encode("hola\u0000 mundo"))).text).toBe("hola mundo");
+    expect((await extractDocument("other", enc.encode("{\"a\":1}"))).text).toBe('{"a":1}');
+    expect((await extractDocument("pdf", new Uint8Array([1]))).text).toBe("Page 1 line\nend\n\nPage 2 line\nend");
     expect(pdf.destroy).toHaveBeenCalled();
-    expect((await extractText("docx", new Uint8Array([1]))).text).toBe("Word body text");
-    expect((await extractText("image", new Uint8Array([1]))).text).toBe("");
+    expect((await extractDocument("docx", new Uint8Array([1]))).text).toBe("Word body text");
+    expect((await extractDocument("image", new Uint8Array([1]))).text).toBe("");
 
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["Mes", "Total"], ["Enero", 10]]), "Ventas");
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["x"]]), "Notas");
     const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
-    expect((await extractText("sheet", bytes)).text).toBe("## Sheet: Ventas\nMes,Total\nEnero,10\n\n## Sheet: Notas\nx");
-    expect((await extractText("sheet", enc.encode("a,b\n1,2"))).text).toBe("a,b\n1,2");
+    expect((await extractDocument("sheet", bytes)).text).toBe("## Sheet: Ventas\nMes,Total\nEnero,10\n\n## Sheet: Notas\nx");
+    expect((await extractDocument("sheet", enc.encode("a,b\n1,2"))).text).toBe("a,b\n1,2");
+  });
+
+  it.each([[11, 4540], [10, 4700]])("keeps all text and page offsets for a %i-page PDF", async (count, size) => {
+    try {
+      pdf.pages = count;
+      pdf.body = "x".repeat(size - 1) + "!";
+      const result = await extractDocument("pdf", new Uint8Array());
+      const text = Array(count).fill(pdf.body).join("\n\n");
+      const starts = Array.from({ length: count }, (_, n) => n * (size + 2));
+      expect(result).toEqual({ text, truncated: false, pdf_pages: { count, starts } });
+      const file = stagedAsPending({ id: "book", kind: "pdf", size: 1, name: "book.pdf", preview_path: null });
+      expect(attachmentPayload([{ ...file, ...result }])).toEqual([{ id: "book", text, pdf_pages: { count, starts } }]);
+    } finally {
+      pdf.pages = 2;
+      pdf.body = undefined;
+    }
+  });
+
+  it("counts PDF offsets in Unicode characters and leaves blank documents empty", async () => {
+    try {
+      pdf.body = "📚\u0000";
+      expect(await extractDocument("pdf", new Uint8Array())).toEqual({
+        text: "📚\n\n📚", truncated: false, pdf_pages: { count: 2, starts: [0, 3] },
+      });
+      expect(await extractDocument("pdf", new Uint8Array(), 3)).toEqual({
+        text: "📚\n\n", truncated: true, pdf_pages: { count: 2, starts: [0, 3] },
+      });
+      pdf.body = "";
+      expect((await extractDocument("pdf", new Uint8Array())).text).toBe("");
+    } finally {
+      pdf.body = undefined;
+    }
+  });
+
+  it("sends page offsets and a cut flag together when a PDF grapheme crosses the cap", async () => {
+    pdf.items.mockReturnValueOnce([{ str: "📚" }]).mockReturnValueOnce([{ str: "Ae\u0301" }]);
+    const result = await extractDocument("pdf", new Uint8Array(), 5);
+    const file = stagedAsPending({ id: "doc", kind: "pdf", size: 1, name: "doc.pdf", preview_path: null });
+    expect(attachmentPayload([{ ...file, ...result }])).toEqual([{
+      id: "doc", text: "📚\n\nA", truncated: true, pdf_pages: { count: 2, starts: [0, 3] },
+    }]);
   });
 
   it("caps long documents for the core", async () => {
     const long = new TextEncoder().encode("z".repeat(MAX_DOC_CHARS * 2));
-    const result = await extractText("text", long);
+    const result = await extractDocument("text", long);
     expect(result.text).toHaveLength(MAX_DOC_CHARS);
     expect(result.truncated).toBe(true);
   });
@@ -216,13 +259,13 @@ describe("attachment helpers", () => {
 
   it("decodes CSV and text as UTF-8 without a BOM, or Windows-1252, never mojibake", async () => {
     const utf8 = new TextEncoder().encode("Nombre;Ciudad\nJosé;Cádiz\n");
-    expect((await extractText("sheet", utf8)).text).toBe("Nombre,Ciudad\nJosé,Cádiz");
+    expect((await extractDocument("sheet", utf8)).text).toBe("Nombre,Ciudad\nJosé,Cádiz");
     // "José;Cádiz" in Windows-1252 (é = 0xE9, á = 0xE1).
     const cp1252 = new Uint8Array([0x4a, 0x6f, 0x73, 0xe9, 0x3b, 0x43, 0xe1, 0x64, 0x69, 0x7a]);
-    expect((await extractText("sheet", cp1252)).text).toBe("José,Cádiz");
-    expect((await extractText("text", cp1252)).text).toBe("José;Cádiz");
+    expect((await extractDocument("sheet", cp1252)).text).toBe("José,Cádiz");
+    expect((await extractDocument("text", cp1252)).text).toBe("José;Cádiz");
     const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("añadir")]);
-    expect((await extractText("text", bom)).text).toBe("añadir");
+    expect((await extractDocument("text", bom)).text).toBe("añadir");
   });
 
   it("reads only the first rows and columns of a huge sheet", async () => {

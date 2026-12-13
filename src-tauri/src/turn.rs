@@ -579,7 +579,7 @@ pub struct TurnTracker {
     pub tool_calls: usize,
     pub truncated_outputs: usize,
     pub masked_batches: usize,
-    finished: bool,
+    report_on_drop: bool,
 }
 
 impl TurnTracker {
@@ -593,8 +593,15 @@ impl TurnTracker {
             tool_calls: 0,
             truncated_outputs: 0,
             masked_batches: 0,
-            finished: false,
+            report_on_drop: true,
         }
+    }
+
+    /// A child has its own tool budget but reports through its run, not turn telemetry.
+    pub(crate) fn for_subagent(model: &str) -> Self {
+        let mut tracker = Self::start("", model, false);
+        tracker.report_on_drop = false;
+        tracker
     }
 
     fn summary(&self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
@@ -614,7 +621,7 @@ impl TurnTracker {
 
     /// The turn ended: build its summary and report it.
     pub fn finish(mut self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
-        self.finished = true;
+        self.report_on_drop = false;
         let summary = self.summary(reason, error_kind);
         report_turn(&summary);
         summary
@@ -623,7 +630,7 @@ impl TurnTracker {
 
 impl Drop for TurnTracker {
     fn drop(&mut self) {
-        if !self.finished {
+        if self.report_on_drop {
             report_turn(&self.summary(TurnEndReason::UserStop, None));
         }
     }
@@ -1037,6 +1044,7 @@ pub(crate) mod tests {
             text: None,
             truncated: false,
             description: description.map(str::to_string),
+            pdf_pages: None,
             vision_rejected: false,
         }
     }
@@ -1136,6 +1144,7 @@ pub(crate) mod tests {
             text: Some("Step one.".into()),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         let rows = vec![with_attachments(msg(1, "user", "read", None), vec![doc])];

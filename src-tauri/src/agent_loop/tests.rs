@@ -15,6 +15,7 @@ use super::*;
 /// Records every call the loop makes.
 #[derive(Debug, Default)]
 pub(crate) struct Fake {
+    stored_reply: Option<(rusqlite::Connection, i64)>,
     rounds: usize,
     begun: usize,
     deltas: Vec<String>,
@@ -37,6 +38,14 @@ pub(crate) struct Fake {
 const REPLY_ID: i64 = 7;
 
 impl Fake {
+    pub(crate) fn storing(dir: &std::path::Path, row: i64) -> Result<Self, String> {
+        let conn = crate::chat_store::open_db(dir)?;
+        Ok(Self {
+            stored_reply: Some((conn, row)),
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn with_history(
         rows: Vec<crate::chat_store::ChatMessageRow>,
         plain: Vec<Value>,
@@ -65,11 +74,18 @@ impl Host for Fake {
     }
 
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind> {
+        if let Some((conn, row)) = &self.stored_reply {
+            chat::flush_reply(conn, Some(*row), text)?;
+        }
         self.flushes.push(text.to_string());
         Ok(())
     }
 
-    async fn dispatch(&mut self, call: &ToolCall) -> ToolResult {
+    async fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        _budget: &crate::context::TurnBudget,
+    ) -> ToolResult {
         self.events.push(format!("start {}", call.id));
         tokio::task::yield_now().await;
         self.events.push(format!("end {}", call.id));

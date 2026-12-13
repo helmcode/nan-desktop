@@ -55,6 +55,7 @@ fn file() -> AttachmentRecord {
         path: None,
         truncated: false,
         description: None,
+        pdf_pages: None,
         vision_rejected: false,
     }
 }

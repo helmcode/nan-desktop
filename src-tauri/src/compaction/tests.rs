@@ -28,6 +28,7 @@ fn doc(id: &str, chars: usize) -> AttachmentRecord {
         text: Some("x".repeat(chars)),
         truncated: false,
         description: None,
+        pdf_pages: None,
         vision_rejected: false,
     }
 }
@@ -663,6 +664,180 @@ fn sqlite_read_failure_asks_for_retry() -> rusqlite::Result<()> {
             .as_str()
             .is_some_and(|m| m.contains("Try again"))
     );
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_cites_token_large_pdf_pages() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, conn, conv) = db();
+    let pages: Vec<_> = (0..10)
+        .map(|n| format!("Fact {n}{}", "x".repeat(4694)))
+        .collect();
+    let record = serde_json::from_value(json!({
+        "kind":"pdf", "id":"book", "name":"book.pdf", "size":47018,
+        "text":pages.join("\n\n"),
+        "pdf_pages":{"count":10, "starts":(0..10).map(|n| n * 4702).collect::<Vec<_>>()}
+    }))?;
+    turn(&conn, conv, &[record]);
+    let first = call(&conn, conv, json!({"id":"book"}));
+    assert!(first.get("attachment_delegation").is_some());
+    assert_eq!(first["next_offset"], 8000);
+    let body = first["content"].as_str().ok_or("missing first chunk")?;
+    assert!(body.contains("Page 1 of 10") && body.contains("Page 2 of 10"));
+    let mut offset = 0;
+    let mut recovered = String::new();
+    loop {
+        let chunk = call(&conn, conv, json!({"id":"book", "offset":offset}));
+        let body = chunk["content"].as_str().ok_or("missing chunk")?;
+        let expected = format!("## Page {} of 10 [{offset}]", offset / 4702 + 1);
+        assert_eq!(body.lines().nth(1), Some(expected.as_str()));
+        let raw = body
+            .split_once('\n')
+            .and_then(|(_, s)| s.strip_suffix("\n</attached_file>"))
+            .ok_or("missing file delimiters")?;
+        recovered.extend(
+            raw.split_inclusive('\n')
+                .filter(|line| !line.starts_with("## Page ")),
+        );
+        let Some(next) = chunk["next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    assert_eq!(recovered, pages.join("\n\n"));
+    let hit = call(&conn, conv, json!({"id":"book", "match":"Fact 9"}));
+    let line = hit["content"].as_str().ok_or("missing match")?;
+    assert!(line.contains("Page 10 of 10") && line.contains("[42318]"));
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_only_for_large_unfocused_reads() -> Result<(), String> {
+    let (_dir, conn, conv) = db();
+    let pdf = |pages| AttachmentRecord {
+        kind: AttachmentKind::Pdf,
+        text: Some(vec!["A"; pages].join("\n\n")),
+        pdf_pages: Some(crate::attachments::PdfPages {
+            count: pages,
+            starts: (0..pages).map(|p| p * 3).collect(),
+        }),
+        ..doc(&format!("pdf{pages}"), 0)
+    };
+    turn(
+        &conn,
+        conv,
+        &[
+            doc("small", SMALL),
+            doc("boundary", 46_153),
+            doc("large", LARGE),
+            pdf(10),
+            pdf(11),
+        ],
+    );
+    for args in [
+        json!({"id":"small"}),
+        json!({"id":"boundary"}),
+        json!({"id":"pdf10"}),
+        json!({"id":"large", "match":"x"}),
+        json!({"id":"large", "limit":100}),
+        json!({"id":"large", "offset":8000}),
+    ] {
+        assert!(
+            call(&conn, conv, args)
+                .get("attachment_delegation")
+                .is_none()
+        );
+    }
+    let small = call(&conn, conv, json!({"id":"pdf10"}));
+    assert!(
+        !small["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Page "))
+    );
+    for id in ["large", "pdf11"] {
+        let result = call(&conn, conv, json!({"id":id}));
+        let hint = &result["attachment_delegation"];
+        assert_eq!(hint["tool"], crate::subagents::TOOL_NAME);
+        let task = crate::subagents::agents::parse_task(&hint["arguments"].to_string())
+            .map_err(|error| error.message)?;
+        assert_eq!(task.agent.name(), "explore");
+        for word in [
+            id,
+            "read_attachment",
+            "question",
+            "every fact",
+            "page",
+            "sheet",
+            "section",
+            "offset",
+        ] {
+            assert!(
+                task.prompt.contains(word),
+                "{word} missing from {}",
+                task.prompt
+            );
+        }
+        assert_eq!(result["note"], UNTRUSTED_NOTE);
+    }
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_survives_a_budget_preview() {
+    let (_dir, conn, conv) = db();
+    let mut record = doc("escaped", LARGE);
+    record.text = Some("\"".repeat(LARGE));
+    turn(&conn, conv, &[record]);
+    let call = crate::chat::ToolCall {
+        id: "read".into(),
+        name: read_attachment::TOOL_NAME.into(),
+        arguments: json!({"id":"escaped"}).to_string(),
+    };
+    let mut messages = Vec::new();
+    let mut tracker = crate::turn::TurnTracker::for_subagent("m");
+    crate::context::TurnBudget::default().push(
+        &mut messages,
+        0,
+        &call,
+        read_attachment::run(&conn, conv, &call.arguments),
+        &mut tracker,
+    );
+    assert_eq!(tracker.truncated_outputs, 1);
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("explore"))
+    );
+}
+
+#[test]
+fn attachment_delegation_keeps_all_pages_readable() -> Result<(), &'static str> {
+    let (_dir, conn, conv) = db();
+    turn(&conn, conv, &[doc("large", LARGE)]);
+    let mut offset = 0;
+    for _ in 0..LARGE.div_ceil(read_attachment::MAX_LIMIT) {
+        let result = call(
+            &conn,
+            conv,
+            json!({"id":"large","offset":offset,"match":"  "}),
+        );
+        assert_eq!(result.get("attachment_delegation").is_some(), offset == 0);
+        let body = result["content"]
+            .as_str()
+            .and_then(|block| block.lines().nth(1))
+            .ok_or("missing page")?;
+        assert_eq!(
+            body,
+            "x".repeat(read_attachment::MAX_LIMIT.min(LARGE - offset))
+        );
+        offset += body.len();
+        assert_eq!(
+            result["next_offset"],
+            json!((offset < LARGE).then_some(offset))
+        );
+    }
+    assert_eq!(offset, LARGE);
     Ok(())
 }
 

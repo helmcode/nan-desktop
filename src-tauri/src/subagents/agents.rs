@@ -1,6 +1,7 @@
 //! The built-in agents and the `task` call's arguments: which agent, what
 //! it may use, on which model it runs and how a bad call is answered.
 
+use crate::compaction::read_attachment;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -38,7 +39,13 @@ impl Agent {
     /// The tools this agent may use, before the workspace gating.
     pub fn allowlist(self) -> &'static [&'static str] {
         match self {
-            Agent::Explore => &["list_files", "read_file", crate::web_search::TOOL_NAME],
+            Agent::Explore => &[
+                "list_files",
+                "read_file",
+                crate::web_search::TOOL_NAME,
+                read_attachment::TOOL_NAME,
+                crate::context::read_output::TOOL_NAME,
+            ],
             Agent::General => &[
                 "list_files",
                 "read_file",
@@ -68,11 +75,22 @@ pub fn definition_name(definition: &Value) -> &str {
 /// allowlist. The catalog only holds file tools when the conversation has a
 /// workspace, and `run_command` only when the workspace allows it, so the
 /// gating is the parent's own. `task` is in no allowlist (depth 1).
-pub fn child_tools(catalog: &[Value], agent: Agent) -> Vec<Value> {
+pub fn child_tools(
+    workspace: Option<&crate::tools::Workspace>,
+    agent: Agent,
+    has_documents: bool,
+) -> Vec<Value> {
+    let mut catalog = crate::chat::tool_definitions(workspace);
+    if has_documents {
+        catalog.push(read_attachment::tool_definition());
+    }
     catalog
-        .iter()
-        .filter(|definition| agent.allowlist().contains(&definition_name(definition)))
-        .cloned()
+        .into_iter()
+        .filter(|definition| {
+            let name = definition_name(definition);
+            agent.allowlist().contains(&name)
+                && (has_documents || name != crate::context::read_output::TOOL_NAME)
+        })
         .collect()
 }
 

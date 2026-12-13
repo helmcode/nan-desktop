@@ -20,6 +20,7 @@ pub struct Session {
     tools: Vec<Value>,
     replayed_traces: bool,
     pub prefix_len: usize,
+    pub budget: super::TurnBudget,
     skipped: usize,
     include_usage: bool,
     usage_accepted: bool,
@@ -40,6 +41,7 @@ impl Session {
             model,
             meter,
             prefix_len: messages.len(),
+            budget: super::TurnBudget::default(),
             replayed_traces,
             messages,
             tools,
@@ -101,7 +103,7 @@ impl Session {
             });
         let masked = trim::mask(
             &mut self.messages[self.prefix_len..],
-            host.tool_budget().map(|(budget, _)| budget),
+            Some(&mut self.budget),
         );
         let changed = masked || self.replayed_traces;
         self.drop_traces(host);

@@ -24,16 +24,13 @@ export const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 export const MAX_DOC_CHARS_PER_MESSAGE = 120_000;
 
 /// A composer chip: a staged file and, for documents, its extracted text.
-export interface PendingAttachment {
-  id: string;
+export interface PendingAttachment extends AttachmentInput {
   kind: AttachmentKind;
   name: string;
   size: number;
   previewPath: string | null;
   /// `reading` while a document's text is being extracted.
   status: "reading" | "ready";
-  text?: string;
-  truncated?: boolean;
 }
 
 /// Longest a document's text extraction may take before it is given up.
@@ -59,9 +56,9 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /// The `chat_send` payload of composer chips: staged ids, plus the
 /// extracted text of documents.
 export function attachmentPayload(items: readonly PendingAttachment[]): AttachmentInput[] {
-  return items.map(({ kind, id, text, truncated }) => {
+  return items.map(({ kind, id, text, truncated, pdf_pages }) => {
     if (kind === "image" || kind === "zip") return { id };
-    return { id, text: text ?? "", ...(truncated && { truncated }) };
+    return { id, text: text ?? "", ...(truncated && { truncated }), ...(pdf_pages && { pdf_pages }) };
   });
 }
 
@@ -112,40 +109,33 @@ export function formatSize(bytes: number, locale: string): string {
   return `${mb.toLocaleString(locale, { maximumFractionDigits: 1 })} MB`;
 }
 
-interface PdfTextItem {
-  str?: string;
-  hasEOL?: boolean;
-}
-interface PdfPageLike {
-  getTextContent: () => Promise<{ items: PdfTextItem[] }>;
-}
-interface PdfDocLike {
-  numPages: number;
-  getPage: (n: number) => Promise<PdfPageLike>;
-}
-interface PdfTaskLike {
-  promise: Promise<PdfDocLike>;
-  destroy: () => Promise<void>;
-}
+type ExtractedDocument = ExtractedText & Pick<AttachmentInput, "pdf_pages">;
 
-async function pdfText(bytes: Uint8Array, max: number): Promise<string> {
+async function pdfText(bytes: Uint8Array, max: number): Promise<ExtractedDocument> {
   const pdfjs = await loadPdfJs();
-  const task = pdfjs.getDocument({ data: bytes.slice() }) as unknown as PdfTaskLike;
+  const task = pdfjs.getDocument({ data: bytes.slice() });
   try {
     const doc = await task.promise;
     const pages: string[] = [];
+    const starts: number[] = [];
     let length = 0;
     for (let n = 1; n <= doc.numPages && length <= max; n += 1) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
       const pageText = content.items
-        .map((item) => (item.str ?? "") + (item.hasEOL ? "\n" : ""))
-        .join("");
+        .map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : ""))
+        .join("")
+        .replace(/\u0000/g, "");
       const text = trimDocumentWhitespace(pageText, "both");
+      // read_attachment counts Unicode scalars, including the two newlines between pages.
+      if (n > 1) length += 2;
+      starts.push(length);
       pages.push(text);
-      length += scalarLength(text, max) + (n > 1 ? 2 : 0);
+      length += scalarLength(text, max);
     }
-    return pages.join("\n\n");
+    const text = pages.some(Boolean) ? pages.join("\n\n") : "";
+    const kept = wholePrefix(text, max);
+    return { text: kept, truncated: kept.length < text.length, pdf_pages: { count: doc.numPages, starts } };
   } finally {
     void Promise.resolve(task.destroy()).catch(() => {});
   }
@@ -174,18 +164,17 @@ async function inWorker(kind: "docx" | "sheet", bytes: Uint8Array, max: number, 
 }
 
 /// The text of a staged document, extracted locally and capped for the core.
-export async function extractText(
+export async function extractDocument(
   kind: AttachmentKind,
   bytes: Uint8Array,
   max = MAX_DOC_CHARS,
   timeoutMs = EXTRACTION_TIMEOUT_MS,
-): Promise<ExtractedText> {
+): Promise<ExtractedDocument> {
   let text: string;
   let truncated = false;
   switch (kind) {
     case "pdf":
-      text = await withTimeout(pdfText(bytes, max), timeoutMs);
-      break;
+      return withTimeout(pdfText(bytes, max), timeoutMs);
     case "docx":
     case "sheet":
       ({ text, truncated } = await inWorker(kind, bytes, max, timeoutMs));

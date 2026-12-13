@@ -261,7 +261,11 @@ characters of a document of the same conversation from an offset, or only
 the lines that match a text. A synced copy on another device has no
 document text: the tool says so. An unknown id in a conversation that has
 local document text is a wrong id, and the tool asks for the id on the
-reference line.
+reference line. On the first broad read of a document over 15,000 estimated
+tokens or a PDF over 10 pages, the tool suggests an `explore` task for the
+user's question. Sequential reads remain available. PDF page offsets are
+stored separately from the text so page labels in reads and search results
+do not consume the extraction budget.
 
 ## Telemetry (S8)
 
@@ -280,9 +284,10 @@ implementation map (`src-tauri/src/telemetry.rs`):
   another feeds paths, URLs, keys, emails and message text through every
   input and asserts none of it reaches the wire.
 - **Hook points:** `context::request::Session::send` (request occupancy and
-  overflow counts), `turn::report_turn` (`turn_end`),
-  `chat::TurnHost::dispatch` (`tool_call`, outcome classified from the result
-  JSON shape: `ok:false` + `declined` = `denied`, other `ok:false` =
+  overflow counts), `turn::report_turn` (`turn_end`), the shared loop in
+  `agent_loop::run` via `chat::TurnHost::dispatch` (`tool_call`, outcome
+  classified from the result JSON shape: `ok:false` + `declined` = `denied`,
+  other `ok:false` =
   `error`, `timed_out:true` = `timeout`), every classified error emitter
   (`chat://error`, `images://error` for generation and edits,
   `device://error`) and the memory sync's silent fallback (`error_shown`),
@@ -329,13 +334,17 @@ background on the shared agent loop (`agent_loop::run`) with its own
 context, so the parent's history gains only the `task` call, its immediate
 `{"ok": true, "run_id": ...}` result and, later, the child's report.
 
-- **Agents** (`agents.rs`): `explore` (read files, web search), `general`
+- **Agents** (`agents.rs`): `explore` (read files and attachments, web search), `general`
   (every file tool and `run_command`), `verifier` (read files, commands, web
   search). Each gets the parent's catalogue filtered by its allowlist, so the
   workspace gating is the parent's own; no child gets `task` (depth 1).
   20 tool rounds plus a tool-free final round, at most 3 running children per
   conversation. The model is the parent's unless the call names one the
   model picker offers.
+- **Attachment reads** use the parent conversation's documents. Only
+  `explore` gets `read_attachment` and its own `read_tool_output` budget
+  when the conversation has documents. The child's system prompt carries
+  the untrusted-content warning even when the tool result is truncated.
 - **Approvals**: a child's file actions go through the same
   propose/approve/execute pipeline under the parent conversation, so cards
   show in the parent chat. A declined action is a soft rejection: the child

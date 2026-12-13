@@ -666,6 +666,7 @@ fn attachment_pages_share_the_reply_budget_and_remain_readable()
             text: Some("x".repeat(50_000)),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         chat_store::insert_user_message(&conn, conversation, "Read this", &[record])?;
@@ -1183,7 +1184,12 @@ fn browser_preview_separates_app_guidance_from_site_text() -> Result<(), &'stati
 }
 
 #[test]
-fn out_of_range_only_round_reports_protocol_error() {
+fn out_of_range_only_round_reports_protocol_error() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::chat_store;
+    let dir = tempfile::TempDir::new()?;
+    let conn = chat_store::open_db(dir.path())?;
+    let conv = chat_store::insert_conversation(&conn, "nan", "test")?;
+    let row = chat_store::insert_in_progress_assistant(&conn, conv, None)?;
     let delta = json!({"choices":[{"delta":{"tool_calls":[
         {"index":32, "function":{"name":"list_files","arguments":"{}"}}
     ]}, "finish_reason":"tool_calls"}]});
@@ -1192,10 +1198,11 @@ fn out_of_range_only_round_reports_protocol_error() {
     let outcome = tauri::async_runtime::block_on(consume_round(
         futures_util::stream::iter(chunks),
         &mut accumulated,
-        &mut Fake::default(),
+        &mut Fake::storing(dir.path(), row)?,
     ));
     assert!(accumulated.is_empty());
     assert!(matches!(outcome, Err(chat::ErrorKind::Protocol)));
+    Ok(())
 }
 
 fn direct_page(body: &str) -> String {
@@ -1322,7 +1329,7 @@ fn check_skipped_turn(
     let result = tauri::async_runtime::block_on(consume_round(
         futures_util::stream::iter(chunks),
         &mut accumulated,
-        &mut Fake::default(),
+        &mut Fake::storing(dir.path(), row)?,
     ));
     let outcome = match result {
         Ok(round) => Ok(round
@@ -1369,6 +1376,7 @@ fn check_oversized_first_round(
     let conv = chat_store::insert_conversation(&conn, "nan", "test")?;
     let row = chat_store::insert_in_progress_assistant(&conn, conv, None)?;
     let mut accumulated = String::new();
+    let mut host = Fake::storing(dir.path(), row)?;
     let mut stream = |delta: Value, done: bool| {
         let finish = done.then_some("tool_calls");
         let event = json!({"choices":[{"delta":delta, "finish_reason":finish}]});
@@ -1377,7 +1385,7 @@ fn check_oversized_first_round(
         tauri::async_runtime::block_on(consume_round(
             futures_util::stream::iter(chunks),
             &mut accumulated,
-            &mut Fake::default(),
+            &mut host,
         ))
     };
 

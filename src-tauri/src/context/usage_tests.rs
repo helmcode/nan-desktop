@@ -161,6 +161,33 @@ fn classifies_only_explicit_context_errors() {
 }
 
 #[test]
+fn overflow_keeps_projected_and_live_subagent_reports_without_stored_rows() {
+    use crate::subagents::{child, store::Status};
+    let report = |id| {
+        msg(
+            "user",
+            &child::result_message(id, "explore", "check", Status::Completed, None, "done"),
+        )
+    };
+    let mut prefix = history();
+    prefix.extend([report(1), report(2), report(3)]);
+    let mut expected = prefix.clone();
+    expected.drain(3..5);
+    let mut meter = Meter::standalone(chat::DEFAULT_MODEL.to_owned());
+    meter.window = None;
+    let mut session = Session::new(meter, prefix, false, tools(), false);
+    // A report drained between rounds is live and must also survive the retry.
+    session.messages.push(report(4));
+    expected.push(report(4));
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 1, &[(400, OVER), (200, "")]),
+        Ok(true)
+    );
+    assert_eq!(script.bodies[1]["messages"], json!(expected));
+}
+
+#[test]
 fn trim_keeps_system_tail_pairs_and_last_round() {
     let prefix = history();
     let mut live = exchange("old");
@@ -891,6 +918,9 @@ fn protocol<E>(_: E) -> ErrorKind {
 #[test]
 fn the_route_and_the_stream_feed_the_next_estimate() -> Result<(), ErrorKind> {
     let dir = tempfile::TempDir::new().map_err(protocol)?;
+    let conn = chat_store::open_db(dir.path()).map_err(protocol)?;
+    let conv = chat_store::insert_conversation(&conn, "nan", "t").map_err(protocol)?;
+    let row = chat_store::insert_in_progress_assistant(&conn, conv, Some("m")).map_err(protocol)?;
     let history = vec![msg("system", "rules"), msg("user", &"x".repeat(6000))];
     let text = r#"data: {"choices":[{"delta":{"content":"ok"}}]}"#;
     let usage = r#"data: {"choices":[],"usage":{"prompt_tokens":72}}"#;
@@ -920,13 +950,14 @@ fn the_route_and_the_stream_feed_the_next_estimate() -> Result<(), ErrorKind> {
         );
         session.meter.as_mut().expect("meter").window = Some(1000);
         let mut script = Script::default();
+        let mut host = Fake::storing(dir.path(), row).map_err(protocol)?;
         for round in 0..2 {
             let (response, _) = script.send(&mut session, round, &[(200, &stream)])?;
             tauri::async_runtime::block_on(consume_measured(
                 session.meter.as_mut(),
                 response.bytes_stream(),
                 &mut String::new(),
-                &mut Fake::default(),
+                &mut host,
             ))?;
             session.messages.push(msg("user", "next"));
         }

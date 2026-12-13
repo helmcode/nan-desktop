@@ -1471,7 +1471,7 @@ pub(crate) async fn run_chat_stream(
     if reply_skills.offers_tool() {
         offered_tools.push(skills::load_tool::tool_definition(&reply_skills.keys()));
     }
-    read_attachment::offer(&rows, &mut offered_tools);
+    let has_documents = read_attachment::offer(&rows, &mut offered_tools);
     offered_tools.extend(connector_tools.definitions());
 
     let client = match reqwest::Client::builder()
@@ -1502,7 +1502,7 @@ pub(crate) async fn run_chat_stream(
         images: crate::models::catalog().is_vision(&model),
         app_data,
         tracker,
-        budget: crate::context::TurnBudget::default(),
+        has_documents,
         row: None,
         sources: Vec::new(),
         artifacts: Vec::new(),
@@ -1583,7 +1583,7 @@ struct TurnHost {
     images: bool,
     app_data: Option<std::path::PathBuf>,
     tracker: TurnTracker,
-    budget: crate::context::TurnBudget,
+    has_documents: bool,
     /// The `in_progress` assistant row, once the first request was
     /// accepted.
     row: Option<i64>,
@@ -1648,7 +1648,11 @@ impl TurnHost {
 
 /// Store the reply's text so far in its `in_progress` row (a cut keeps
 /// what was flushed). Without a row there is nothing to write to.
-fn flush_reply(conn: &rusqlite::Connection, row: Option<i64>, text: &str) -> Result<(), ErrorKind> {
+pub(crate) fn flush_reply(
+    conn: &rusqlite::Connection,
+    row: Option<i64>,
+    text: &str,
+) -> Result<(), ErrorKind> {
     let row = row.ok_or(ErrorKind::Protocol)?;
     chat_store::update_message_content(conn, row, text).map_err(|_| ErrorKind::Protocol)
 }
@@ -1656,8 +1660,8 @@ fn flush_reply(conn: &rusqlite::Connection, row: Option<i64>, text: &str) -> Res
 impl crate::agent_loop::Host for TurnHost {
     type Output = ();
 
-    fn tool_budget(&mut self) -> Option<(&mut crate::context::TurnBudget, &mut TurnTracker)> {
-        Some((&mut self.budget, &mut self.tracker))
+    fn tracker(&mut self) -> Option<&mut TurnTracker> {
+        Some(&mut self.tracker)
     }
 
     /// Settled subagent results join the live request between rounds.
@@ -1698,7 +1702,11 @@ impl crate::agent_loop::Host for TurnHost {
         flush_reply(&self.conn, self.row, text)
     }
 
-    async fn dispatch(&mut self, call: &ToolCall) -> crate::agent_loop::ToolResult {
+    async fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        budget: &crate::context::TurnBudget,
+    ) -> crate::agent_loop::ToolResult {
         let tool_started = std::time::Instant::now();
         let mut screenshot = None;
         let (content, produced, declared) = if call.name == read_attachment::TOOL_NAME {
@@ -1736,6 +1744,7 @@ impl crate::agent_loop::Host for TurnHost {
             (run.content, Vec::new(), Vec::new())
         } else if call.name == crate::subagents::TOOL_NAME {
             let parent = crate::subagents::Parent {
+                has_documents: self.has_documents,
                 dir: self.dir.clone(),
                 profile_id: self.profile_id.clone(),
                 conversation_id: self.conversation_id,
@@ -1763,7 +1772,7 @@ impl crate::agent_loop::Host for TurnHost {
                     app_data: &self.dir,
                     profile_id: &self.profile_id,
                     conversation_id: self.conversation_id,
-                    budget: &self.budget,
+                    budget,
                     writes: &mut self.writes,
                 },
                 call,
@@ -2746,6 +2755,7 @@ mod tests {
                 text: None,
                 truncated: false,
                 description: Some("A receipt.".into()),
+                pdf_pages: None,
                 vision_rejected: false,
             }],
         };

@@ -166,6 +166,7 @@ export interface AttachmentInput {
   id: string;
   text?: string;
   truncated?: boolean;
+  pdf_pages?: { count: number; starts: number[] };
 }
 
 /// Files dropped on the window, staged by the core.

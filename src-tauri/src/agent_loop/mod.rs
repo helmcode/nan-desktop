@@ -166,7 +166,7 @@ pub trait Host: Send {
     type Output;
 
     /// Only hosts offering read_tool_output can recover hidden results.
-    fn tool_budget(&mut self) -> Option<(&mut crate::context::TurnBudget, &mut turn::TurnTracker)> {
+    fn tracker(&mut self) -> Option<&mut turn::TurnTracker> {
         None
     }
 
@@ -186,7 +186,11 @@ pub trait Host: Send {
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind>;
 
     /// Run one tool call.
-    fn dispatch(&mut self, call: &ToolCall) -> impl Future<Output = ToolResult> + Send;
+    fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        budget: &crate::context::TurnBudget,
+    ) -> impl Future<Output = ToolResult> + Send;
 
     /// A tool round completed: `trace` is the reply's stored tool exchange
     /// so far (see [`turn::trace_after_round`]).
@@ -275,8 +279,10 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
     for round in 0..=max_rounds {
         let final_round = round == max_rounds;
         host.before_round(&mut session.messages);
-        if let Some((budget, tracker)) = host.tool_budget() {
-            budget.begin_round(&mut session.messages[session.prefix_len..], tracker);
+        if let Some(tracker) = host.tracker() {
+            session
+                .budget
+                .begin_round(&mut session.messages[session.prefix_len..], tracker);
         }
         let result = session
             .send(
@@ -288,7 +294,11 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                     let (client, base, key) = (&client, &base, &key);
                     async move { post_completion(client, base, key, &body).await }
                 },
-                |profile, event| crate::telemetry::record(Some(profile), event),
+                |profile, event| {
+                    if !profile.is_empty() {
+                        crate::telemetry::record(Some(profile), event);
+                    }
+                },
             )
             .await;
         let (response, offer_tools) = match result {
@@ -345,11 +355,11 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         // as user image parts (a tool message cannot carry an image).
         let mut screenshots: Vec<String> = Vec::new();
         for call in &round_out.tool_calls {
-            let result = host.dispatch(call).await;
+            let result = host.dispatch(call, &session.budget).await;
             screenshots.extend(result.screenshot);
             completed_calls += 1;
-            if let Some((budget, tracker)) = host.tool_budget() {
-                results.push(budget.push(
+            if let Some(tracker) = host.tracker() {
+                results.push(session.budget.push(
                     messages,
                     session.prefix_len,
                     call,

@@ -104,9 +104,16 @@ pub fn history(
         .filter(|(_, message)| message["role"] != "system")
         .enumerate()
         .filter_map(|(index, (position, message))| {
-            let user = rows
-                .get(index)
-                .map_or_else(|| message["role"] == "user", |row| row.role == "user");
+            let user = rows.get(index).map_or_else(
+                || {
+                    message["role"] == "user"
+                        && message["content"]
+                            .as_str()
+                            .and_then(crate::subagents::child::result_run_id)
+                            .is_none()
+                },
+                |row| row.role == "user",
+            );
             user.then_some(position)
         })
         .collect();

@@ -29,7 +29,7 @@ import {
   clipboardImages,
   pendingAsMessageAttachments,
   stagedAsPending,
-  extractText,
+  extractDocument,
   withTimeout,
   fileToBase64,
   pastedName,
@@ -151,7 +151,7 @@ export function useComposerAttachments({
   const readDocument = useCallback(async (id: string, kind: PendingAttachment["kind"], name: string) => {
     try {
       const extracted = await withTimeout(
-        readAttachment(id).then((bytes) => extractText(kind, bytes)),
+        readAttachment(id).then((bytes) => extractDocument(kind, bytes)),
         EXTRACTION_TIMEOUT_MS,
       );
       const key = keyOf(id);
