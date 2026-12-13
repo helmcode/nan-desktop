@@ -10,6 +10,19 @@ pub(super) const LARGE_OUTPUT_CHARS: usize = 16_000;
 pub(super) const PREVIEW_CHARS: usize = 8_000;
 const LIVE_BUDGET_TOKENS: usize = 50_000;
 const MASK_TARGET_TOKENS: usize = 25_000;
+pub(crate) const MAX_ROUND_CALLS: usize = 32;
+
+/// Keep the recovery instruction outside tool data and the stored trace.
+pub(crate) fn note_skipped_calls(messages: &mut [Value]) {
+    if let Some(last) = messages.last_mut()
+        && last["role"] == "tool"
+        && let Value::String(text) = &mut last["content"]
+    {
+        text.push_str(&format!(
+            "\n\n[Note from the app: Calls beyond the limit of {MAX_ROUND_CALLS} were not run. Request only the remaining calls in smaller batches.]"
+        ));
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct TurnBudget {
@@ -105,15 +118,16 @@ impl TurnBudget {
                 && read_output::target(&call.arguments).is_some_and(|id| self.store.is_web(&id)))
     }
 
+    /// Append the live tool message and return only the text needed for replay.
     pub(crate) fn push(
         &mut self,
         messages: &mut Vec<Value>,
         prefix_len: usize,
         call: &ToolCall,
-        content: &str,
+        content: String,
         tracker: &mut TurnTracker,
-    ) {
-        let mut visible = content;
+    ) -> String {
+        let mut visible = &content;
         let preview;
         if covered(&call.name) {
             let chars = content.chars().count();
@@ -128,7 +142,7 @@ impl TurnBudget {
             };
             // Reader pages are already capped. Their data warning is outside the page.
             if chars > LARGE_OUTPUT_CHARS && call.name != read_output::TOOL_NAME {
-                entry.id = self.store.insert(content, web);
+                entry.id = self.store.insert(&content, web);
                 let (shown, rest) = match &entry.id {
                     Some(id) => (PREVIEW_CHARS, format!(
                         "Full output: {id}. Call read_tool_output to page through it or search it."
@@ -136,7 +150,16 @@ impl TurnBudget {
                     None => (LARGE_OUTPUT_CHARS, "The full output was not kept: this reply already holds as much tool output as it can.".to_owned()),
                 };
                 let head: String = content.chars().take(shown).collect();
-                let head = if web { wrap_fragment(&head) } else { head };
+                let head = if web {
+                    wrap_fragment(&head)
+                } else if call.name == "run_command"
+                    && let Ok(value) = serde_json::from_str::<Value>(&content)
+                    && let Some(status) = read_output::command_status(&value)
+                {
+                    format!("{status}\n{head}")
+                } else {
+                    head
+                };
                 preview = format!(
                     "{head}\n[Output truncated: first {} of {} characters shown. {rest}]",
                     count(shown),
@@ -149,6 +172,7 @@ impl TurnBudget {
             self.entries.push(entry);
         }
         messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": visible}));
+        super::trace::truncate(&content, crate::turn::TRACE_RESULT_CHARS)
     }
 
     /// Once per model round, outside the retry loop. Protect the last round

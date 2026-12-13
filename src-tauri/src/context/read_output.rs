@@ -29,13 +29,29 @@ struct Args {
     query: Option<String>,
 }
 
+/// The tool's "ok" flag describes dispatch. The process can still fail or time out.
+pub(super) fn command_status(value: &Value) -> Option<String> {
+    if !value["stdout"].is_string() && !value["stderr"].is_string() {
+        return None;
+    }
+    let timed_out = value["timed_out"] == true;
+    let code = value["exit_code"]
+        .as_i64()
+        .map_or_else(|| "none".to_owned(), |n| n.to_string());
+    Some(format!(
+        "[Command status: timed_out={timed_out}, exit_code={code}]"
+    ))
+}
+
 /// Serialized tool messages escape newlines. Search the underlying lines.
 fn searchable(raw: &str) -> Option<String> {
     let value: Value = serde_json::from_str(raw).ok()?;
+    let status = command_status(&value);
     let fields: Vec<_> = ["content", "stdout", "stderr", "page", "console"]
         .iter()
         .filter_map(|key| value.get(*key)?.as_str())
         .filter(|s| !s.is_empty())
+        .chain(status.as_deref())
         .collect();
     if !fields.is_empty() {
         return Some(fields.join("\n"));

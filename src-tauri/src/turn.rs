@@ -270,8 +270,8 @@ pub const REPLAY_BUDGET_BYTES: usize = 32_000;
 /// it the round is left out.
 const MIN_SHRUNK_ROUND_BYTES: usize = 1_000;
 
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().nth(max).is_none() {
         return text.to_string();
     }
     let mut out: String = text.chars().take(max).collect();
@@ -330,7 +330,7 @@ pub fn trace_round(calls: &[ToolCall], results: &[String]) -> Vec<serde_json::Va
         round.push(serde_json::json!({
             "role": "tool",
             "tool_call_id": call.id,
-            "content": format!("{TRACE_RESULT_MARKER}{}", truncate_chars(result, TRACE_RESULT_CHARS)),
+            "content": format!("{TRACE_RESULT_MARKER}{}", crate::context::trace::truncate(result, TRACE_RESULT_CHARS)),
         }));
     }
     round
@@ -383,8 +383,8 @@ pub fn shrink_round(round: &[serde_json::Value], budget: usize) -> Option<Vec<se
     while per_result >= 64 {
         let mut shrunk = round.to_vec();
         for message in shrunk.iter_mut().filter(|m| m["role"] == "tool") {
-            let text = message["content"].as_str().unwrap_or_default().to_string();
-            message["content"] = serde_json::Value::String(truncate_chars(&text, per_result));
+            let text = message["content"].as_str().unwrap_or_default();
+            message["content"] = crate::context::trace::truncate(text, per_result).into();
         }
         if json_len(&shrunk) <= budget {
             return Some(shrunk);

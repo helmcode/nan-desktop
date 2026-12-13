@@ -86,6 +86,7 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
+use crate::context::MAX_ROUND_CALLS;
 use crate::profile;
 use crate::skills;
 use crate::skills_team;
@@ -205,6 +206,7 @@ pub struct ToolCall {
 #[derive(Debug, Default)]
 pub struct ToolCallAccumulator {
     calls: Vec<ToolCall>,
+    overflow: bool,
 }
 
 impl ToolCallAccumulator {
@@ -230,7 +232,8 @@ impl ToolCallAccumulator {
                 .and_then(|i| usize::try_from(i).ok())
                 .unwrap_or(position);
             // A bounded index: a hostile stream cannot make us allocate.
-            if index >= 32 {
+            if index >= MAX_ROUND_CALLS {
+                self.overflow = true;
                 continue;
             }
             if self.calls.len() <= index {
@@ -274,14 +277,16 @@ impl ToolCallAccumulator {
 /// model (S16). When both exist, the markup is the same calls leaked as
 /// text, so it is not executed twice.
 pub fn merge_tool_calls(
-    native: Vec<ToolCall>,
+    mut native: Vec<ToolCall>,
     fallback: Vec<tool_markup::MarkupCall>,
 ) -> Vec<ToolCall> {
     if !native.is_empty() {
+        native.truncate(MAX_ROUND_CALLS);
         return native;
     }
     fallback
         .into_iter()
+        .take(MAX_ROUND_CALLS)
         .enumerate()
         .map(|(i, call)| ToolCall {
             id: format!("markup_call_{i}"),
@@ -333,10 +338,13 @@ impl RoundParser {
         }
     }
 
-    /// End of the round: trailing visible text and the complete tool calls.
-    pub fn finish(self) -> (String, Vec<ToolCall>) {
+    /// Trailing visible text, calls to dispatch and whether the limit skipped calls.
+    pub fn finish(self) -> (String, Vec<ToolCall>, bool) {
         let (tail, fallback) = self.markup.finish();
-        (tail, merge_tool_calls(self.calls.finish(), fallback))
+        let native_overflow = self.calls.overflow;
+        let native = self.calls.finish();
+        let overflow = native_overflow || (native.is_empty() && fallback.len() > MAX_ROUND_CALLS);
+        (tail, merge_tool_calls(native, fallback), overflow)
     }
 }
 
@@ -1674,8 +1682,10 @@ async fn run_chat_stream(
             for output in declared {
                 let _ = window.emit(OUTPUT_EVENT, OutputPayload::new(conversation_id, output));
             }
-            budget.push(&mut messages, prefix_len, call, &content, &mut tracker);
-            results.push(content);
+            results.push(budget.push(&mut messages, prefix_len, call, content, &mut tracker));
+        }
+        if round_out.skipped_calls {
+            crate::context::note_skipped_calls(&mut messages);
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
@@ -1966,6 +1976,7 @@ struct RoundOutput {
     /// This round's text only (sent back with its tool calls).
     text: String,
     tool_calls: Vec<ToolCall>,
+    skipped_calls: bool,
     /// How the stream ended (clean, truncated by length, or cut).
     end: RoundEnd,
 }
@@ -2072,7 +2083,7 @@ where
         }
     }
     let finish_reason = parser.finish_reason().map(str::to_string);
-    let (tail, tool_calls) = parser.finish();
+    let (tail, tool_calls, skipped_calls) = parser.finish();
     if !tail.is_empty() {
         push_delta(tail, &mut text, &mut *accumulated);
     }
@@ -2083,6 +2094,7 @@ where
     Ok(RoundOutput {
         text,
         tool_calls,
+        skipped_calls,
         end,
     })
 }
@@ -3089,7 +3101,7 @@ mod tests {
             let piece = std::str::from_utf8(piece).expect("ascii sample");
             shown.push_str(&parser.absorb(&content_chunk(piece)));
         }
-        let (tail, calls) = parser.finish();
+        let (tail, calls, _) = parser.finish();
         shown.push_str(&tail);
         assert_eq!(shown, "Actualizo el informe. ");
         assert!(!shown.contains("DSML"));
@@ -3114,7 +3126,7 @@ mod tests {
         let shown = parser.absorb(&content_chunk(
             "<|DSML|calls><|DSML|invoke name=\"read_file\"><|DSML|parameter name=\"path\" string=\"true\">/a</|DSML|parameter></|DSML|invoke></|DSML|calls>",
         ));
-        let (tail, calls) = parser.finish();
+        let (tail, calls, _) = parser.finish();
         assert!(shown.is_empty() && tail.is_empty(), "markup hidden anyway");
         assert_eq!(calls.len(), 1, "not executed twice");
         assert_eq!(calls[0].id, "call_x");
