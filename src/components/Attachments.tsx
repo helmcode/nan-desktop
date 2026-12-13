@@ -71,7 +71,11 @@ export function AttachmentTray({
                 {item.name}
               </span>
               <span className="attach-meta">
-                {reading ? t.attachments.reading : `${t.attachments.kinds[item.kind]} · ${formatSize(item.size, locale)}`}
+                {reading
+                  ? t.attachments.reading
+                  : item.truncated
+                    ? t.attachments.truncated
+                    : `${t.attachments.kinds[item.kind]} · ${formatSize(item.size, locale)}`}
               </span>
             </span>
             <button

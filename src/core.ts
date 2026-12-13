@@ -161,6 +161,7 @@ export interface StageResult {
 export interface AttachmentInput {
   id: string;
   text?: string;
+  truncated?: boolean;
 }
 
 /// Files dropped on the window, staged by the core.
