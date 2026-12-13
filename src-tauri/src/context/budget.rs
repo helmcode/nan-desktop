@@ -152,15 +152,15 @@ impl TurnBudget {
                 let head = if web {
                     super::web::preview(&content, shown)
                 } else {
-                    let head: String = content.chars().take(shown).collect();
-                    if call.name == "run_command"
+                    let mut head = if matches!(call.name.as_str(), "run_command" | "list_files")
                         && let Ok(value) = serde_json::from_str::<Value>(&content)
-                        && let Some(status) = read_output::command_status(&value)
                     {
-                        format!("{status}\n{head}")
+                        read_output::preview_status(&value)
                     } else {
-                        head
-                    }
+                        String::new()
+                    };
+                    head.extend(content.chars().take(shown));
+                    head
                 };
                 preview = format!(
                     "{head}\n[Output truncated: first {} of {} characters shown. {rest}]",

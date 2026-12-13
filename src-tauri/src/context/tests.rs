@@ -206,6 +206,133 @@ fn command_previews_keep_execution_status_even_when_full() -> Result<(), &'stati
     Ok(())
 }
 
+fn capture_outcome(
+    folder: &std::path::Path,
+    action: &crate::tools::ToolAction,
+) -> Result<crate::tools::ToolOutcome, Box<dyn std::error::Error>> {
+    use crate::tools::{self, grants};
+    let dir = tempfile::tempdir()?;
+    let mut store = grants::default_store();
+    store.add_grant("g1".into(), "nan", folder.to_owned(), "test".into())?;
+    store.set_run_command_enabled(true);
+    grants::save(dir.path(), &store)?;
+    let state = tools::ToolsState::default();
+    let proposal =
+        tools::propose(dir.path(), &state, "nan", None, action).map_err(|e| e.message)?;
+    Ok(tools::execute_proposal(dir.path(), &proposal).map_err(|e| e.message)?)
+}
+
+fn check_capture(
+    outcome: crate::tools::ToolOutcome,
+    status: &str,
+    notice: &str,
+) -> Result<(), &'static str> {
+    let tool = call(0, &outcome.action);
+    let raw = chat::outcome_for_model(Ok(outcome));
+    let mut reply = Reply::new();
+    reply.append(std::slice::from_ref(&tool), std::slice::from_ref(&raw));
+    let preview = &reply.messages[1];
+    let id = output_id(preview)?;
+    let read = |args: Value| read_output::read(&reply.budget.store, &args.to_string());
+    let header = text(preview).split_once('{').ok_or("missing preview")?.0;
+    let miss = read(json!({"id":id, "match":"omitted"}))?;
+    assert_eq!(
+        (header.to_owned(), miss),
+        (
+            format!("{status}{notice}"),
+            format!("{notice}No lines match.")
+        )
+    );
+    assert_eq!(
+        read(json!({"id":id, "match":"item", "offset":3, "limit":4}))?,
+        format!("{notice}item")
+    );
+    assert_eq!(read(json!({"id":id, "limit":8}))?, &raw[..8]);
+    reply.budget.store = OutputStore::with_limit(0);
+    reply.append(&[tool], &[raw]);
+    assert!(text(&reply.messages[3]).starts_with(&format!("{status}{notice}{{")));
+    assert!(text(&reply.messages[3]).contains("not kept"));
+    Ok(())
+}
+
+#[test]
+fn complete_command_streams_are_not_marked_truncated() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let output = crate::tools::run_captured(
+        "echo output && echo diagnostic >&2",
+        dir.path(),
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| e.message)?;
+    assert_eq!(output.stdout.trim(), "output");
+    assert_eq!(output.stderr.trim(), "diagnostic");
+    assert!(!output.stdout_truncated);
+    assert!(!output.stderr_truncated);
+    Ok(())
+}
+
+#[test]
+fn command_capture_limit_in_preview_and_search() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tools::{MAX_OUTPUT_BYTES, ToolAction};
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().canonicalize()?;
+    let action = ToolAction::RunCommand {
+        cmd: if cfg!(windows) {
+            "type data.txt"
+        } else {
+            "cat data.txt"
+        }
+        .into(),
+        cwd_in_grant: folder.display().to_string(),
+    };
+    for (tail, notice) in [
+        ("", ""),
+        (
+            "omitted",
+            "[Source truncated: command output limited to 64 KiB.]\n",
+        ),
+    ] {
+        let data = "item".repeat(MAX_OUTPUT_BYTES / 4) + tail;
+        std::fs::write(folder.join("data.txt"), data)?;
+        let outcome = capture_outcome(&folder, &action)?;
+        assert_eq!(
+            outcome.stdout.as_ref().map(String::len),
+            Some(MAX_OUTPUT_BYTES)
+        );
+        check_capture(
+            outcome,
+            "[Command status: timed_out=false, exit_code=0]\n",
+            notice,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn listing_capture_limit_in_preview_and_search() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tools::{MAX_LIST_ENTRIES, ToolAction};
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().canonicalize()?;
+    let action = ToolAction::ListFiles {
+        path: folder.display().to_string(),
+    };
+    for i in 0..MAX_LIST_ENTRIES {
+        std::fs::write(folder.join(format!("item-{i:040}.txt")), "")?;
+    }
+    for notice in ["", "[Source truncated: listing limited to 500 entries.]\n"] {
+        if !notice.is_empty() {
+            std::fs::write(folder.join("omitted.txt"), "")?;
+        }
+        let outcome = capture_outcome(&folder, &action)?;
+        assert_eq!(
+            outcome.entries.as_ref().map(Vec::len),
+            Some(MAX_LIST_ENTRIES)
+        );
+        check_capture(outcome, "", notice)?;
+    }
+    Ok(())
+}
+
 fn cost(messages: &[Value]) -> usize {
     messages
         .iter()

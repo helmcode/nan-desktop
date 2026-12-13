@@ -29,8 +29,25 @@ struct Args {
     query: Option<String>,
 }
 
+/// Only the tool's final summary suffix distinguishes a partial capture from
+/// one that fits exactly. The summary itself can contain commands and paths.
+fn capture_notice(value: &Value) -> &'static str {
+    let Some(summary) = value["summary"].as_str() else {
+        return "";
+    };
+    if (value["stdout"].is_string() || value["stderr"].is_string())
+        && summary.ends_with(" (output truncated at 64 KiB)")
+    {
+        "[Source truncated: command output limited to 64 KiB.]\n"
+    } else if value["entries"].is_array() && summary.ends_with(" (truncated at 500 entries)") {
+        "[Source truncated: listing limited to 500 entries.]\n"
+    } else {
+        ""
+    }
+}
+
 /// The tool's "ok" flag describes dispatch. The process can still fail or time out.
-pub(super) fn command_status(value: &Value) -> Option<String> {
+fn command_status(value: &Value) -> Option<String> {
     if !value["stdout"].is_string() && !value["stderr"].is_string() {
         return None;
     }
@@ -43,10 +60,19 @@ pub(super) fn command_status(value: &Value) -> Option<String> {
     ))
 }
 
+pub(super) fn preview_status(value: &Value) -> String {
+    let mut header = String::new();
+    if let Some(status) = command_status(value) {
+        header.push_str(&status);
+        header.push('\n');
+    }
+    header.push_str(capture_notice(value));
+    header
+}
+
 /// Serialized tool messages escape newlines. Search the underlying lines.
-fn searchable(raw: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(raw).ok()?;
-    let status = command_status(&value);
+fn searchable(value: &Value) -> Option<String> {
+    let status = command_status(value);
     let fields: Vec<_> = ["content", "stdout", "stderr", "page", "console"]
         .iter()
         .filter_map(|key| value.get(*key)?.as_str())
@@ -108,7 +134,10 @@ fn lookup(store: &OutputStore, arguments: &str) -> Result<(String, bool), &'stat
         return Ok((page(raw), web));
     };
     let needle = query.to_lowercase();
-    let decoded = searchable(raw);
+    let (decoded, notice) = match serde_json::from_str::<Value>(raw) {
+        Ok(value) => (searchable(&value), capture_notice(&value)),
+        Err(_) => (None, ""),
+    };
     let lines = decoded
         .as_deref()
         .unwrap_or(raw)
@@ -119,13 +148,17 @@ fn lookup(store: &OutputStore, arguments: &str) -> Result<(String, bool), &'stat
         .map(|(i, line)| format!("{}: {line}", i + 1))
         .collect::<Vec<_>>()
         .join("\n");
-    if lines.is_empty() {
-        return Ok(("No lines match.".to_owned(), web));
-    }
-    Ok((page(&lines), web))
+    let mut data = if lines.is_empty() {
+        "No lines match.".to_owned()
+    } else {
+        page(&lines)
+    };
+    // Keep the notice visible on every page without shifting match offsets.
+    data.insert_str(0, notice);
+    Ok((data, web))
 }
 
-/// The requested data, without any warning or content markers.
+/// The requested data and capture notice, before the untrusted-data wrapper.
 #[cfg(test)]
 pub(super) fn read(store: &OutputStore, arguments: &str) -> Result<String, &'static str> {
     lookup(store, arguments).map(|(data, _)| data)
