@@ -179,6 +179,8 @@ import { IntelligencePicker } from "./intelligence/IntelligencePicker";
 import { useChatModels } from "./models/useChatModels";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
+import { Projects } from "./projects/Projects";
+import { useProjectStrings } from "./projects/strings";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
@@ -817,7 +819,8 @@ function ChatShell({
   const activeProfile: ProfileView | undefined = overview.profiles.find((p) => p.id === overview.active_profile);
   const workspace = useWorkspace(overview.active_profile);
 
-  const [view, setView] = useState<"chat" | "settings" | "videos">("chat");
+  const projectStrings = useProjectStrings();
+  const [view, setView] = useState<"chat" | "settings" | "videos" | "projects">("chat");
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
   // R-V1: the video context attached to the next message (shown as a chip
@@ -2984,6 +2987,18 @@ function ChatShell({
                 <IconPlus size={16} />
                 <span className="sidebar-label">{t.sidebar.newChat}</span>
               </button>
+              {realm && (
+                <button
+                  type="button"
+                  className={`sidebar-link${view === "projects" ? " active" : ""}`}
+                  aria-current={view === "projects" ? "page" : undefined}
+                  title={sidebar.collapsed ? projectStrings.title : undefined}
+                  onClick={() => setView("projects")}
+                >
+                  <IconFolder size={16} />
+                  <span className="sidebar-label">{projectStrings.title}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={`sidebar-link${view === "videos" ? " active" : ""}`}
@@ -3063,7 +3078,7 @@ function ChatShell({
                       className="conv-main"
                       onClick={() => selectConversation(c.id)}
                       title={c.title}
-                      aria-current={c.id === activeConvId ? "page" : undefined}
+                      aria-current={view === "chat" && c.id === activeConvId ? "page" : undefined}
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
                       <span className="conv-title">{c.title}</span>
@@ -3164,7 +3179,18 @@ function ChatShell({
           </Suspense>
         </ErrorBoundary>
       )}
-      {view === "videos" ? null : view === "settings" ? (
+      {view === "projects" && overview.active_profile ? (
+        <Projects
+          profileId={overview.active_profile}
+          realm={realm}
+          orgId={artifactsAccess.orgId}
+          chats={conversations}
+          activeChat={activeConvId}
+          onChat={selectConversation}
+          onVideo={openVideos}
+          onClose={() => setView("chat")}
+        />
+      ) : view === "videos" ? null : view === "settings" ? (
         // The surface shows one section at a time; the section list in the
         // sidebar picks it. `data-section` is what App.css keys the visible
         // section off (see .settings-surface there).
@@ -3718,7 +3744,7 @@ function ChatShell({
           }}
           onNotice={artifactsNotice}
           onSignIn={onSignOut}
-          onDisabled={() => setArtifactsAccess({ availability: "off", admin: false })}
+          onDisabled={() => setArtifactsAccess(prev => ({ ...prev, availability: "off", admin: false }))}
         />
       )}
       {notifyOn && (
