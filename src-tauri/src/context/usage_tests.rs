@@ -461,6 +461,20 @@ fn overflow_recovers_before_images_or_tools_and_counts_each_attempt() {
 }
 
 #[test]
+fn tool_parameter_overrides_overflow_code_and_preserves_history() {
+    let error = r#"{"error":{"code":"context_length_exceeded","param":"tools[0].function.description","message":"Tool description too long"}}"#;
+    let mut session = session(true);
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 0, &[(400, error), (200, "")]),
+        Ok(true)
+    );
+    assert_eq!(script.bodies[1]["messages"], script.bodies[0]["messages"]);
+    assert!(script.bodies[1].get("stream_options").is_none());
+    assert!(script.stages().is_empty());
+}
+
+#[test]
 fn second_overflow_falls_through_once_and_non_context_keeps_the_cascade() {
     for (error, stages) in [
         (OVER, vec!["received", "received"]),
