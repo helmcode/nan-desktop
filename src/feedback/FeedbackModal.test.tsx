@@ -164,7 +164,7 @@ describe("FeedbackModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const error = await screen.findByTestId("feedback-error");
     expect(error.textContent).toBe("You have sent a lot of feedback recently. Try again later.");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Send" })));
     expect(screen.queryByRole("button", { name: /retry|try again/i })).toBeNull();
     expect(onSent).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
@@ -212,13 +212,13 @@ describe("FeedbackModal", () => {
     await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(3));
     // Remove the middle one: focus goes to the one that took its place.
     fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 2" }));
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 2" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 2" })));
     // Remove the last: focus goes to the previous one.
     fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 2" }));
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 1" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 1" })));
     // Remove the only one left: focus goes to Add screenshot.
     fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 1" }));
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Add screenshot/ }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: /Add screenshot/ })));
   });
 
   it("Escape and a click on the backdrop do not close it while sending", async () => {

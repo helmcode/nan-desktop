@@ -298,8 +298,10 @@ describe("R-V1: videos in the shell", () => {
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
     const pane = await screen.findByRole("complementary", { name: "Vista previa" });
     fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
+    // The initial format selection runs before the quota arrives.
+    await screen.findByText(/Te quedan 120 min de exportación/);
     fireEvent.click(await screen.findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(screen.getByRole("button", { name: "Exportar 2 MP4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Exportar 2 MP4" }));
     // The own format goes at once; only the other one is checked.
     await waitFor(() => expect(invokedWith("video_export_start").map((a) => a!.aspect)).toEqual(["16:9"]));
     expect(layout.calls).toEqual([["nan", PROJECT_ID, ["9:16"], expect.anything()]]);
@@ -341,8 +343,10 @@ describe("R-V1: videos in the shell", () => {
     fireEvent.click(await within(pane).findByRole("button", { name: "Exportar" }));
     if (lastChangedIn !== 7)
       await act(async () => emit("video://changed", { conversation_id: lastChangedIn, project_id: PROJECT_ID, title: "Promo" }));
+    // The initial format selection runs before the quota arrives.
+    await within(pane).findByText(/Te quedan 120 min de exportación/);
     fireEvent.click(await within(pane).findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(within(pane).getByRole("button", { name: "Exportar 2 MP4" }));
+    fireEvent.click(await within(pane).findByRole("button", { name: "Exportar 2 MP4" }));
     await within(pane).findByText(/El formato vertical \(9:16\) necesita ajustes/);
     return pane;
   }
