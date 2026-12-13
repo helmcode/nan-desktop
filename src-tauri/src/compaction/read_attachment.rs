@@ -1,11 +1,11 @@
 //! `read_attachment`: the model reads back a document of the current
 //! conversation that the request carries only as a reference line.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::attachments::{SYNC_PREFIX, has_file_marker, has_synced_document};
+use super::attachments::SYNC_PREFIX;
 use crate::attachments::{AttachmentRecord, UNTRUSTED_NOTE, neutralize_delimiters};
 use crate::chat_store::ChatMessageRow;
 
@@ -60,7 +60,7 @@ pub fn tool_definition() -> Value {
 /// tool list stays the same from then on.
 pub(super) fn offered(rows: &[ChatMessageRow]) -> bool {
     rows.iter().any(|row| {
-        has_synced_document(row)
+        row.synced_document
             || (row.role == "user" && row.attachments.iter().any(|record| !record.kind.is_image()))
     })
 }
@@ -110,17 +110,17 @@ fn read(
         .strip_prefix(SYNC_PREFIX)
         .and_then(|id| id.parse::<i64>().ok())
     {
-        let marker = conn
-            .query_row(
-                "SELECT content FROM messages WHERE conversation_id = ?1 AND id = ?2
-                 AND role = 'user' AND attachments IS NULL",
-                (conversation_id, message_id),
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        if marker.as_deref().is_some_and(has_file_marker) {
-            return Ok(failure("not_on_device", NOT_ON_DEVICE));
-        }
+        let synced: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND id = ?2
+             AND role = 'user' AND synced_document = 1)",
+            (conversation_id, message_id),
+            |row| row.get(0),
+        )?;
+        return Ok(if synced {
+            failure("not_on_device", NOT_ON_DEVICE)
+        } else {
+            failure("not_found", NOT_FOUND)
+        });
     }
 
     let mut stmt = conn.prepare_cached(
@@ -226,7 +226,7 @@ fn matching_lines(
     limit: usize,
     pattern: &str,
 ) -> (String, Option<usize>, Option<usize>) {
-    let needle = pattern.to_lowercase();
+    let needle = unicase::UniCase::new(pattern).to_folded_case();
     let mut body = String::new();
     let mut used = 0;
     let mut count = 0;
@@ -235,7 +235,11 @@ fn matching_lines(
         let line_start = start;
         start += line.chars().count();
         let line = line.trim_end_matches(['\n', '\r']);
-        if line_start < offset || !line.to_lowercase().contains(&needle) {
+        if line_start < offset
+            || !unicase::UniCase::new(line)
+                .to_folded_case()
+                .contains(&needle)
+        {
             continue;
         }
         let entry = format!("[{line_start}] {line}\n");

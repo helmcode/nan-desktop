@@ -502,6 +502,45 @@ fn synced_documents_offer_a_device_explanation_without_the_original_id()
 }
 
 #[test]
+fn pasted_file_markers_stay_plain_text() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    let text = "Example\n\n[Attached file: notes.txt]";
+    chat_store::insert_user_message(&conn, conv, text, &[])?;
+    let stored = rows(&conn, conv);
+    let mut tools = Vec::new();
+    read_attachment::offer(&stored, &mut tools);
+    assert!(tools.is_empty());
+    assert_eq!(
+        boundary::project(&conn, conv, stored, None, tokens)[0].content,
+        text
+    );
+
+    let seen: String = conn.query_row(
+        "SELECT updated_at FROM conversations WHERE id = ?1",
+        [conv],
+        |row| row.get(0),
+    )?;
+    let exported = chat_store::export_messages(&conn, conv)?;
+    chat_store::write_remote_conversation(
+        &conn,
+        Some((conv, &seen)),
+        "nan",
+        "remote",
+        "Notes",
+        &seen,
+        "2099-01-01T00:00:00Z",
+        &exported,
+    )?;
+    let refreshed = rows(&conn, conv);
+    assert!(!read_attachment::offered(&refreshed));
+    let id = refreshed[0].id;
+    turn(&conn, conv, &[doc("local", SMALL)]);
+    let result = call(&conn, conv, json!({"id": format!("synced-{id}")}));
+    assert_eq!(result["error"], "not_found");
+    Ok(())
+}
+
+#[test]
 fn only_user_file_placeholders_offer_synced_documents() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     let marker = "[Attached file: report.txt]";
@@ -513,14 +552,25 @@ fn only_user_file_placeholders_offer_synced_documents() -> rusqlite::Result<()> 
     ] {
         chat_store::insert_user_message(&conn, conv, text, &[])?;
     }
-    let stored = rows(&conn, conv);
+    let exported = chat_store::export_messages(&conn, conv)?;
+    let imported = chat_store::write_remote_conversation(
+        &conn,
+        None,
+        "nan",
+        "remote",
+        "Notes",
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:01:00Z",
+        &exported,
+    )?;
+    let stored = rows(&conn, imported);
     assert!(!read_attachment::offered(&stored));
     assert_eq!(
-        boundary::project(&conn, conv, stored.clone(), None, tokens),
+        boundary::project(&conn, imported, stored.clone(), None, tokens),
         stored
     );
-    chat_store::insert_user_message(&conn, conv, marker, &[])?;
-    assert!(read_attachment::offered(&rows(&conn, conv)));
+    chat_store::insert_user_message(&conn, imported, marker, &[])?;
+    assert!(!read_attachment::offered(&rows(&conn, imported)));
     Ok(())
 }
 
@@ -645,6 +695,21 @@ fn read_attachment_pages_through_the_text() {
             .map(str::len),
         Some(4_000)
     );
+}
+
+#[test]
+fn read_attachment_matches_sigma_forms_at_original_offsets() -> Result<(), &'static str> {
+    let (_dir, conn, conv) = db();
+    let mut record = doc("greek", 0);
+    record.text = Some("ΟΣ\nος\nοσ".into());
+    turn(&conn, conv, &[record]);
+    for query in ["Σ", "σ", "ς", "ΟΣ", "ος", "οσ"] {
+        let result = call(&conn, conv, json!({"id": "greek", "match": query}));
+        assert_eq!(result["matches"], 3, "{query}");
+        let content = result["content"].as_str().ok_or("missing content")?;
+        assert!(content.contains("[0] ΟΣ\n[3] ος\n[6] οσ"));
+    }
+    Ok(())
 }
 
 #[test]
@@ -801,8 +866,12 @@ fn read_attachment_is_a_known_tool_for_telemetry() {
         crate::telemetry::tool_name(read_attachment::TOOL_NAME),
         read_attachment::TOOL_NAME
     );
+}
+
+#[test]
+fn read_attachment_has_distinct_activity() {
     assert_eq!(
         crate::chat::activity_for_tool(read_attachment::TOOL_NAME),
-        "working"
+        "reading_attachment"
     );
 }
