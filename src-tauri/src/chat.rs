@@ -1508,7 +1508,7 @@ pub(crate) async fn run_chat_stream(
         artifacts: Vec::new(),
         turn_outputs: Vec::new(),
         shares: tools::share_artifact::ShareTurn::new(has_workspace),
-        shown_files: 0,
+        writes: tools::Writes::new(),
         connector_tools,
     };
     // Measure the composed request, including every tool and skill, before
@@ -1595,8 +1595,8 @@ struct TurnHost {
     /// This reply's shares: the links created (cards under the reply) and
     /// the approval-fatigue state (stops after a "no" or 3 questions).
     shares: tools::share_artifact::ShareTurn,
-    /// How many chips `show_files` added this reply (capped per reply).
-    shown_files: usize,
+    /// File versions written during this reply, including command outputs.
+    writes: tools::Writes,
     /// The connector tools offered this reply.
     connector_tools: crate::connectors::chat::ChatTools,
 }
@@ -1751,10 +1751,9 @@ impl crate::agent_loop::Host for TurnHost {
                 self.conversation_id,
                 &call.arguments,
                 &self.artifacts,
-                self.shown_files,
+                &self.writes,
             );
             let done = tools::show_files::run_model_show(&self.app, job).await;
-            self.shown_files = done.shown;
             (done.content, done.added, Vec::new())
         } else {
             run_tool_call(
@@ -1765,6 +1764,7 @@ impl crate::agent_loop::Host for TurnHost {
                     profile_id: &self.profile_id,
                     conversation_id: self.conversation_id,
                     budget: &self.budget,
+                    writes: &mut self.writes,
                 },
                 call,
                 &mut self.sources,
@@ -2073,7 +2073,7 @@ pub fn persist_shares(
     !links.is_empty() && chat_store::set_message_shares(conn, row, links).is_ok()
 }
 
-/// Add newly produced artifacts (deduplicated by path, first kind wins).
+/// Keep all distinct artifacts in order for automatic preview selection.
 /// Returns whether anything was added.
 pub fn merge_artifacts(
     artifacts: &mut Vec<chat_store::Artifact>,
@@ -2088,9 +2088,8 @@ pub fn merge_artifacts(
     artifacts.len() > before
 }
 
-/// Record every successful file output for `write_website`. Only files
-/// authored directly get chips automatically. Command and move outputs
-/// can still be shown through `show_files`.
+/// Record every successful file output for `write_website`. Direct writes
+/// make chips automatically. Command outputs need `show_files`.
 pub fn file_artifacts(
     action_kind: &str,
     outcome: &Result<tools::ToolOutcome, tools::Rejection>,
@@ -2156,6 +2155,7 @@ pub fn activity_for_tool(name: &str) -> &'static str {
 
 struct ToolCallContext<'a> {
     budget: &'a crate::context::TurnBudget,
+    writes: &'a mut tools::Writes,
     app: &'a AppHandle,
     window: &'a Window,
     app_data: &'a std::path::Path,
@@ -2170,6 +2170,7 @@ struct ToolCallContext<'a> {
 async fn run_tool_call(
     ToolCallContext {
         budget,
+        writes,
         app,
         window,
         app_data,
@@ -2268,7 +2269,7 @@ async fn run_tool_call(
         // R20-D: validated here (self-contained, 8 MiB), then written to
         // the session folder through the core's write rules (asking as the
         // permission level says) and declared the turn's deliverable.
-        let outcome = match tools::website::parse_draft(&call.arguments) {
+        let mut outcome = match tools::website::parse_draft(&call.arguments) {
             Ok(tools::website::Input::Inline(draft)) => {
                 tools::write_model_website(app, profile_id, conversation_id, &draft).await
             }
@@ -2282,6 +2283,9 @@ async fn run_tool_call(
             ),
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
+        if let Ok(result) = &mut outcome {
+            writes.append(&mut result.writes);
+        }
         let produced = file_artifacts(tools::website::TOOL_NAME, &outcome, turn_outputs);
         let declared = declared_outputs(tools::website::TOOL_NAME, &outcome);
         return (outcome_for_model(outcome), produced, declared);
@@ -2328,12 +2332,15 @@ async fn run_tool_call(
         // Round 6: `save_path` copies the generated image into the user's
         // folders through the core's write rules (or, outside every grant,
         // into the session temp folder), asking as the permission level says.
-        let save = match (&result, images::parse_save_path(&call.arguments)) {
+        let mut save = match (&result, images::parse_save_path(&call.arguments)) {
             (Ok(source), Some(save_path)) => Some(
                 tools::save_model_image(app, profile_id, conversation_id, source, &save_path).await,
             ),
             _ => None,
         };
+        if let Some(outcome) = save.as_mut().and_then(tools::ImageSave::saved_outcome_mut) {
+            writes.append(&mut outcome.writes);
+        }
         if let Some(saved) = save.as_ref().and_then(tools::ImageSave::saved_path) {
             produced.push(chat_store::Artifact {
                 path: saved.to_string(),
@@ -2353,7 +2360,11 @@ async fn run_tool_call(
     match action_from_call(&call.name, &call.arguments) {
         Ok(action) => {
             let action_kind = action.kind();
-            let outcome = tools::run_model_action(app, profile_id, conversation_id, action).await;
+            let mut outcome =
+                tools::run_model_action(app, profile_id, conversation_id, action).await;
+            if let Ok(result) = &mut outcome {
+                writes.append(&mut result.writes);
+            }
             let produced = file_artifacts(action_kind, &outcome, turn_outputs);
             let declared = declared_outputs(action_kind, &outcome);
             (outcome_for_model(outcome), produced, declared)
