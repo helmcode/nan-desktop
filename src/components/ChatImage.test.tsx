@@ -13,6 +13,8 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { I18nProvider } from "../i18n";
 import type { Locale } from "../i18n/locale";
+import { ProjectProvider } from "../projects/ProjectProvider";
+import type { ChatMessageRow } from "../types";
 import { ChatImage } from "./ChatImage";
 import { stepZoom } from "../imageEdit/ImageLightbox";
 
@@ -51,6 +53,43 @@ describe("ChatImage menu", () => {
     expect(imageButton().getAttribute("aria-haspopup")).toBe("menu");
     expect(imageButton().getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("shows a generated image's real aspect and size only once it loads", () => {
+    renderImage();
+    const image = screen.getByRole("img", { name: "A red fox" });
+    expect(screen.queryByText(/px/)).toBeNull();
+    Object.defineProperties(image, { naturalWidth: { value: 768 }, naturalHeight: { value: 1024 } });
+    fireEvent.load(image);
+    expect(screen.getByText("768 × 1024 px · 3:4")).toBeTruthy();
+  });
+
+  it("avoids repeating unusual dimensions as a ratio", () => {
+    renderImage();
+    const image = screen.getByRole("img", { name: "A red fox" });
+    Object.defineProperties(image, { naturalWidth: { value: 1023 }, naturalHeight: { value: 769 } });
+    fireEvent.load(image);
+    expect(screen.getByText("1023 × 769 px")).toBeTruthy();
+  });
+
+  it.each(["msg-image", "msg-attach-image"])("offers project actions outside the %s options menu", (imageClassName) => {
+    const messages = [{ id: 8, conversation_id: 7, media_path: IMAGE }] as ChatMessageRow[];
+    const view = (previewed: boolean) => (
+      <I18nProvider initial="en">
+        <ProjectProvider profileId="nan" realm="ana" messages={messages}>
+          <ChatImage path={IMAGE} alt="A red fox" onResult={vi.fn()} imageClassName={imageClassName} previewed={previewed} />
+        </ProjectProvider>
+      </I18nProvider>
+    );
+    const ui = render(view(false));
+    const add = screen.getByRole("button", { name: "Add to project" });
+    expect(imageButton().contains(add)).toBe(false);
+    fireEvent.click(add);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    ui.rerender(view(true));
+    expect(screen.queryByRole("button", { name: "Add to project" })).toBeNull();
   });
 
   it("a click opens Edit, Expand and Save next to the image, first item focused", async () => {

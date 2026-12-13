@@ -197,6 +197,34 @@ describe("images in the chat", () => {
     expect(await screen.findByText("Image saved to /Users/ana/Desktop/fox.png")).toBeTruthy();
   });
 
+  it("downloads the current base directly in the editor without opening a lightbox or leaving the edit", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await editFromChat();
+    await act(async () => {
+      fireEvent.click(within(panel()).getByRole("button", { name: "Download image" }));
+    });
+    expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/r.png" }]);
+    expect(await screen.findByText("Image saved to /Users/ana/Desktop/fox.png")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(canvasImage()).toBeTruthy();
+  });
+
+  it("downloads a generated image directly from its preview", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("a red fox");
+    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    const pane = await screen.findByRole("complementary", { name: "Preview" });
+    await act(async () => {
+      fireEvent.click(within(pane).getByRole("button", { name: "Download image" }));
+    });
+    expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/r.png" }]);
+    expect(await screen.findByText("Image saved to /Users/ana/Desktop/fox.png")).toBeTruthy();
+    expect(within(pane).getByRole("button", { name: "Add to project" })).toBeTruthy();
+    expect(document.querySelector(".msg-image-wrap .project-trigger")).toBeNull();
+  });
+
   it("an image the user attached gets the same menu and can be edited", async () => {
     const attached = "/data/images/attachments/0b8f.jpg";
     rows = [
@@ -251,7 +279,7 @@ describe("the edit mode in the chat", () => {
     });
     // Running: the composer and Apply wait, the chat says it is editing.
     expect(instructionBox().disabled).toBe(true);
-    expect(screen.getByText("Editing the image. It usually takes about a minute.")).toBeTruthy();
+    expect(screen.getByText("Editing the image. It usually takes about a minute")).toBeTruthy();
     expect(within(panel()).getByText("Editing…")).toBeTruthy();
     await act(async () => emit("images://progress", { conversation_id: 7, stage: "uploading" }));
     expect(within(panel()).getByText("Sending the images…")).toBeTruthy();
@@ -262,6 +290,11 @@ describe("the edit mode in the chat", () => {
     await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/e.png"));
     expect(screen.getByText("Editing make it snowy")).toBeTruthy();
     expect(instructionBox().value).toBe("");
+    // A second iteration downloads the new base, not the original.
+    await act(async () => {
+      fireEvent.click(within(panel()).getByRole("button", { name: "Download image" }));
+    });
+    expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/e.png" }]);
     // The next edit iterates on the result, as its child.
     await typeAndApply("add a fox");
     await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(2));
@@ -410,6 +443,7 @@ describe("adding images from the computer", () => {
     fireEvent.click(within(tray()).getByRole("button", { name: "Use sky.png as the base" }));
     expect(trayNames()[0]).toBe("Base image: sky.png");
     expect(canvasImage().getAttribute("alt")).toBe("Image being edited: sky.png");
+    expect(within(panel()).queryByRole("button", { name: "Download image" })).toBeNull();
     await typeAndApply("put the fox on the sky");
     await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
     const sent = invokedWith("edit_images")[0] as { sourcePaths: string[] };
@@ -492,6 +526,18 @@ describe("adding images from the computer", () => {
     await waitFor(() => expect(invokedWith("image_edit_drop_target").at(-1)).toMatchObject({ accepting: false }));
   });
 
+  it("does not offer to save an imported working-folder copy through the chat image export", async () => {
+    rows.push(row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/cat.png", kind: "file" }] }));
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Saved.");
+    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    const pane = await screen.findByRole("complementary", { name: "Preview" });
+    fireEvent.click(within(pane).getByRole("button", { name: "Edit image" }));
+    await screen.findByRole("img", { name: "Image being edited: cat.png" });
+    expect(screen.queryByRole("button", { name: "Download image" })).toBeNull();
+  });
+
   it("a user file the chat shows is staged through the folder grants; a refusal offers Settings", async () => {
     rows.push(row(3, "assistant", "Saved.", { artifacts: [{ path: "/Users/ana/Photos/cat.png", kind: "file" }] }));
     resetTauri(
@@ -531,6 +577,10 @@ describe("adding images from the computer", () => {
     });
     await screen.findByRole("region", { name: "Image editing" });
     await waitFor(() => expect(canvasImage().getAttribute("src")).toBe("asset://localhost//data/images/r.png"));
+    expect(within(pane).queryByRole("button", { name: "Download image" })).toBeNull();
+    expect(within(pane).queryByRole("button", { name: "Edit image" })).toBeNull();
+    expect(within(panel()).getByRole("button", { name: "Download image" })).toBeTruthy();
+    expect(within(panel()).getByRole("button", { name: "Add to project" })).toBeTruthy();
     await typeAndApply("snow");
     await waitFor(() => expect(invokedWith("edit_images")[0]?.parentMessageId).toBe(2));
   });
@@ -878,7 +928,7 @@ describe("errors, races and running edits (review round)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
     await waitFor(() => expect(queryPanel()).toBeNull());
     // B shows no running edit and its composer works.
-    expect(screen.queryByText("Editing the image. It usually takes about a minute.")).toBeNull();
+    expect(screen.queryByText("Editing the image. It usually takes about a minute")).toBeNull();
     expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).disabled).toBe(false);
     // A second edit, in B, while A's runs.
     await editFromChat();

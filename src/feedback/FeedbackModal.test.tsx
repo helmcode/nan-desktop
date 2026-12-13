@@ -101,6 +101,17 @@ describe("FeedbackModal", () => {
     expect(Object.keys(draft).sort()).toEqual(["attachments", "message", "page", "type"]);
   });
 
+  it("lets people inspect the full screenshot and remove it before sending", async () => {
+    const { dialog } = renderModal();
+    pasteFiles(dialog, [png()]);
+    const review = await screen.findByRole("button", { name: "Review screenshot 1" });
+    fireEvent.click(review);
+    expect(review.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Remove screenshot 1" }));
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(invokedWith("feedback_send")).toHaveLength(0);
+  });
+
   it("blocks the 6th screenshot with an inline message", async () => {
     const { dialog } = renderModal();
     pasteFiles(dialog, Array.from({ length: MAX_SHOTS }, (_, i) => png(`${i}.png`)));
