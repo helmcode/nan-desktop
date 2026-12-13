@@ -86,6 +86,7 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
+use crate::compaction::{self, read_attachment};
 use crate::context::{request::Session, usage};
 use crate::profile;
 use crate::skills;
@@ -1400,8 +1401,6 @@ async fn run_chat_stream(
         } else {
             None
         };
-    let traced_history = request_history(&rows, true, image_url);
-    let plain_history = request_history(&rows, false, image_url);
 
     // ---- tools offered this reply ------------------------------------------
     // Web search is always offered (provider-invisible, silent when the
@@ -1430,11 +1429,23 @@ async fn run_chat_stream(
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
+    if read_attachment::offered(&rows) {
+        offered_tools.push(read_attachment::tool_definition());
+    }
+    // Past the trim threshold, older documents travel as references.
+    let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
+    // The loader is borrowed only inside this block, so the reply stays Send.
+    let rows = {
+        let loader = image_url;
+        compaction::boundary::project(&conn, conversation_id, rows, meter.window, |rows| {
+            let messages = compose(request_history(rows, true, loader));
+            meter.measure(&request_body(&model, &messages, &offered_tools))
+        })
+    };
+    let traced_history = request_history(&rows, true, image_url);
+    let plain_history = request_history(&rows, false, image_url);
     let mut session = Session::for_route(
-        &dir,
-        &profile_id,
-        conversation_id,
-        &model,
+        meter,
         compose(traced_history),
         compose(plain_history),
         offered_tools,
@@ -1723,13 +1734,16 @@ async fn run_chat_stream(
 /// The request history of a turn ([`turn::history_messages`]), preceded by
 /// the untrusted-content note when any message has attachments (attached
 /// content is data, never instructions).
-fn request_history(
+pub(crate) fn request_history(
     rows: &[chat_store::ChatMessageRow],
     replay_traces: bool,
     image_url: Option<crate::attachments::ImageLoader<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut history = turn::history_messages(rows, replay_traces, image_url);
-    if rows.iter().any(|row| !row.attachments.is_empty()) {
+    if rows
+        .iter()
+        .any(|row| !row.attachments.is_empty() || compaction::attachments::has_reference(row))
+    {
         history.insert(
             0,
             serde_json::json!({ "role": "system", "content": crate::attachments::UNTRUSTED_NOTE }),
@@ -2174,6 +2188,10 @@ async fn run_tool_call(
             activity: Some(activity),
         },
     );
+    if call.name == read_attachment::TOOL_NAME {
+        let content = read_attachment::run(app_data, conversation_id, &call.arguments);
+        return (content, Vec::new(), Vec::new());
+    }
     if call.name == web_search::TOOL_NAME {
         let results = match web_search::parse_query(&call.arguments) {
             Some(query) => web_search::search(profile_id, &query).await,

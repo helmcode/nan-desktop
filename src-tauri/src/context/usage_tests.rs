@@ -836,10 +836,7 @@ fn the_route_and_the_stream_feed_the_next_estimate() -> Result<(), ErrorKind> {
         ),
     ] {
         let mut session = Session::for_route(
-            dir.path(),
-            route,
-            id,
-            chat::DEFAULT_MODEL,
+            Meter::new(dir.path(), route, id, chat::DEFAULT_MODEL),
             history.clone(),
             history.clone(),
             tools(),

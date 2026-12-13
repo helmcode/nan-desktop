@@ -1,5 +1,4 @@
 use serde_json::{Value, json};
-use std::path::Path;
 
 use super::{
     overflow, trim,
@@ -50,16 +49,12 @@ impl Session {
 
     /// The route decides whether the request asks for usage.
     pub fn for_route(
-        dir: &Path,
-        profile: &str,
-        conversation: i64,
-        model: &str,
+        meter: Meter,
         messages: Vec<Value>,
         plain: Vec<Value>,
         tools: Vec<Value>,
     ) -> Self {
-        let meter = Meter::new(dir, profile, conversation, model);
-        let include_usage = usage::supported(profile, model);
+        let include_usage = usage::supported(&meter.profile, &meter.model);
         Self::new(meter, messages, plain, tools, include_usage)
     }
 
