@@ -184,10 +184,10 @@ const UNDELIVERED: &str = "delivered = 0 AND status IN ('completed', 'error', 'i
 
 /// SQL that holds when the run `subagent_runs.id` has its
 /// `subagent_result` row ([`super::child::result_prefix`]) in its
-/// conversation, at message id `min_id` (an SQL expression) or later.
+/// conversation, at transcript position `min_position` or later.
 /// [`super::child::RESULT_START`] is a constant without `'`, so it is
 /// safe inside the SQL literal.
-fn result_row_exists(min_id: &str) -> String {
+fn result_row_exists(min_position: &str) -> String {
     let prefix = format!(
         "'{}' || subagent_runs.id || '\" '",
         super::child::RESULT_START
@@ -195,7 +195,7 @@ fn result_row_exists(min_id: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM messages m
              WHERE m.conversation_id = subagent_runs.conversation_id
-               AND m.id >= {min_id} AND m.role = '{}'
+               AND COALESCE(m.sync_position, m.id) >= {min_position} AND m.role = '{}'
                AND substr(m.content, 1, length({prefix})) = {prefix})",
         super::RESULT_ROLE
     )
@@ -233,7 +233,7 @@ fn id_list(run_ids: &[i64]) -> Result<String, rusqlite::Error> {
         .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))
 }
 
-/// The history of the conversation is cut at message `from_id` (an edit
+/// The history of the conversation is cut at position `from_position` (an edit
 /// replaces it and every later message): the runs whose `subagent_result`
 /// row goes with it are marked delivered, so neither a wake-up nor the
 /// recovery sweep brings back a result the user discarded. That includes
@@ -244,7 +244,7 @@ fn id_list(run_ids: &[i64]) -> Result<String, rusqlite::Error> {
 pub fn forget_from(
     conn: &Connection,
     conversation_id: i64,
-    from_id: i64,
+    from_position: i64,
 ) -> Result<(), rusqlite::Error> {
     conn.execute(
         &format!(
@@ -253,7 +253,7 @@ pub fn forget_from(
                AND {}",
             result_row_exists("?2")
         ),
-        rusqlite::params![conversation_id, from_id],
+        rusqlite::params![conversation_id, from_position],
     )?;
     Ok(())
 }
@@ -266,9 +266,12 @@ pub fn running_from(
     from_id: i64,
 ) -> Result<Vec<i64>, rusqlite::Error> {
     conn.prepare_cached(
-        "SELECT id FROM subagent_runs
-         WHERE conversation_id = ?1 AND status = 'running' AND parent_message_id >= ?2
-         ORDER BY id",
+        "SELECT r.id FROM subagent_runs r
+         JOIN messages parent ON parent.id = r.parent_message_id
+         JOIN messages cut ON cut.id = ?2 AND cut.conversation_id = r.conversation_id
+         WHERE r.conversation_id = ?1 AND r.status = 'running'
+           AND COALESCE(parent.sync_position, parent.id) >= COALESCE(cut.sync_position, cut.id)
+         ORDER BY r.id",
     )?
     .query_map(rusqlite::params![conversation_id, from_id], |row| {
         row.get(0)

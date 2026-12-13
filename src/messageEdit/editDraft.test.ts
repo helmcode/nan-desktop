@@ -44,6 +44,7 @@ describe("startDraft", () => {
     const d = startDraft(row(3, "user", "hola", { attachments: [PHOTO] }), 7);
     expect(d).toEqual({
       messageId: 3,
+      revision: 0,
       conversationId: 7,
       original: "hola",
       text: "hola",

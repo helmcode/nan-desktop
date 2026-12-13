@@ -165,10 +165,10 @@ fn edit_keeps_synced_identity_but_replaces_row_and_discards_tail() -> Test {
             .map_err(|e| format!("{e:?}"))?
             .is_empty()
     );
-    let edited = message_edit::replace_from(&conn, conv, user, "edited", &[file()])?;
+    let edited = message_edit::replace_from(&conn, conv, user, 0, "edited", &[file()])?;
     assert_ne!(edited, user);
     assert_eq!(identity(&conn, edited)?, A);
-    let again = message_edit::replace_from(&conn, conv, edited, "plain", &[])?;
+    let again = message_edit::replace_from(&conn, conv, edited, 0, "plain", &[])?;
     assert_eq!(identity(&conn, again)?, A);
     drop(conn);
     let reopened = store::open_db(dir.path())?;
@@ -378,10 +378,12 @@ fn same_name_attachment_stays_only_for_the_same_revision() -> Test {
                          "created_at":"2026-01-02T03:04:05+00:00"});
     assert!(pull(&conn, json!([msg]), LATER)?);
     let same = store::list_messages(&conn, conv)?.remove(0);
+    assert_eq!((same.id, same.sync_revision), (row, 0));
     assert_eq!(same.attachments[0].text.as_deref(), Some("LOCAL SECRET"));
     msg["created_at"] = json!(LATER);
     assert!(pull(&conn, json!([msg]), "2026-01-04T03:04:05Z")?);
     let edited = store::list_messages(&conn, conv)?.remove(0);
+    assert_eq!((edited.id, edited.sync_revision), (row, 1));
     assert_eq!(identity(&conn, edited.id)?, uuid);
     assert_eq!(edited.content, msg["content"]);
     assert!(edited.attachments.is_empty());

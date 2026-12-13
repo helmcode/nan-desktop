@@ -1838,6 +1838,54 @@ fn wake_ups_stop_after_three_in_a_row_until_the_user_sends() -> Result<(), Strin
 }
 
 #[test]
+fn sync_and_edit_discard_only_results_of_affected_turns() -> Result<(), Box<dyn std::error::Error>>
+{
+    let db = db()?;
+    let state = SubagentState::default();
+    let (conn, conv) = (&db.conn, db.conversation_id);
+    let turn = |text| -> rusqlite::Result<_> {
+        let user = chat_store::insert_message(conn, conv, "user", text, None)?;
+        let reply = chat_store::insert_message(conn, conv, "assistant", "working", None)?;
+        Ok((user, reply))
+    };
+    let (cut, reply) = turn("edit locally")?;
+    let discarded = settle_one(&state, &db, "discarded by edit")?;
+    turn("revised remotely")?;
+    let revised = settle_one(&state, &db, "discarded by sync")?;
+    let (_, earlier) = turn("moves to the start")?;
+    let kept = settle_one(&state, &db, "kept")?;
+    let mut remote = chat_store::export_messages(conn, conv)?;
+    remote[2].content = "new prompt".into();
+    remote.rotate_right(2);
+    let seen = chat_store::conversation_get(conn, conv)?.ok_or("missing conversation")?;
+    chat_store::write_remote_conversation(
+        conn,
+        Some((conv, &seen.updated_at)),
+        "nan",
+        "remote",
+        "Chat",
+        "2026-01-01",
+        "2099-12-01",
+        &remote,
+    )?;
+    assert!(delivered(&db, revised)?);
+    assert!(!delivered(&db, discarded)?);
+    assert_eq!(result_rows(&db)?.len(), 2);
+
+    let later_run = admit_from(&state, &db, Some(reply))?;
+    admit_from(&state, &db, Some(earlier))?;
+    assert_eq!(store::running_from(conn, conv, cut)?, [later_run]);
+    crate::message_edit::replace_from(conn, conv, cut, 0, "edited", &[])?;
+    assert!(delivered(&db, discarded)?);
+    assert!(!delivered(&db, kept)?);
+    let remaining = result_rows(&db)?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(child::result_run_id(&remaining[0].content), Some(kept));
+    take_reported();
+    Ok(())
+}
+
+#[test]
 fn an_edit_stops_the_runs_its_cut_discards_and_keeps_the_earlier_ones() -> Result<(), String> {
     take_reported();
     let db = db()?;
@@ -1896,7 +1944,7 @@ fn settle_across_an_edit(
     let run = state.take(run_id).ok_or("the run was in flight")?;
     let later = insert("user", "And the tests")?;
     let cut = if cut_after { later } else { edited };
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, cut, "Edited", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, cut, 0, "Edited", &[])?;
     let done = settle_taken(state, run_id, run, &completed("Found."));
     Ok((run_id, done))
 }
@@ -1977,7 +2025,7 @@ fn an_edit_before_a_recovered_result_discards_it_and_wakes_nothing() -> Result<(
     assert_eq!(result_rows(&db)?.len(), 1);
     assert!(pending(&db)?);
     // The user edits the message before it: the result goes with the cut.
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Look again", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, 0, "Look again", &[])?;
     assert!(result_rows(&db)?.is_empty());
     assert!(delivered(&db, run_id)?, "discarded with its row");
     assert!(!pending(&db)?);
@@ -2000,7 +2048,7 @@ fn an_edit_after_a_result_keeps_it_pending() -> Result<(), String> {
     let run_id = settle_one(&state, &db, "Found.")?;
     let user = chat_store::insert_message(&db.conn, db.conversation_id, "user", "Next", None)
         .map_err(|e| e.to_string())?;
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Next!", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, 0, "Next!", &[])?;
     assert!(!delivered(&db, run_id)?);
     assert!(pending(&db)?, "its row stays before the cut");
     take_reported();
@@ -2015,7 +2063,7 @@ fn a_queued_result_an_edit_discarded_is_not_drained() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // Settled while idle, with no wake-up: the result waits in the inbox.
     let run_id = settle_one(&state, &db, "Found.")?;
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Look again", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, 0, "Look again", &[])?;
     assert!(delivered(&db, run_id)?, "discarded with its row");
     let rows = history(&db)?;
     assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());
