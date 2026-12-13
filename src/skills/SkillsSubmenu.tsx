@@ -47,6 +47,10 @@ export function SkillsSubmenu({ disabled, ...menu }: SkillsMenu & { disabled: bo
 function SkillsList({ skills, team, onConnected, onCreate, onManage, focusFirst }: SkillsMenu & { focusFirst: boolean }) {
   const s = useT().skills;
   const rows = rowsFor(skills, team);
+  const titleCounts = new Map<string, number>();
+  for (const { skill } of rows) {
+    titleCounts.set(skill.title, (titleCounts.get(skill.title) ?? 0) + 1);
+  }
   return (
     <>
       {rows.length === 0 && <SubmenuNote>{s.emptyTitle}</SubmenuNote>}
@@ -54,6 +58,7 @@ function SkillsList({ skills, team, onConnected, onCreate, onManage, focusFirst 
         <SkillRow
           key={row.skill.id}
           row={row}
+          showName={titleCounts.get(row.skill.title) !== 1}
           autoFocus={focusFirst && index === 0}
           onChanged={(connected) => onConnected(row.skill.id, connected)}
         />
@@ -72,10 +77,12 @@ function SkillsList({ skills, team, onConnected, onCreate, onManage, focusFirst 
 
 function SkillRow({
   row,
+  showName,
   autoFocus,
   onChanged,
 }: {
   row: Row;
+  showName: boolean;
   autoFocus: boolean;
   onChanged: (connected: boolean) => void;
 }) {
@@ -86,6 +93,7 @@ function SkillRow({
       <SubmenuSwitch
         icon={<IconBolt size={18} />}
         label={row.skill.title}
+        detail={showName ? row.skill.name : undefined}
         aside={row.team ? s.team.tabTeam : undefined}
         on={row.connected}
         busy={busy}
