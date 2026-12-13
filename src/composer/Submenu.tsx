@@ -122,7 +122,7 @@ export function SubmenuSwitch({
     >
       {icon}
       <span className="submenu-grow submenu-text">
-        <span className="submenu-label">{label}</span>
+        <span className="submenu-label">{label}</span>{" "}
         {detail && <span className="submenu-detail">{detail}</span>}
       </span>
       {aside && <span className="submenu-aside">{aside}</span>}

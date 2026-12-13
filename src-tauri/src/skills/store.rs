@@ -714,14 +714,8 @@ fn legacy_local(id: &str, path: &Path) -> Option<LocalSkill> {
 
 // ------------------------------------------------------------ writing --
 
-/// SKILL.md as the store writes it: `name`, `description`, the kept keys,
-/// `metadata.title` and the kept metadata entries in the front matter,
-/// then `body`.
-fn stored_skill_md(
-    skill: &Skill,
-    kept: &KeptFrontMatter,
-    body: &str,
-) -> Result<String, SkillError> {
+/// The store's front matter, including the newline after the closing delimiter.
+fn stored_front_matter(skill: &Skill, kept: &KeptFrontMatter) -> Result<String, SkillError> {
     let description = serde_json::to_string(&skill.description).map_err(io)?;
     let title = serde_json::to_string(&skill.title).map_err(io)?;
     let mut text = format!("---\nname: {}\ndescription: {description}\n", skill.name);
@@ -736,9 +730,7 @@ fn stored_skill_md(
         text.push_str(line);
         text.push('\n');
     }
-    text.push_str("---\n\n");
-    text.push_str(body.trim());
-    text.push('\n');
+    text.push_str("---\n");
     Ok(text)
 }
 
@@ -750,9 +742,10 @@ fn skill_files(
     body: &str,
     others: Vec<BundleFile>,
 ) -> Result<Vec<BundleFile>, SkillError> {
+    let front = stored_front_matter(skill, kept)?;
     let mut files = vec![BundleFile {
         path: SKILL_MD.to_string(),
-        bytes: stored_skill_md(skill, kept, body)?.into_bytes(),
+        bytes: format!("{front}\n{}\n", body.trim()).into_bytes(),
     }];
     files.extend(skill.references.iter().map(|reference| BundleFile {
         path: format!("{REFERENCES_DIR}/{}", reference.name),
@@ -1606,33 +1599,61 @@ pub fn update_at(dir: &Path, id: &str, input: &SkillInput, now: i64) -> Result<S
     update_local(dir, id, input, now).map(|local| local.skill)
 }
 
+/// Make room for a name suffix by omitting the optional blank line and
+/// trailing newline. Keep the source spelling of all other fields.
+fn renamed_import(text: &str, name: &str, body: &str) -> Result<String, SkillError> {
+    let (front, _) = super::split_skill_md(text)?;
+    let mut result = String::from("---\n");
+    let mut in_name = false;
+    for line in front.lines() {
+        if !line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+            in_name = line
+                .split_once(':')
+                .is_some_and(|(key, _)| key.trim() == "name");
+            if in_name {
+                result.push_str(&format!("name: {name}\n"));
+            }
+        }
+        if !in_name {
+            result.push_str(line);
+            result.push('\n');
+        }
+    }
+    result.push_str("---\n");
+    result.push_str(body);
+    Ok(result)
+}
+
 /// Store a new skill from the files of an imported folder or zip. SKILL.md
 /// keeps its body and every front-matter key as written; only `name`
 /// (made free), `description` and `metadata.title` are written by the
 /// store. Every file is quarantined.
 pub fn import_files(
     dir: &Path,
-    files: Vec<BundleFile>,
+    mut files: Vec<BundleFile>,
     now: i64,
 ) -> Result<LocalSkill, SkillError> {
     layout::check_files(&files)?;
     let _guard = lock();
     prepare(dir);
-    let (skill_md, others): (Vec<BundleFile>, Vec<BundleFile>) =
-        files.into_iter().partition(|file| file.path == SKILL_MD);
-    let text = skill_md
-        .first()
-        .map(|file| String::from_utf8_lossy(&file.bytes).into_owned())
+    let skill_md = files
+        .iter_mut()
+        .find(|file| file.path == SKILL_MD)
         .ok_or_else(|| SkillError::PathInvalid {
             path: SKILL_MD.to_string(),
         })?;
-    let (name, description, body) = parse_skill_md_strict(&text)?;
+    let text = std::str::from_utf8(&skill_md.bytes).map_err(io)?;
+    let (original_name, description, body) = parse_skill_md_strict(text)?;
     if description.chars().count() > super::MAX_DESCRIPTION_CHARS {
         return Err(SkillError::DescriptionTooLong);
     }
-    let extras = skill_md_extras(&text);
-    let name = unique_name(&name, &taken_names(dir, None, None));
-    let title = to_nfc(&extras.title.unwrap_or_else(|| name.clone()))
+    let extras = skill_md_extras(text);
+    let name = unique_name(&original_name, &taken_names(dir, None, None));
+    let original_title = extras.title.as_deref().unwrap_or(&name);
+    // Escaped scalars can hide credentials from the source text check.
+    super::refuse_secret(&description, SKILL_MD)?;
+    super::refuse_secret(original_title, SKILL_MD)?;
+    let title = to_nfc(original_title)
         .chars()
         .take(MAX_TITLE_CHARS)
         .collect::<String>()
@@ -1649,6 +1670,20 @@ pub fn import_files(
         created_at: now,
         updated_at: now,
     };
+    let front = stored_front_matter(&skill, &kept_front_matter(text))?;
+    let compact_len = front.len() + body.len();
+    // Omit optional newlines before falling back to the source spelling.
+    // Required field changes still have to pass the size check in commit.
+    if compact_len + 2 <= MAX_SKILL_MD_BYTES {
+        skill_md.bytes = format!("{front}\n{body}\n").into_bytes();
+    } else if compact_len <= MAX_SKILL_MD_BYTES
+        || skill.title != original_title
+        || skill.description != description
+    {
+        skill_md.bytes = format!("{front}{body}").into_bytes();
+    } else if name != original_name {
+        skill_md.bytes = renamed_import(text, &name, &body)?.into_bytes();
+    }
     let sidecar = Sidecar {
         id: id.clone(),
         dir: name,
@@ -1656,7 +1691,6 @@ pub fn import_files(
         created_at: now,
         updated_at: now,
     };
-    let files = skill_files(&skill, &kept_front_matter(&text), &body, others)?;
     let quarantined: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     commit(dir, &sidecar, None, &files, &quarantined, &[])?;
     load_by_id(dir, &id).map(local)
@@ -2240,6 +2274,71 @@ mod tests {
             bundle_local(&dir, &script.skill.id),
             Err(SkillError::NotShareable)
         );
+    }
+
+    #[test]
+    fn imports_skill_md_at_the_byte_limit_with_either_description_style() -> Result<(), SkillError>
+    {
+        let tmp = TempDir::new().map_err(io)?;
+        let dir = tmp.path().join("skills");
+        for (prefix, source_name, description, name, expected) in [
+            ("", "notes", "Write notes.", "notes", "Write notes."),
+            ("", "notes", "\"Write notes.\"", "notes-2", "Write notes."),
+            (" #\n", "notes", "Write notes.", "notes-3", "Write notes."),
+            ("", "cafe", "Cafe\u{301}", "cafe", "Café"),
+            ("", "cafe", "\"Cafe\u{301}\"", "cafe-2", "Café"),
+            ("", "paths", r"Read a\b.", "paths", r"Read a\b."),
+            ("", "paths", r"Read a\b.", "paths-2", r"Read a\b."),
+        ] {
+            let front = format!(
+                "---\n{prefix}name: {source_name}\ndescription: {description}\nmetadata:\n  title: \"Notes\"\n---\n\n"
+            );
+            let body = "x".repeat(MAX_SKILL_MD_BYTES - front.len() - 1);
+            let text = format!("{front}{body}\n");
+            let imported = import_files(&dir, vec![file(SKILL_MD, text.as_bytes())], 1)?;
+            assert_eq!(imported.skill.name, name);
+            assert_eq!(imported.skill.title, "Notes");
+            assert_eq!(imported.skill.description, expected);
+            assert_eq!(imported.skill.instructions, body);
+            let stored = std::fs::read_to_string(dir.join(name).join(SKILL_MD)).map_err(io)?;
+            assert!(stored.len() <= MAX_SKILL_MD_BYTES);
+            assert_eq!(
+                parse_skill_md_strict(&stored)?,
+                (name.into(), expected.into(), body)
+            );
+            assert!(matches!(
+                import_files(&dir, vec![file(SKILL_MD, format!("{text}x").as_bytes())], 2),
+                Err(SkillError::FileTooLarge { .. })
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_escaped_secrets_in_import_fields_at_the_byte_limit() -> Result<(), SkillError> {
+        let tmp = TempDir::new().map_err(io)?;
+        let dir = tmp.path().join("skills");
+        let escaped = format!(r#""\u0073k-{}""#, "x".repeat(12));
+        // Quoting the other field expands the file even without optional newlines.
+        let path = r"one\two\three\four\five\six\seven\eight";
+        for (description, title) in [(escaped.as_str(), path), (path, escaped.as_str())] {
+            let front = format!(
+                "---\nname: notes\ndescription: {description}\nmetadata:\n  title: {title}\n---\n\n"
+            );
+            let text = format!(
+                "{front}{}\n",
+                "x".repeat(MAX_SKILL_MD_BYTES - front.len() - 1)
+            );
+            let files = vec![file(SKILL_MD, text.as_bytes())];
+            layout::check_files(&files)?;
+            assert!(matches!(
+                import_files(&dir, files, 1),
+                Err(SkillError::SecretDetected { path }) if path == SKILL_MD
+            ));
+            assert!(!dir.join("notes").exists());
+            assert!(list_local(&dir)?.is_empty());
+        }
+        Ok(())
     }
 
     #[test]
