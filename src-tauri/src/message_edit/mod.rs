@@ -184,17 +184,15 @@ pub fn replace_from(
     let save_failed = |_: rusqlite::Error| SAVE_FAILED.to_string();
     let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .map_err(save_failed)?;
-    let role: Option<String> = tx
+    let uuid: Option<String> = tx
         .query_row(
-            "SELECT role FROM messages WHERE id = ?1 AND conversation_id = ?2",
+            "SELECT uuid FROM messages WHERE id = ?1 AND conversation_id = ?2 AND role = 'user'",
             rusqlite::params![message_id, conversation_id],
             |row| row.get(0),
         )
         .optional()
         .map_err(save_failed)?;
-    if role.as_deref() != Some("user") {
-        return Err(NOT_FOUND.to_string());
-    }
+    let uuid = uuid.ok_or_else(|| NOT_FOUND.to_string())?;
     tx.execute(KEEP_MEDIA, rusqlite::params![conversation_id, message_id])
         .map_err(save_failed)?;
     tx.execute(
@@ -202,7 +200,7 @@ pub fn replace_from(
         rusqlite::params![conversation_id, message_id],
     )
     .map_err(save_failed)?;
-    let row = chat_store::insert_user_message(&tx, conversation_id, content, records)
+    let row = chat_store::insert_user_row(&tx, conversation_id, content, records, Some(&uuid))
         .map_err(save_failed)?;
     chat_store::touch_conversation(&tx, conversation_id).map_err(save_failed)?;
     tx.commit().map_err(save_failed)?;

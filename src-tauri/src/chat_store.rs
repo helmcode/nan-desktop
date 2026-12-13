@@ -10,8 +10,8 @@
 //!
 //! Memory sync (P1-6): every conversation carries a stable `remote_id`
 //! (uuid) shared across devices and a `synced_at` watermark; deleting a
-//! synced conversation leaves a row in `memory_tombstones` so the remote
-//! copy is deleted on the next sync instead of being pulled back. Web
+//! conversation with a remote id leaves a row in `memory_tombstones`
+//! so even a first upload in flight is followed by a remote delete. Web
 //! search sources (P1-7) are stored per message as a JSON array.
 //!
 //! Timestamps use `strftime('%Y-%m-%dT%H:%M:%fZ','now')` (millisecond ISO-8601)
@@ -204,6 +204,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     crate::message_edit::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
+    crate::message_uuid::migrate(conn)?;
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_remote_id
              ON conversations(remote_id);",
@@ -239,7 +240,7 @@ pub fn prune_tool_traces(
 /// Add a nullable column in place when an older database lacks it (same
 /// pattern as the status/media_path migrations). `table`/`column`/`decl`
 /// are compile-time constants, never user input.
-fn ensure_column(
+pub(crate) fn ensure_column(
     conn: &Connection,
     table: &str,
     column: &str,
@@ -711,13 +712,25 @@ pub fn insert_user_message_with_attachments(
     content: &str,
     attachments: &[crate::attachments::AttachmentRecord],
 ) -> Result<i64, rusqlite::Error> {
+    insert_user_row(conn, conversation_id, content, attachments, None)
+}
+
+/// A replacement carries the edited message's UUID into a fresh row.
+pub(crate) fn insert_user_row(
+    conn: &Connection,
+    conversation_id: i64,
+    content: &str,
+    attachments: &[crate::attachments::AttachmentRecord],
+    uuid: Option<&str>,
+) -> Result<i64, rusqlite::Error> {
     conn.execute(
-        "INSERT INTO messages (conversation_id, role, content, created_at, attachments)
-         VALUES (?1, 'user', ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?3)",
+        "INSERT INTO messages (conversation_id, role, content, created_at, attachments, uuid)
+         VALUES (?1, 'user', ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?3, ?4)",
         rusqlite::params![
             conversation_id,
             content,
-            crate::attachments::encode_records(attachments)
+            crate::attachments::encode_records(attachments),
+            uuid
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -1149,22 +1162,23 @@ pub fn list_messages(
 }
 
 /// Delete a conversation and (explicitly, before the FK cascade) its
-/// messages. Deleting an unknown id is a no-op. A conversation that was
-/// already synced to the account leaves a tombstone so the next memory sync
-/// deletes the remote copy instead of pulling it back.
+/// messages. Deleting an unknown id is a no-op. A remote id can already be in
+/// an outgoing PUT before the first sync watermark is written. Queue its
+/// deletion atomically with removing the local conversation.
 pub fn delete_conversation(conn: &Connection, conversation_id: i64) -> Result<(), rusqlite::Error> {
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT OR IGNORE INTO memory_tombstones (remote_id, profile_id)
          SELECT remote_id, profile_id FROM conversations
-         WHERE id = ?1 AND remote_id IS NOT NULL AND synced_at IS NOT NULL",
+         WHERE id = ?1 AND remote_id IS NOT NULL",
         [conversation_id],
     )?;
-    conn.execute(
+    tx.execute(
         "DELETE FROM messages WHERE conversation_id = ?1",
         [conversation_id],
     )?;
-    conn.execute("DELETE FROM conversations WHERE id = ?1", [conversation_id])?;
-    Ok(())
+    tx.execute("DELETE FROM conversations WHERE id = ?1", [conversation_id])?;
+    tx.commit()
 }
 
 // ---------------------------------------------------------------------------
@@ -1176,6 +1190,7 @@ pub fn delete_conversation(conn: &Connection, conversation_id: i64) -> Result<()
 /// device-local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRecord {
+    pub uuid: uuid::Uuid,
     pub role: String,
     pub content: String,
     #[serde(default)]
@@ -1254,9 +1269,13 @@ pub fn ensure_remote_ids(conn: &Connection, profile_id: &str) -> Result<(), rusq
         stmt.query_map([profile_id], |row| row.get(0))?
             .collect::<Result<_, _>>()?
     };
+    assign_remote_ids(conn, ids)
+}
+
+fn assign_remote_ids(conn: &Connection, ids: Vec<i64>) -> rusqlite::Result<()> {
     for id in ids {
         conn.execute(
-            "UPDATE conversations SET remote_id = ?1 WHERE id = ?2",
+            "UPDATE conversations SET remote_id = ?1 WHERE id = ?2 AND remote_id IS NULL",
             rusqlite::params![uuid::Uuid::new_v4().to_string(), id],
         )?;
     }
@@ -1309,26 +1328,33 @@ pub fn export_messages(
     conn: &Connection,
     conversation_id: i64,
 ) -> Result<Vec<MessageRecord>, rusqlite::Error> {
-    Ok(list_messages(conn, conversation_id)?
-        .into_iter()
-        .filter(|row| row.media_path.is_none() && !row.partial)
-        .map(|row| MessageRecord {
-            role: row.role,
-            // Attachments never travel: their text placeholder does.
-            content: crate::attachments::sync_content(&row.content, &row.attachments),
-            model: row.model,
-            created_at: row.created_at,
-            sources: row.sources,
+    let mut stmt = conn.prepare(
+        "SELECT uuid, role, content, model, created_at, sources, attachments
+         FROM messages WHERE conversation_id = ?1 AND media_path IS NULL AND status = ?2
+         ORDER BY id",
+    )?;
+    stmt.query_map(rusqlite::params![conversation_id, STATUS_COMPLETE], |row| {
+        let uuid = uuid::Uuid::parse_str(&row.get::<_, String>(0)?).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+        let attachments = crate::attachments::decode_records(row.get(6)?);
+        Ok(MessageRecord {
+            uuid,
+            role: row.get(1)?,
+            content: crate::attachments::sync_content(&row.get::<_, String>(2)?, &attachments),
+            model: row.get(3)?,
+            created_at: row.get(4)?,
+            sources: decode_sources(row.get(5)?),
         })
-        .collect())
+    })?
+    .collect()
 }
 
-/// Device-local columns of a text row, kept across a remote overwrite when
-/// the same message (role, content, instant) is still in the remote copy.
+/// Device-local data keyed by the message UUID within one conversation.
 struct KeptLocal {
+    created_at: String,
     role: String,
     content: String,
-    created_at: String,
     artifacts: Option<String>,
     end_reason: Option<String>,
     tool_trace: Option<String>,
@@ -1337,19 +1363,14 @@ struct KeptLocal {
 }
 
 impl KeptLocal {
-    /// Whether `message` (from the remote copy) is this local row. A row
-    /// with attachments was uploaded as its text plus placeholders
-    /// ([`crate::attachments::sync_content`]); a description that arrived
-    /// after the upload may have changed the placeholder, so its text
-    /// PREFIX is what must match.
-    fn matches(&self, message: &MessageRecord, created: &str) -> bool {
-        if self.role != message.role || self.created_at != created {
+    /// An edit can keep the UUID and the filename but replace the file.
+    fn matches(&self, message: &MessageRecord) -> bool {
+        if self.role != message.role || self.created_at != normalize_timestamp(&message.created_at)
+        {
             return false;
         }
-        match &self.attachments {
-            Some(_) => message.content.starts_with(&self.content),
-            None => self.content == message.content,
-        }
+        let attachments = crate::attachments::decode_records(self.attachments.clone());
+        crate::attachments::sync_content(&self.content, &attachments) == message.content
     }
 }
 
@@ -1380,7 +1401,7 @@ pub fn write_remote_conversation(
     // replies that are still present in the remote copy (round 4). The
     // turn end reason and the tool trace are device-local too and kept the
     // same way.
-    let mut kept_local: Vec<KeptLocal> = Vec::new();
+    let mut kept_local = std::collections::HashMap::new();
     let id = match local {
         Some((id, seen_updated_at)) => {
             let replaced = tx.execute(
@@ -1394,25 +1415,29 @@ pub fn write_remote_conversation(
             }
             {
                 let mut stmt = tx.prepare(
-                    "SELECT role, content, created_at, artifacts, end_reason, tool_trace, attachments, shares FROM messages
+                    "SELECT role, content, created_at, artifacts, end_reason, tool_trace, attachments, shares, uuid FROM messages
                      WHERE conversation_id = ?1 AND media_path IS NULL
                        AND (artifacts IS NOT NULL OR end_reason IS NOT NULL OR tool_trace IS NOT NULL
                             OR attachments IS NOT NULL OR shares IS NOT NULL)",
                 )?;
                 let rows = stmt.query_map([id], |row| {
-                    Ok(KeptLocal {
-                        role: row.get(0)?,
-                        content: row.get(1)?,
-                        created_at: normalize_timestamp(&row.get::<_, String>(2)?),
-                        artifacts: row.get(3)?,
-                        end_reason: row.get(4)?,
-                        tool_trace: row.get(5)?,
-                        attachments: row.get(6)?,
-                        shares: row.get(7)?,
-                    })
+                    Ok((
+                        row.get::<_, String>(8)?,
+                        KeptLocal {
+                            created_at: normalize_timestamp(&row.get::<_, String>(2)?),
+                            role: row.get(0)?,
+                            content: row.get(1)?,
+                            artifacts: row.get(3)?,
+                            end_reason: row.get(4)?,
+                            tool_trace: row.get(5)?,
+                            attachments: row.get(6)?,
+                            shares: row.get(7)?,
+                        },
+                    ))
                 })?;
                 for row in rows {
-                    kept_local.push(row?);
+                    let (uuid, data) = row?;
+                    kept_local.insert(uuid, data);
                 }
             }
             tx.execute(
@@ -1436,11 +1461,10 @@ pub fn write_remote_conversation(
         } else {
             serde_json::to_string(&message.sources).ok()
         };
-        let created = normalize_timestamp(&message.created_at);
-        let matched = kept_local
-            .iter()
-            .position(|kept| kept.matches(message, &created));
-        let kept = matched.map(|index| kept_local.swap_remove(index));
+        let uuid = message.uuid.to_string();
+        let kept = kept_local
+            .remove(&uuid)
+            .filter(|data| data.matches(message));
         // A row with attachments keeps its LOCAL text (the remote copy has
         // the placeholders appended) and its attachments.
         let (content, artifacts, end_reason, tool_trace, attachments, shares) = match kept {
@@ -1463,8 +1487,8 @@ pub fn write_remote_conversation(
             None => (message.content.clone(), None, None, None, None, None),
         };
         tx.execute(
-            "INSERT INTO messages (conversation_id, role, content, model, created_at, status, sources, artifacts, end_reason, tool_trace, attachments, shares)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO messages (conversation_id, role, content, model, created_at, status, sources, artifacts, end_reason, tool_trace, attachments, shares, uuid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             rusqlite::params![
                 id,
                 message.role,
@@ -1477,7 +1501,8 @@ pub fn write_remote_conversation(
                 end_reason,
                 tool_trace,
                 attachments,
-                shares
+                shares,
+                uuid
             ],
         )?;
     }
@@ -1491,11 +1516,22 @@ pub fn mark_synced(
     conversation_id: i64,
     updated_at: &str,
 ) -> Result<(), rusqlite::Error> {
-    conn.execute(
-        "UPDATE conversations SET synced_at = ?1 WHERE id = ?2",
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let advanced = tx.execute(
+        "UPDATE conversations SET synced_at = ?1
+         WHERE id = ?2 AND (synced_at IS NULL OR synced_at < ?1)",
         rusqlite::params![updated_at, conversation_id],
     )?;
-    Ok(())
+    if advanced != 0 {
+        // A successful upload settles provisional identities even when
+        // this conversation was absent from the downloaded page.
+        tx.execute(
+            "UPDATE messages SET uuid_snapshot = NULL
+             WHERE conversation_id = ?1 AND uuid_snapshot IS NOT NULL AND uuid_snapshot < ?2",
+            rusqlite::params![conversation_id, updated_at],
+        )?;
+    }
+    tx.commit()
 }
 
 /// Remote ids deleted locally whose remote copy still has to be removed.
@@ -2551,6 +2587,37 @@ mod tests {
     }
 
     #[test]
+    fn late_remote_id_assignment_preserves_both_exports() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = TempDir::new()?;
+        let slow = open_db(dir.path())?;
+        let fast = open_db(dir.path())?;
+        let id = insert_conversation(&slow, "nan", "chat")?;
+        insert_message(&slow, id, "user", "hello", None)?;
+        // Pause the slow connection between selection and assignment.
+        let pending: i64 = slow.query_row(
+            "SELECT id FROM conversations WHERE profile_id = 'nan' AND remote_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let export = |conn| {
+            crate::memory::export_records(conn, "nan", "desktop", true)
+                .map_err(|e| format!("{e:?}"))?
+                .into_iter()
+                .next()
+                .map(|(_, record)| record)
+                .ok_or("missing export".to_string())
+        };
+        let winner = export(&fast)?;
+        assign_remote_ids(&slow, vec![pending])?;
+        let late = export(&slow)?;
+        assert_eq!(late.id, winner.id);
+        assert_eq!(late.messages, winner.messages);
+        assert_eq!(export(&fast)?.id, winner.id);
+        Ok(())
+    }
+
+    #[test]
     fn dirty_tracks_updates_after_the_sync_watermark() {
         let dir = TempDir::new().expect("temp dir");
         let conn = open_temp_db(&dir);
@@ -2727,6 +2794,7 @@ mod tests {
         let row = list_messages(&conn, conv).expect("list")[0].id;
         set_attachment_description(&conn, row, "i1", "A cat.").expect("set");
         remote.push(MessageRecord {
+            uuid: uuid::Uuid::new_v4(),
             role: "assistant".into(),
             content: "Nice cat".into(),
             model: None,
@@ -2757,6 +2825,7 @@ mod tests {
         assert_eq!(listed[1].content, "Nice cat");
         // A remote-only message with placeholders stays plain text.
         let other = vec![MessageRecord {
+            uuid: uuid::Uuid::new_v4(),
             role: "user".into(),
             content: "[Image: x.jpg]".into(),
             model: None,
@@ -2785,6 +2854,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let conn = open_temp_db(&dir);
         let first = vec![MessageRecord {
+            uuid: uuid::Uuid::new_v4(),
             role: "user".into(),
             content: "hola".into(),
             model: None,
@@ -2813,6 +2883,7 @@ mod tests {
         let second = vec![
             first[0].clone(),
             MessageRecord {
+                uuid: uuid::Uuid::new_v4(),
                 role: "assistant".into(),
                 content: "¡hola!".into(),
                 model: Some("m".into()),
@@ -2881,6 +2952,7 @@ mod tests {
             remote[1].created_at = format!("{stripped}Z");
         }
         remote.push(MessageRecord {
+            uuid: uuid::Uuid::new_v4(),
             role: "user".into(),
             content: "gracias".into(),
             model: None,
@@ -3083,43 +3155,29 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_synced_conversation_leaves_a_tombstone() {
-        let dir = TempDir::new().expect("temp dir");
-        let conn = open_temp_db(&dir);
-        let never_synced = insert_conversation(&conn, "nan", "local only").expect("insert");
-        let synced = insert_conversation(&conn, "nan", "synced").expect("insert");
-        mark_synced(&conn, synced, "2026-10-01T00:00:00.000Z").expect("mark");
-        let remote_id = list_sync_conversations(&conn, "nan")
-            .expect("list")
+    fn deleting_a_synced_conversation_leaves_a_tombstone() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = TempDir::new()?;
+        let conn = open_db(dir.path())?;
+        let synced = insert_conversation(&conn, "nan", "synced")?;
+        mark_synced(&conn, synced, "2026-10-01T00:00:00.000Z")?;
+        let remote_id = list_sync_conversations(&conn, "nan")?
             .into_iter()
             .find(|c| c.id == synced)
-            .expect("synced row")
+            .ok_or("synced row")?
             .remote_id;
 
-        delete_conversation(&conn, never_synced).expect("delete");
-        assert!(
-            list_tombstones(&conn, "nan")
-                .expect("tombstones")
-                .is_empty()
-        );
+        // Listing assigns remote ids. This row has never been exported.
+        let local = insert_conversation(&conn, "nan", "local only")?;
+        delete_conversation(&conn, local)?;
+        assert!(list_tombstones(&conn, "nan")?.is_empty());
 
-        delete_conversation(&conn, synced).expect("delete");
-        assert_eq!(
-            list_tombstones(&conn, "nan").expect("tombstones"),
-            vec![remote_id.clone()]
-        );
-        assert!(
-            list_tombstones(&conn, "helmcode")
-                .expect("tombstones")
-                .is_empty()
-        );
-
-        remove_tombstone(&conn, &remote_id).expect("remove");
-        assert!(
-            list_tombstones(&conn, "nan")
-                .expect("tombstones")
-                .is_empty()
-        );
+        delete_conversation(&conn, synced)?;
+        assert_eq!(list_tombstones(&conn, "nan")?, vec![remote_id.clone()]);
+        assert!(list_tombstones(&conn, "helmcode")?.is_empty());
+        remove_tombstone(&conn, &remote_id)?;
+        assert!(list_tombstones(&conn, "nan")?.is_empty());
+        Ok(())
     }
 
     #[test]
