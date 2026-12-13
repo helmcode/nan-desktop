@@ -12,8 +12,10 @@ use super::events::Phase;
 use super::store::{self, Status};
 use crate::agent_loop::{Config, End, Host, Outcome, ToolResult};
 use crate::chat::{ErrorKind, ToolCall};
+use crate::compaction::read_attachment;
+use crate::context::TurnBudget;
 use crate::tools::{Rejection, ToolAction, ToolOutcome};
-use crate::turn::TurnEndReason;
+use crate::turn::{TurnEndReason, TurnTracker};
 
 /// The report of a child that finished without any text.
 pub const EMPTY_REPORT: &str = "The subagent completed without a text response.";
@@ -42,6 +44,9 @@ pub struct Progress {
 /// Where a child's work goes: tools, card updates and the run row. The app
 /// implements it over the tools pipeline, the events and `chat.db`.
 pub trait ChildIo: Send {
+    /// Read a document in the parent conversation.
+    fn read_attachment(&self, arguments: &str) -> String;
+
     /// Run one file action (propose, approve, execute) for this run.
     fn action(
         &mut self,
@@ -168,7 +173,7 @@ pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
             "message": "The user did not allow this action. Do not retry it; rethink and try a different approach, or report in your final message what you could not do."
         })
         .to_string(),
-        // The child's allowlist has no output reader. Bound each field before encoding.
+        // Bound each field before encoding.
         Ok(mut outcome) => {
             for text in [&mut outcome.content, &mut outcome.stdout, &mut outcome.stderr].into_iter().flatten() {
                 *text = capped_result(text);
@@ -213,6 +218,7 @@ pub fn first_messages(system: &str, prompt: &str) -> Vec<Value> {
 /// A child run as a host of the agent loop.
 pub struct ChildHost<Io: ChildIo> {
     io: Io,
+    tracker: Option<TurnTracker>,
     run_id: i64,
     prompt: String,
     messages: Vec<Value>,
@@ -231,13 +237,17 @@ pub struct ChildHost<Io: ChildIo> {
 
 impl<Io: ChildIo> ChildHost<Io> {
     pub fn new(io: Io, run_id: i64, prompt: &str, config: &Config) -> Self {
-        let allowed = config
+        let allowed: Vec<String> = config
             .tools
             .iter()
             .map(|definition| super::agents::definition_name(definition).to_string())
             .collect();
         ChildHost {
             io,
+            tracker: allowed
+                .iter()
+                .any(|name| name == read_attachment::TOOL_NAME)
+                .then(|| TurnTracker::for_subagent(&config.meter.model)),
             run_id,
             prompt: prompt.to_string(),
             messages: config.messages.clone(),
@@ -271,12 +281,18 @@ impl<Io: ChildIo> ChildHost<Io> {
         }
     }
 
-    async fn run_tool(&mut self, call: &ToolCall) -> String {
+    async fn run_tool(&mut self, call: &ToolCall, budget: &TurnBudget) -> String {
         if !self.allowed.contains(&call.name) {
             return crate::chat::invalid_call(&format!(
                 "{} is not available to this subagent.",
                 call.name
             ));
+        }
+        if call.name == read_attachment::TOOL_NAME {
+            return self.io.read_attachment(&call.arguments);
+        }
+        if let Some(content) = budget.dispatch_reader(call) {
+            return content;
         }
         if call.name == crate::web_search::TOOL_NAME {
             return match crate::web_search::parse_query(&call.arguments) {
@@ -293,6 +309,10 @@ impl<Io: ChildIo> ChildHost<Io> {
 
 impl<Io: ChildIo> Host for ChildHost<Io> {
     type Output = Settlement;
+
+    fn tracker(&mut self) -> Option<&mut TurnTracker> {
+        self.tracker.as_mut()
+    }
 
     fn before_round(&mut self, _messages: &mut Vec<Value>) {
         self.close_round_text();
@@ -319,16 +339,12 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         Ok(())
     }
 
-    async fn dispatch(
-        &mut self,
-        call: &ToolCall,
-        _budget: &crate::context::TurnBudget,
-    ) -> ToolResult {
+    async fn dispatch(&mut self, call: &ToolCall, budget: &TurnBudget) -> ToolResult {
         self.tool_calls += 1;
         let progress = self.progress(Phase::Tool, Some(call.name.clone()));
         self.io.update(progress);
         ToolResult {
-            content: self.run_tool(call).await,
+            content: self.run_tool(call, budget).await,
             screenshot: None,
         }
     }

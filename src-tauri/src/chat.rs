@@ -1459,9 +1459,10 @@ pub(crate) async fn run_chat_stream(
         Err(_) => return fail_early(tracker, ErrorKind::Protocol),
     };
 
-    read_attachment::offer(&rows, &mut offered_tools);
+    let has_documents = read_attachment::offer(&rows, &mut offered_tools);
     let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
     let mut host = TurnHost {
+        has_documents,
         app: app.clone(),
         window: window.clone(),
         dir,
@@ -1531,6 +1532,7 @@ fn report_error(window: &Window, profile_id: &str, conversation_id: i64, kind: E
 /// shares and artifacts of this reply, and the end is persisted, reported
 /// and summarized once in the [`TurnTracker`].
 struct TurnHost {
+    has_documents: bool,
     app: AppHandle,
     window: Window,
     dir: std::path::PathBuf,
@@ -1687,6 +1689,7 @@ impl crate::agent_loop::Host for TurnHost {
             (run.content, Vec::new(), Vec::new())
         } else if call.name == crate::subagents::TOOL_NAME {
             let parent = crate::subagents::Parent {
+                has_documents: self.has_documents,
                 dir: self.dir.clone(),
                 profile_id: self.profile_id.clone(),
                 conversation_id: self.conversation_id,
@@ -2623,6 +2626,7 @@ mod tests {
                 text: None,
                 truncated: false,
                 description: Some("A receipt.".into()),
+                pdf_pages: None,
                 vision_rejected: false,
             }],
         };

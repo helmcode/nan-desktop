@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { discardAttachment, pickAttachments, readAttachment, type StageResult } from "../core";
 import {
   EXTRACTION_TIMEOUT_MS,
-  extractText,
+  extractDocument,
   stagedAsPending,
   withTimeout,
   type PendingAttachment,
@@ -190,16 +190,16 @@ export function useMessageEdit({
   const readDocument = useCallback(
     async (file: PendingAttachment, session: number): Promise<void> => {
       try {
-        const text = await withTimeout(
-          readAttachment(file.id).then((bytes) => extractText(file.kind, bytes)),
+        const extracted = await withTimeout(
+          readAttachment(file.id).then((bytes) => extractDocument(file.kind, bytes)),
           EXTRACTION_TIMEOUT_MS,
         );
         if (sessionRef.current !== session) return;
         update((current) => ({
           ...current,
-          added: current.added.map((item) => (item.id === file.id ? { ...item, status: "ready", text } : item)),
+          added: current.added.map((item) => (item.id === file.id ? { ...item, status: "ready", ...extracted } : item)),
         }));
-        if (text.trim().length === 0) report({ kind: "attach", reason: "no_text", name: file.name });
+        if (extracted.text.trim().length === 0) report({ kind: "attach", reason: "no_text", name: file.name });
       } catch {
         if (sessionRef.current !== session) return;
         update((current) => ({ ...current, added: current.added.filter((item) => item.id !== file.id) }));

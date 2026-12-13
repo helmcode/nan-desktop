@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-const pdf = vi.hoisted(() => ({ destroy: vi.fn(async () => {}) }));
+const pdf = vi.hoisted(() => ({ destroy: vi.fn(async () => {}), pages: 2, body: undefined as string | undefined }));
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => ({
     promise: Promise.resolve({
-      numPages: 2,
+      numPages: pdf.pages,
       getPage: async (n: number) => ({
         getTextContent: async () => ({
-          items: [{ str: `Page ${n} line`, hasEOL: true }, { str: "end" }],
+          items: pdf.body !== undefined ? [{ str: pdf.body }] : [{ str: `Page ${n} line`, hasEOL: true }, { str: "end" }],
         }),
       }),
     }),
@@ -29,11 +29,15 @@ import {
   capForCore,
   withTimeout,
   clipboardImages,
-  extractText,
+  extractDocument,
   fileToBase64,
   formatSize,
   pastedName,
 } from "./attachments";
+
+async function extractText(...args: Parameters<typeof extractDocument>) {
+  return (await extractDocument(...args)).text;
+}
 
 describe("attachment helpers", () => {
   it("formats sizes in plain units with the locale's decimal separator", () => {
@@ -63,6 +67,38 @@ describe("attachment helpers", () => {
     const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
     expect(await extractText("sheet", bytes)).toBe("## Sheet: Ventas\nMes,Total\nEnero,10\n\n## Sheet: Notas\nx");
     expect(await extractText("sheet", enc.encode("a,b\n1,2"))).toBe("a,b\n1,2");
+  });
+
+  it.each([[11, 4540], [10, 4700]])("keeps all text and page offsets for a %i-page PDF", async (count, size) => {
+    try {
+      pdf.pages = count;
+      pdf.body = "x".repeat(size - 1) + "!";
+      const result = await extractDocument("pdf", new Uint8Array());
+      const text = Array(count).fill(pdf.body).join("\n\n");
+      const starts = Array.from({ length: count }, (_, n) => n * (size + 2));
+      expect(result).toEqual({ text, pdf_pages: { count, starts } });
+      const file = stagedAsPending({ id: "book", kind: "pdf", size: 1, name: "book.pdf", preview_path: null });
+      expect(attachmentPayload([{ ...file, ...result }])).toEqual([{ id: "book", text, pdf_pages: { count, starts } }]);
+    } finally {
+      pdf.pages = 2;
+      pdf.body = undefined;
+    }
+  });
+
+  it("counts PDF offsets in Unicode characters and leaves blank documents empty", async () => {
+    try {
+      pdf.body = "📚\u0000";
+      expect(await extractDocument("pdf", new Uint8Array())).toEqual({
+        text: "📚\n\n📚", pdf_pages: { count: 2, starts: [0, 3] },
+      });
+      expect(await extractDocument("pdf", new Uint8Array(), 3)).toEqual({
+        text: "📚\n\n📚", pdf_pages: { count: 2, starts: [0, 3] },
+      });
+      pdf.body = "";
+      expect((await extractDocument("pdf", new Uint8Array())).text).toBe("");
+    } finally {
+      pdf.body = undefined;
+    }
   });
 
   it("caps long documents for the core", async () => {

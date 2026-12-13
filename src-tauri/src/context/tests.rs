@@ -665,6 +665,7 @@ fn attachment_pages_share_the_reply_budget_and_remain_readable()
             text: Some("x".repeat(50_000)),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         chat_store::insert_user_message(&conn, conversation, "Read this", &[record])?;

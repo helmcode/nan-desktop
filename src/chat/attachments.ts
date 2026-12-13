@@ -9,7 +9,7 @@
 // history replays exactly what the model saw. Nothing leaves the computer
 // except, later, inside the chat request itself.
 
-import type { StagedAttachment } from "../core";
+import type { AttachmentInput, StagedAttachment } from "../core";
 import type { AttachmentKind, MessageAttachment } from "../types";
 import { loadPdfJs } from "../pdf/pdfjs";
 
@@ -24,15 +24,13 @@ export const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 export const MAX_DOC_CHARS_PER_MESSAGE = 120_000;
 
 /// A composer chip: a staged file and, for documents, its extracted text.
-export interface PendingAttachment {
-  id: string;
+export interface PendingAttachment extends AttachmentInput {
   kind: AttachmentKind;
   name: string;
   size: number;
   previewPath: string | null;
   /// `reading` while a document's text is being extracted.
   status: "reading" | "ready";
-  text?: string;
 }
 
 /// Longest a document's text extraction may take before it is given up.
@@ -57,8 +55,11 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 /// The `chat_send` payload of composer chips: staged ids, plus the
 /// extracted text of documents.
-export function attachmentPayload(items: readonly PendingAttachment[]): { id: string; text?: string }[] {
-  return items.map((item) => (item.kind === "image" || item.kind === "zip" ? { id: item.id } : { id: item.id, text: item.text ?? "" }));
+export function attachmentPayload(items: readonly PendingAttachment[]): AttachmentInput[] {
+  return items.map(({ kind, id, text, pdf_pages }) => {
+    if (kind === "image" || kind === "zip") return { id };
+    return { id, text: text ?? "", ...(pdf_pages && { pdf_pages }) };
+  });
 }
 
 /// A file the core just staged, as a chip: images are ready, documents
@@ -89,7 +90,8 @@ export function pendingAsMessageAttachments(items: readonly PendingAttachment[])
   return items.map((item) => {
     let truncated = false;
     if (item.kind !== "image") {
-      const length = (item.text ?? "").trimEnd().length;
+      const text = (item.text ?? "").trimEnd();
+      const length = item.pdf_pages ? Array.from(text).length : text.length;
       const limit = Math.min(MAX_DOC_CHARS, budget);
       truncated = length > limit;
       budget -= Math.min(length, limit);
@@ -112,40 +114,34 @@ export function capForCore(text: string, max = MAX_DOC_CHARS): string {
   return text.length > max + 1 ? text.slice(0, max + 1) : text;
 }
 
-interface PdfTextItem {
-  str?: string;
-  hasEOL?: boolean;
-}
-interface PdfPageLike {
-  getTextContent: () => Promise<{ items: PdfTextItem[] }>;
-}
-interface PdfDocLike {
-  numPages: number;
-  getPage: (n: number) => Promise<PdfPageLike>;
-}
-interface PdfTaskLike {
-  promise: Promise<PdfDocLike>;
-  destroy: () => Promise<void>;
-}
+type ExtractedDocument = Pick<AttachmentInput, "pdf_pages"> & { text: string };
 
-async function pdfText(bytes: Uint8Array, max: number): Promise<string> {
+async function pdfText(bytes: Uint8Array, max: number): Promise<ExtractedDocument> {
   const pdfjs = await loadPdfJs();
-  const task = pdfjs.getDocument({ data: bytes.slice() }) as unknown as PdfTaskLike;
+  const task = pdfjs.getDocument({ data: bytes.slice() });
   try {
     const doc = await task.promise;
     const pages: string[] = [];
+    const starts: number[] = [];
     let length = 0;
     for (let n = 1; n <= doc.numPages && length <= max; n += 1) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
       const text = content.items
-        .map((item) => (item.str ?? "") + (item.hasEOL ? "\n" : ""))
+        .map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : ""))
         .join("")
-        .trim();
-      pages.push(text);
-      length += text.length + 2;
+        .trim()
+        .replace(/\u0000/g, "");
+      // read_attachment counts Unicode characters, including the two newlines between pages.
+      starts.push(length);
+      const remaining = max + 1 - length;
+      // One Unicode character occupies at most two UTF-16 code units.
+      const chars = Array.from(text.slice(0, remaining * 2)).slice(0, remaining);
+      pages.push(chars.join(""));
+      length += chars.length + 2;
     }
-    return pages.join("\n\n");
+    const text = pages.some(Boolean) ? pages.join("\n\n") : "";
+    return { text, pdf_pages: { count: doc.numPages, starts } };
   } finally {
     void Promise.resolve(task.destroy()).catch(() => {});
   }
@@ -174,28 +170,27 @@ async function inWorker(kind: "docx" | "sheet", bytes: Uint8Array, max: number, 
 }
 
 /// The text of a staged document, extracted locally and capped for the core.
-export async function extractText(
+export async function extractDocument(
   kind: AttachmentKind,
   bytes: Uint8Array,
   max = MAX_DOC_CHARS,
   timeoutMs = EXTRACTION_TIMEOUT_MS,
-): Promise<string> {
+): Promise<ExtractedDocument> {
   let text: string;
   switch (kind) {
     case "pdf":
-      text = await withTimeout(pdfText(bytes, max), timeoutMs);
-      break;
+      return withTimeout(pdfText(bytes, max), timeoutMs);
     case "docx":
     case "sheet":
       text = await inWorker(kind, bytes, max, timeoutMs);
       break;
     case "zip":
     case "image":
-      return "";
+      return { text: "" };
     default:
       text = (await import("./extractCore")).decodeText(bytes);
   }
-  return capForCore(text.replace(/\u0000/g, ""), max);
+  return { text: capForCore(text.replace(/\u0000/g, ""), max) };
 }
 
 /// Image files on the clipboard (pasting a screenshot into the composer).

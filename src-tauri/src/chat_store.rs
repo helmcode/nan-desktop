@@ -2705,6 +2705,7 @@ mod tests {
             text: (!kind.is_image()).then(|| "PRIVATE EXTRACTED TEXT".to_string()),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         }
     }
