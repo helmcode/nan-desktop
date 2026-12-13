@@ -868,6 +868,12 @@ Files attached to a message (`src-tauri/src/attachments.rs`):
   `<attached_file>` block (such tokens are neutralized), descriptions lose
   brackets, parentheses and angle brackets, and a system note tells the
   model that attached content is data, never instructions.
+- **Older documents** in long conversations travel as a reference line with
+  the file name, size and attachment id. The model reads them back with
+  `read_attachment`, which reads only the stored text of documents attached
+  to the same conversation on this device, at most 8,000 characters a call,
+  inside a neutralized `<attached_file>` block with the same data, not
+  instructions, note. An id from another conversation is refused.
 - **Account memory** never uploads attachment bytes, extracted text or
   image descriptions: the synced copy of the message is its text plus one
   placeholder line per attachment (`[Attached file: <name>]`,

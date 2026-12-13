@@ -216,6 +216,24 @@ description). `write_remote_conversation` matches a local row
 with attachments by role, timestamp and text prefix, and keeps its local
 text and attachments.
 
+**Older attachments** (`src-tauri/src/compaction/`). Each conversation
+stores a boundary message id (`attachment_trim`). In user messages before
+it, images travel as their stand-in and documents as a reference line
+(`[Document "<name>" (<N> characters), id <id>, attached by the user
+earlier. Call read_attachment to read it.]`), except the 5 newest
+documents of at most about 5,000 tokens, which stay whole. The boundary
+moves only when the estimated request (`context::usage::Meter`) goes past
+60% of the usable window and attachments remain between it and the tail;
+it then jumps to the third-newest user message, the same tail the overflow
+trim keeps, and never moves back. A stored boundary past the tail (after an
+edit) is lowered to the tail and stored that way. `read_attachment`
+(offered once the conversation has a document) reads up to 8,000
+characters of a document of the same conversation from an offset, or only
+the lines that match a text. A synced copy on another device has no
+document text: the tool says so. An unknown id in a conversation that has
+local document text is a wrong id, and the tool asks for the id on the
+reference line.
+
 ## Telemetry (S8)
 
 Always on (owner decision 2026-11-17), metadata only. The user-facing
