@@ -15,7 +15,7 @@
 //!    validated) does it [`SiteRegistry::register`] those exact bytes under
 //!    a random token and reply `selfContainedWebsite: true` + `siteUrl`.
 //!    The renderer cannot ask for this mode; it only receives it.
-//! 2. The renderer shows `siteUrl` in `<iframe sandbox="allow-scripts">`
+//! 2. The renderer shows `siteUrl` in `<iframe sandbox="allow-scripts allow-downloads">`
 //!    (no `allow-same-origin`: an opaque origin, so the site's scripts
 //!    reach neither the app DOM, nor storage, nor cookies, nor the Tauri
 //!    bridge).
@@ -53,9 +53,9 @@ use tauri::http;
 pub const SCHEME: &str = "nan-site";
 
 /// The policy every previewed site runs under: nothing loads from
-/// anywhere, inline code and `data:` assets only.
+/// anywhere, inline code, `data:` assets and local media blobs.
 pub const SITE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' data:; \
-style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; \
+style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data: blob:; \
 connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
 /// How many sites the registry keeps (the preview shows one at a time; a
@@ -156,11 +156,15 @@ impl SiteRegistry {
         dropped
     }
 
-    fn get(&self, token: &str) -> Option<Arc<Vec<u8>>> {
+    fn get(&self, token: &str) -> Option<(Arc<Vec<u8>>, &'static str)> {
         find(&self.sites, token)
             .or_else(|| find(&self.documents, token))
-            .or_else(|| find(&self.videos, token))
-            .or_else(|| find(&self.probes, token))
+            .map(|bytes| (bytes, "allow-scripts allow-downloads"))
+            .or_else(|| {
+                find(&self.videos, token)
+                    .or_else(|| find(&self.probes, token))
+                    .map(|bytes| (bytes, "allow-scripts"))
+            })
     }
 
     /// Forget every site, document and video (a realm switch).
@@ -266,7 +270,7 @@ pub fn respond(registry: &SiteRegistry, method: &str, path: &str) -> http::Respo
     if token.is_empty() || token.contains('/') {
         return not_found();
     }
-    let Some(bytes) = registry.get(token) else {
+    let Some((bytes, sandbox)) = registry.get(token) else {
         return not_found();
     };
     let body = match std::str::from_utf8(&bytes) {
@@ -278,7 +282,7 @@ pub fn respond(registry: &SiteRegistry, method: &str, path: &str) -> http::Respo
         .header("Content-Type", "text/html; charset=utf-8")
         .header(
             "Content-Security-Policy",
-            format!("{SITE_CSP}; sandbox allow-scripts"),
+            format!("{SITE_CSP}; sandbox {sandbox}"),
         )
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
@@ -299,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_blocks_every_network_load_and_allows_only_inline_and_data() {
+    fn the_policy_allows_only_local_assets() {
         for directive in [
             "default-src 'none'",
             "script-src 'unsafe-inline' data:",
@@ -362,8 +366,9 @@ mod tests {
         assert_eq!(headers["Content-Type"], "text/html; charset=utf-8");
         let csp = headers["Content-Security-Policy"].to_str().expect("csp");
         assert!(csp.starts_with(SITE_CSP));
+        assert!(csp.contains("media-src data: blob:;"));
         assert!(
-            csp.ends_with("; sandbox allow-scripts"),
+            csp.ends_with("; sandbox allow-scripts allow-downloads"),
             "opaque origin even top level"
         );
         assert!(!csp.contains("allow-same-origin"));
@@ -442,7 +447,10 @@ mod tests {
         let csp = response.headers()["Content-Security-Policy"]
             .to_str()
             .expect("csp");
-        assert_eq!(csp, format!("{SITE_CSP}; sandbox allow-scripts"));
+        assert_eq!(
+            csp,
+            format!("{SITE_CSP}; sandbox allow-scripts allow-downloads")
+        );
         assert!(csp.contains("connect-src 'none'"), "no network");
         assert!(csp.contains("script-src 'unsafe-inline'"), "scripts run");
         assert!(!csp.contains("allow-same-origin"));

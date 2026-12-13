@@ -3806,13 +3806,6 @@ button:disabled {
   margin: 0;
 }
 
-.preview-site-caption {
-  margin: 0;
-  padding: 0.5rem 1rem;
-  font-size: 0.8rem;
-  border-bottom: 1px solid var(--border);
-}
-
 .preview-site-frame {
   flex: 1;
   width: 100%;

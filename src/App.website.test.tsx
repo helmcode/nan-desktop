@@ -95,7 +95,7 @@ describe("R20-D: a website the assistant built", () => {
     // lands in the app's own DOM.
     const frame = await within(pane).findByTitle("Sitio web website-panaderia-ana.html");
     expect(frame.getAttribute("src")).toBe(SITE_URL);
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
     expect(within(pane).queryByText("Pan del día")).toBeNull();
     expect(pane.querySelector("script, style, img")).toBeNull();
     expect(document.body.dataset.ran).toBeUndefined();

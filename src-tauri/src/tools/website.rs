@@ -1,7 +1,8 @@
 //! `write_website` (R20-D): the model builds a small static website from
 //! the chat as ONE self-contained HTML document.
 //!
-//! The model sends a title and the full HTML (inline CSS and JS; assets as
+//! A compiled site can be selected in place by its exact output path
+//! from this turn. Otherwise the model sends a title and HTML (assets as
 //! `data:` URIs only). Before anything is written the document is checked
 //! here ([`validate_html`]): text without NUL bytes, at most
 //! [`MAX_WEBSITE_BYTES`], and NOTHING fetched from the network: every
@@ -35,7 +36,7 @@ const MAX_SLUG: usize = 60;
 /// prompt, like the other always-on tools' guidance).
 pub const GUIDANCE: &str = "Building a website:\n\
 - When the user asks for a web page, landing page, mini site or any small static \
-website, call write_website once with a short title and the COMPLETE HTML document. \
+website, call write_website with a short title and the COMPLETE HTML document. \
 The app saves it in this conversation's temporary folder and opens it in the \
 preview, where they can share it as a link.\n\
 - Build ONE self-contained file: all CSS inside <style>, all JavaScript inside \
@@ -46,8 +47,13 @@ for navigation). The app refuses a document that references a remote URL.\n\
 - It must work offline in a sandboxed page: no forms that submit anywhere, no \
 fetch/XHR, no localStorage. Make it responsive (a viewport meta tag, flexible \
 layout) and readable, in the user's language.\n\
-- To change the site, call write_website again with the whole updated document and \
-the same title.\n\
+- For a large site or a kit with downloads or videos, assemble the complete HTML \
+locally with a build script in your workspace. Then call write_website with title \
+and path (the exact absolute HTML output path from this turn) INSTEAD of html. \
+Never send large base64 strings through tool calls. The final file limit is 8 MiB. \
+Use data: media and download links with data: or blob: URLs. Do not share a link \
+unless the user asks. Never deliver separate head/body fragments.\n\
+- To edit, use the same title with updated html or rebuild and pass the new path.\n\
 - After the call, tell the user in one short sentence that the site is ready in the \
 preview, with the path from the tool result.\n\
 \n\
@@ -61,7 +67,7 @@ chat.\n\
 real calculations, filters, forms that update the page, keyboard support, \
 empty and error states. Charts and icons as inline SVG or canvas.\n\
 - It runs sandboxed: no localStorage, sessionStorage, cookies, fetch, XHR, WebSockets \
-or external libraries, and no downloads or popups. Embed any data it needs in the \
+or external libraries, and no popups. Embed any data it needs in the \
 script; state lives while the page is open.\n\
 - Make it responsive (works on a phone), accessible (semantic HTML, labels, focus \
 styles, enough contrast) and visually polished, in the user's language.";
@@ -70,7 +76,14 @@ styles, enough contrast) and visually polished, in the user's language.";
 #[derive(Debug, Deserialize)]
 struct Args {
     title: String,
-    html: String,
+    html: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Input {
+    Inline(WebsiteDraft),
+    Compiled(String),
 }
 
 /// A validated website, ready to write.
@@ -91,18 +104,19 @@ impl WebsiteDraft {
 pub fn tool_definition() -> serde_json::Value {
     serde_json::json!({ "type": "function", "function": {
         "name": TOOL_NAME,
-        "description": "Build a small static website, or a complete interactive web app (what the user calls an artifact), as ONE self-contained HTML file (inline CSS and JS, assets as data: URIs, nothing loaded from the network). It is saved in this conversation's temporary folder and opened in the preview, where it can be shared as a link.",
+        "description": "Build a small static website, or a complete interactive web app (what the user calls an artifact), as ONE self-contained HTML file (inline CSS and JS, assets as data: URIs, nothing loaded from the network). Provide exactly one of html or path. The app opens the page, where it can be shared as a link.",
         "parameters": { "type": "object", "properties": {
             "title": { "type": "string", "description": "Short title of the site, in the user's language (names the file)." },
-            "html": { "type": "string", "description": "The complete HTML document, from <!doctype html> to </html>, fully self-contained." }
-        }, "required": ["title", "html"] }
+            "html": { "type": "string", "description": "The complete HTML document, from <!doctype html> to </html>, fully self-contained." },
+            "path": { "type": "string", "description": "Instead of html, the exact absolute .html or .htm output file built this turn (up to 8 MiB)." }
+        }, "required": ["title"] }
     }})
 }
 
 /// Parse and validate a tool call.
-pub fn parse_draft(arguments: &str) -> Result<WebsiteDraft, String> {
+pub fn parse_draft(arguments: &str) -> Result<Input, String> {
     let args: Args = serde_json::from_str(arguments)
-        .map_err(|_| "write_website needs title and html".to_string())?;
+        .map_err(|_| "write_website needs title and either html or path".to_string())?;
     let title: String = args
         .title
         .split_whitespace()
@@ -114,10 +128,74 @@ pub fn parse_draft(arguments: &str) -> Result<WebsiteDraft, String> {
     if title.is_empty() {
         return Err("title is empty".into());
     }
-    validate_html(&args.html)?;
-    Ok(WebsiteDraft {
-        title,
-        html: args.html,
+    match (args.html, args.path) {
+        (Some(html), None) => {
+            validate_html(&html)?;
+            Ok(Input::Inline(WebsiteDraft { title, html }))
+        }
+        (None, Some(path)) if crate::preview::is_html_path(std::path::Path::new(&path)) => {
+            Ok(Input::Compiled(path))
+        }
+        _ => Err("provide either html or the path to one compiled HTML file".into()),
+    }
+}
+
+/// Select an existing build output, never copy or rewrite it. A path is
+/// only a reference to a file already produced in this reply. Recheck
+/// active grants, the byte cap and the same offline rules as inline sites.
+pub(crate) fn compiled(
+    dir: &std::path::Path,
+    state: &super::ToolsState,
+    profile_id: &str,
+    conversation_id: i64,
+    path: &str,
+    outputs: &[crate::chat_store::Artifact],
+) -> Result<super::ToolOutcome, super::Rejection> {
+    use super::Rejection;
+    if !outputs
+        .iter()
+        .any(|a| a.kind == crate::chat_store::ArtifactKind::File && a.path == path)
+    {
+        return Err(Rejection::new(
+            "invalid",
+            "use the exact HTML output path from this turn",
+        ));
+    }
+    let store = super::effective_store(
+        &super::load_store(dir)?,
+        state,
+        profile_id,
+        Some(conversation_id),
+    )?;
+    let bytes = crate::preview::read_granted_bytes(
+        &store,
+        profile_id,
+        path,
+        crate::realm::root_of(dir),
+        std::env::home_dir().as_deref(),
+    )?;
+    let html = std::str::from_utf8(&bytes)
+        .map_err(|_| Rejection::new("invalid", "the website must be UTF-8"))?;
+    validate_html(html).map_err(|message| Rejection::new("invalid", message))?;
+    let mut has_root = false;
+    let mut has_body = false;
+    for_each_tag(html, &lower(html), |name, _| {
+        has_root |= name == "html";
+        has_body |= name == "body";
+        Ok(())
+    })
+    .map_err(|message| Rejection::new("invalid", message))?;
+    if !(has_root && has_body) {
+        return Err(Rejection::new(
+            "invalid",
+            "use the assembled HTML page with <html> and <body>, not a fragment",
+        ));
+    }
+    Ok(super::ToolOutcome {
+        action: TOOL_NAME.into(),
+        summary: "Website ready".into(),
+        produced: vec![path.to_string()],
+        ..Default::default()
     })
 }
 
@@ -606,6 +684,14 @@ fn css_remote(low: &str, policy: &UrlPolicy) -> bool {
     let mut i = 0;
     while let Some(at) = low[i..].find("url(") {
         let start = i + at + 4;
+        // A script using URL.createObjectURL(...) for an embedded download
+        // does not contain a CSS url(...) token.
+        if low[..start].ends_with(".createobjecturl(")
+            || low[..start].ends_with(".revokeobjecturl(")
+        {
+            i = start;
+            continue;
+        }
         let rest =
             low[start..].trim_start_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'');
         if !(policy.css_url_local)(rest) {
@@ -635,7 +721,11 @@ mod tests {
 
     #[test]
     fn a_self_contained_site_passes() {
-        let draft = parse_draft(&args("  Panadería  de   Ana ", SITE)).expect("valid");
+        let Input::Inline(draft) =
+            parse_draft(&args("  Panadería  de   Ana ", SITE)).expect("valid")
+        else {
+            panic!("expected inline site")
+        };
         assert_eq!(draft.title, "Panadería de Ana");
         assert_eq!(draft.file_name(), "website-panaderia-de-ana.html");
         assert_eq!(draft.html, SITE);
@@ -788,12 +878,31 @@ mod tests {
     }
 
     #[test]
+    fn object_urls_for_downloads_are_not_css_urls() {
+        validate_html("<script>link.href = URL.createObjectURL(new Blob(['text'])); URL.revokeObjectURL(link.href)</script>")
+            .unwrap();
+        assert!(validate_html("<style>p{background:url(//example.com)}</style>").is_err());
+    }
+
+    #[test]
+    fn compiled_websites_need_a_path_instead_of_inline_html() {
+        assert!(matches!(
+            parse_draft(r#"{"title":"Site","path":"/tmp/site.html"}"#),
+            Ok(Input::Compiled(path)) if path == "/tmp/site.html"
+        ));
+        assert!(parse_draft(r#"{"title":"Site","path":"/tmp/site.html","html":"Hi"}"#).is_err());
+        assert!(parse_draft(r#"{"title":"Site","path":"bad.txt"}"#).is_err());
+        assert!(GUIDANCE.contains("8 MiB"));
+        assert!(GUIDANCE.contains("download"));
+    }
+
+    #[test]
     fn the_definition_and_guidance_describe_a_self_contained_site() {
         let def = tool_definition();
         assert_eq!(def["function"]["name"], TOOL_NAME);
         assert_eq!(
             def["function"]["parameters"]["required"],
-            serde_json::json!(["title", "html"])
+            serde_json::json!(["title"])
         );
         assert!(GUIDANCE.contains("write_website"));
         assert!(GUIDANCE.contains("self-contained"));

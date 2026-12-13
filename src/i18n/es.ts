@@ -854,6 +854,7 @@ export const es: Strings = {
     crashed: "Esta vista previa ha dejado de funcionar. Ciérrala y vuelve a abrir el archivo.",
     messageCrashed: "No se ha podido mostrar este mensaje.",
     shellCrashed: "No se ha podido mostrar esta conversación. Elige otra o empieza un chat nuevo.",
+    besideChat: "Ver junto al chat",
     siteCaption: "Vista previa aislada: el código del sitio se ejecuta aparte de la aplicación y sin acceso a la red.",
     siteFrame: (name: string) => `Sitio web ${name}`,
     artifactUnavailable: "Este archivo compartido no se puede mostrar aquí. Ábrelo en tu navegador.",

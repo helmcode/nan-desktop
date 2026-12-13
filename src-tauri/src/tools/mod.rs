@@ -1707,7 +1707,15 @@ fn files_produced_by_command(
         .collect();
     produced.sort();
     produced.dedup();
-    produced.truncate(MAX_PRODUCED);
+    if produced.len() > MAX_PRODUCED {
+        // Keep a compiled page or document even if the build also
+        // produced dozens of alphabetically earlier supporting assets.
+        produced.sort_by_cached_key(|path| {
+            !(crate::preview::is_html_path(Path::new(path)) || is_document_path(path))
+        });
+        produced.truncate(MAX_PRODUCED);
+        produced.sort();
+    }
     produced
 }
 
@@ -4053,6 +4061,26 @@ mod tests {
         assert_eq!(err.kind, "not_a_folder");
     }
 
+    #[test]
+    fn large_build_keeps_html_and_documents_under_the_output_cap() {
+        let (folder, _guard) = tempdir();
+        let (dir, _guard2) = tempdir();
+        let root = canon(&folder);
+        let started = SystemTime::now();
+        for n in 0..28 {
+            fs::write(root.join(format!("asset-{n}.png")), b"image").unwrap();
+        }
+        let page = root.join("launch.HTML");
+        let pdf = root.join("sheet.pdf");
+        fs::write(&page, SITE).unwrap();
+        fs::write(&pdf, b"pdf").unwrap();
+        let found = files_produced_by_command(&dir, &root, &root, "", started);
+        assert_eq!(found.len(), MAX_PRODUCED);
+        assert!(found.contains(&path_str(&page)));
+        assert!(found.contains(&path_str(&pdf)));
+        assert!(found.is_sorted());
+    }
+
     /// Every file a command creates or changes is reported (preview chips),
     /// files it did not touch are not — including absolute paths outside
     /// its cwd but inside the grant.
@@ -5424,12 +5452,49 @@ mod tests {
     // ------------------------------------------------ write_website --
 
     fn site_draft(title: &str, html: &str) -> website::WebsiteDraft {
-        website::parse_draft(&serde_json::json!({ "title": title, "html": html }).to_string())
-            .expect("valid draft")
+        let website::Input::Inline(draft) =
+            website::parse_draft(&serde_json::json!({ "title": title, "html": html }).to_string())
+                .expect("valid draft")
+        else {
+            panic!("expected inline site")
+        };
+        draft
     }
 
     const SITE: &str = "<!doctype html><html><head><style>body{color:#222}</style></head>\
         <body><h1>Hola</h1><img src=\"data:image/png;base64,iVBORw0KGgo=\"></body></html>";
+
+    #[test]
+    fn compiled_website_must_be_a_granted_html_output_of_this_turn() {
+        let (folder, _guard) = tempdir();
+        let (dir, _guard2) = granted_dir(&folder);
+        let path = canon(&folder).join("launch.html");
+        let html = format!(
+            "<!doctype html><html><body><a download href='data:application/zip;base64,{}'>Kit</a></body></html>",
+            "A".repeat(5_471_520)
+        );
+        fs::write(&path, &html).unwrap();
+        let artifact = crate::chat_store::Artifact {
+            kind: crate::chat_store::ArtifactKind::File,
+            path: path_str(&path),
+        };
+        let st = ToolsState::default();
+        let show = |artifacts: &[crate::chat_store::Artifact]| {
+            website::compiled(&dir, &st, "nan", 1, &artifact.path, artifacts)
+        };
+        assert!(show(&[]).is_err());
+        let artifacts = std::slice::from_ref(&artifact);
+        let result = show(artifacts).expect("existing compiled file");
+        assert_eq!(result.produced, std::slice::from_ref(&artifact.path));
+        assert!(result.content.is_none() && result.bytes_written.is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), html);
+        fs::write(&path, "<body><h1>Fragment</h1></body>").unwrap();
+        assert!(show(artifacts).is_err());
+        fs::write(&path, "<html><body><img src='remote.png'></body></html>").unwrap();
+        assert!(show(artifacts).is_err());
+        fs::write(&path, SITE).unwrap();
+        assert!(website::compiled(&dir, &st, "helmcode", 1, &artifact.path, artifacts).is_err());
+    }
 
     #[test]
     fn write_website_lands_in_the_session_folder_without_a_prompt() {

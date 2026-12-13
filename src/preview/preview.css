@@ -61,3 +61,28 @@
 .chat-area.is-resizing iframe {
   pointer-events: none;
 }
+
+/* A website fills the window. Keep the frame mounted when restoring chat. */
+.shell:has(.preview-expanded) > .sidebar,
+.chat-area:has(> .preview-expanded) > .chat-main,
+.chat-area:has(> .preview-expanded) > .preview-divider {
+  display: none;
+}
+
+.shell:has(.preview-expanded) > .chat-area {
+  grid-column: 1 / -1;
+}
+
+.chat-area.with-preview > .preview-expanded {
+  grid-column: 1 / -1;
+  border-left: 0;
+}
+
+.preview-expanded .preview-title {
+  margin-inline-start: 0.75rem;
+}
+
+.titlebar-overlay .preview-expanded .preview-header {
+  padding-left: 84px;
+  min-height: 52px;
+}

@@ -1683,6 +1683,7 @@ async fn run_chat_stream(
                         &mut sources,
                         share_tool,
                         &mut shares,
+                        &artifacts,
                     )
                     .await
                 };
@@ -2219,6 +2220,7 @@ async fn run_tool_call(
     sources: &mut Vec<WebSource>,
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
+    turn_outputs: &[chat_store::Artifact],
 ) -> (
     String,
     Vec<chat_store::Artifact>,
@@ -2292,7 +2294,17 @@ async fn run_tool_call(
         // the session folder through the core's write rules (asking as the
         // permission level says) and declared the turn's deliverable.
         let outcome = match tools::website::parse_draft(&call.arguments) {
-            Ok(draft) => tools::write_model_website(app, profile_id, conversation_id, &draft).await,
+            Ok(tools::website::Input::Inline(draft)) => {
+                tools::write_model_website(app, profile_id, conversation_id, &draft).await
+            }
+            Ok(tools::website::Input::Compiled(path)) => tools::website::compiled(
+                app_data,
+                &app.state::<tools::ToolsState>(),
+                profile_id,
+                conversation_id,
+                &path,
+                turn_outputs,
+            ),
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
         let produced = file_artifacts(&outcome);

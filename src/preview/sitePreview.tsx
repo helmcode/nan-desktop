@@ -3,7 +3,7 @@
 // releases on close). The core decides a file qualifies and its class
 // (src-tauri/src/site_preview.rs) and serves its bytes from its own scheme
 // with a no-network CSP header; here the frame is sandboxed with scripts
-// only. Not srcdoc: it would inherit the APP's CSP (inline scripts blocked
+// and downloads. Not srcdoc: it would inherit the APP's CSP (inline scripts blocked
 // in release, the app's network allowances instead of none). Never allow-same-origin: the site gets
 // an opaque origin, so its scripts reach neither this app's DOM, nor its
 // storage, nor its cookies, nor the Tauri bridge.
@@ -35,17 +35,21 @@
 //      (the document token was released); a write_website site still
 //      serves after a user document closes.
 
+import { useLayoutEffect } from "react";
 import { useT } from "../i18n";
 
-/// The one sandbox token the site frame gets. Adding allow-same-origin
-/// (or any other token) would break the isolation the caption promises.
-export const SITE_SANDBOX = "allow-scripts";
+/// Keep the origin opaque. Only website previews allow downloads.
+export const SITE_SANDBOX = "allow-scripts allow-downloads";
 
-export function SitePreview({ url, name }: { url: string; name: string }) {
+export function SitePreview({ url, name, onReady }: { url: string; name: string; onReady?: (ready: boolean) => void }) {
   const t = useT();
+  useLayoutEffect(() => {
+    onReady?.(true);
+    return () => onReady?.(false);
+  }, [onReady]);
   return (
     <figure className="preview-site">
-      <figcaption className="preview-note preview-site-caption">{t.preview.siteCaption}</figcaption>
+      <figcaption className="visually-hidden">{t.preview.siteCaption}</figcaption>
       <iframe
         className="preview-site-frame"
         src={url}

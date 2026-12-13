@@ -66,10 +66,11 @@ through the same private channel; we route them to the right team.
   same device, even of the same tenant, sees nothing of yours.
 - **Websites built by the assistant are isolated.** A site written by the
   `write_website` tool is previewed from its own `nan-site:` scheme inside an
-  `<iframe sandbox="allow-scripts">` (opaque origin, no `allow-same-origin`)
+  `<iframe sandbox="allow-scripts allow-downloads">` (opaque origin, no `allow-same-origin`)
   with a CSP header of `default-src 'none'; connect-src 'none'`: its scripts
   reach neither the app, nor storage, nor the Tauri bridge, nor the network.
-  Implementation: `src-tauri/src/site_preview.rs`.
+  HTML can initiate downloads, including files embedded in the page.
+  Implementation in `src-tauri/src/site_preview.rs`.
 - **Videos are isolated, network-free and rendered only on our servers.**
   Video projects live in the signed-in user's realm (`videos/<id>/`); the
   renderer names projects by id and never sends a path or HTML (picked files
@@ -79,7 +80,7 @@ through the same private channel; we route them to the right team.
   only), no GSAP, no clocks, randomness, timers, network or storage APIs,
   finite animations. The preview is ONE assembled document (pinned runtime
   inlined, assets as `data:` URIs) served from `nan-site:` with the same
-  no-network CSP + sandbox as websites, and the player loads it with an
+  network restrictions as websites and a script-only sandbox, and the player loads it with an
   opaque origin. MP4 export zips the project in the core (90 MiB cap),
   uploads it with the session JWT through a closed route set, and downloads
   the result from the presigned URL (https, Cloudflare R2 hosts only)

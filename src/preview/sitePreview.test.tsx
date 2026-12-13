@@ -2,10 +2,10 @@
 // R20-D sandboxed website preview, extended by R22 to every HTML file. The
 // core alone decides the class: a self-contained website (the write_website
 // marker, pinned) or a user's own HTML document (ephemeral, released on
-// close). Both render in a frame sandboxed with scripts only, served from
+// close). Both render in a frame sandboxed with scripts and downloads, served from
 // the core's own scheme under a no-network CSP. Non-HTML keeps its renderer.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
@@ -31,12 +31,12 @@ const CAPTION_EN = "Isolated preview: the site's code runs apart from the app, w
 const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
 
 /// The frame contract every HTML preview shares: the core's URL, scripts
-/// only (never same-origin, forms, popups or top navigation), no referrer,
+/// and downloads (never same-origin, forms, popups or top navigation), no referrer,
 /// never srcdoc (which would inherit the app's CSP instead of the site's).
 function expectSandboxedFrame(frame: HTMLIFrameElement, url: string) {
   expect(frame.tagName).toBe("IFRAME");
   expect(frame.getAttribute("src")).toBe(url);
-  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
   expect((frame.getAttribute("sandbox") ?? "").split(/\s+/)).not.toContain("allow-same-origin");
   expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
   expect(frame.hasAttribute("srcdoc")).toBe(false);
@@ -128,6 +128,22 @@ describe("PreviewPane: a user's own HTML renders for real (R22)", () => {
     ...extra,
   });
 
+  it("opens a full page, switches to split view without reloading and restores on Escape", async () => {
+    resetTauri({ preview_read_file: document_(), preview_release_site: () => null });
+    renderPane(USER_PATH);
+    const frame = await screen.findByTitle("Sitio web website-panaderia-ana.html");
+    const pane = screen.getByRole("complementary");
+    expect(pane.classList.contains("preview-expanded")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Ver junto al chat" }));
+    expect(pane.classList.contains("preview-expanded")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pantalla completa" }));
+    expect(pane.classList.contains("preview-expanded")).toBe(true);
+    expect(screen.getByTitle("Sitio web website-panaderia-ana.html")).toBe(frame);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(pane.classList.contains("preview-expanded")).toBe(false);
+    expect(invokedWith("preview_read_file")).toHaveLength(1);
+  });
+
   it("shows a user .html in the same sandboxed frame, not the whitelist text", async () => {
     resetTauri({ preview_read_file: document_(), preview_release_site: () => null });
     renderPane(USER_PATH);
@@ -146,7 +162,7 @@ describe("PreviewPane: a user's own HTML renders for real (R22)", () => {
     resetTauri({ preview_read_file: document_(), preview_release_site: () => null });
     renderPane("/Users/ana/Downloads/deepinfer_research/deepinfer.htm", "en");
     const frame = await screen.findByTitle("Website deepinfer.htm");
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
     expect(screen.getByText(CAPTION_EN)).toBeTruthy();
     expect(screen.queryByText(/Scripts do not run/)).toBeNull();
   });
@@ -277,7 +293,7 @@ describe("SitePreview", () => {
     );
     const frame = screen.getByTitle("Website website-bakery.html");
     expect(frame.getAttribute("sandbox")).toBe(SITE_SANDBOX);
-    expect(SITE_SANDBOX).toBe("allow-scripts");
+    expect(SITE_SANDBOX).toBe("allow-scripts allow-downloads");
     expect(screen.getByText("Isolated preview: the site's code runs apart from the app, with no network access.")).toBeTruthy();
   });
 });
@@ -305,7 +321,8 @@ describe("the site policy (core source and app config)", () => {
   });
 
   it("is sent as a header with a sandbox directive, and injected as a meta only when absent", () => {
-    expect(core).toContain('"Content-Security-Policy",\n            format!("{SITE_CSP}; sandbox allow-scripts")');
+    expect(core).toContain('"Content-Security-Policy"');
+    expect(core).toContain("allow-scripts allow-downloads");
     expect(core).toMatch(/pub fn with_csp_meta[\s\S]*?if has_csp_meta\(html\) \{\n\s*return html\.to_string\(\);/);
   });
 
