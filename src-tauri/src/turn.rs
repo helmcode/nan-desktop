@@ -213,9 +213,9 @@ pub fn retry_after_400(
 pub fn cut_outcome(
     ended: Option<TurnEndReason>,
     accumulated: &str,
-    trace_empty: bool,
+    no_completed_calls: bool,
 ) -> Option<ErrorKind> {
-    (ended == Some(TurnEndReason::StreamCut) && accumulated.trim().is_empty() && trace_empty)
+    (ended == Some(TurnEndReason::StreamCut) && accumulated.trim().is_empty() && no_completed_calls)
         .then_some(ErrorKind::Network)
 }
 

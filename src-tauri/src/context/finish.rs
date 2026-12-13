@@ -10,15 +10,16 @@ pub(crate) fn finish_turn(
     row: Option<i64>,
     accumulated: &str,
     sources: &[WebSource],
-    has_trace: bool,
+    completed_calls: usize,
     outcome: Result<TurnEndReason, ErrorKind>,
 ) -> Result<(TurnEndReason, Option<ErrorKind>), ErrorKind> {
     let Some(row) = row else {
         outcome?;
         return Err(ErrorKind::Protocol);
     };
+    // A completed round can exceed the replay budget and leave no trace.
     let (reason, kept_error) = match outcome {
-        Err(kind) if turn::keeps_reply_on_error(kind, has_trace) => {
+        Err(kind) if turn::keeps_reply_on_error(kind, completed_calls > 0) => {
             (TurnEndReason::Interrupted, Some(kind))
         }
         Err(kind) => {
@@ -28,7 +29,7 @@ pub(crate) fn finish_turn(
         // A clean stream with only skipped calls can still carry visible text.
         Ok(TurnEndReason::Interrupted) => (TurnEndReason::Interrupted, Some(ErrorKind::Protocol)),
         Ok(reason) => {
-            if let Some(kind) = turn::cut_outcome(Some(reason), accumulated, !has_trace) {
+            if let Some(kind) = turn::cut_outcome(Some(reason), accumulated, completed_calls == 0) {
                 let _ = chat_store::delete_message(conn, row);
                 return Err(kind);
             }

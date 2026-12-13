@@ -1048,7 +1048,7 @@ fn check_skipped_turn(
             .ok_or("unexpected tool dispatch")?),
         Err(kind) => Err(kind),
     };
-    let saved = super::finish_turn(&conn, conv, Some(row), &accumulated, &[], false, outcome);
+    let saved = super::finish_turn(&conn, conv, Some(row), &accumulated, &[], 0, outcome);
     let rows = chat_store::list_messages(&conn, conv)?;
     assert_eq!(rows.len(), 1, "received text must survive finalization");
     assert_eq!(rows[0].content, "Visible text");
@@ -1072,4 +1072,113 @@ fn skipped_turn_keeps_text_on_cut() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn skipped_turn_keeps_text_on_length_limit() -> Result<(), Box<dyn std::error::Error>> {
     check_skipped_turn(Some("length"), turn::TurnEndReason::Length)
+}
+
+fn check_oversized_first_round(
+    first_text: &str,
+    clean: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::chat_store::{self, Artifact, ArtifactKind};
+    use turn::TurnEndReason::{Interrupted, StreamCut};
+
+    let dir = tempfile::TempDir::new()?;
+    let conn = chat_store::open_db(dir.path())?;
+    let conv = chat_store::insert_conversation(&conn, "nan", "test")?;
+    let row = chat_store::insert_in_progress_assistant(&conn, conv, None)?;
+    let mut accumulated = String::new();
+    let mut stream = |delta: Value, done: bool| {
+        let finish = done.then_some("tool_calls");
+        let event = json!({"choices":[{"delta":delta, "finish_reason":finish}]});
+        let end = if done { "data: [DONE]\n\n" } else { "" };
+        let chunks = [Ok::<_, ()>(format!("data: {event}\n\n{end}"))];
+        tauri::async_runtime::block_on(chat::consume_round(
+            futures_util::stream::iter(chunks),
+            dir.path(),
+            row,
+            &mut accumulated,
+            |_| {},
+        ))
+    };
+
+    let artifacts: Vec<_> = (0..32)
+        .map(|index| Artifact {
+            path: format!("/folder/{index}.txt"),
+            kind: ArtifactKind::File,
+        })
+        .collect();
+    let calls: Vec<_> = artifacts
+        .iter()
+        .enumerate()
+        .map(|(index, file)| ToolCall {
+            arguments: json!({"path":file.path, "content":"x".repeat(1_000)}).to_string(),
+            ..call(index, "write_file")
+        })
+        .collect();
+    let mut first = chat::live_tool_calls(first_text, &calls);
+    for index in 0..calls.len() {
+        first["tool_calls"][index]["index"] = index.into();
+    }
+    let round = stream(first, true).map_err(|_| "first round failed")?;
+    assert_eq!(round.turn_end(true, false), None);
+    let results = vec![r#"{"ok":true}"#.to_string(); calls.len()];
+    let trace = turn::trace_after_round(&[], turn::trace_round(&calls, &results));
+    assert!(trace.is_empty());
+    chat_store::set_message_tool_trace(&conn, row, Some(&serde_json::to_string(&trace)?))?;
+    chat_store::set_message_artifacts(&conn, row, &artifacts)?;
+
+    let skipped = json!({"tool_calls":[
+        {"index":32, "function":{"name":"list_files","arguments":"{}"}}
+    ]});
+    let outcome = match stream(skipped, clean) {
+        Ok(round) => Ok(round
+            .turn_end(true, false)
+            .ok_or("unexpected tool dispatch")?),
+        Err(kind) => Err(kind),
+    };
+    if !clean {
+        assert_eq!(outcome, Ok(StreamCut));
+    }
+    let saved = super::finish_turn(
+        &conn,
+        conv,
+        Some(row),
+        &accumulated,
+        &[],
+        results.len(),
+        outcome,
+    );
+    let rows = chat_store::list_messages(&conn, conv)?;
+    assert_eq!(rows.len(), 1, "completed work must survive an empty trace");
+    assert_eq!(rows[0].id, row);
+    assert_eq!(rows[0].content, first_text);
+    assert_eq!(rows[0].artifacts, artifacts);
+    assert!(!rows[0].partial);
+    let expected = if clean { Interrupted } else { StreamCut };
+    assert_eq!(rows[0].end_reason.as_deref(), Some(expected.as_str()));
+    assert_eq!(
+        saved,
+        Ok((expected, clean.then_some(chat::ErrorKind::Protocol)))
+    );
+    if !first_text.is_empty() {
+        assert_eq!(outcome, Ok(Interrupted));
+    }
+    Ok(())
+}
+
+#[test]
+fn skipped_round_keeps_text_and_artifacts_after_oversized_trace()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_oversized_first_round("Files created", true)
+}
+
+#[test]
+fn skipped_round_keeps_artifacts_without_text_after_oversized_trace()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_oversized_first_round("", true)
+}
+
+#[test]
+fn cut_keeps_artifacts_without_text_after_oversized_trace() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_oversized_first_round("", false)
 }

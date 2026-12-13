@@ -1741,7 +1741,7 @@ async fn run_chat_stream(
         row_id,
         &accumulated,
         &sources,
-        !trace.is_empty(),
+        tracker.tool_calls,
         outcome,
     ) {
         Err(kind) => {
@@ -2100,8 +2100,12 @@ where
     // flush did not cover).
     chat_store::update_message_content(&conn, row, accumulated).map_err(|_| ErrorKind::Protocol)?;
     let end = turn::round_end(finished, finish_reason.as_deref());
-    // A clean reply with neither runnable calls nor text has nothing to keep.
-    if end == RoundEnd::Clean && skipped_calls && tool_calls.is_empty() && text.trim().is_empty() {
+    // Text from any round makes a skipped-only reply continuable.
+    if end == RoundEnd::Clean
+        && skipped_calls
+        && tool_calls.is_empty()
+        && accumulated.trim().is_empty()
+    {
         return Err(ErrorKind::Protocol);
     }
     Ok(RoundOutput {
