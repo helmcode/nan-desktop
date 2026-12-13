@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::attachments::{AttachmentRecord, document_block};
+use crate::attachments::{AttachmentRecord, document_block, image_stand_in};
 use crate::chat_store::ChatMessageRow;
 use crate::context::estimate;
 
@@ -93,7 +93,7 @@ fn small(record: &AttachmentRecord) -> bool {
 /// `(message id, attachment id)` of the documents before `before` that
 /// travel whole: the [`REATTACH_MAX`] newest small ones. A large document
 /// never counts toward them.
-fn reattached(rows: &[ChatMessageRow], before: i64) -> HashSet<(i64, String)> {
+fn reattached(rows: &[ChatMessageRow], before: i64) -> HashSet<(i64, &str)> {
     rows.iter()
         .rev()
         .filter(|row| row.role == "user" && row.id < before)
@@ -102,48 +102,61 @@ fn reattached(rows: &[ChatMessageRow], before: i64) -> HashSet<(i64, String)> {
                 .iter()
                 .rev()
                 .filter(|record| !record.kind.is_image() && small(record))
-                .map(move |record| (row.id, record.id.clone()))
+                .map(move |record| (row.id, record.id.as_str()))
         })
         .take(REATTACH_MAX)
         .collect()
 }
 
 /// `rows` as the request sees them with the boundary at `before`. In user
-/// messages older than `before`, images are flagged so they travel as
-/// their stand-in, and every document that is not reattached is removed
-/// and named by a reference line appended to the message text. `None`
-/// keeps every row as stored.
+/// messages older than `before`, images travel as stand-ins and documents
+/// outside the reattached set travel as references in their original
+/// positions. `None` keeps every row as stored.
 pub fn project(rows: &[ChatMessageRow], before: Option<i64>) -> Vec<ChatMessageRow> {
     let Some(before) = before else {
         return rows.to_vec();
     };
     let keep = reattached(rows, before);
     rows.iter()
-        .map(|row| {
-            if row.role != "user" || row.id >= before || row.attachments.is_empty() {
-                return row.clone();
-            }
-            let mut row = row.clone();
-            let id = row.id;
-            let mut references: Vec<String> = Vec::new();
-            row.attachments.retain_mut(|record| {
-                if record.kind.is_image() {
-                    record.vision_rejected = true;
-                    return true;
-                }
-                if keep.contains(&(id, record.id.clone())) {
-                    return true;
-                }
-                references.push(reference(record));
-                false
-            });
-            if !references.is_empty() {
-                if !row.content.trim().is_empty() {
-                    row.content.push_str("\n\n");
-                }
-                row.content.push_str(&references.join("\n"));
+        .cloned()
+        .map(|mut row| {
+            if row.role == "user" && row.id < before && !row.attachments.is_empty() {
+                project_attachments(&mut row, &keep);
             }
             row
         })
         .collect()
+}
+
+fn project_attachments(row: &mut ChatMessageRow, keep: &HashSet<(i64, &str)>) {
+    let is_reference = |record: &AttachmentRecord| {
+        !record.kind.is_image() && !keep.contains(&(row.id, record.id.as_str()))
+    };
+    // user_content appends the remaining attachments after the message text.
+    // Render through the last reference here to keep that prefix in order.
+    if let Some(last) = row.attachments.iter().rposition(is_reference) {
+        let mut previous_reference = false;
+        for record in row.attachments.drain(..=last) {
+            let referenced = is_reference(&record);
+            let block = if referenced {
+                reference(&record)
+            } else if record.kind.is_image() {
+                image_stand_in(&record)
+            } else {
+                document_block(&record)
+            };
+            if previous_reference && referenced {
+                row.content.push('\n');
+            } else if !row.content.trim().is_empty() {
+                row.content.push_str("\n\n");
+            }
+            row.content.push_str(&block);
+            previous_reference = referenced;
+        }
+    }
+    for record in &mut row.attachments {
+        if record.kind.is_image() {
+            record.vision_rejected = true;
+        }
+    }
 }

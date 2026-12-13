@@ -72,19 +72,15 @@ pub fn tail_start(rows: &[ChatMessageRow]) -> Option<i64> {
         .map(|row| row.id)
 }
 
-/// Whether `measured` tokens go past [`TRIM_AT_PERCENT`] of `window`. An
-/// unknown window never does.
-pub fn over_threshold(measured: u64, window: Option<u64>) -> bool {
-    window.is_some_and(|window| {
-        u128::from(measured) * 100 > u128::from(window) * u128::from(TRIM_AT_PERCENT)
-    })
+/// Whether `measured` tokens go past [`TRIM_AT_PERCENT`] of `window`.
+fn over_threshold(measured: u64, window: u64) -> bool {
+    u128::from(measured) * 100 > u128::from(window) * u128::from(TRIM_AT_PERCENT)
 }
 
-/// The rows of this request. The stored boundary applies; one past the
-/// tail is lowered to the tail and stored that way. When attachments between it and the tail remain and `measure`
-/// of the projected rows goes past the threshold, the boundary moves to
-/// the tail and the rows are projected again. A boundary that cannot be
-/// stored still applies to this request.
+/// Apply the stored boundary, clamping it to the tail. Only measure the
+/// projection when the window is known and attachments remain before the
+/// tail. Above the threshold, the boundary moves to the tail and applies
+/// to this request even if it cannot be stored.
 pub fn project(
     conn: &Connection,
     conversation_id: i64,
@@ -102,6 +98,9 @@ pub fn project(
     }
     let current = stored.map(|stored| stored.min(tail));
     let projected = attachments::project(&rows, current);
+    let Some(window) = window else {
+        return projected;
+    };
     let pending = rows.iter().any(|row| {
         row.role == "user"
             && row.id < tail

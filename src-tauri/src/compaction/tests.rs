@@ -133,6 +133,59 @@ fn reattach_keeps_the_five_newest_small_documents() {
 }
 
 #[test]
+fn mixed_documents_keep_their_order_in_the_request() {
+    let (_dir, conn, conv) = db();
+    let records = [
+        doc("first", 12),
+        doc("second", LARGE),
+        image("chart"),
+        doc("third", 17),
+        doc("fourth", LARGE),
+    ];
+    turn(&conn, conv, &records);
+    for _ in 0..3 {
+        turn(&conn, conv, &[]);
+    }
+    let stored = rows(&conn, conv);
+    let projected = boundary::project(&conn, conv, stored.clone(), Some(1), tokens);
+    let expected = [
+        "look".to_string(),
+        crate::attachments::document_block(&records[0]),
+        reference(&records[1]),
+        crate::attachments::image_stand_in(&records[2]),
+        crate::attachments::document_block(&records[3]),
+        reference(&records[4]),
+    ]
+    .join("\n\n");
+    for replay in [true, false] {
+        let history = crate::chat::request_history(&projected, replay, None);
+        let body = crate::chat::request_body("m", &history, &[]);
+        assert_eq!(body["messages"][0]["content"], UNTRUSTED_NOTE);
+        assert_eq!(body["messages"][1]["content"], expected);
+    }
+    assert_eq!(rows(&conn, conv), stored);
+}
+
+#[test]
+fn consecutive_references_share_a_paragraph_before_a_whole_document() {
+    let (_dir, conn, conv) = db();
+    let records = [doc("one", LARGE), doc("two", LARGE), doc("three", 10)];
+    turn(&conn, conv, &records);
+    let before = turn(&conn, conv, &[]);
+    let projected = project(&rows(&conn, conv), Some(before));
+    let history = crate::chat::request_history(&projected, false, None);
+    assert_eq!(
+        history[1]["content"],
+        format!(
+            "look\n\n{}\n{}\n\n{}",
+            reference(&records[0]),
+            reference(&records[1]),
+            crate::attachments::document_block(&records[2])
+        )
+    );
+}
+
+#[test]
 fn old_images_travel_as_their_stand_in() {
     let (_dir, conn, conv) = db();
     let old = turn(&conn, conv, &[image("old")]);
@@ -252,26 +305,37 @@ fn a_clamped_boundary_stays_put_as_the_tail_moves_on() {
 }
 
 #[test]
-fn an_unknown_window_or_nothing_to_trim_never_moves_or_measures() {
+fn an_unknown_window_or_nothing_to_trim_never_moves_or_measures() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
-    for n in 0..4 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+    let old = turn(&conn, conv, &[doc("old", LARGE)]);
+    let pending = turn(&conn, conv, &[doc("pending", LARGE)]);
+    for _ in 0..3 {
+        turn(&conn, conv, &[]);
     }
     let stored = rows(&conn, conv);
-    let out = boundary::project(&conn, conv, stored.clone(), None, tokens);
+    let mut measurements = 0;
+    let mut measure = |_: &[ChatMessageRow]| {
+        measurements += 1;
+        u64::MAX
+    };
+    let out = boundary::project(&conn, conv, stored.clone(), None, &mut measure);
     assert_eq!(out, stored);
     assert_eq!(boundary::load(&conn, conv), None);
+
+    boundary::store(&conn, conv, pending)?;
+    let out = boundary::project(&conn, conv, stored, None, &mut measure);
+    assert!(has_reference(find(&out, old)));
+    assert_eq!(attachment_ids(find(&out, pending)), ["pending"]);
+    assert_eq!(boundary::load(&conn, conv), Some(pending));
 
     let (_dir, conn, conv) = db();
     for _ in 0..4 {
         turn(&conn, conv, &[]);
     }
-    let mut measured = false;
-    boundary::project(&conn, conv, rows(&conn, conv), Some(1), |_| {
-        measured = true;
-        u64::MAX
-    });
-    assert!(!measured);
+    boundary::project(&conn, conv, rows(&conn, conv), Some(1), measure);
+    assert_eq!(boundary::load(&conn, conv), None);
+    assert_eq!(measurements, 0);
+    Ok(())
 }
 
 #[test]
