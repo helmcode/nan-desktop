@@ -1529,8 +1529,15 @@ pub fn sweep_staged(
 
 use tauri::{AppHandle, Emitter, Manager};
 
-/// The event a drop on the main window produces (a [`StageResult`]).
+const DROP_STARTED_EVENT: &str = "attachments://drop-started";
 pub const DROPPED_EVENT: &str = "attachments://dropped";
+
+#[derive(Clone, Serialize)]
+struct DropResult {
+    drop_id: String,
+    #[serde(flatten)]
+    result: StageResult,
+}
 
 /// Paperclip: the NATIVE multi-file dialog is opened by the core (the
 /// renderer never names a path). An empty result = the user cancelled.
@@ -1580,6 +1587,12 @@ pub fn stage_dropped(app: &AppHandle, paths: Vec<PathBuf>) {
     let Ok(app_data) = app.path().app_data_dir() else {
         return;
     };
+    // Let the composer bind this drop to its draft before staging runs.
+    // Concurrent drops can finish in a different order.
+    let drop_id = uuid::Uuid::new_v4().to_string();
+    if app.emit_to("main", DROP_STARTED_EVENT, &drop_id).is_err() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let home = std::env::home_dir();
@@ -1589,7 +1602,7 @@ pub fn stage_dropped(app: &AppHandle, paths: Vec<PathBuf>) {
             home.as_deref(),
             &paths,
         );
-        let _ = app.emit_to("main", DROPPED_EVENT, result);
+        let _ = app.emit_to("main", DROPPED_EVENT, DropResult { drop_id, result });
     });
 }
 

@@ -20,11 +20,12 @@ export function useComposerDrafts() {
   const sequence = useRef(0);
   const [{ activeKey, drafts }, setState] = useState<State>({ activeKey: INITIAL.key, drafts: [INITIAL] });
   const draft = drafts.find(item => item.key === activeKey) ?? INITIAL;
-  const unsavedDrafts = drafts.flatMap(item => {
+  const listUnsavedDrafts = (firstFileName: (key: string) => string | undefined) => drafts.flatMap(item => {
     if (item.key === activeKey || item.conversationId !== null) return [];
     const text = item.videoAsk ? item.videoText || item.videoAsk.title || "" : item.composerText;
-    if (!text.trim() && !item.videoAsk) return [];
-    return [{ key: item.key, title: titleFromFirstMessage(text) }];
+    const title = text.trim() || firstFileName(item.key) || "";
+    if (!title && !item.videoAsk) return [];
+    return [{ key: item.key, title: titleFromFirstMessage(title) }];
   });
 
   const currentKey = useRef(activeKey);
@@ -45,7 +46,8 @@ export function useComposerDrafts() {
 
   const discardDraft = useCallback((id: number) => {
     setState(prev => ({ ...prev, drafts: prev.drafts.filter(item => item.conversationId !== id) }));
-  }, []);
+    return drafts.find(item => item.conversationId === id)?.key;
+  }, [drafts]);
 
   const adoptDraft = useCallback((id: number, key = INITIAL.key) => {
     setState(prev => ({
@@ -98,7 +100,7 @@ export function useComposerDrafts() {
 
   const setComposer = draft.videoAsk ? setVideoText : setPlainComposer;
   return {
-    activeConvId: draft.conversationId, activeKey, unsavedDrafts, selectDraft, adoptDraft, discardDraft, isCurrentDraft,
+    activeConvId: draft.conversationId, activeKey, listUnsavedDrafts, selectDraft, adoptDraft, discardDraft, isCurrentDraft,
     composerText: draft.composerText, videoText: draft.videoText, videoAsk: draft.videoAsk,
     setPlainComposer, setComposer, clearVideoDraft, insertVideo, appendDictation,
   };
