@@ -363,8 +363,10 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   cost per image. An overflow 400 (anchored codes and phrasings in
   `context::overflow`) gets one retry per round with tools unchanged. The
   live projection masks older results and screenshots, omits replay and
-  drops oldest turns to fit 80% of the usable window. A fixed marker for
-  declined actions tells the model to avoid retrying them. Each cut subtracts
+  drops oldest turns to fit 80% of the usable window. Masking ignores the
+  app's step note when checking for refusals. Fixed markers tell the model
+  to avoid retrying declined actions. For a declined image save, the marker
+  distinguishes successful generation from the unsaved copy. Each cut subtracts
   the estimated savings from the rejected request's measured size.
   If the window is unknown or the request appeared to fit, a confirmed
   overflow drops all eligible turns. A projection that cannot

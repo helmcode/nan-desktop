@@ -1,6 +1,44 @@
 use super::usage;
-use crate::{browser, telemetry};
+use crate::{browser, chat, turn};
 use serde_json::Value;
+
+const STUB: &str = "[Earlier tool result hidden to save context.]";
+const DECLINED: &str =
+    "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
+const SAVE_DECLINED: &str = "[The image was generated. The user declined saving it to the requested \
+    path. It was not saved there. Do not retry the save.]";
+
+/// Only an exact suffix from `turn::apply_budget_note` belongs outside the JSON.
+fn without_budget_note(content: &str) -> &str {
+    let Some((result, suffix)) = content.rsplit_once("\n\n") else {
+        return content;
+    };
+    let max = chat::MAX_TOOL_ROUNDS;
+    if (max - turn::BUDGET_WARNING_ROUNDS..=max)
+        .any(|next| turn::budget_note(next, max).as_deref() == Some(suffix))
+    {
+        result
+    } else {
+        content
+    }
+}
+
+fn result_marker(content: &str) -> &'static str {
+    let Ok(result) = serde_json::from_str::<Value>(without_budget_note(content)) else {
+        return STUB;
+    };
+    if result["timed_out"] == true {
+        return STUB;
+    }
+    if result["ok"] == false && result["error"] == "declined" {
+        return DECLINED;
+    }
+    let save = &result["save"];
+    if result["ok"] == true && save["saved"] == false && save["error"] == "declined" {
+        return SAVE_DECLINED;
+    }
+    STUB
+}
 
 /// Only the live suffix is passed here. A round can have many results
 /// and a trailing user-role browser screenshot. Results and screenshots
@@ -14,19 +52,14 @@ pub fn mask(live: &mut [Value]) -> bool {
     };
     let older = &mut live[..last];
     let mut changed = browser::stub_screenshots(older) > 0;
-    const STUB: &str = "[Earlier tool result hidden to save context.]";
-    const DECLINED: &str =
-        "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
     for result in older {
-        if result["role"] != "tool" || result["content"] == STUB || result["content"] == DECLINED {
+        if result["role"] != "tool" {
             continue;
         }
-        let outcome = result["content"]
-            .as_str()
-            .map(telemetry::tool_outcome_from_result);
-        result["content"] = match outcome {
-            Some(telemetry::ToolOutcome::Denied) => DECLINED,
-            _ => STUB,
+        result["content"] = match result["content"].as_str() {
+            Some(STUB | DECLINED | SAVE_DECLINED) => continue,
+            Some(content) => result_marker(content),
+            None => STUB,
         }
         .into();
         changed = true;

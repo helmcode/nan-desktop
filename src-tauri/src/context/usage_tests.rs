@@ -225,6 +225,70 @@ fn mask_preserves_file_and_browser_declines_without_tool_text() {
 }
 
 #[test]
+fn mask_preserves_declines_with_only_the_app_budget_note() {
+    let declined = chat::outcome_for_model(Err(crate::tools::Rejection::new("declined", "no")));
+    let max = chat::MAX_TOOL_ROUNDS;
+    for next in max - turn::BUDGET_WARNING_ROUNDS..=max {
+        let mut live = exchange("old");
+        live[1]["content"] = format!("{declined}\n\n[Note from the app: unrelated text]").into();
+        live[2]["content"] = declined.clone().into();
+        assert!(turn::apply_budget_note(&mut live, next, max));
+        let latest = exchange("latest");
+        live.extend_from_slice(&latest);
+
+        assert!(trim::mask(&mut live));
+        assert_eq!(
+            live[1]["content"],
+            "[Earlier tool result hidden to save context.]"
+        );
+        assert_eq!(
+            live[2]["content"],
+            "[The user declined this action. Do not retry it. Ask the user how to proceed.]"
+        );
+        assert_eq!(live[3..], latest);
+        assert!(!trim::mask(&mut live));
+    }
+}
+
+#[test]
+fn mask_distinguishes_declined_image_saves_from_generation_and_other_save_errors() {
+    use crate::{images, tools};
+
+    let result = |kind| {
+        let save = tools::image_save_for_model(&tools::ImageSave::Failed {
+            requested: "requested.png".into(),
+            outside: false,
+            rejection: tools::Rejection::new(kind, "private details"),
+        });
+        images::tool_result_with_save(&Ok("generated.png".into()), Some(save))
+    };
+    for with_note in [false, true] {
+        let mut live = exchange("images");
+        for call in [0, 1] {
+            live[0]["tool_calls"][call]["function"] = json!({"name":images::TOOL_NAME});
+        }
+        live[1]["content"] = result("io").into();
+        live[2]["content"] = result("declined").into();
+        if with_note {
+            let max = chat::MAX_TOOL_ROUNDS;
+            assert!(turn::apply_budget_note(&mut live, max - 1, max));
+        }
+        live.extend(exchange("latest"));
+
+        assert!(trim::mask(&mut live));
+        assert_eq!(
+            live[1]["content"],
+            "[Earlier tool result hidden to save context.]"
+        );
+        assert_eq!(
+            live[2]["content"],
+            "[The image was generated. The user declined saving it to the requested path. It was not saved there. Do not retry the save.]"
+        );
+        assert!(!trim::mask(&mut live));
+    }
+}
+
+#[test]
 fn trim_stops_at_eighty_and_includes_tools_and_live_results() {
     let mut prefix = history();
     prefix.splice(5..5, [msg("user", "more"), msg("assistant", "answer")]);
