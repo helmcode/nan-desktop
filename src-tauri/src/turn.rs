@@ -247,9 +247,7 @@ pub fn uniquify_call_ids(calls: &mut [ToolCall], row: i64, round: usize) {
 // Tool trace (device-local) and its replay
 // ---------------------------------------------------------------------------
 
-/// Longest tool result kept in a trace (chars). The live turn sends up to
-/// `MAX_TOOL_RESULT_CHARS`; the replay only needs enough to remember what
-/// happened.
+/// Longest tool result kept in a trace (chars), independent of live previews.
 pub const TRACE_RESULT_CHARS: usize = 4_000;
 /// Longest tool-call `arguments` kept verbatim in a trace (chars). Longer
 /// ones (a `write_file` body) are compacted while staying valid JSON.
@@ -557,6 +555,8 @@ pub struct TurnSummary {
     pub rounds: usize,
     /// Tool calls run.
     pub tool_calls: usize,
+    pub truncated_outputs: usize,
+    pub masked_batches: usize,
     pub duration_ms: u64,
     pub model: String,
     /// The turn was a "Continuar" continuation of an unfinished one.
@@ -574,6 +574,8 @@ pub struct TurnTracker {
     continued: bool,
     pub rounds: usize,
     pub tool_calls: usize,
+    pub truncated_outputs: usize,
+    pub masked_batches: usize,
     finished: bool,
 }
 
@@ -586,6 +588,8 @@ impl TurnTracker {
             continued,
             rounds: 0,
             tool_calls: 0,
+            truncated_outputs: 0,
+            masked_batches: 0,
             finished: false,
         }
     }
@@ -597,6 +601,8 @@ impl TurnTracker {
             error_kind,
             rounds: self.rounds,
             tool_calls: self.tool_calls,
+            truncated_outputs: self.truncated_outputs,
+            masked_batches: self.masked_batches,
             duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             model: self.model.clone(),
             continued: self.continued,
@@ -1263,10 +1269,14 @@ mod tests {
         let mut tracker = TurnTracker::start("nan", "deepseek-v4-flash", true);
         tracker.rounds = 3;
         tracker.tool_calls = 5;
+        assert_eq!((tracker.truncated_outputs, tracker.masked_batches), (0, 0));
+        tracker.truncated_outputs = 4;
+        tracker.masked_batches = 2;
         let summary = tracker.finish(TurnEndReason::ToolCap, None);
         assert_eq!(summary.reason, TurnEndReason::ToolCap);
         assert_eq!(summary.rounds, 3);
         assert_eq!(summary.tool_calls, 5);
+        assert_eq!((summary.truncated_outputs, summary.masked_batches), (4, 2));
         assert_eq!(summary.model, "deepseek-v4-flash");
         assert!(summary.continued);
         assert_eq!(take_reported(), vec![summary], "reported exactly once");
@@ -1277,11 +1287,15 @@ mod tests {
         take_reported();
         let mut tracker = TurnTracker::start("nan", "m", false);
         tracker.rounds = 1;
+        tracker.truncated_outputs = 3;
+        tracker.masked_batches = 1;
         drop(tracker);
         let reported = take_reported();
         assert_eq!(reported.len(), 1);
         assert_eq!(reported[0].reason, TurnEndReason::UserStop);
         assert_eq!(reported[0].rounds, 1);
+        assert_eq!(reported[0].truncated_outputs, 3);
+        assert_eq!(reported[0].masked_batches, 1);
         assert_eq!(reported[0].error_kind, None);
     }
 
