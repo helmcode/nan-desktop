@@ -1,0 +1,35 @@
+// Links hold only identifiers. Resolve paths and captions from the active
+// account's library when the project opens, never from renderer storage.
+export const kinds = ["project", "chat", "image", "video"] as const;
+export type Kind = typeof kinds[number];
+export type Link = { kind: Kind; id: string };
+export type Project = { id: string; title: string; links: Link[] };
+
+function key(profileId: string, realm: string) {
+  if (!profileId || !realm) throw Error("No active account");
+  return `helmcode.projects.v1:${profileId}:${realm}`;
+}
+
+function validProject(item: Project): boolean {
+  return typeof item?.id === "string" && !!item.id && typeof item.title === "string" && !!item.title.trim()
+    && Array.isArray(item.links) && item.links.every((link) =>
+      kinds.includes(link?.kind) && typeof link.id === "string" && !!link.id);
+}
+
+export function readProjects(profileId: string, realm: string): Project[] | null {
+  try {
+    const rows = JSON.parse(localStorage.getItem(key(profileId, realm)) ?? "[]");
+    return Array.isArray(rows) && rows.every(validProject) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeProjects(profileId: string, realm: string, projects: Project[]): boolean {
+  try {
+    localStorage.setItem(key(profileId, realm), JSON.stringify(projects));
+    return true;
+  } catch {
+    return false;
+  }
+}
