@@ -13,8 +13,9 @@
 import { useEffect, useRef, useState } from "react";
 import { allFolders, isAllSelected, pruneSelection, toggleFolder } from "../chat/folderSelection";
 import { folderName } from "../copy";
+import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconCheck, IconChevronDown, IconComputer, IconFolder, IconGear, IconPlus, IconWarning } from "../icons";
+import { IconCheck, IconChevronDown, IconComputer, IconFile, IconFolder, IconGear, IconPlus, IconWarning } from "../icons";
 import type { Workspace } from "../workspace";
 
 export function FolderPicker({
@@ -23,6 +24,7 @@ export function FolderPicker({
   onChange,
   onAskComputerWide,
   onOpenSettings,
+  onAttach,
   locked = false,
 }: {
   workspace: Workspace;
@@ -31,12 +33,14 @@ export function FolderPicker({
   onChange: (grantIds: string[]) => void;
   onAskComputerWide: () => void;
   onOpenSettings: () => void;
+  onAttach?: () => void;
   /// The conversation is replying: the selection cannot change now.
   locked?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const folders = workspace.folders;
   const wide = workspace.computerWide !== null;
   const noGrants = !wide && folders.length === 0;
@@ -56,24 +60,24 @@ export function FolderPicker({
     if (locked) setOpen(false);
   }, [locked]);
 
+  useEscape(open, e => {
+    e.preventDefault();
+    setOpen(false);
+    trigger.current?.focus();
+  });
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
+    return () => window.removeEventListener("mousedown", onDown);
   }, [open]);
 
   const close = async (action: () => Promise<unknown> | void): Promise<void> => {
     setOpen(false);
+    trigger.current?.focus();
     await action();
   };
 
@@ -89,6 +93,7 @@ export function FolderPicker({
   return (
     <div className="ws" ref={rootRef}>
       <button
+        ref={trigger}
         type="button"
         className={`ws-chip${wide ? " ws-chip-wide" : ""}${noGrants || (noneSelected && !wide) ? " ws-chip-empty" : ""}`}
         aria-haspopup="menu"
@@ -99,70 +104,95 @@ export function FolderPicker({
         title={locked ? t.workspace.lockedTitle : t.workspace.chipTitle}
         onClick={() => {
           if (locked) return;
-          if (noGrants) {
-            void addAndSelect();
-          } else {
-            setOpen((value) => !value);
-          }
+          setOpen(value => !value);
         }}
         disabled={workspace.busy}
       >
         {wide ? <IconWarning size={15} /> : <IconFolder size={15} />}
         <span className="ws-chip-label">{label}</span>
-        {!noGrants && <IconChevronDown size={14} />}
+        <IconChevronDown size={14} />
       </button>
       {open && !locked && (
-        <div className="ws-menu" role="menu" aria-label={t.workspace.menuLabel}>
-          <p className="ws-menu-heading">{t.workspace.selectionHeading}</p>
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={noneSelected}
-            className="ws-menu-item"
-            onClick={() => onChange([])}
-          >
-            <span className="ws-menu-text">{t.workspace.none}</span>
-            {noneSelected && <IconCheck size={14} />}
-          </button>
-          {folders.length > 1 && (
-            <button
+        <div className="ws-menu" role="menu" aria-label={t.workspace.menuLabel}
+          onBlur={e => {
+            if (e.relatedTarget && !rootRef.current?.contains(e.relatedTarget)) setOpen(false);
+          }}
+          onKeyDown={e => {
+            if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+            e.preventDefault();
+            const buttons = Array.from(e.currentTarget.querySelectorAll("button"));
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            const step = e.key === "ArrowDown" ? 1 : -1;
+            buttons[(index + step + buttons.length) % buttons.length]?.focus();
+          }}>
+          {onAttach && <>
+            <button type="button" role="menuitem" autoFocus className="ws-menu-item" onClick={() => void close(onAttach)}>
+              <IconFile size={15} />
+              <span className="ws-menu-text">{t.workspace.attachCopy}</span>
+            </button>
+            <p className="ws-menu-hint">{t.workspace.copyHint}</p>
+            <div className="ws-menu-sep" role="separator" />
+          </>}
+          {!wide && <>
+            <p className="ws-menu-heading">{t.workspace.selectionHeading}</p>
+            <p className="ws-menu-hint">{t.workspace.folderHint}</p>
+            {folders.length > 0 && <button
+              autoFocus={!onAttach}
               type="button"
               role="menuitemcheckbox"
-              aria-checked={allSelected}
+              aria-checked={noneSelected}
               className="ws-menu-item"
-              onClick={() => onChange(allFolders(folders))}
+              onClick={() => onChange([])}
             >
-              <span className="ws-menu-text">{t.workspace.all}</span>
-              {allSelected && <IconCheck size={14} />}
-            </button>
-          )}
-          {folders.map((grant) => {
-            const checked = chosen.includes(grant.id);
-            return (
+              <span className="ws-menu-text">{t.workspace.none}</span>
+              {noneSelected && <IconCheck size={14} />}
+            </button>}
+            {folders.length > 1 && (
               <button
-                key={grant.id}
                 type="button"
                 role="menuitemcheckbox"
-                aria-checked={checked}
+                aria-checked={allSelected}
                 className="ws-menu-item"
-                title={grant.canonical_path}
-                onClick={() => onChange(toggleFolder(chosen, grant.id))}
+                onClick={() => onChange(allFolders(folders))}
               >
-                <IconFolder size={15} />
-                <span className="ws-menu-text">{folderName(grant.canonical_path)}</span>
-                {checked && <IconCheck size={14} />}
+                <span className="ws-menu-text">{t.workspace.all}</span>
+                {allSelected && <IconCheck size={14} />}
               </button>
-            );
-          })}
-          {noneSelected && !wide && <p className="ws-menu-hint">{t.workspace.noneHint}</p>}
-          <button type="button" role="menuitem" className="ws-menu-item" onClick={() => void close(addAndSelect)}>
-            <IconPlus size={15} />
-            <span className="ws-menu-text">{t.workspace.addFolder}</span>
-          </button>
-          <div className="ws-menu-sep" role="separator" />
+            )}
+            {folders.map((grant) => {
+              const checked = chosen.includes(grant.id);
+              return (
+                <button
+                  key={grant.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={checked}
+                  className="ws-menu-item"
+                  aria-label={folderName(grant.canonical_path)}
+                  aria-description={grant.canonical_path}
+                  onClick={() => onChange(toggleFolder(chosen, grant.id))}
+                >
+                  <IconFolder size={15} />
+                  <span className="ws-folder-path">
+                    {folderName(grant.canonical_path)}
+                    <small>{grant.canonical_path}</small>
+                  </span>
+                  {checked && <IconCheck size={14} />}
+                </button>
+              );
+            })}
+            {noneSelected && folders.length > 0 && <p className="ws-menu-hint">{t.workspace.noneHint}</p>}
+            <button autoFocus={!onAttach && noGrants} type="button" role="menuitem" className="ws-menu-item" onClick={() => void close(addAndSelect)}>
+              <IconPlus size={15} />
+              <span className="ws-menu-text">{t.workspace.addFolder}</span>
+            </button>
+            <div className="ws-menu-sep" role="separator" />
+          </>}
+          {wide && <p className="ws-menu-hint">{t.workspace.wideHint}</p>}
           <button
             type="button"
             role="menuitemcheckbox"
+            autoFocus={wide && !onAttach}
             aria-checked={wide}
             className="ws-menu-item ws-menu-item-wide"
             onClick={() => void close(() => (wide ? workspace.disableComputerWide() : onAskComputerWide()))}

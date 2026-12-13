@@ -25,6 +25,7 @@ const APP_COMMANDS: &[&str] = &[
     "conversation_delete",
     "conversation_rename",
     "messages_list",
+    "gallery_list",
     "message_edit_check",
     "memory_settings_get",
     "memory_set_mode",

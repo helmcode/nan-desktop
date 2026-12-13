@@ -42,6 +42,14 @@ describe("UpdateBanner (round 7)", () => {
     expect(install).not.toHaveBeenCalled();
   });
 
+  it("opens a problem report after an install failure", async () => {
+    const report = vi.fn();
+    renderBanner({ install: vi.fn().mockRejectedValue(new Error()), onReport: report });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Report a problem" }));
+    expect(report).toHaveBeenCalledOnce();
+  });
+
   it("speaks Spanish", () => {
     renderBanner({}, "es");
     expect(screen.getByText("Hay una versión nueva: 0.3.0")).toBeTruthy();
