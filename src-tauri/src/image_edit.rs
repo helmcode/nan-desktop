@@ -2433,6 +2433,11 @@ mod tests {
             ("401 Unauthorized", EditErrorKind::Unauthorized),
             ("403 Forbidden", EditErrorKind::TierRestricted),
             ("404 Not Found", EditErrorKind::NotAvailable),
+            ("429 Too Many Requests", EditErrorKind::RateLimited),
+            (
+                "429 Too Many Requests\r\nRetry-After: 1",
+                EditErrorKind::Busy,
+            ),
             ("502 Bad Gateway", EditErrorKind::Server),
             ("503 Service Unavailable", EditErrorKind::Server),
         ] {
