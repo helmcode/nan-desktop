@@ -118,6 +118,7 @@ export const en = {
     conversations: "Conversations",
     history: "History",
     newChat: "New chat",
+    draft: "Draft",
     recents: "Recents",
     collapse: "Collapse sidebar",
     expand: "Expand sidebar",
