@@ -2728,6 +2728,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "unicase",
  "uuid",
  "webkit2gtk",
  "webview2-com",

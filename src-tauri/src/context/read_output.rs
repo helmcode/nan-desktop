@@ -3,6 +3,7 @@ use super::store::OutputStore;
 use crate::browser::page::wrap_fragment;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unicase::UniCase;
 
 pub(crate) const TOOL_NAME: &str = "read_tool_output";
 const MAX_MATCHES: usize = 200;
@@ -31,7 +32,7 @@ struct Args {
 
 /// Only the tool's final summary suffix distinguishes a partial capture from
 /// one that fits exactly. The summary itself can contain commands and paths.
-fn capture_notice(value: &Value) -> &'static str {
+pub(super) fn capture_notice(value: &Value) -> &'static str {
     let Some(summary) = value["summary"].as_str() else {
         return "";
     };
@@ -114,10 +115,15 @@ fn lookup(store: &OutputStore, arguments: &str) -> Result<(String, bool), &'stat
     if limit == 0 {
         return Err("The limit must be positive.");
     }
-    let raw = store
-        .get(&args.id)
+    let stored = store
+        .lookup(&args.id)
         .ok_or("Unknown or expired output id. Tool outputs only last for one reply.")?;
-    let web = store.is_web(&args.id);
+    let raw = stored.text.as_str();
+    // The notice sits outside the character range of both raw and search pages.
+    let result = |mut data: String| {
+        data.insert_str(0, stored.notice);
+        (data, stored.web)
+    };
     let page = |s: &str| {
         let data: String = s
             .chars()
@@ -131,31 +137,28 @@ fn lookup(store: &OutputStore, arguments: &str) -> Result<(String, bool), &'stat
         }
     };
     let Some(query) = args.query else {
-        return Ok((page(raw), web));
+        return Ok(result(page(raw)));
     };
-    let needle = query.to_lowercase();
-    let (decoded, notice) = match serde_json::from_str::<Value>(raw) {
-        Ok(value) => (searchable(&value), capture_notice(&value)),
-        Err(_) => (None, ""),
-    };
+    let needle = UniCase::new(query).to_folded_case();
+    let decoded = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|value| searchable(&value));
     let lines = decoded
         .as_deref()
         .unwrap_or(raw)
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.to_lowercase().contains(&needle))
+        .filter(|(_, line)| UniCase::new(line).to_folded_case().contains(&needle))
         .take(MAX_MATCHES)
         .map(|(i, line)| format!("{}: {line}", i + 1))
         .collect::<Vec<_>>()
         .join("\n");
-    let mut data = if lines.is_empty() {
+    let data = if lines.is_empty() {
         "No lines match.".to_owned()
     } else {
         page(&lines)
     };
-    // Keep the notice visible on every page without shifting match offsets.
-    data.insert_str(0, notice);
-    Ok((data, web))
+    Ok(result(data))
 }
 
 /// The requested data and capture notice, before the untrusted-data wrapper.

@@ -7,9 +7,10 @@ const MAX_STORED_BYTES: usize = 128 * 1024 * 1024;
 /// The first half of a v4 UUID has 60 random bits and a fixed display width.
 pub(super) const ID_CHARS: usize = "out_".len() + 16;
 
-struct Stored {
-    text: String,
-    web: bool,
+pub(super) struct Stored {
+    pub(super) text: String,
+    pub(super) web: bool,
+    pub(super) notice: &'static str,
 }
 
 /// Owned by one reply. Random ids keep replayed references from aliasing new results.
@@ -42,15 +43,20 @@ impl OutputStore {
         }
     }
 
-    /// Keep `text` and return its id. Text kept before with the same origin
-    /// returns the earlier id. `None` when it does not fit the byte limit.
-    pub(super) fn insert(&mut self, text: &str, web: bool) -> Option<String> {
+    /// Reuse an id for identical text, origin and capture notice.
+    /// Return `None` when the text does not fit the byte limit.
+    pub(super) fn insert_with_notice(
+        &mut self,
+        text: &str,
+        web: bool,
+        notice: &'static str,
+    ) -> Option<String> {
         let key = hash(text);
         let same = self.by_hash.get(&key).and_then(|ids| {
             ids.iter().find(|id| {
-                self.outputs
-                    .get(*id)
-                    .is_some_and(|kept| kept.web == web && kept.text == text)
+                self.outputs.get(*id).is_some_and(|kept| {
+                    kept.web == web && kept.notice == notice && kept.text == text
+                })
             })
         });
         if let Some(id) = same {
@@ -66,6 +72,7 @@ impl OutputStore {
             Stored {
                 text: text.to_owned(),
                 web,
+                notice,
             },
         );
         self.by_hash.entry(key).or_default().push(id.clone());
@@ -73,13 +80,23 @@ impl OutputStore {
         Some(id)
     }
 
-    pub(super) fn get(&self, id: &str) -> Option<&str> {
-        self.outputs.get(id).map(|kept| kept.text.as_str())
+    pub(super) fn lookup(&self, id: &str) -> Option<&Stored> {
+        self.outputs.get(id)
     }
 
     /// The output came from the in-app browser and is shown only between content markers.
     pub(super) fn is_web(&self, id: &str) -> bool {
-        self.outputs.get(id).is_some_and(|kept| kept.web)
+        self.lookup(id).is_some_and(|kept| kept.web)
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert(&mut self, text: &str, web: bool) -> Option<String> {
+        self.insert_with_notice(text, web, "")
+    }
+
+    #[cfg(test)]
+    pub(super) fn get(&self, id: &str) -> Option<&str> {
+        self.lookup(id).map(|kept| kept.text.as_str())
     }
 
     #[cfg(test)]
