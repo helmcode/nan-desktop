@@ -246,6 +246,7 @@ describe("ApprovalCard: share_artifact", () => {
     expect(screen.getByText("Title: Informe Q3")).toBeTruthy();
     expect(screen.getByText("Public: anyone with the link")).toBeTruthy();
     expect(screen.getByText("Expires in 7 days")).toBeTruthy();
+    expect(screen.getByText(/Later edits will not change this copy/)).toBeTruthy();
     const risk = screen.getByRole("note");
     expect(risk.textContent).toContain("Anyone with this link can open this file");
     expect(risk.textContent).toContain("By allowing it, you accept this risk.");
@@ -381,5 +382,36 @@ describe("Allow in this chat", () => {
     cleanup();
     renderCard({ status: "granted" });
     expect(screen.getByRole("status").textContent).toContain("Allowed: Delete a file");
+  });
+});
+
+describe("scope and duration before approving", () => {
+  it.each(["browser_local_site", "browser_site"])("shows the site grant for %s", action => {
+    renderCard({ action, target: "portal.example" });
+    expect(screen.getByText("portal.example")).toBeTruthy();
+    expect(screen.getByText(/this site for this chat session/)).toBeTruthy();
+    expect(screen.queryByText(/only once/)).toBeNull();
+  });
+  it.each([
+    ["run_command", /other commands in the working folder/],
+    ["replace_file", /other file changes in the working folder/],
+    ["browser_irreversible", /other sends and posts on this site/],
+  ] as const)("distinguishes a one-time %s from chat permission for the same action", (action, line) => {
+    renderCard({ action, allowInChat: true });
+    expect(screen.getByText(line).textContent).toContain("this chat session");
+    expect(screen.getByText(/only once/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow in this chat" }).getAttribute("aria-describedby")).toBeTruthy();
+  });
+  it("shows one-time use in Spanish without implying permission for later payments", () => {
+    const onRespond = vi.fn();
+    render(<I18nProvider initial="es">
+      <ApprovalCard card={{ ...base, action: "browser_payment", target: "tienda.example" }}
+        onRespond={onRespond} onAllowInChat={vi.fn()} />
+    </I18nProvider>);
+    expect(screen.getByText("tienda.example")).toBeTruthy();
+    expect(screen.getByText(/solo esta vez/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Permitir en este chat" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Denegar" }));
+    expect(onRespond).toHaveBeenCalledWith(base.id, false);
   });
 });

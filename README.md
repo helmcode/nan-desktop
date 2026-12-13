@@ -35,18 +35,23 @@ very welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Features
 
+See [Desktop workflows](docs/WORKFLOWS.md) for a walkthrough and the
+limits of local projects, ZIP attachments and shared web pages.
+
 - **AI chat with your local files and workspaces**: streaming replies with
   markdown and code, a curated model picker, and conversation memory. Grant
   folders and the assistant can work with the files in them, with a native
   confirmation for every action.
-- **Attachments**: attach images, PDFs, Word documents, spreadsheets and
+- **Projects** group related chats, images, videos and other projects on
+  this computer. Removing links keeps the originals.
+- **Attachments**: attach images, PDFs, Word documents, spreadsheets, ZIP archives and
   text/code files to a message (paperclip, drag and drop, or paste a
   screenshot). Documents are read on your computer; images are downscaled
   and, when the selected model cannot see images, that one reply goes to a
   model that can.
 - **Artifacts sharing**: share what the assistant produces as links. Access
-  is sign-in-gated, so only the people you share with can open them, and you
-  can revoke a link at any time.
+  depends on the audience you choose. Anyone with a public link can open
+  it. You can revoke a link at any time.
 - **Assistant browser**: the assistant can open web pages in a browser
   window inside the app, read them, click and type, while you watch, take
   over or stop it. It never types passwords or card details, and sign-ins

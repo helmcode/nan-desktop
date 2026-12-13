@@ -126,6 +126,7 @@ describe("the images of an edit", () => {
     expect(stagedImage({ path: "/data/images/staged/x.png", name: "holiday.png" })).toEqual({
       path: "/data/images/staged/x.png",
       label: "holiday.png",
+      localCopy: true,
       messageId: null,
     });
   });

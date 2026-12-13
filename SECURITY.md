@@ -69,7 +69,15 @@ through the same private channel; we route them to the right team.
   `<iframe sandbox="allow-scripts">` (opaque origin, no `allow-same-origin`)
   with a CSP header of `default-src 'none'; connect-src 'none'`: its scripts
   reach neither the app, nor storage, nor the Tauri bridge, nor the network.
-  Implementation: `src-tauri/src/site_preview.rs`.
+  The main WebView refuses direct downloads. The app only accepts file
+  offers from the current opaque website or document frame. Embedded
+  download links (`data:` or locally created `blob:`) can offer up to
+  20 MiB. The user must click Save in the app and choose a new destination
+  in a native dialog. The core sanitizes the suggested name, verifies the
+  registered page before and after the dialog, and refuses to overwrite
+  files. The frame never receives the chosen path. Shared pages opened in
+  a browser use that browser's own download controls.
+  See `src-tauri/src/site_preview.rs` and `src-tauri/src/site_download.rs`.
 - **Videos are isolated, network-free and rendered only on our servers.**
   Video projects live in the signed-in user's realm (`videos/<id>/`); the
   renderer names projects by id and never sends a path or HTML (picked files
@@ -79,7 +87,7 @@ through the same private channel; we route them to the right team.
   only), no GSAP, no clocks, randomness, timers, network or storage APIs,
   finite animations. The preview is ONE assembled document (pinned runtime
   inlined, assets as `data:` URIs) served from `nan-site:` with the same
-  no-network CSP + sandbox as websites, and the player loads it with an
+  network restrictions as websites and a script-only sandbox, and the player loads it with an
   opaque origin. MP4 export zips the project in the core (90 MiB cap),
   uploads it with the session JWT through a closed route set, and downloads
   the result from the presigned URL (https, Cloudflare R2 hosts only)
@@ -838,6 +846,15 @@ Files attached to a message (`src-tauri/src/attachments.rs`):
   "cannot be attached" message. On Unix the file is opened with
   `O_NOFOLLOW` and its type and size are checked on the open handle; size
   caps are checked before reading.
+- **ZIP attachments** stay compressed. The core checks the directory (up
+  to 1,024 entries, 20 MiB compressed and 200 MiB declared uncompressed),
+  rejects encrypted entries, symlinks and sensitive paths, and puts a
+  copy in the conversation's session folder. The assistant receives a
+  bounded list of names and a temporary path. Local tools need their
+  usual permissions to work with that copy. The session grant expires when
+  the session changes. The temporary file can remain on disk until the
+  operating system clears it. Attach it again to resume work. The original
+  bytes and listing are excluded from account memory sync.
 - **Drops** are staged only while the chat composer is on screen and no
   drag that started inside the page is in progress (WebKitGTK may report
   an in-page drag of a `file://` link as a file drop). Both signals come

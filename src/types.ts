@@ -80,7 +80,7 @@ export interface SharedLink {
 }
 
 /// What a chat attachment is (`AttachmentKind` in the core).
-export type AttachmentKind = "image" | "pdf" | "docx" | "sheet" | "text" | "other";
+export type AttachmentKind = "zip" | "image" | "pdf" | "docx" | "sheet" | "text" | "other";
 
 /// An attachment of a stored user message.
 export interface MessageAttachment {
