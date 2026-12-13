@@ -86,13 +86,13 @@ fn small(record: &AttachmentRecord) -> bool {
     estimate::tokens(document_block(record).chars().count()) <= REATTACH_MAX_TOKENS
 }
 
-/// `(message id, attachment id)` of the documents before `before` that
+/// `(message id, attachment id)` of the documents in the prefix that
 /// travel whole: the [`REATTACH_MAX`] newest small ones. A large document
 /// never counts toward them.
-fn reattached(rows: &[ChatMessageRow], before: i64) -> HashSet<(i64, &str)> {
+fn reattached(rows: &[ChatMessageRow]) -> HashSet<(i64, &str)> {
     rows.iter()
         .rev()
-        .filter(|row| row.role == "user" && row.id < before)
+        .filter(|row| row.role == "user")
         .flat_map(|row| {
             row.attachments
                 .iter()
@@ -109,19 +109,16 @@ fn reattached(rows: &[ChatMessageRow], before: i64) -> HashSet<(i64, &str)> {
 /// outside the reattached set travel as references in their original
 /// positions. `None` keeps every row as stored.
 pub fn project(rows: &[ChatMessageRow], before: Option<i64>) -> Vec<ChatMessageRow> {
-    let Some(before) = before else {
-        return rows.to_vec();
-    };
-    let keep = reattached(rows, before);
-    rows.iter()
-        .cloned()
-        .map(|mut row| {
-            if row.role == "user" && row.id < before && !row.attachments.is_empty() {
-                project_attachments(&mut row, &keep);
+    let mut projected = rows.to_vec();
+    if let Some(end) = before.and_then(|id| rows.iter().position(|row| row.id == id)) {
+        let keep = reattached(&rows[..end]);
+        for row in &mut projected[..end] {
+            if row.role == "user" && !row.attachments.is_empty() {
+                project_attachments(row, &keep);
             }
-            row
-        })
-        .collect()
+        }
+    }
+    projected
 }
 
 fn project_attachments(row: &mut ChatMessageRow, keep: &HashSet<(i64, &str)>) {

@@ -41,6 +41,7 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::compaction::boundary;
 pub use crate::tools::share_artifact::SharedLink;
 
 /// One web search source cited under an assistant message (P1-7).
@@ -1405,6 +1406,38 @@ impl KeptLocal {
     }
 }
 
+/// Match the local trim boundary to its position in the portable snapshot
+/// before replacing the text rows and assigning new message IDs.
+fn remote_trim_boundary(
+    conn: &Connection,
+    conversation_id: i64,
+    messages: &[MessageRecord],
+) -> rusqlite::Result<Option<(i64, usize)>> {
+    let Some(id) = boundary::load(conn, conversation_id) else {
+        return Ok(None);
+    };
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND id = ?2"
+            ),
+            [conversation_id, id],
+            map_message_row,
+        )
+        .optional()?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let content = crate::attachments::sync_content(&row.content, &row.attachments);
+    let created = normalize_timestamp(&row.created_at);
+    let index = messages.iter().position(|message| {
+        message.role == row.role
+            && message.content == content
+            && normalize_timestamp(&message.created_at) == created
+    });
+    Ok(index.map(|index| (id, index)))
+}
+
 /// Insert (`local: None`) or overwrite a conversation with the remote
 /// copy: title, timestamps and all TEXT messages are replaced; local image
 /// rows are kept (they never travel). The row is marked synced at the
@@ -1433,6 +1466,7 @@ pub fn write_remote_conversation(
     // turn end reason and the tool trace are device-local too and kept the
     // same way.
     let mut kept_local: Vec<KeptLocal> = Vec::new();
+    let mut trim_boundary = None;
     let id = match local {
         Some((id, seen_updated_at)) => {
             let replaced = tx.execute(
@@ -1444,6 +1478,7 @@ pub fn write_remote_conversation(
             if replaced == 0 {
                 return Ok(id);
             }
+            trim_boundary = remote_trim_boundary(&tx, id, messages)?;
             {
                 // Preserve literal file markers when a local message comes back via sync.
                 let mut stmt = tx.prepare(
@@ -1484,7 +1519,7 @@ pub fn write_remote_conversation(
             tx.last_insert_rowid()
         }
     };
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
         let sources = if message.sources.is_empty() {
             None
         } else {
@@ -1538,6 +1573,9 @@ pub fn write_remote_conversation(
                 synced_document
             ],
         )?;
+        if let Some((stored, _)) = trim_boundary.filter(|&(_, position)| position == index) {
+            boundary::replace(&tx, id, stored, tx.last_insert_rowid())?;
+        }
     }
     tx.commit()?;
     Ok(id)
