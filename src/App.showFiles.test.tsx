@@ -49,6 +49,17 @@ beforeEach(() => window.localStorage.clear());
 afterEach(() => cleanup());
 
 describe("file chips (show_files)", () => {
+  it("limits a stored reply to its first three distinct file chips", async () => {
+    const names = ["a Δ", "a Δ", "b", "c", "d", "e"];
+    setup("Listo.", names.map((name) => ({ path: `${DIR}/${name}.md`, kind: "file" })));
+    const group = await screen.findByRole("group", { name: "Archivos" });
+    fireEvent.click(within(group).getByRole("button", { name: /Archivos/ }));
+    const chips = within(group).getAllByRole("button", { name: /^Abrir la vista previa: / });
+    expect(chips.map((chip) => chip.title)).toEqual([
+      `${DIR}/a Δ.md`, `${DIR}/b.md`, `${DIR}/c.md`,
+    ]);
+  });
+
   it("a reply that lists paths in its text but has no artifacts shows no file chips", async () => {
     setup(`Listo:\n${DIR}/a.md\n${DIR}/b.md\n\`/Users/ana/c.pdf\``);
     await screen.findByText(/Listo/);

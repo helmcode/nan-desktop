@@ -1604,8 +1604,8 @@ async fn run_chat_stream(
     // This reply's shares: the links created (cards under the reply) and
     // the approval-fatigue state (stops after a "no" or 3 questions).
     let mut shares = tools::share_artifact::ShareTurn::new(workspace.is_some());
-    // How many chips `show_files` added this reply (capped per reply).
-    let mut shown_files = 0;
+    // File versions written during this reply, including command outputs.
+    let mut writes = tools::Writes::new();
     let mut failed: Option<ErrorKind> = None;
     let mut ended: Option<TurnEndReason> = None;
     // This turn's tool exchange (device-local, replayed by later turns).
@@ -1797,10 +1797,9 @@ async fn run_chat_stream(
                         conversation_id,
                         &call.arguments,
                         &artifacts,
-                        shown_files,
+                        &writes,
                     );
                     let done = tools::show_files::run_model_show(&app, job).await;
-                    shown_files = done.shown;
                     (done.content, done.added, Vec::new())
                 } else {
                     run_tool_call(
@@ -1813,6 +1812,7 @@ async fn run_chat_stream(
                         &mut sources,
                         share_tool,
                         &mut shares,
+                        &mut writes,
                     )
                     .await
                 };
@@ -2269,7 +2269,7 @@ pub fn persist_shares(
     !links.is_empty() && chat_store::set_message_shares(conn, row, links).is_ok()
 }
 
-/// Add newly produced artifacts (deduplicated by path, first kind wins).
+/// Keep all distinct artifacts in order for automatic preview selection.
 /// Returns whether anything was added.
 pub fn merge_artifacts(
     artifacts: &mut Vec<chat_store::Artifact>,
@@ -2284,9 +2284,7 @@ pub fn merge_artifacts(
     artifacts.len() > before
 }
 
-/// The files the agent wrote with a tool, as chat artifacts. Only tools
-/// that write a file the agent authored make chips; files a command left or
-/// a move renamed appear only through `show_files`.
+/// Direct writes make chips automatically. Command outputs need `show_files`.
 pub fn file_artifacts(
     action_kind: &str,
     outcome: &Result<tools::ToolOutcome, tools::Rejection>,
@@ -2356,6 +2354,7 @@ async fn run_tool_call(
     sources: &mut Vec<WebSource>,
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
+    writes: &mut tools::Writes,
 ) -> (
     String,
     Vec<chat_store::Artifact>,
@@ -2428,10 +2427,13 @@ async fn run_tool_call(
         // R20-D: validated here (self-contained, 8 MiB), then written to
         // the session folder through the core's write rules (asking as the
         // permission level says) and declared the turn's deliverable.
-        let outcome = match tools::website::parse_draft(&call.arguments) {
+        let mut outcome = match tools::website::parse_draft(&call.arguments) {
             Ok(draft) => tools::write_model_website(app, profile_id, conversation_id, &draft).await,
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
+        if let Ok(result) = &mut outcome {
+            writes.append(&mut result.writes);
+        }
         let produced = file_artifacts(tools::website::TOOL_NAME, &outcome);
         let declared = declared_outputs(tools::website::TOOL_NAME, &outcome);
         return (outcome_for_model(outcome), produced, declared);
@@ -2478,12 +2480,15 @@ async fn run_tool_call(
         // Round 6: `save_path` copies the generated image into the user's
         // folders through the core's write rules (or, outside every grant,
         // into the session temp folder), asking as the permission level says.
-        let save = match (&result, images::parse_save_path(&call.arguments)) {
+        let mut save = match (&result, images::parse_save_path(&call.arguments)) {
             (Ok(source), Some(save_path)) => Some(
                 tools::save_model_image(app, profile_id, conversation_id, source, &save_path).await,
             ),
             _ => None,
         };
+        if let Some(outcome) = save.as_mut().and_then(tools::ImageSave::saved_outcome_mut) {
+            writes.append(&mut outcome.writes);
+        }
         if let Some(saved) = save.as_ref().and_then(tools::ImageSave::saved_path) {
             produced.push(chat_store::Artifact {
                 path: saved.to_string(),
@@ -2503,7 +2508,11 @@ async fn run_tool_call(
     match action_from_call(&call.name, &call.arguments) {
         Ok(action) => {
             let action_kind = action.kind();
-            let outcome = tools::run_model_action(app, profile_id, conversation_id, action).await;
+            let mut outcome =
+                tools::run_model_action(app, profile_id, conversation_id, action).await;
+            if let Ok(result) = &mut outcome {
+                writes.append(&mut result.writes);
+            }
             let produced = file_artifacts(action_kind, &outcome);
             let declared = declared_outputs(action_kind, &outcome);
             (outcome_for_model(outcome), produced, declared)

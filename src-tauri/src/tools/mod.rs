@@ -46,7 +46,7 @@ use action_scope::ActionScope;
 pub mod trash;
 pub mod website;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -580,10 +580,11 @@ pub struct ToolOutcome {
     pub stderr: Option<String>,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
-    /// Absolute paths of the regular files this action created or changed
-    /// (inside the grant). The chat shows them as preview chips and the
-    /// model is told where its work landed.
+    /// Paths reported to the model, including move destinations.
     pub produced: Vec<String>,
+    /// File versions written by this action, kept only for this turn.
+    #[serde(skip)]
+    pub(crate) writes: Writes,
 }
 
 /// `tools_settings_get` view.
@@ -602,8 +603,8 @@ pub struct ToolsSettingsView {
 // declared by the chat core (the generate_image tool). Files the model
 // writes itself (write_file, replace_file) are NOT declared: they are
 // byproducts unless the final message names them, which the renderer
-// already checks. Files a command leaves or a move renames are not chips
-// and declare nothing: the assistant shows them with `show_files`.
+// already checks. Command outputs need `show_files` to become chips.
+// Renaming a file alone does not count as writing it.
 
 /// What a produced file is for the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1508,10 +1509,12 @@ fn execute_proposal_with(
             })
         }
         ToolAction::RunCommand { cmd, .. } => {
+            let snapshot = || command_files(dir, &grant.canonical_path, canonical, cmd);
+            let before = snapshot();
             let started = SystemTime::now();
             let output = run_captured(cmd, canonical, COMMAND_TIMEOUT)?;
-            let produced =
-                files_produced_by_command(dir, &grant.canonical_path, canonical, cmd, started);
+            let writes = files_produced_by_command(&before, snapshot(), started);
+            let produced = writes.keys().map(|p| p.display().to_string()).collect();
             let truncated_note = if output.stdout_truncated || output.stderr_truncated {
                 " (output truncated at 64 KiB)"
             } else {
@@ -1537,6 +1540,7 @@ fn execute_proposal_with(
                 exit_code: output.exit_code,
                 timed_out: output.timed_out,
                 produced,
+                writes,
                 ..Default::default()
             })
         }
@@ -1587,32 +1591,63 @@ const PRODUCED_SCAN_BUDGET: usize = 5_000;
 /// Produced files reported at most per command.
 const MAX_PRODUCED: usize = 20;
 
-/// Regular files a command created or changed: files under its cwd (a few
-/// levels deep, hidden folders and `node_modules` skipped) plus absolute
-/// paths named on the command line, modified since it started, inside the
-/// grant and never inside the app's own data dir. Symlinks are never
-/// followed or reported. Sorted, deduplicated, capped.
-fn files_produced_by_command(
-    app_dir: &Path,
-    root: &Path,
-    cwd: &Path,
-    cmd: &str,
-    started: SystemTime,
-) -> Vec<String> {
-    // Whole-second floor: some filesystems store mtimes in seconds.
-    let since = started
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|elapsed| SystemTime::UNIX_EPOCH + Duration::from_secs(elapsed.as_secs()))
-        .unwrap_or(started);
-    let protected = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
-    let fresh = |path: &Path| -> bool {
-        std::fs::symlink_metadata(path).is_ok_and(|meta| {
-            meta.file_type().is_file() && meta.modified().is_ok_and(|modified| modified >= since)
+/// Metadata shared by command output detection and the preview eligibility check.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct FileVersion {
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    size: u64,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl FileVersion {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        Some(Self {
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            size: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
         })
-    };
-    let mut found: Vec<PathBuf> = Vec::new();
+    }
+}
+
+pub(crate) type Writes = BTreeMap<PathBuf, FileVersion>;
+
+fn written_file(path: &Path) -> Writes {
+    FileVersion::read(path)
+        .map(|version| (path.to_path_buf(), version))
+        .into_iter()
+        .collect()
+}
+
+fn files_produced_by_command(before: &Writes, after: Writes, started: SystemTime) -> Writes {
+    // Compare across paths so a rename of an unchanged file cannot qualify.
+    let previous: HashSet<_> = before.values().collect();
+    after
+        .into_iter()
+        .filter(|(path, version)| {
+            // A new path may be an older file moved in from outside the scan.
+            !previous.contains(version)
+                && (before.contains_key(path) || version.modified >= started)
+        })
+        .take(MAX_PRODUCED)
+        .collect()
+}
+
+/// Snapshot the same bounded set of candidates before and after the command.
+fn command_files(app_dir: &Path, root: &Path, cwd: &Path, cmd: &str) -> Writes {
+    let protected = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
+    let mut found = Writes::new();
     let mut budget = PRODUCED_SCAN_BUDGET;
-    scan_produced(cwd, 1, &mut budget, &fresh, &mut found);
+    scan_produced(cwd, 1, &mut budget, &mut found);
     let separators = |c: char| {
         c.is_whitespace()
             || matches!(
@@ -1624,31 +1659,20 @@ fn files_produced_by_command(
         if !token.starts_with('/') || grants::has_parent_component(Path::new(token)) {
             continue;
         }
-        if !fresh(Path::new(token)) {
-            continue;
-        }
-        if let Ok(canonical) = std::fs::canonicalize(token) {
-            found.push(canonical);
+        let path = Path::new(token);
+        if grants::is_under(root, path)
+            && grants::reject_symlink_components(path).is_ok()
+            && let Ok(canonical) = std::fs::canonicalize(path)
+            && let Some(version) = FileVersion::read(&canonical)
+        {
+            found.insert(canonical, version);
         }
     }
-    let mut produced: Vec<String> = found
-        .into_iter()
-        .filter(|path| grants::is_under(root, path) && !grants::is_under(&protected, path))
-        .map(|path| path.display().to_string())
-        .collect();
-    produced.sort();
-    produced.dedup();
-    produced.truncate(MAX_PRODUCED);
-    produced
+    found.retain(|path, _| grants::is_under(root, path) && !grants::is_under(&protected, path));
+    found
 }
 
-fn scan_produced(
-    folder: &Path,
-    depth: usize,
-    budget: &mut usize,
-    fresh: &dyn Fn(&Path) -> bool,
-    found: &mut Vec<PathBuf>,
-) {
+fn scan_produced(folder: &Path, depth: usize, budget: &mut usize, found: &mut Writes) {
     if depth > PRODUCED_SCAN_DEPTH {
         return;
     }
@@ -1670,9 +1694,11 @@ fn scan_produced(
         };
         let path = entry.path();
         if file_type.is_dir() {
-            scan_produced(&path, depth + 1, budget, fresh, found);
-        } else if file_type.is_file() && fresh(&path) {
-            found.push(path);
+            scan_produced(&path, depth + 1, budget, found);
+        } else if file_type.is_file()
+            && let Some(version) = FileVersion::read(&path)
+        {
+            found.insert(path, version);
         }
     }
 }
@@ -1777,6 +1803,7 @@ fn exec_write_file(path: &Path, content: &str) -> Result<ToolOutcome, Rejection>
         summary: format!("wrote {} bytes to {}", content.len(), path.display()),
         bytes_written: Some(content.len() as u64),
         produced: vec![path.display().to_string()],
+        writes: written_file(path),
         ..Default::default()
     })
 }
@@ -1801,6 +1828,7 @@ fn exec_save_image(source: &Path, path: &Path) -> Result<ToolOutcome, Rejection>
         ),
         bytes_written: Some(bytes.len() as u64),
         produced: vec![path.display().to_string()],
+        writes: written_file(path),
         ..Default::default()
     })
 }
@@ -1840,6 +1868,7 @@ fn exec_replace_file(path: &Path, old: &str, new: &str) -> Result<ToolOutcome, R
         ),
         bytes_written: Some(updated.len() as u64),
         produced: vec![path.display().to_string()],
+        writes: written_file(path),
         ..Default::default()
     })
 }
@@ -2873,6 +2902,13 @@ pub enum ImageSave {
 }
 
 impl ImageSave {
+    pub(crate) fn saved_outcome_mut(&mut self) -> Option<&mut ToolOutcome> {
+        match self {
+            Self::Saved(outcome) | Self::SavedToTemp { outcome, .. } => Some(outcome),
+            Self::Failed { .. } => None,
+        }
+    }
+
     /// The file the image was copied to, when the copy happened.
     pub fn saved_path(&self) -> Option<&str> {
         match self {
@@ -3934,13 +3970,6 @@ mod tests {
         fs::create_dir_all(root.join("site")).expect("mkdir");
         fs::create_dir_all(root.join("other")).expect("mkdir");
         fs::write(root.join("site/old.css"), "old").expect("write");
-        // Untouched before the command: an mtime well in the past (the
-        // detection floors the start time to whole seconds).
-        fs::File::options()
-            .write(true)
-            .open(root.join("site/old.css"))
-            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(120)))
-            .expect("age old.css");
         let (dir, _guard2) = enabled_dir(&folder);
         let st = state();
         let report = root.join("other/report.pdf");

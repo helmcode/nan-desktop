@@ -1,28 +1,10 @@
-//! `show_files`: the assistant names the files the user should open, and
-//! every valid one becomes a file chip on the current reply.
+//! `show_files` selects command outputs from this reply for preview.
+//! Direct writes and selected outputs share the same file chip limit.
 //!
-//! Chips are structured data: the renderer never parses the reply text for
-//! paths. The files the assistant writes itself are recorded automatically
-//! (`chat::file_artifacts`); this tool adds the others worth a look, such
-//! as a document a command rendered, a deliverable a subagent produced or
-//! an existing file the assistant points the user to.
-//!
-//! Each path is authorized exactly as `read_file` would authorize it in the
-//! same conversation ([`ActionScope`]), then must pass the preview's own
-//! checks (`preview::check_previewable`) and contain no symlink, so a chip
-//! always opens. Whenever authorization cannot be established the answer is
-//! "outside the working folders", whether the target exists or not. Valid
-//! paths are recorded by their canonical form, the same form the file tools
-//! report, so the reply's dedupe by path (`chat::merge_artifacts`) also
-//! covers a file `write_file` already recorded. At most [`MAX_PER_REPLY`]
-//! files per reply come from this tool; a path that cannot be shown does
-//! not use a place. A call checks at most [`MAX_CHECKS_PER_CALL`] paths on
-//! disk, and none once the reply is full. Nothing is asked of the
-//! user at any permission level, Ask included: the tool never goes through
-//! the approval decision (`permissions::decide`) and shows no approval
-//! card. It only reads metadata (never contents) of files inside the
-//! conversation's granted folders, so it can confirm such a file exists
-//! even where reading it would ask first.
+//! Each path must pass the conversation's `read_file` authorization and
+//! preview checks, including on retries. Unauthorized paths always return
+//! "outside the working folders". The tool reads metadata without prompting
+//! for approval and checks at most [`MAX_CHECKS_PER_CALL`] paths per call.
 
 use std::path::{Path, PathBuf};
 
@@ -32,13 +14,21 @@ use crate::chat_store::{Artifact, ArtifactKind};
 
 use super::audit::{self, AuditEntry};
 use super::grants;
-use super::{ActionScope, Rejection, ToolsState};
+use super::{ActionScope, FileVersion, Rejection, ToolsState, Writes};
 
 /// The tool name the model calls.
 pub const TOOL_NAME: &str = "show_files";
 
-/// Files one reply can show through this tool.
+/// Total file chips per reply, including automatic writes.
 const MAX_PER_REPLY: usize = 3;
+
+/// Only the first file artifacts become chips. Later writes remain preview candidates.
+fn chips(artifacts: &[Artifact]) -> impl Iterator<Item = &Artifact> {
+    artifacts
+        .iter()
+        .filter(|a| a.kind == ArtifactKind::File)
+        .take(MAX_PER_REPLY)
+}
 
 /// Paths one call may check on disk; the rest are refused unchecked.
 const MAX_CHECKS_PER_CALL: usize = 20;
@@ -51,24 +41,21 @@ const MAX_PATH_BYTES: usize = 4096;
 
 /// What the model is told about showing files (part of the workspace
 /// description, so it only rides along when the tool is offered).
-pub const GUIDANCE: &str = "To show the user files they should open (deliverables you or \
-a subagent produced, not intermediate or scratch files), call show_files with their \
-absolute paths. Files you write with write_file or replace_file are already shown; \
-files your commands create or change are not. Before telling the user a file is ready, \
-make sure it is shown: call show_files for any deliverable not shown yet, such as a \
-document a command rendered, one a subagent wrote or an existing file you point to. \
-Do not paste file paths as a list in your reply.";
+pub const GUIDANCE: &str = "Show at most 3 files per reply, including automatic chips for direct writes. \
+Use show_files with the absolute paths of deliverables your commands created or changed \
+this turn, as reported in their files list. Skip scratch files and files you only read \
+or renamed. Do not paste file paths as a list in your reply.";
 
 /// The OpenAI function definition offered to the main conversation.
 pub fn tool_definition() -> serde_json::Value {
     serde_json::json!({ "type": "function", "function": {
         "name": TOOL_NAME,
-        "description": format!("Show files to the user as clickable cards under your reply, where they can open, preview or share them. Use it for the files the user should look at (deliverables you or a subagent produced, or existing files you are pointing them to), not for intermediate or scratch files. Files you write with write_file or replace_file are already shown; files your commands create are not, so show the ones the user should open. Do not list file paths in your reply text. At most {MAX_PER_REPLY} files per reply."),
+        "description": format!("Show files you wrote this turn as clickable cards under your reply. Select deliverables from run_command outputs. Direct writes appear automatically and count toward the same limit of {MAX_PER_REPLY} files per reply."),
         "parameters": { "type": "object", "properties": {
             "paths": {
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "Absolute paths of existing files inside the user's working folders."
+                "description": "Absolute paths of files you created or changed this turn inside the user's working folders."
             }
         }, "required": ["paths"] }
     }})
@@ -104,17 +91,19 @@ enum Refusal {
     /// path through a symlink).
     Outside,
     NotAFile,
+    NotWritten,
     OverLimit,
     /// Past the paths one call checks on disk.
     TooManyChecks,
 }
 
 impl Refusal {
-    const ORDER: [Refusal; 6] = [
+    const ORDER: [Refusal; 7] = [
         Refusal::Invalid,
         Refusal::NotFound,
         Refusal::Outside,
         Refusal::NotAFile,
+        Refusal::NotWritten,
         Refusal::OverLimit,
         Refusal::TooManyChecks,
     ];
@@ -125,6 +114,7 @@ impl Refusal {
             Refusal::NotFound => "Not found".to_string(),
             Refusal::Outside => "Outside the working folders".to_string(),
             Refusal::NotAFile => "Not a file".to_string(),
+            Refusal::NotWritten => "Not written this turn".to_string(),
             Refusal::OverLimit => format!("Limit of {MAX_PER_REPLY} per reply reached, not shown"),
             Refusal::TooManyChecks => {
                 format!("Only {MAX_CHECKS_PER_CALL} paths are checked per call, not checked")
@@ -209,21 +199,15 @@ fn normalized(raw: &str) -> Option<String> {
         .then(|| path.components().collect::<PathBuf>().display().to_string())
 }
 
-/// Record the valid paths of one call, in order. Every check that needs the
-/// disk goes through `resolve`, which returns the canonical path. Before
-/// any of it, paths are deduped by their normalized spelling, a path
-/// already on the reply (`known`) is accepted as is. Nothing is resolved
-/// once the reply is full (the rest are over the limit) or after
-/// [`MAX_CHECKS_PER_CALL`] resolutions. Only a new chip uses a place.
-/// `shown`: the files this tool already added this reply, raised for each
-/// new one.
+/// Recheck every requested chip, including retries when the reply is full.
+/// Only canonical paths reported by this turn's commands can add new chips.
 fn show(
     paths: &[String],
     known: &[Artifact],
-    shown: &mut usize,
     mut resolve: impl FnMut(&str) -> Result<String, Refusal>,
 ) -> Shown {
-    let is_known = |path: &str| known.iter().any(|artifact| artifact.path == path);
+    let is_known = |path: &str| chips(known).any(|a| a.path == path);
+    let room = MAX_PER_REPLY - chips(known).count();
     let mut result = Shown::default();
     let mut seen: Vec<String> = Vec::new();
     let mut checks = 0;
@@ -236,11 +220,7 @@ fn show(
             continue;
         }
         seen.push(path.clone());
-        if is_known(&path) {
-            result.accept(path);
-            continue;
-        }
-        if *shown >= MAX_PER_REPLY {
+        if result.added.len() >= room && !is_known(&path) {
             result.refuse(Refusal::OverLimit, raw);
             continue;
         }
@@ -251,15 +231,14 @@ fn show(
         checks += 1;
         match resolve(&path) {
             Err(reason) => result.refuse(reason, raw),
+            Ok(canonical) if is_known(&canonical) => result.accept(canonical),
             Ok(canonical) if result.accepted.contains(&canonical) => {}
+            Ok(_) if result.added.len() >= room => result.refuse(Refusal::OverLimit, raw),
             Ok(canonical) => {
-                if !is_known(&canonical) {
-                    *shown += 1;
-                    result.added.push(Artifact {
-                        path: canonical.clone(),
-                        kind: ArtifactKind::File,
-                    });
-                }
+                result.added.push(Artifact {
+                    path: canonical.clone(),
+                    kind: ArtifactKind::File,
+                });
                 result.accept(canonical);
             }
         }
@@ -276,6 +255,7 @@ fn check(
     dir: &Path,
     profile_id: &str,
     home: Option<&Path>,
+    writes: &Writes,
     path: &str,
 ) -> Result<String, Refusal> {
     let (root, canonical) = scope
@@ -286,6 +266,10 @@ fn check(
     let app_data = crate::realm::root_of(dir);
     crate::preview::check_previewable(&root, path, &canonical, app_data, home)
         .map_err(|rejection| Refusal::from_preview(&rejection))?;
+    let written = writes.get(&canonical).ok_or(Refusal::NotWritten)?;
+    if FileVersion::read(&canonical).as_ref() != Some(written) {
+        return Err(Refusal::NotWritten);
+    }
     Ok(canonical.display().to_string())
 }
 
@@ -298,8 +282,7 @@ pub(crate) struct Job {
     arguments: String,
     /// The reply's artifacts so far.
     known: Vec<Artifact>,
-    /// The files this tool already added this reply.
-    shown: usize,
+    writes: Writes,
     /// The user's home folder (the sensitive deny-list).
     home: Option<PathBuf>,
 }
@@ -309,8 +292,6 @@ pub(crate) struct Job {
 pub(crate) struct Done {
     pub(crate) content: String,
     pub(crate) added: Vec<Artifact>,
-    /// The reply's updated count for [`Job::shown`].
-    pub(crate) shown: usize,
 }
 
 impl Job {
@@ -320,7 +301,7 @@ impl Job {
         conversation_id: i64,
         arguments: &str,
         known: &[Artifact],
-        shown: usize,
+        writes: &Writes,
     ) -> Self {
         Job {
             dir: dir.to_path_buf(),
@@ -328,7 +309,7 @@ impl Job {
             conversation_id,
             arguments: arguments.to_string(),
             known: known.to_vec(),
-            shown,
+            writes: writes.clone(),
             home: std::env::home_dir(),
         }
     }
@@ -338,7 +319,6 @@ impl Job {
         let unchanged = |content: String| Done {
             content,
             added: Vec::new(),
-            shown: self.shown,
         };
         let paths = match parse_paths(&self.arguments) {
             Ok(paths) => paths,
@@ -353,13 +333,13 @@ impl Job {
             Ok(scope) => scope,
             Err(rejection) => return unchanged(crate::chat::invalid_call(&rejection.message)),
         };
-        let mut shown = self.shown;
-        let result = show(&paths, &self.known, &mut shown, |path| {
+        let result = show(&paths, &self.known, |path| {
             check(
                 &scope,
                 &self.dir,
                 &self.profile_id,
                 self.home.as_deref(),
+                &self.writes,
                 path,
             )
         });
@@ -388,27 +368,23 @@ impl Job {
         Done {
             content: result.result_for_model(),
             added: result.added,
-            shown,
         }
     }
 }
 
-/// Run `work` on a blocking thread, so a slow disk never stalls the chat
-/// loop. The loop records the chips only after this returns, so a reply
-/// stopped meanwhile records nothing. `shown` is kept if the thread fails.
-async fn off_thread(work: impl FnOnce() -> Done + Send + 'static, shown: usize) -> Done {
-    tauri::async_runtime::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|_| Done {
-            content: serde_json::json!({
-                "ok": false,
-                "error": "io",
-                "message": "the files could not be checked",
-            })
-            .to_string(),
-            added: Vec::new(),
-            shown,
+fn checked(result: tauri::Result<Done>) -> Done {
+    if let Ok(done) = result {
+        return done;
+    }
+    Done {
+        content: serde_json::json!({
+            "ok": false,
+            "error": "io",
+            "message": "the files could not be checked",
         })
+        .to_string(),
+        added: Vec::new(),
+    }
 }
 
 /// [`Job::run`] against the running app's tools state, off the async
@@ -416,8 +392,7 @@ async fn off_thread(work: impl FnOnce() -> Done + Send + 'static, shown: usize) 
 pub(crate) async fn run_model_show(app: &tauri::AppHandle, job: Job) -> Done {
     use tauri::Manager as _;
     let app = app.clone();
-    let shown = job.shown;
-    off_thread(move || job.run(&app.state::<ToolsState>()), shown).await
+    checked(tauri::async_runtime::spawn_blocking(move || job.run(&app.state::<ToolsState>())).await)
 }
 
 #[cfg(test)]
@@ -426,6 +401,7 @@ mod tests {
     use crate::tools::ToolAction;
     use crate::tools::grants::GrantsStore;
     use std::fs;
+    use std::slice::from_ref;
 
     const NAN: &str = "nan";
 
@@ -505,6 +481,13 @@ mod tests {
         }
     }
 
+    fn fixture_writes(paths: &[String]) -> Writes {
+        paths
+            .iter()
+            .flat_map(|path| super::super::written_file(Path::new(path)))
+            .collect()
+    }
+
     /// One tool call in conversation `conv`, as the chat loop runs it.
     fn call(
         l: &Layout,
@@ -512,13 +495,18 @@ mod tests {
         conv: i64,
         arguments: &str,
         known: &[Artifact],
-        shown: &mut usize,
+        command_outputs: &[String],
     ) -> Done {
-        let mut job = Job::new(&l.realm, NAN, conv, arguments, known, *shown);
+        let mut job = Job::new(
+            &l.realm,
+            NAN,
+            conv,
+            arguments,
+            known,
+            &fixture_writes(command_outputs),
+        );
         job.home = Some(l.home.clone());
-        let done = job.run(state);
-        *shown = done.shown;
-        done
+        job.run(state)
     }
 
     /// [`show`] with the real checks, against `store` with no folder
@@ -528,14 +516,24 @@ mod tests {
         store: &GrantsStore,
         paths: &[&str],
         known: &[Artifact],
-        shown: &mut usize,
+        command_outputs: &[String],
+    ) -> Shown {
+        run_with_writes(l, store, paths, known, &fixture_writes(command_outputs))
+    }
+
+    fn run_with_writes(
+        l: &Layout,
+        store: &GrantsStore,
+        paths: &[&str],
+        known: &[Artifact],
+        writes: &Writes,
     ) -> Shown {
         grants::save(&l.realm, store).expect("save");
         let state = state(l);
         let scope = ActionScope::for_reading(&l.realm, &state, NAN, 7).expect("scope");
         let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
-        show(&paths, known, shown, |path| {
-            check(&scope, &l.realm, NAN, Some(&l.home), path)
+        show(&paths, known, |path| {
+            check(&scope, &l.realm, NAN, Some(&l.home), writes, path)
         })
     }
 
@@ -545,6 +543,199 @@ mod tests {
             path: path.to_string(),
         };
         crate::tools::propose(&l.realm, state, NAN, Some(conv), &action).is_ok()
+    }
+
+    #[test]
+    fn fourth_write_reaches_the_stored_reply_for_auto_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::chat_store;
+        let l = layout();
+        let conn = chat_store::open_db(&l.realm)?;
+        let conv = chat_store::insert_conversation(&conn, NAN, "t")?;
+        let row = chat_store::insert_in_progress_assistant(&conn, conv, None)?;
+        let mut artifacts = Vec::new();
+        for name in ["measure.js", "debug.html", "build.sh", "report.md"] {
+            let outcome = Ok(crate::tools::ToolOutcome {
+                produced: vec![format!("/w/{name}")],
+                ..Default::default()
+            });
+            let files = crate::chat::file_artifacts("write_file", &outcome);
+            if crate::chat::merge_artifacts(&mut artifacts, files) {
+                chat_store::set_message_artifacts(&conn, row, &artifacts)?;
+            }
+        }
+        let rows = chat_store::list_messages(&conn, conv)?;
+        assert_eq!(rows[0].artifacts.len(), 4);
+        assert_eq!(rows[0].artifacts.last(), Some(&chip("/w/report.md")));
+        let report = "/w/report.md".to_string();
+        let retry = show(from_ref(&report), &artifacts, |p| Ok(p.to_string()));
+        assert_eq!(retry.refused, vec![(Refusal::OverLimit, report)]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn execute_action(l: &Layout, action: ToolAction) -> Result<crate::tools::ToolOutcome, String> {
+        let mut store = folders(l);
+        store.set_run_command_enabled(true);
+        grants::save(&l.realm, &store)?;
+        let state = state(l);
+        let proposal = crate::tools::propose(&l.realm, &state, NAN, Some(7), &action)
+            .map_err(|e| e.message)?;
+        crate::tools::execute(&l.realm, &state, &proposal.id).map_err(|e| e.message)
+    }
+
+    #[cfg(unix)]
+    fn command(l: &Layout, cmd: &str) -> Result<crate::tools::ToolOutcome, String> {
+        let outcome = execute_action(
+            l,
+            ToolAction::RunCommand {
+                cmd: cmd.into(),
+                cwd_in_grant: l.proj.display().to_string(),
+            },
+        )?;
+        assert_eq!(outcome.exit_code, Some(0));
+        Ok(outcome)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_command_cannot_claim_a_recent_file_but_a_write_can() -> Result<(), String> {
+        use std::time::{Duration, SystemTime};
+        let l = layout();
+        let path = file(&l.proj.join("recent.md"));
+        // Keep the timestamp inside the freshness window across second boundaries.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(SystemTime::now() + Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+        let read = command(&l, "ls recent.md")?;
+        let result = run_with_writes(&l, &folders(&l), &[&path], &[], &read.writes);
+        assert_eq!(result.refused, vec![(Refusal::NotWritten, path.clone())]);
+        assert!(read.produced.is_empty());
+        let write = command(&l, "echo updated > recent.md")?;
+        assert_eq!(write.produced, from_ref(&path));
+        let result = run_with_writes(&l, &folders(&l), &[&path], &[], &write.writes);
+        assert_eq!(result.added, vec![chip(&path)]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn move_over_command_output_revokes_show_even_on_retry() -> Result<(), String> {
+        let l = layout();
+        let from = file(&l.other.join("existing.md"));
+        let path = l.proj.join("temporary.md").display().to_string();
+        let write = command(&l, "printf x > temporary.md")?;
+        assert_eq!(write.produced, from_ref(&path));
+        let show_path =
+            |known: &[Artifact]| run_with_writes(&l, &folders(&l), &[&path], known, &write.writes);
+        let shown = show_path(&[]).added;
+        assert_eq!(shown, vec![chip(&path)]);
+        execute_action(
+            &l,
+            ToolAction::MovePath {
+                from,
+                to: path.clone(),
+                overwrite: true,
+            },
+        )?;
+        for known in [&[][..], shown.as_slice()] {
+            let result = show_path(known);
+            assert_eq!(result.refused, vec![(Refusal::NotWritten, path.clone())]);
+            assert!(result.accepted.is_empty());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renaming_an_existing_file_in_a_command_is_not_a_write() -> Result<(), String> {
+        let l = layout();
+        file(&l.proj.join("existing.md"));
+        let moved = command(&l, "mv existing.md renamed.md")?;
+        assert!(moved.produced.is_empty());
+        // A hidden source is outside the command's directory scan.
+        file(&l.proj.join(".cached.md"));
+        let moved = command(&l, "mv .cached.md visible.md")?;
+        assert!(moved.produced.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reply_shows_only_the_first_three_distinct_writes_across_calls() {
+        let mut artifacts = Vec::new();
+        for name in ["a", "a", "b", "c", "d", "e"] {
+            let outcome = Ok(crate::tools::ToolOutcome {
+                produced: vec![format!("/w/{name}.md")],
+                ..Default::default()
+            });
+            let files = crate::chat::file_artifacts("write_file", &outcome);
+            crate::chat::merge_artifacts(&mut artifacts, files);
+        }
+        assert_eq!(
+            chips(&artifacts).cloned().collect::<Vec<_>>(),
+            vec![chip("/w/a.md"), chip("/w/b.md"), chip("/w/c.md")]
+        );
+    }
+
+    #[test]
+    fn direct_writes_and_selected_outputs_share_three_places_without_limiting_media() {
+        let image = Artifact {
+            path: "/w/image.png".into(),
+            kind: ArtifactKind::Image,
+        };
+        let video = Artifact {
+            path: "project".into(),
+            kind: ArtifactKind::Video,
+        };
+        let mut known = vec![image.clone(), chip("/w/a"), chip("/w/b")];
+        let outputs = vec!["/w/c".to_string(), "/w/d".to_string()];
+        let result = show(&outputs, &known, |path| Ok(path.to_string()));
+        assert_eq!(result.accepted, vec!["/w/c"]);
+        assert_eq!(result.refused, vec![(Refusal::OverLimit, "/w/d".into())]);
+        assert!(crate::chat::merge_artifacts(&mut known, result.added));
+        assert!(crate::chat::merge_artifacts(
+            &mut known,
+            vec![chip("/w/e"), video.clone()]
+        ));
+        assert_eq!(
+            known,
+            vec![
+                image,
+                chip("/w/a"),
+                chip("/w/b"),
+                chip("/w/c"),
+                chip("/w/e"),
+                video
+            ]
+        );
+    }
+
+    #[test]
+    fn readable_file_without_a_write_this_turn_is_refused() {
+        let l = layout();
+        let path = file(&l.proj.join("existing.md"));
+        let result = run(&l, &folders(&l), &[&path], &[], &[]);
+        assert!(result.added.is_empty());
+        assert!(result.accepted.is_empty());
+        assert!(result.result_for_model().contains("Not written this turn"));
+    }
+
+    #[test]
+    fn retry_rechecks_a_deleted_file_even_when_the_reply_is_full() -> std::io::Result<()> {
+        let l = layout();
+        let store = folders(&l);
+        let path = file(&l.proj.join("café Δ.txt"));
+        let known = [chip(&path), chip("/w/b"), chip("/w/c")];
+        let writes = fixture_writes(from_ref(&path));
+        let retry = || run_with_writes(&l, &store, &[&path], &known, &writes);
+        assert_eq!(retry().accepted, vec![path.clone()]);
+        fs::remove_file(&path)?;
+        let deleted = retry();
+        assert!(deleted.accepted.is_empty());
+        assert_eq!(deleted.refused, vec![(Refusal::NotFound, path)]);
+        Ok(())
     }
 
     #[test]
@@ -559,18 +750,16 @@ mod tests {
         let row =
             crate::chat_store::insert_in_progress_assistant(&conn, conv, Some("m")).expect("row");
         let mut artifacts: Vec<Artifact> = Vec::new();
-        let mut shown = 0;
         let done = call(
             &l,
             &state,
             conv,
             &args(&[&report, &notes]),
             &artifacts,
-            &mut shown,
+            &[report.clone(), notes.clone()],
         );
         assert_eq!(done.content, "Shown: 2 file(s).");
         assert_eq!(done.added, vec![chip(&report), chip(&notes)]);
-        assert_eq!(shown, 2);
         // The chat loop's own merge-and-persist path.
         assert!(crate::chat::merge_artifacts(&mut artifacts, done.added));
         crate::chat_store::set_message_artifacts(&conn, row, &artifacts).expect("persist");
@@ -592,7 +781,6 @@ mod tests {
         let folder = l.proj.display().to_string();
         let traversal = format!("{}/../proj/ok.md", l.proj.display());
         let overlong = format!("/{}", "a".repeat(MAX_PATH_BYTES));
-        let mut shown = 0;
         let result = run(
             &l,
             &store,
@@ -608,7 +796,7 @@ mod tests {
                 &overlong,
             ],
             &[],
-            &mut shown,
+            from_ref(&good),
         );
         assert_eq!(result.added, vec![chip(&good)]);
         assert_eq!(
@@ -646,13 +834,13 @@ mod tests {
         std::os::unix::fs::symlink(&target, l.proj.join("link")).expect("link");
         let through = l.proj.join("link/child.md").display().to_string();
         // Dangling link: the target does not exist.
-        let dangling = run(&l, &store, &[&through], &[], &mut 0);
+        let dangling = run(&l, &store, &[&through], &[], &[]);
         // The target folder exists, the file in it does not.
         fs::create_dir_all(&target).expect("mkdir");
-        let empty_target = run(&l, &store, &[&through], &[], &mut 0);
+        let empty_target = run(&l, &store, &[&through], &[], &[]);
         // Both exist.
         file(&target.join("child.md"));
-        let full_target = run(&l, &store, &[&through], &[], &mut 0);
+        let full_target = run(&l, &store, &[&through], &[], &[]);
         for result in [dangling, empty_target, full_target] {
             assert!(result.added.is_empty());
             assert_eq!(result.refused, vec![(Refusal::Outside, through.clone())]);
@@ -674,7 +862,7 @@ mod tests {
         let leaf = leaf.display().to_string();
         for path in [&leaf, &through_dir, &key] {
             assert!(read_file_reaches(&l, &state, 1, path), "{path}");
-            let done = call(&l, &state, 1, &args(&[path]), &[], &mut 0);
+            let done = call(&l, &state, 1, &args(&[path]), &[], from_ref(path));
             assert!(done.added.is_empty(), "{path}");
             assert!(
                 done.content.contains("Outside the working folders"),
@@ -683,7 +871,7 @@ mod tests {
             );
         }
         // The file itself, by its real path, is shown.
-        let done = call(&l, &state, 1, &args(&[&real]), &[], &mut 0);
+        let done = call(&l, &state, 1, &args(&[&real]), &[], from_ref(&real));
         assert_eq!(done.added, vec![chip(&real)]);
     }
 
@@ -727,7 +915,7 @@ mod tests {
                 expected,
                 "{conv} {path}"
             );
-            let done = call(&l, &state, conv, &args(&[path]), &[], &mut 0);
+            let done = call(&l, &state, conv, &args(&[path]), &[], from_ref(path));
             assert_eq!(
                 !done.added.is_empty(),
                 expected,
@@ -752,8 +940,7 @@ mod tests {
             .expect("level");
         let state = state(&l);
         let report = file(&l.proj.join("report.md"));
-        let mut shown = 0;
-        let done = call(&l, &state, 7, &args(&[&report]), &[], &mut shown);
+        let done = call(&l, &state, 7, &args(&[&report]), &[], from_ref(&report));
         assert_eq!(done.added, vec![chip(&report)]);
         let audit = fs::read_to_string(l.realm.join(audit::AUDIT_FILE)).expect("audit");
         assert!(!audit.contains("\"propose\""), "{audit}");
@@ -766,17 +953,17 @@ mod tests {
         let loose = file(&l.home.join("loose/a.md"));
         let mut store = folders(&l);
         assert_eq!(
-            run(&l, &store, &[&loose], &[], &mut 0).refused,
+            run(&l, &store, &[&loose], &[], from_ref(&loose)).refused,
             vec![(Refusal::Outside, loose.clone())]
         );
         store.add_computer_wide_grant("cw".into(), NAN, l.home.clone(), "t".into());
         assert_eq!(
-            run(&l, &store, &[&loose], &[], &mut 0).added,
+            run(&l, &store, &[&loose], &[], from_ref(&loose)).added,
             vec![chip(&loose)]
         );
         let protected = file(&l.realm.join("tools-extra.json"));
         assert_eq!(
-            run(&l, &store, &[&protected], &[], &mut 0).refused,
+            run(&l, &store, &[&protected], &[], &[]).refused,
             vec![(Refusal::Outside, protected.clone())],
             "the app's own data stays off limits"
         );
@@ -793,13 +980,12 @@ mod tests {
         let slashed = format!("{a}/");
         // Within one call, whatever the spelling.
         let mut known = vec![chip(&written)];
-        let mut shown = 0;
         let first = run(
             &l,
             &store,
             &[&a, &dotted, &slashed, &a, &written],
             &known,
-            &mut shown,
+            &[a.clone(), written.clone()],
         );
         assert_eq!(
             first.added,
@@ -807,14 +993,13 @@ mod tests {
             "write_file already recorded `written`"
         );
         assert_eq!(first.accepted, vec![a.clone(), written.clone()]);
-        assert_eq!(shown, 1, "a file already on the reply is not counted");
         assert!(crate::chat::merge_artifacts(&mut known, first.added));
         // Across calls of the same reply.
-        let second = run(&l, &store, &[&a, &b], &known, &mut shown);
+        let second = run(&l, &store, &[&a, &b], &known, &[a.clone(), b.clone()]);
         assert_eq!(second.added, vec![chip(&b)]);
         assert!(crate::chat::merge_artifacts(&mut known, second.added));
         assert_eq!(known, vec![chip(&written), chip(&a), chip(&b)]);
-        assert_eq!(shown, 2);
+        assert_eq!(chips(&known).count(), MAX_PER_REPLY);
     }
 
     #[test]
@@ -823,15 +1008,13 @@ mod tests {
         let mut with_repeats = vec!["/w/f0.md".to_string(), "/w/./f0.md/".to_string()];
         with_repeats.push("/w/known.md".to_string());
         with_repeats.extend(paths.iter().cloned());
-        let known = vec![chip("/w/known.md")];
+        let mut known = vec![chip("/w/known.md")];
         let mut resolved: Vec<String> = Vec::new();
-        let mut shown = 1;
-        let result = show(&with_repeats, &known, &mut shown, |path| {
+        let result = show(&with_repeats, &known, |path| {
             resolved.push(path.to_string());
             Ok(path.to_string())
         });
-        assert_eq!(resolved, vec!["/w/f0.md", "/w/f1.md"]);
-        assert_eq!(shown, MAX_PER_REPLY);
+        assert_eq!(resolved, vec!["/w/f0.md", "/w/known.md", "/w/f1.md"]);
         assert_eq!(result.added.len(), 2);
         assert!(result.accepted.contains(&"/w/known.md".to_string()));
         assert_eq!(result.refused.len(), 18);
@@ -847,13 +1030,14 @@ mod tests {
             "{text}"
         );
         // A later call of the same reply stays capped.
-        let later = show(&paths[19..], &[], &mut shown, |path| {
+        assert!(crate::chat::merge_artifacts(&mut known, result.added));
+        let later = show(&paths[19..], &known, |path| {
             resolved.push(path.to_string());
             Ok(path.to_string())
         });
         assert!(later.added.is_empty());
-        assert_eq!(resolved.len(), 2);
-        assert_eq!(shown, MAX_PER_REPLY);
+        assert_eq!(resolved.len(), 3);
+        assert_eq!(later.refused, vec![(Refusal::OverLimit, paths[19].clone())]);
     }
 
     #[test]
@@ -869,13 +1053,11 @@ mod tests {
         .iter()
         .map(|p| p.to_string())
         .collect();
-        let mut shown = 0;
-        let result = show(&paths, &[], &mut shown, |path| match path {
+        let result = show(&paths, &[], |path| match path {
             "/w/gone.md" => Err(Refusal::NotFound),
             "/w/key.pem" => Err(Refusal::Outside),
             _ => Ok(path.to_string()),
         });
-        assert_eq!(shown, MAX_PER_REPLY);
         assert_eq!(
             result.added,
             vec![chip("/w/a.md"), chip("/w/b.md"), chip("/w/c.md")]
@@ -894,13 +1076,12 @@ mod tests {
     fn one_call_checks_at_most_twenty_paths_on_disk() {
         let paths: Vec<String> = (0..30).map(|i| format!("/w/missing{i}.md")).collect();
         let mut resolved = 0;
-        let mut shown = 0;
-        let result = show(&paths, &[], &mut shown, |_| {
+        let result = show(&paths, &[], |_| {
             resolved += 1;
             Err(Refusal::NotFound)
         });
         assert_eq!(resolved, MAX_CHECKS_PER_CALL);
-        assert_eq!(shown, 0);
+        assert!(result.added.is_empty());
         let unchecked: Vec<&(Refusal, String)> = result
             .refused
             .iter()
@@ -920,7 +1101,7 @@ mod tests {
     fn a_call_with_no_valid_path_fails_softly_with_the_reasons() {
         let l = layout();
         let missing = l.proj.join("missing.md").display().to_string();
-        let result = run(&l, &folders(&l), &[&missing, "rel.md"], &[], &mut 0);
+        let result = run(&l, &folders(&l), &[&missing, "rel.md"], &[], &[]);
         assert!(result.added.is_empty());
         let content = result.result_for_model();
         let value: serde_json::Value = serde_json::from_str(&content).expect("json");
@@ -953,10 +1134,8 @@ mod tests {
             r#"{"paths":[],"x":1}"#,
             too_many.as_str(),
         ] {
-            let mut shown = 3;
-            let done = call(&l, &state, 7, arguments, &[], &mut shown);
+            let done = call(&l, &state, 7, arguments, &[], &[]);
             assert!(done.added.is_empty());
-            assert_eq!(shown, 3);
             assert!(
                 done.content.contains("invalid_call"),
                 "{arguments}: {}",
@@ -966,10 +1145,8 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_check_keeps_the_count_and_reports_an_io_error() {
-        let done =
-            tauri::async_runtime::block_on(off_thread(|| panic!("the disk check failed"), 4));
-        assert_eq!(done.shown, 4);
+    fn a_failed_check_reports_an_io_error() {
+        let done = checked(Err(std::io::Error::other("disk check failed").into()));
         assert!(done.added.is_empty());
         let value: serde_json::Value = serde_json::from_str(&done.content).expect("json");
         assert_eq!(value["ok"], false);
