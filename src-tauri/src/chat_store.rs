@@ -140,6 +140,9 @@ pub struct ChatMessageRow {
     /// views without the extracted document text.
     #[serde(serialize_with = "crate::attachments::serialize_views")]
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// A remote user message with file placeholders and no local records.
+    #[serde(skip)]
+    pub synced_document: bool,
 }
 
 /// What a produced artifact is: a file inside the user's folders (opened in
@@ -200,10 +203,17 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_column(conn, "messages", "tool_trace", "TEXT")?;
     ensure_column(conn, "messages", "attachments", "TEXT")?;
     ensure_column(conn, "messages", "shares", "TEXT")?;
+    ensure_column(
+        conn,
+        "messages",
+        "synced_document",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     // The edit tables.
     crate::message_edit::migrate(conn)?;
     // Subagent runs.
     crate::subagents::store::migrate(conn)?;
+    crate::compaction::boundary::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
     conn.execute_batch(
@@ -1089,7 +1099,7 @@ pub fn list_conversations(
 }
 
 /// Column list read by [`map_message_row`] (order matters).
-const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, synced_document";
 
 fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::Error> {
     let status: String = row.get(7)?;
@@ -1115,6 +1125,7 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
             .get::<_, Option<String>>(14)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
+        synced_document: row.get(15)?,
     })
 }
 
@@ -1434,11 +1445,13 @@ pub fn write_remote_conversation(
                 return Ok(id);
             }
             {
+                // Preserve literal file markers when a local message comes back via sync.
                 let mut stmt = tx.prepare(
                     "SELECT role, content, created_at, artifacts, end_reason, tool_trace, attachments, shares FROM messages
                      WHERE conversation_id = ?1 AND media_path IS NULL
                        AND (artifacts IS NOT NULL OR end_reason IS NOT NULL OR tool_trace IS NOT NULL
-                            OR attachments IS NOT NULL OR shares IS NOT NULL)",
+                            OR attachments IS NOT NULL OR shares IS NOT NULL
+                            OR (role = 'user' AND synced_document = 0 AND instr(content, '[Attached file: ') > 0))",
                 )?;
                 let rows = stmt.query_map([id], |row| {
                     Ok(KeptLocal {
@@ -1482,6 +1495,9 @@ pub fn write_remote_conversation(
             .iter()
             .position(|kept| kept.matches(message, &created));
         let kept = matched.map(|index| kept_local.swap_remove(index));
+        let synced_document = kept.is_none()
+            && message.role == "user"
+            && crate::compaction::attachments::has_file_marker(&message.content);
         // A row with attachments keeps its LOCAL text (the remote copy has
         // the placeholders appended) and its attachments.
         let (content, artifacts, end_reason, tool_trace, attachments, shares) = match kept {
@@ -1504,8 +1520,8 @@ pub fn write_remote_conversation(
             None => (message.content.clone(), None, None, None, None, None),
         };
         tx.execute(
-            "INSERT INTO messages (conversation_id, role, content, model, created_at, status, sources, artifacts, end_reason, tool_trace, attachments, shares)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO messages (conversation_id, role, content, model, created_at, status, sources, artifacts, end_reason, tool_trace, attachments, shares, synced_document)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             rusqlite::params![
                 id,
                 message.role,
@@ -1518,7 +1534,8 @@ pub fn write_remote_conversation(
                 end_reason,
                 tool_trace,
                 attachments,
-                shares
+                shares,
+                synced_document
             ],
         )?;
     }

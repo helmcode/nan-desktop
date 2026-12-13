@@ -15,6 +15,7 @@ use super::*;
 /// Records every call the loop makes.
 #[derive(Debug, Default)]
 struct Fake {
+    stored_reply: Option<(rusqlite::Connection, i64)>,
     rounds: usize,
     begun: usize,
     deltas: Vec<String>,
@@ -51,11 +52,14 @@ impl Host for Fake {
     }
 
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind> {
+        if let Some((conn, row)) = &self.stored_reply {
+            chat::flush_reply(conn, Some(*row), text)?;
+        }
         self.flushes.push(text.to_string());
         Ok(())
     }
 
-    async fn dispatch(&mut self, call: &ToolCall) -> ToolResult {
+    async fn dispatch(&mut self, call: &ToolCall, _budget: &TurnBudget) -> ToolResult {
         self.events.push(format!("start {}", call.id));
         tokio::task::yield_now().await;
         self.events.push(format!("end {}", call.id));
@@ -75,12 +79,12 @@ impl Host for Fake {
         self.traces.push(trace.to_vec());
     }
 
-    fn prefix(&mut self, traces: bool) -> Vec<Value> {
+    fn prefix(&mut self, traces: bool, _skipped: usize) -> Vec<Value> {
         self.prefixes.push(traces);
         history(traces)
     }
 
-    fn drop_images(&mut self) -> Vec<(i64, String)> {
+    fn drop_images(&mut self, _skipped: usize) -> Vec<(i64, String)> {
         self.dropped += 1;
         image_ids()
     }
@@ -232,7 +236,7 @@ fn config(base: String, max_rounds: usize, replayed_traces: bool) -> Result<Conf
         client,
         base,
         key: "test-key".into(),
-        model: "test-model".into(),
+        meter: Meter::standalone("test-model".into()),
         tools: vec![
             tool_definition("read_file"),
             tool_definition("browser_click"),
@@ -888,5 +892,74 @@ fn a_clean_or_truncated_stream_is_classified_by_its_end() -> Result<(), String> 
     assert_eq!(out.end, RoundEnd::Length);
     assert_eq!(accumulated, "ok\n\nlong", "later rounds are separated");
     assert_eq!(host.deltas, vec!["ok".to_string(), "\n\nlong".into()]);
+    Ok(())
+}
+
+#[test]
+fn final_usage_is_metadata_with_or_without_done() -> Result<(), ErrorKind> {
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":72}}"#;
+    for (tail, expected) in [
+        (format!("data: {usage}\n\n{DONE}"), Some(72)),
+        (format!("data: {usage}"), Some(72)),
+        (DONE.to_string(), None),
+    ] {
+        let chunks = vec![
+            chunk(&data(&content_chunk("ok"))),
+            chunk(&data(
+                &json!({"choices":[{"finish_reason":"stop"}],"usage":null}),
+            )),
+            chunk(&tail),
+        ];
+        let mut host = Fake::default();
+        let out = tauri::async_runtime::block_on(consume_round(
+            futures_util::stream::iter(chunks),
+            &mut String::new(),
+            &mut host,
+        ))?;
+        assert_eq!(out.prompt_tokens, expected);
+        assert_eq!(out.end, RoundEnd::Clean);
+        assert_eq!(host.deltas.concat(), "ok");
+        assert_eq!(out.text, "ok");
+    }
+    Ok(())
+}
+
+/// Stream through the shared parser and the chat host's per-chunk persistence.
+pub(crate) async fn stored_round<S, B, E>(
+    stream: S,
+    dir: &std::path::Path,
+    row: i64,
+    accumulated: &mut String,
+) -> Result<RoundOutput, ErrorKind>
+where
+    S: futures_util::Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    let conn = crate::chat_store::open_db(dir).map_err(|_| ErrorKind::Protocol)?;
+    let mut host = Fake {
+        stored_reply: Some((conn, row)),
+        ..Fake::default()
+    };
+    consume_round(stream, accumulated, &mut host).await
+}
+
+#[test]
+fn child_file_results_stay_bounded_while_chat_can_page_the_full_output()
+-> Result<(), serde_json::Error> {
+    let full = "x".repeat(chat::MAX_TOOL_RESULT_CHARS + 1);
+    let result = || {
+        Ok(crate::tools::ToolOutcome {
+            content: Some(full.clone()),
+            ..Default::default()
+        })
+    };
+    let parent: Value = serde_json::from_str(&chat::outcome_for_model(result()))?;
+    let child: Value =
+        serde_json::from_str(&crate::subagents::child::tool_result_for_child(result()))?;
+    assert_eq!(parent["content"], full);
+    assert_eq!(
+        child["content"],
+        format!("{}\n… (truncated)", &full[..chat::MAX_TOOL_RESULT_CHARS])
+    );
     Ok(())
 }

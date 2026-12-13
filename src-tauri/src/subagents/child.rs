@@ -147,6 +147,17 @@ pub fn failure_report(kind: ErrorKind) -> String {
     )
 }
 
+fn capped_result(text: &str) -> String {
+    let mut body: String = text
+        .chars()
+        .take(crate::chat::MAX_TOOL_RESULT_CHARS)
+        .collect();
+    if body.len() < text.len() {
+        body.push_str("\n… (truncated)");
+    }
+    body
+}
+
 /// The tool-message content of a child's file action. A declined action is
 /// a soft rejection: the child cannot ask the user, so it re-plans.
 pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
@@ -157,7 +168,14 @@ pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
             "message": "The user did not allow this action. Do not retry it; rethink and try a different approach, or report in your final message what you could not do."
         })
         .to_string(),
-        result => crate::chat::outcome_for_model(result),
+        // The child's allowlist has no output reader. Bound each field before encoding.
+        Ok(mut outcome) => {
+            for text in [&mut outcome.content, &mut outcome.stdout, &mut outcome.stderr].into_iter().flatten() {
+                *text = capped_result(text);
+            }
+            crate::chat::outcome_for_model(Ok(outcome))
+        }
+        Err(rejection) => crate::chat::outcome_for_model(Err(rejection)),
     }
 }
 
@@ -175,7 +193,7 @@ pub fn config(
         client,
         base,
         key,
-        model,
+        meter: crate::context::usage::Meter::standalone(model),
         tools,
         max_rounds: MAX_ROUNDS,
         messages,
@@ -301,7 +319,11 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         Ok(())
     }
 
-    async fn dispatch(&mut self, call: &ToolCall) -> ToolResult {
+    async fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        _budget: &crate::context::TurnBudget,
+    ) -> ToolResult {
         self.tool_calls += 1;
         let progress = self.progress(Phase::Tool, Some(call.name.clone()));
         self.io.update(progress);
@@ -325,11 +347,11 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         child_budget_note(next_round, max_rounds)
     }
 
-    fn prefix(&mut self, _traces: bool) -> Vec<Value> {
+    fn prefix(&mut self, _traces: bool, _skipped: usize) -> Vec<Value> {
         self.messages.clone()
     }
 
-    fn drop_images(&mut self) -> Vec<(i64, String)> {
+    fn drop_images(&mut self, _skipped: usize) -> Vec<(i64, String)> {
         Vec::new()
     }
 
@@ -464,14 +486,7 @@ pub fn result_message(
     failure: Option<Failure>,
     report: &str,
 ) -> String {
-    let mut body: String = report
-        .chars()
-        .take(crate::chat::MAX_TOOL_RESULT_CHARS)
-        .collect();
-    if body.len() < report.len() {
-        body.push_str("\n… (truncated)");
-    }
-    let body = escape_result_tags(&body);
+    let body = escape_result_tags(&capped_result(report));
     let error_kind = failure
         .map(|failure| format!(" error_kind=\"{}\"", failure.as_str()))
         .unwrap_or_default();

@@ -172,12 +172,14 @@ stand-ins only. A text-only turn whose history has an image whose
 description is still being requested waits for it up to 5 s
 (`attachments::DescribingGuard`, `pending_descriptions`, `wait_until`). `chat::request_body` strips any remaining non-text part
 for non-vision models (tool-trace replay, retries, future tools), so the
-platform's 400 "text-only model" cannot happen. A 400 from a vision model while the
-request carries image parts is retried once with the text stand-ins
-instead (`chat::rebase_messages` keeps the reply's own tool rounds), before
-the usual 400 retries (without traces, then without tools). The images that
-were sent are then flagged `vision_rejected` (device-local), so later
-turns send their stand-in directly. The selected model in the
+platform's 400 "text-only model" cannot happen. If a vision request still
+carries images after the context and usage checks, a 400 triggers one
+retry with text stand-ins before tools are withdrawn. `chat::rebase_messages`
+keeps the reply's own tool rounds. Stand-ins triggered by a confirmed
+overflow apply only to this reply. For other 400s, if the request had no
+browser screenshots and the retry gets past the 400, the app flags the
+sent images `vision_rejected` locally so later turns use their stand-ins.
+The selected model in the
 picker never changes; the reply row stores the model that actually
 answered. No notice is shown: the reply has no model label to annotate
 and the switch is invisible by design.
@@ -214,6 +216,24 @@ description). `write_remote_conversation` matches a local row
 with attachments by role, timestamp and text prefix, and keeps its local
 text and attachments.
 
+**Older attachments** (`src-tauri/src/compaction/`). Each conversation
+stores a boundary message id (`attachment_trim`). In user messages before
+it, images travel as their stand-in and documents as a reference line
+(`[Document "<name>" (<N> characters), id <id>, attached by the user
+earlier. Call read_attachment to read it.]`), except the 5 newest
+documents of at most about 5,000 tokens, which stay whole. The boundary
+moves only when the estimated request (`context::usage::Meter`) goes past
+60% of the usable window and attachments remain between it and the tail;
+it then jumps to the third-newest user message, the same tail the overflow
+trim keeps, and never moves back. A stored boundary past the tail (after an
+edit) is lowered to the tail and stored that way. `read_attachment`
+(offered once the conversation has a document) reads up to 8,000
+characters of a document of the same conversation from an offset, or only
+the lines that match a text. A synced copy on another device has no
+document text: the tool says so. An unknown id in a conversation that has
+local document text is a wrong id, and the tool asks for the id on the
+reference line.
+
 ## Telemetry (S8)
 
 Always on (owner decision 2026-11-17), metadata only. The user-facing
@@ -221,7 +241,7 @@ contract (events, fields, what is never sent, delivery rules) lives in
 [SECURITY.md](../SECURITY.md#telemetry-what-the-app-sends); this is the
 implementation map (`src-tauri/src/telemetry.rs`):
 
-- **Builders** (`app_start`, `turn_end`, `tool_call`, `error_shown`,
+- **Builders** (`app_start`, `context_request`, `context_overflow`, `turn_end`, `tool_call`, `error_shown`,
   `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`, `subagent_run`) are the only way to make an event. Props
   come from enums (`TurnEndReason`, `ToolOutcome`, `Surface`, the
   `ErrorKind` enums via their serde spelling), counters, durations and two
@@ -230,8 +250,9 @@ implementation map (`src-tauri/src/telemetry.rs`):
   (`^[a-z][a-z0-9_]{0,63}$` names/keys, flat props, strings <= 128) and
   another feeds paths, URLs, keys, emails and message text through every
   input and asserts none of it reaches the wire.
-- **Hook points:** `turn::report_turn` (`turn_end`), the tool loop in
-  `chat::run_chat_stream` (`tool_call`, outcome classified from the result
+- **Hook points:** `context::request::Session::send` (request occupancy and
+  overflow counts), `turn::report_turn` (`turn_end`), the shared loop in
+  `agent_loop::run` via `chat::TurnHost::dispatch` (`tool_call`, outcome classified from the result
   JSON shape: `ok:false` + `declined` = `denied`, other `ok:false` =
   `error`, `timed_out:true` = `timeout`), every classified error emitter
   (`chat://error`, `images://error` for generation and edits,
@@ -383,10 +404,29 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
 
   Cut or truncated rounds never run their tool calls. In the last 3 tool
   rounds the last tool result of the live request carries a note telling
-  the model how many steps are left (`turn::apply_budget_note`; never
-  stored). A 400 is retried per `turn::retry_after_400`: on round 0 with
-  replayed traces, first WITH tools but without the traces, then without
-  tools; on later rounds without tools (live messages kept).
+  the model how many steps are left (`turn::append_note`; never
+  stored). The streaming request uses the routed model's catalog window
+  minus its output limit. Listed routes ask for final usage
+  (`context::usage`). Until a request with that option succeeds in a
+  reply, a non-context 400 or a 422 gets one retry without it. A 2xx
+  on that retry disables the option for the route until restart.
+  The last reported prompt size
+  plus estimated additions applies while the message prefix and schemas
+  match. Otherwise the estimate covers the entire request, with a fixed
+  cost per image. An overflow 400 (anchored codes and phrasings in
+  `context::overflow`) gets one retry per round with tools unchanged. The
+  live projection masks older results and screenshots, omits replay and
+  drops oldest turns to fit 80% of the usable window. Masking ignores the
+  app's step note when checking for refusals. Fixed markers tell the model
+  to avoid retrying declined actions. For a declined image save, the marker
+  distinguishes successful generation from the unsaved copy. Each cut subtracts
+  the estimated savings from the rejected request's measured size.
+  If the window is unknown or the request appeared to fit, a confirmed
+  overflow drops all eligible turns. A projection that cannot
+  change is not resent. System messages, the two preceding turns and the
+  current user message stay. Only a 400 can trigger image stand-ins or
+  `turn::retry_after_400`, which can drop replay on round zero and then
+  withdraw tools for the reply.
 
   The UI (`src/chat/UnfinishedTurn.tsx`) shows, under the latest reply
   ending in `tool_cap`, `stream_cut`, `length` or `interrupted`, "Me he
@@ -399,6 +439,18 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   momento…" with a Cancel button); if that continuation stops the same way,
   only the manual Continuar remains. `tool_cap` and `interrupted` are never
   resumed automatically.
+
+  The live request projects file, command, browser and web results through
+  `context::TurnBudget`. Over 16,000 characters, it shows the first 8,000
+  and a handle for `read_tool_output`. Above 50,000 estimated tokens of
+  older results it hides the oldest in one batch toward 25,000. The latest
+  round keeps its initial previews. If full markers cannot reach 25,000,
+  the oldest become compact `[Hidden: out_…]` markers of at most ten tokens.
+  Full outputs live in reply-local memory, deduplicated and capped at
+  128 MiB per reply. If a large output cannot be kept, its preview shows
+  the first 16,000 characters and explains that the rest is unavailable.
+  Browser fragments are wrapped again between fresh content markers. Reading a
+  page or searching it requires no new access to the source.
 
   Each reply stores its tool exchange (`messages.tool_trace`: the assistant
   `tool_calls` + `tool` result messages). Each result is truncated to 4,000
@@ -420,7 +472,8 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   present).
 
   Every turn is summarized once in `turn::TurnTracker` → `TurnSummary
-  {reason, error_kind, rounds, tool_calls, duration_ms, model, continued}`
+  {reason, error_kind, rounds, tool_calls, truncated_outputs,
+  masked_batches, duration_ms, model, continued}`
   → `turn::report_turn`, which records one `turn_end` telemetry event (see
   [Telemetry](#telemetry-s8)); an aborted stream task
   reports `user_stop` from `Drop`, and its `process::StopCommandsOnDrop`
