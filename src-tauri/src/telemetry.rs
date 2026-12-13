@@ -167,6 +167,7 @@ pub fn sanitize_os_version(raw: &str) -> String {
 /// Any other name the model invents is reported as `unknown`.
 pub const TOOL_NAMES: &[&str] = &[
     crate::web_search::TOOL_NAME,
+    crate::context::read_output::TOOL_NAME,
     crate::images::TOOL_NAME,
     crate::tools::save_skill::TOOL_NAME,
     crate::skills::load_tool::TOOL_NAME,
@@ -365,6 +366,8 @@ pub fn turn_end(summary: &TurnSummary) -> EventSpec {
             "error_kind": summary.error_kind.as_ref().map(kind_str),
             "rounds": summary.rounds,
             "tool_calls": summary.tool_calls,
+            "truncated_outputs": summary.truncated_outputs,
+            "masked_batches": summary.masked_batches,
             "duration_ms": summary.duration_ms,
             "model": model_id(&summary.model),
             "continued": summary.continued,
@@ -538,6 +541,8 @@ pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
             "error_kind",
             "rounds",
             "tool_calls",
+            "truncated_outputs",
+            "masked_batches",
             "duration_ms",
             "model",
             "continued",
@@ -1548,6 +1553,8 @@ mod tests {
             error_kind: Some(crate::chat::ErrorKind::RateLimited),
             rounds: 60,
             tool_calls: 59,
+            truncated_outputs: 8,
+            masked_batches: 2,
             duration_ms: 123_456,
             model: model.into(),
             continued: true,
@@ -1660,7 +1667,10 @@ mod tests {
                 )
             ),
             ("turn_end", "error_kind") => value.is_null() || s.is_some_and(valid_name),
-            ("turn_end", "rounds" | "tool_calls" | "duration_ms")
+            (
+                "turn_end",
+                "rounds" | "tool_calls" | "duration_ms" | "truncated_outputs" | "masked_batches",
+            )
             | ("tool_call", "duration_ms") => value.is_u64(),
             ("turn_end", "model") => s.is_some_and(|m| model_id(m) == m),
             ("turn_end", "continued") => value.is_boolean(),
@@ -1703,6 +1713,16 @@ mod tests {
 
     fn expected_keys(name: &str) -> &'static [&'static str] {
         catalogue_keys(name).unwrap_or_else(|| panic!("event {name} is not in the catalogue"))
+    }
+
+    #[test]
+    fn context_telemetry_contains_only_counts_and_a_registered_name() {
+        let event = turn_end(&summary("glm5.3"));
+        assert_eq!(event.props["truncated_outputs"], 8);
+        assert_eq!(event.props["masked_batches"], 2);
+        assert_eq!(event.props.len(), 9);
+        assert_eq!(tool_name("read_tool_output"), "read_tool_output");
+        assert_eq!(tool_name("out_1"), "unknown");
     }
 
     #[test]

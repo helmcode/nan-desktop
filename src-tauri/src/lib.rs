@@ -28,6 +28,7 @@ mod chat_store;
 mod conn_test;
 // MCP connectors (issue #99): Settings → Connectors and their sessions.
 mod connectors;
+mod context;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;

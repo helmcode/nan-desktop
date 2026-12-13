@@ -14,7 +14,7 @@ use super::*;
 
 /// Records every call the loop makes.
 #[derive(Debug, Default)]
-struct Fake {
+pub(crate) struct Fake {
     rounds: usize,
     begun: usize,
     deltas: Vec<String>,

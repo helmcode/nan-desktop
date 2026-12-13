@@ -157,7 +157,17 @@ pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
             "message": "The user did not allow this action. Do not retry it; rethink and try a different approach, or report in your final message what you could not do."
         })
         .to_string(),
-        result => crate::chat::outcome_for_model(result),
+        // Children have no read_tool_output in their allowlist. Keep their
+        // per-field limit before serializing the result as JSON.
+        result => crate::chat::outcome_for_model(result.map(|mut outcome| {
+            let cap = |text: String| {
+                crate::chat::cap_chars(&text, crate::chat::MAX_TOOL_RESULT_CHARS, "\n… (truncated)")
+            };
+            outcome.content = outcome.content.map(cap);
+            outcome.stdout = outcome.stdout.map(cap);
+            outcome.stderr = outcome.stderr.map(cap);
+            outcome
+        })),
     }
 }
 

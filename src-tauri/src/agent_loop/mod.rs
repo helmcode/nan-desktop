@@ -105,6 +105,46 @@ pub enum End {
     Failed { reply: Option<i64>, kind: ErrorKind },
 }
 
+impl End {
+    /// Completed tool work survives a later failure even when its round
+    /// was too large to keep in the replay trace.
+    pub(crate) fn resolve(
+        reply: Option<i64>,
+        accumulated: &str,
+        completed_calls: usize,
+        outcome: Result<TurnEndReason, ErrorKind>,
+    ) -> Self {
+        let Some(row) = reply else {
+            return Self::Failed {
+                reply,
+                kind: outcome.err().unwrap_or(ErrorKind::Protocol),
+            };
+        };
+        let (reason, error) = match outcome {
+            Err(kind) if turn::keeps_reply_on_error(kind, completed_calls > 0) => {
+                (TurnEndReason::Interrupted, Some(kind))
+            }
+            Err(kind) => return Self::Failed { reply, kind },
+            Ok(TurnEndReason::Interrupted) => {
+                (TurnEndReason::Interrupted, Some(ErrorKind::Protocol))
+            }
+            Ok(reason) => {
+                if let Some(kind) =
+                    turn::cut_outcome(Some(reason), accumulated, completed_calls == 0)
+                {
+                    return Self::Failed { reply, kind };
+                }
+                (reason, None)
+            }
+        };
+        Self::Kept {
+            reply: row,
+            reason,
+            error,
+        }
+    }
+}
+
 /// The end of a run, handed to [`Host::finish`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
@@ -122,6 +162,11 @@ pub struct Outcome {
 pub trait Host: Send {
     /// What [`run`] returns.
     type Output;
+
+    /// Only hosts offering read_tool_output can recover hidden results.
+    fn tool_budget(&mut self) -> Option<(&mut crate::context::TurnBudget, &mut turn::TurnTracker)> {
+        None
+    }
 
     /// A round is about to be sent; `messages` is the live request.
     fn before_round(&mut self, messages: &mut Vec<Value>);
@@ -172,12 +217,27 @@ pub trait Host: Send {
 }
 
 /// What one streamed round produced.
-struct RoundOutput {
+pub(crate) struct RoundOutput {
     /// This round's text only (sent back with its tool calls).
     text: String,
     tool_calls: Vec<ToolCall>,
+    skipped_calls: bool,
     /// How the stream ended (clean, truncated by length, or cut).
     end: RoundEnd,
+}
+
+impl RoundOutput {
+    pub(crate) fn turn_end(&self, offer_tools: bool, final_round: bool) -> Option<TurnEndReason> {
+        if self.end == RoundEnd::Clean && self.skipped_calls && self.tool_calls.is_empty() {
+            return Some(TurnEndReason::Interrupted);
+        }
+        turn::turn_end_after_round(
+            self.end,
+            !self.tool_calls.is_empty(),
+            offer_tools,
+            final_round,
+        )
+    }
 }
 
 /// Run the model ↔ tool rounds until the model answers in text, the round
@@ -208,8 +268,8 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
     let mut rejected_had_screenshots = false;
     let mut reply: Option<i64> = None;
     let mut accumulated = String::new();
-    let mut failed: Option<ErrorKind> = None;
-    let mut ended: Option<TurnEndReason> = None;
+    let mut outcome = Ok(TurnEndReason::Completed);
+    let mut completed_calls = 0;
     // This reply's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<Value> = Vec::new();
 
@@ -219,6 +279,9 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         let mut offer_tools = !final_round && !offered_tools.is_empty();
         let mut retries_used = 0;
         host.before_round(&mut messages);
+        if let Some((budget, tracker)) = host.tool_budget() {
+            budget.begin_round(&mut messages[prefix_len..], tracker);
+        }
         // A 400 is retried (see `turn::retry_after_400`): first without the
         // replayed traces (round 0), then without tools (a server without
         // tool calling rejects `tools`; never offered again this reply).
@@ -243,7 +306,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                         tokio::time::sleep(wait).await;
                         continue;
                     }
-                    failed = Some(err);
+                    outcome = Err(err);
                     break 'rounds;
                 }
             };
@@ -262,7 +325,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                             continue;
                         }
                     }
-                    failed = Some(chat::classify_chat_status(status));
+                    outcome = Err(chat::classify_chat_status(status));
                     break 'rounds;
                 }
                 break response;
@@ -285,7 +348,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                     offer_tools = false;
                 }
                 turn::Retry400::GiveUp => {
-                    failed = Some(chat::classify_chat_status(status));
+                    outcome = Err(chat::classify_chat_status(status));
                     break 'rounds;
                 }
             }
@@ -303,7 +366,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                     id
                 }
                 Err(kind) => {
-                    failed = Some(kind);
+                    outcome = Err(kind);
                     break;
                 }
             },
@@ -313,17 +376,12 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
             match consume_round(response.bytes_stream(), &mut accumulated, &mut host).await {
                 Ok(round_out) => round_out,
                 Err(kind) => {
-                    failed = Some(kind);
+                    outcome = Err(kind);
                     break;
                 }
             };
-        if let Some(reason) = turn::turn_end_after_round(
-            round_out.end,
-            !round_out.tool_calls.is_empty(),
-            offer_tools,
-            final_round,
-        ) {
-            ended = Some(reason);
+        if let Some(reason) = round_out.turn_end(offer_tools, final_round) {
+            outcome = Ok(reason);
             break;
         }
         // Ids the app synthesized must not repeat across rounds or turns
@@ -331,27 +389,10 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         turn::uniquify_call_ids(&mut round_out.tool_calls, reply_id, round);
 
         // ---- run the requested tools, feed results back -------------------
-        let round_text = if round_out.text.is_empty() {
-            Value::Null
-        } else {
-            Value::String(round_out.text.clone())
-        };
-        let requested: Vec<Value> = round_out
-            .tool_calls
-            .iter()
-            .map(|call| {
-                serde_json::json!({
-                    "id": call.id,
-                    "type": "function",
-                    "function": { "name": call.name, "arguments": call.arguments },
-                })
-            })
-            .collect();
-        messages.push(serde_json::json!({
-            "role": "assistant",
-            "content": round_text,
-            "tool_calls": requested,
-        }));
+        messages.push(chat::live_tool_calls(
+            &round_out.text,
+            &round_out.tool_calls,
+        ));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
         // In-app browser screenshots, sent after the round's tool messages
         // as user image parts (a tool message cannot carry an image).
@@ -359,12 +400,20 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         for call in &round_out.tool_calls {
             let result = host.dispatch(call).await;
             screenshots.extend(result.screenshot);
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": result.content,
-            }));
-            results.push(result.content);
+            completed_calls += 1;
+            if let Some((budget, tracker)) = host.tool_budget() {
+                results.push(budget.push(&mut messages, prefix_len, call, result.content, tracker));
+            } else {
+                messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": result.content,
+                }));
+                results.push(result.content);
+            }
+        }
+        if round_out.skipped_calls {
+            crate::context::note_skipped_calls(&mut messages);
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
@@ -381,35 +430,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         turn::append_note(&mut messages, host.budget_note(round + 1, max_rounds));
     }
 
-    // A failure after tool work was done keeps the reply and lets the user
-    // continue (`interrupted`); a cut before anything arrived is a plain
-    // network failure (nothing to keep or continue).
-    let mut kept_error: Option<ErrorKind> = None;
-    if let Some(kind) = failed
-        && reply.is_some()
-        && turn::keeps_reply_on_error(kind, !trace.is_empty())
-    {
-        failed = None;
-        kept_error = Some(kind);
-        ended = Some(TurnEndReason::Interrupted);
-    }
-    if failed.is_none()
-        && let Some(kind) = turn::cut_outcome(ended, &accumulated, trace.is_empty())
-    {
-        failed = Some(kind);
-    }
-    let end = match (failed, reply) {
-        (Some(kind), reply) => End::Failed { reply, kind },
-        (None, Some(reply)) => End::Kept {
-            reply,
-            reason: ended.unwrap_or(TurnEndReason::Completed),
-            error: kept_error,
-        },
-        (None, None) => End::Failed {
-            reply: None,
-            kind: ErrorKind::Protocol,
-        },
-    };
+    let end = End::resolve(reply, &accumulated, completed_calls, outcome);
     host.finish(Outcome {
         end,
         text: accumulated,
@@ -447,7 +468,7 @@ async fn post_completion(
 /// not an error: the text received so far stays (the caller decides what a
 /// cut with nothing received means). Generic over the byte stream so it is
 /// testable without a network.
-async fn consume_round<S, B, E, H: Host>(
+pub(crate) async fn consume_round<S, B, E, H: Host>(
     stream: S,
     accumulated: &mut String,
     host: &mut H,
@@ -504,7 +525,7 @@ where
         }
     }
     let finish_reason = parser.finish_reason().map(str::to_string);
-    let (tail, tool_calls) = parser.finish();
+    let (tail, tool_calls, skipped_calls) = parser.finish();
     if !tail.is_empty() {
         push_delta(host, tail, &mut text, accumulated);
     }
@@ -512,9 +533,18 @@ where
     // not cover).
     host.flush(accumulated)?;
     let end = turn::round_end(finished, finish_reason.as_deref());
+    // Text from any round makes a skipped-only reply continuable.
+    if end == RoundEnd::Clean
+        && skipped_calls
+        && tool_calls.is_empty()
+        && accumulated.trim().is_empty()
+    {
+        return Err(ErrorKind::Protocol);
+    }
     Ok(RoundOutput {
         text,
         tool_calls,
+        skipped_calls,
         end,
     })
 }
