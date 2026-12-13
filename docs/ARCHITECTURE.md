@@ -221,7 +221,7 @@ contract (events, fields, what is never sent, delivery rules) lives in
 [SECURITY.md](../SECURITY.md#telemetry-what-the-app-sends); this is the
 implementation map (`src-tauri/src/telemetry.rs`):
 
-- **Builders** (`app_start`, `turn_end`, `tool_call`, `error_shown`,
+- **Builders** (`app_start`, `context_request`, `context_overflow`, `turn_end`, `tool_call`, `error_shown`,
   `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`) are the only way to make an event. Props
   come from enums (`TurnEndReason`, `ToolOutcome`, `Surface`, the
   `ErrorKind` enums via their serde spelling), counters, durations and two
@@ -230,7 +230,8 @@ implementation map (`src-tauri/src/telemetry.rs`):
   (`^[a-z][a-z0-9_]{0,63}$` names/keys, flat props, strings <= 128) and
   another feeds paths, URLs, keys, emails and message text through every
   input and asserts none of it reaches the wire.
-- **Hook points:** `turn::report_turn` (`turn_end`), the tool loop in
+- **Hook points:** `context::request::Session::send` (request occupancy and
+  overflow counts), `turn::report_turn` (`turn_end`), the tool loop in
   `chat::run_chat_stream` (`tool_call`, outcome classified from the result
   JSON shape: `ok:false` + `declined` = `denied`, other `ok:false` =
   `error`, `timed_out:true` = `timeout`), every classified error emitter
@@ -349,9 +350,23 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   Cut or truncated rounds never run their tool calls. In the last 3 tool
   rounds the last tool result of the live request carries a note telling
   the model how many steps are left (`turn::apply_budget_note`; never
-  stored). A 400 is retried per `turn::retry_after_400`: on round 0 with
-  replayed traces, first WITH tools but without the traces, then without
-  tools; on later rounds without tools (live messages kept).
+  stored). The streaming request uses the routed model's catalog window
+  minus its output limit. Listed routes ask for final usage
+  (`context::usage`); a route whose 400 clears once the option is left
+  out is not asked again until restart. The last reported prompt size
+  plus estimated additions applies while the message prefix and schemas
+  match. Otherwise the estimate covers the entire request, with a fixed
+  cost per image. An overflow 400 (anchored codes and phrasings in
+  `context::overflow`) gets one retry per round with tools unchanged. The
+  live projection masks older results and screenshots, omits replay and
+  drops oldest turns to fit 80% of the usable window, at least one when
+  the estimate was already inside the window. With unknown limits it
+  drops all eligible turns only on overflow. A projection that cannot
+  change is not resent. System messages, the two preceding turns and the
+  current user message stay. Other 400s try the request without the usage
+  option, then image stand-ins. Remaining 400s follow
+  `turn::retry_after_400`, which can drop replay on round zero and then
+  withdraw tools for the reply.
 
   The UI (`src/chat/UnfinishedTurn.tsx`) shows, under the latest reply
   ending in `tool_cap`, `stream_cut`, `length` or `interrupted`, "Me he
