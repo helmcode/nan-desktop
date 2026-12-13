@@ -175,6 +175,10 @@ fn trim_keeps_system_tail_pairs_and_last_round() {
     }
     assert_eq!(live[0], original[0]);
     assert_eq!(live[3]["role"], "user");
+    assert_eq!(
+        live[3]["content"],
+        "(Browser screenshot omitted to save context. Use browser_read to check the page again if needed.)"
+    );
     assert!(!crate::attachments::has_media_parts(&live));
     assert_eq!(live[4..], original[4..]);
     for to_free in [Some(1), None] {
@@ -184,6 +188,40 @@ fn trim_keeps_system_tail_pairs_and_last_round() {
         expected.drain(3..5);
         assert_eq!(trimmed, expected);
     }
+}
+
+#[test]
+fn mask_preserves_file_and_browser_declines_without_tool_text() {
+    let mut live = exchange("old");
+    live[1]["content"] = chat::outcome_for_model(Err(crate::tools::Rejection::new(
+        "declined",
+        "file details",
+    )))
+    .into();
+    live[2]["content"] = crate::browser::navigated_unapproved("private.example").into();
+    let mut ordinary = exchange("other");
+    ordinary[1]["content"] = crate::browser::tools::ok_page(
+        "declined",
+        Some(r#"{"ok":false,"error":"declined"}"#.into()),
+    )
+    .into();
+    live.extend(ordinary);
+    live.extend(exchange("latest"));
+    let original = live.clone();
+    assert!(trim::mask(&mut live));
+    for i in [1, 2] {
+        assert_eq!(live[i]["tool_call_id"], original[i]["tool_call_id"]);
+        assert_eq!(
+            live[i]["content"],
+            "[The user declined this action. Do not retry it. Ask the user how to proceed.]"
+        );
+    }
+    assert_eq!(
+        live[4]["content"],
+        "[Earlier tool result hidden to save context.]"
+    );
+    assert_eq!(live[6..], original[6..]);
+    assert!(!trim::mask(&mut live));
 }
 
 #[test]
@@ -377,8 +415,7 @@ fn unrelated_image_rejection_and_non_400_still_use_existing_paths() {
     assert!(script.stages().is_empty());
 }
 
-#[test]
-fn image_retry_after_trim_only_flags_retained_rows() -> Result<(), Box<dyn std::error::Error>> {
+fn image_rows() -> Result<Vec<ChatMessageRow>, Box<dyn std::error::Error>> {
     let dir = tempfile::TempDir::new()?;
     let conn = chat_store::open_db(dir.path())?;
     let conv = chat_store::insert_conversation(&conn, "p", "images")?;
@@ -387,17 +424,73 @@ fn image_retry_after_trim_only_flags_retained_rows() -> Result<(), Box<dyn std::
             vec![]
         } else {
             vec![serde_json::from_value(json!({
-                "id":name, "kind":"image", "name":format!("{name}.jpg"), "size":1
+                "id":name, "kind":"image", "name":format!("{name}.jpg"), "size":1,
+                "description":format!("description of {name}")
             }))?]
         };
         chat_store::insert_user_message(&conn, conv, name, &images)?;
         chat_store::insert_message(&conn, conv, "assistant", "ok", None)?;
     }
     chat_store::insert_user_message(&conn, conv, "now", &[])?;
-    let rows = chat_store::list_messages(&conn, conv)?;
+    Ok(chat_store::list_messages(&conn, conv)?)
+}
+
+#[test]
+fn untrimmable_overflow_uses_image_descriptions_without_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rows = image_rows()?;
+    rows.truncate(1);
     let load = |_: &crate::attachments::AttachmentRecord| Some("data:image/jpeg;base64,AA".into());
     let prefix = turn::history_messages(&rows, false, Some(&load));
-    let meter = Meter::new(dir.path(), "p", conv, chat::DEFAULT_MODEL);
+    let meter = Meter::new(Path::new("short"), "p", 1, chat::DEFAULT_MODEL);
+    let mut session = Session::new(meter, prefix.clone(), prefix, vec![], true);
+    let mut script = Script {
+        rows,
+        ..Script::default()
+    };
+    assert_eq!(
+        script.run(&mut session, 0, &[(400, OVER), (200, "")]),
+        Ok(false)
+    );
+    assert_eq!(script.bodies.len(), 2);
+    assert!(
+        script.bodies[0]["messages"]
+            .to_string()
+            .contains("image_url")
+    );
+    assert_eq!(
+        script.bodies[1]["messages"],
+        json!(turn::history_messages(&script.rows, false, None))
+    );
+    assert_eq!(
+        script.bodies[1]["stream_options"],
+        json!({"include_usage":true})
+    );
+    assert!(session.images_dropped);
+    assert!(session.rejected.is_none());
+    assert_eq!(script.stages(), ["received"]);
+    Ok(())
+}
+
+#[test]
+fn second_overflow_uses_image_descriptions_before_dropping_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_image_retry_after_trim(OVER, false)
+}
+
+#[test]
+fn image_retry_after_trim_only_flags_retained_rows() -> Result<(), Box<dyn std::error::Error>> {
+    check_image_retry_after_trim("bad image", true)
+}
+
+fn check_image_retry_after_trim(
+    second_error: &str,
+    rejected: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rows = image_rows()?;
+    let load = |_: &crate::attachments::AttachmentRecord| Some("data:image/jpeg;base64,AA".into());
+    let prefix = turn::history_messages(&rows, false, Some(&load));
+    let meter = Meter::new(Path::new("images"), "p", 1, chat::DEFAULT_MODEL);
     let mut session = Session::new(meter, prefix.clone(), prefix, tools(), false);
     session.meter.window = None;
     let mut script = Script {
@@ -408,7 +501,7 @@ fn image_retry_after_trim_only_flags_retained_rows() -> Result<(), Box<dyn std::
         script.run(
             &mut session,
             0,
-            &[(400, OVER), (400, "bad image"), (200, "")]
+            &[(400, OVER), (400, second_error), (200, "")]
         ),
         Ok(true)
     );
@@ -421,8 +514,15 @@ fn image_retry_after_trim_only_flags_retained_rows() -> Result<(), Box<dyn std::
         script.bodies[2]["messages"],
         json!(turn::history_messages(kept, false, None))
     );
-    assert_eq!(session.rejected, Some(vec![(kept[0].id, "kept".into())]));
-    assert_eq!(script.stages(), ["received"]);
+    assert_eq!(script.bodies[2]["tools"], json!(tools()));
+    assert!(session.images_dropped);
+    if rejected {
+        assert_eq!(session.rejected, Some(vec![(kept[0].id, "kept".into())]));
+        assert_eq!(script.stages(), ["received"]);
+    } else {
+        assert!(session.rejected.is_none());
+        assert_eq!(script.stages(), ["received", "received"]);
+    }
     Ok(())
 }
 

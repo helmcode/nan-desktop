@@ -1,5 +1,5 @@
 use super::usage;
-use crate::browser;
+use crate::{browser, telemetry};
 use serde_json::Value;
 
 /// Only the live suffix is passed here. A round can have many results
@@ -15,11 +15,21 @@ pub fn mask(live: &mut [Value]) -> bool {
     let older = &mut live[..last];
     let mut changed = browser::stub_screenshots(older) > 0;
     const STUB: &str = "[Earlier tool result hidden to save context.]";
+    const DECLINED: &str =
+        "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
     for result in older {
-        if result["role"] == "tool" && result["content"] != STUB {
-            result["content"] = STUB.into();
-            changed = true;
+        if result["role"] != "tool" || result["content"] == STUB || result["content"] == DECLINED {
+            continue;
         }
+        let outcome = result["content"]
+            .as_str()
+            .map(telemetry::tool_outcome_from_result);
+        result["content"] = match outcome {
+            Some(telemetry::ToolOutcome::Denied) => DECLINED,
+            _ => STUB,
+        }
+        .into();
+        changed = true;
     }
     changed
 }

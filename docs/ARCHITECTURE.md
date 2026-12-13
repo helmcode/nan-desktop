@@ -172,12 +172,14 @@ stand-ins only. A text-only turn whose history has an image whose
 description is still being requested waits for it up to 5 s
 (`attachments::DescribingGuard`, `pending_descriptions`, `wait_until`). `chat::request_body` strips any remaining non-text part
 for non-vision models (tool-trace replay, retries, future tools), so the
-platform's 400 "text-only model" cannot happen. A 400 from a vision model while the
-request carries image parts is retried once with the text stand-ins
-instead (`chat::rebase_messages` keeps the reply's own tool rounds), before
-the usual 400 retries (without traces, then without tools). The images that
-were sent are then flagged `vision_rejected` (device-local), so later
-turns send their stand-in directly. The selected model in the
+platform's 400 "text-only model" cannot happen. If a vision request still
+carries images after the context and usage checks, a 400 triggers one
+retry with text stand-ins before tools are withdrawn. `chat::rebase_messages`
+keeps the reply's own tool rounds. Stand-ins triggered by a confirmed
+overflow apply only to this reply. For other 400s, if the request had no
+browser screenshots and the retry gets past the 400, the app flags the
+sent images `vision_rejected` locally so later turns use their stand-ins.
+The selected model in the
 picker never changes; the reply row stores the model that actually
 answered. No notice is shown: the reply has no model label to annotate
 and the switch is invisible by design.
@@ -361,7 +363,8 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   cost per image. An overflow 400 (anchored codes and phrasings in
   `context::overflow`) gets one retry per round with tools unchanged. The
   live projection masks older results and screenshots, omits replay and
-  drops oldest turns to fit 80% of the usable window. Each cut subtracts
+  drops oldest turns to fit 80% of the usable window. A fixed marker for
+  declined actions tells the model to avoid retrying them. Each cut subtracts
   the estimated savings from the rejected request's measured size.
   If the window is unknown or the request appeared to fit, a confirmed
   overflow drops all eligible turns. A projection that cannot

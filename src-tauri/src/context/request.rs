@@ -148,7 +148,8 @@ impl Session {
             }
             recovering = false;
             usage_suspect = false;
-            if status == 400 && overflow::read(response).await {
+            let overflow = status == 400 && overflow::read(response).await;
+            if overflow {
                 record(telemetry::context_overflow(false));
                 if !trimmed {
                     trimmed = true;
@@ -164,11 +165,13 @@ impl Session {
                 continue;
             } else if status != 400 {
                 return Err(chat::classify_chat_status(status));
-            } else if !self.images_dropped && attachments::has_media_parts(&self.messages) {
+            }
+            if !self.images_dropped && attachments::has_media_parts(&self.messages) {
                 self.images_dropped = true;
                 browser::tools::drop_screenshot_tool(&mut self.tools);
                 let kept = rows.get(self.skipped..).unwrap_or(&[]);
-                pending = Some(turn::real_image_ids(kept));
+                // A context limit says nothing about image compatibility.
+                pending = (!overflow).then(|| turn::real_image_ids(kept));
                 if self.plain.is_some() {
                     self.plain = Some(text_prefix(kept, false));
                 }
