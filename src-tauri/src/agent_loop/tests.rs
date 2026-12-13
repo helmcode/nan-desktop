@@ -24,15 +24,29 @@ pub(crate) struct Fake {
     calls: Vec<ToolCall>,
     traces: Vec<Vec<Value>>,
     prefixes: Vec<bool>,
+    tools_dropped: usize,
     /// How many times `drop_images` ran.
     dropped: usize,
     /// Every `images_rejected` call.
-    rejected: Vec<Vec<(i64, String)>>,
+    pub(crate) rejected: Vec<Vec<(i64, String)>>,
+    retry_history: Option<(Vec<crate::chat_store::ChatMessageRow>, Vec<Value>)>,
     /// The screenshot every browser call returns.
     screenshot: Option<String>,
 }
 
 const REPLY_ID: i64 = 7;
+
+impl Fake {
+    pub(crate) fn with_history(
+        rows: Vec<crate::chat_store::ChatMessageRow>,
+        plain: Vec<Value>,
+    ) -> Self {
+        Self {
+            retry_history: Some((rows, plain)),
+            ..Self::default()
+        }
+    }
+}
 
 impl Host for Fake {
     type Output = (Fake, Outcome);
@@ -75,14 +89,33 @@ impl Host for Fake {
         self.traces.push(trace.to_vec());
     }
 
-    fn prefix(&mut self, traces: bool) -> Vec<Value> {
+    fn history_rows(&self) -> &[crate::chat_store::ChatMessageRow] {
+        self.retry_history
+            .as_ref()
+            .map_or(&[], |(rows, _)| rows.as_slice())
+    }
+
+    fn prefix(&mut self, traces: bool, skipped: usize) -> Vec<Value> {
         self.prefixes.push(traces);
+        if let Some((rows, plain)) = &self.retry_history {
+            if self.dropped == 0 {
+                return plain.clone();
+            }
+            return turn::history_messages(rows.get(skipped..).unwrap_or_default(), traces, None);
+        }
         history(traces)
     }
 
-    fn drop_images(&mut self) -> Vec<(i64, String)> {
+    fn drop_images(&mut self, skipped: usize) -> Vec<(i64, String)> {
         self.dropped += 1;
+        if let Some((rows, _)) = &self.retry_history {
+            return turn::real_image_ids(rows.get(skipped..).unwrap_or_default());
+        }
         image_ids()
+    }
+
+    fn drop_tools(&mut self) {
+        self.tools_dropped += 1;
     }
 
     fn images_rejected(&mut self, images: &[(i64, String)]) {
@@ -241,6 +274,7 @@ fn config(base: String, max_rounds: usize, replayed_traces: bool) -> Result<Conf
         max_rounds,
         messages: history(true),
         replayed_traces,
+        meter: None,
         retry_delays: Vec::new(),
     })
 }
@@ -406,6 +440,7 @@ fn a_400_is_retried_without_traces_then_without_tools_then_given_up() -> Result<
     assert_eq!(messages(&requests[2]), history(false));
     assert!(!offers_tools(&requests[2]), "then tools dropped");
     assert_eq!(host.prefixes, vec![false]);
+    assert_eq!(host.tools_dropped, 1);
     assert_eq!(host.begun, 0);
     assert_eq!(
         outcome.end,
@@ -789,6 +824,53 @@ fn each_round_gets_its_own_retries() -> Result<(), String> {
 }
 
 #[test]
+fn unmetered_requests_keep_their_own_retry_policy_and_round_cap() -> Result<(), ErrorKind> {
+    let mut session = crate::context::request::Session::for_route(
+        chat::DEFAULT_MODEL.to_owned(),
+        history(true),
+        true,
+        vec![tool_definition("read_file")],
+        None,
+    );
+    let mut host = Fake::default();
+    let mut requests = Vec::new();
+    for (round, statuses) in [(0, vec![429, 400, 200]), (1, vec![503, 200])] {
+        let mut replies = statuses.into_iter();
+        let (_, offered) = tauri::async_runtime::block_on(session.send(
+            round,
+            1,
+            &[Duration::ZERO],
+            &mut host,
+            |body| {
+                requests.push(body);
+                std::future::ready(
+                    tauri::http::Response::builder()
+                        .status(replies.next().expect("unexpected retry"))
+                        .body(String::new())
+                        .map(reqwest::Response::from)
+                        .map_err(|_| ErrorKind::Protocol),
+                )
+            },
+            |_, _| panic!("unmetered request emitted context telemetry"),
+        ))?;
+        assert_eq!(offered, round == 0);
+        assert_eq!(replies.len(), 0);
+    }
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(messages(&requests[2]), history(false));
+    assert!(requests[..3].iter().all(offers_tools));
+    assert!(requests[3..].iter().all(|body| !offers_tools(body)));
+    assert!(
+        requests
+            .iter()
+            .all(|body| body.get("stream_options").is_none())
+    );
+    assert_eq!(host.prefixes, [false]);
+    assert_eq!(host.tools_dropped, 0);
+    Ok(())
+}
+
+#[test]
 fn the_wait_honours_retry_after_within_a_cap() {
     let delays = [Duration::from_secs(2), Duration::from_secs(5)];
     let mut used = 0;
@@ -815,6 +897,35 @@ fn the_wait_honours_retry_after_within_a_cap() {
 /// One network chunk carrying `frame`.
 fn chunk(frame: &str) -> Result<Vec<u8>, &'static str> {
     Ok(frame.as_bytes().to_vec())
+}
+
+#[test]
+fn final_usage_is_metadata_with_or_without_done() -> Result<(), ErrorKind> {
+    let usage = r#"data: {"choices":[],"usage":{"prompt_tokens":72}}"#;
+    for (tail, expected) in [
+        (vec![chunk(&format!("{usage}\n\n")), chunk(DONE)], Some(72)),
+        (vec![chunk(usage)], Some(72)),
+        (vec![chunk(DONE)], None),
+    ] {
+        let mut chunks = vec![
+            chunk(&data(&content_chunk("ok"))),
+            chunk(&data(
+                &json!({"choices":[{"finish_reason":"stop"}],"usage":null}),
+            )),
+        ];
+        chunks.extend(tail);
+        let mut host = Fake::default();
+        let out = tauri::async_runtime::block_on(consume_round(
+            futures_util::stream::iter(chunks),
+            &mut String::new(),
+            &mut host,
+        ))?;
+        assert_eq!(out.prompt_tokens, expected);
+        assert_eq!(out.end, RoundEnd::Clean);
+        assert_eq!(host.deltas.concat(), "ok");
+        assert_eq!(out.text, "ok");
+    }
+    Ok(())
 }
 
 /// A read error mid-body is a cut, not an error: the text that arrived was

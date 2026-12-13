@@ -28,8 +28,8 @@
 //! computer-wide; see `tools::approve_proposal`) — and the results are fed
 //! back until the model answers in text (at most [`MAX_TOOL_ROUNDS`]
 //! rounds; the model is told when few remain and a capped turn ends as
-//! `tool_cap`). A 400 is
-//! retried per `turn::retry_after_400` (round 0: without the replayed tool
+//! `tool_cap`). Context overflow gets one trimmed retry before image
+//! fallback and `turn::retry_after_400` (round 0: without the replayed tool
 //! traces first, then without tools; later rounds: without tools). A
 //! failure after a completed tool round keeps the reply as `interrupted`.
 //! Web sources are
@@ -86,7 +86,8 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
-use crate::context::MAX_ROUND_CALLS;
+use crate::compaction::{self, read_attachment};
+use crate::context::{MAX_ROUND_CALLS, usage};
 use crate::profile;
 use crate::skills;
 use crate::tool_markup::{self, MarkupFilter};
@@ -306,6 +307,7 @@ pub struct RoundParser {
     calls: ToolCallAccumulator,
     markup: MarkupFilter,
     finish_reason: Option<String>,
+    pub(crate) prompt_tokens: Option<u64>,
 }
 
 /// The `choices[0].finish_reason` of one streaming payload, when set
@@ -330,6 +332,9 @@ impl RoundParser {
     /// Absorb one SSE data payload; returns the text that may be shown now
     /// (possibly empty).
     pub fn absorb(&mut self, data: &str) -> String {
+        if let Some(tokens) = usage::prompt_tokens(data) {
+            self.prompt_tokens = Some(tokens);
+        }
         if let Some(reason) = extract_finish_reason(data) {
             self.finish_reason = Some(reason);
         }
@@ -1465,6 +1470,7 @@ pub(crate) async fn run_chat_stream(
     if reply_skills.offers_tool() {
         offered_tools.push(skills::load_tool::tool_definition(&reply_skills.keys()));
     }
+    read_attachment::offer(&rows, &mut offered_tools);
     offered_tools.extend(connector_tools.definitions());
 
     let client = match reqwest::Client::builder()
@@ -1476,7 +1482,8 @@ pub(crate) async fn run_chat_stream(
     };
 
     let has_workspace = workspace.is_some();
-    let host = TurnHost {
+    let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
+    let mut host = TurnHost {
         app: app.clone(),
         window: window.clone(),
         dir,
@@ -1490,7 +1497,7 @@ pub(crate) async fn run_chat_stream(
         reply_skills,
         share_offer,
         video_note,
-        rows,
+        rows: Vec::new(),
         images: crate::models::catalog().is_vision(&model),
         app_data,
         tracker,
@@ -1503,8 +1510,15 @@ pub(crate) async fn run_chat_stream(
         shown_files: 0,
         connector_tools,
     };
-    let traced_history = host.history(true);
-    let replayed_traces = traced_history.len() != host.history(false).len();
+    // Measure the composed request, including every tool and skill, before
+    // projecting older attachments. Retries use the same projected rows.
+    host.rows =
+        compaction::boundary::project(&host.conn, conversation_id, rows, meter.window, |rows| {
+            let messages = host.compose(host.history(rows, true));
+            meter.measure(&request_body(&model, &messages, &offered_tools))
+        });
+    let traced_history = host.history(&host.rows, true);
+    let replayed_traces = traced_history.len() != host.history(&host.rows, false).len();
     let config = crate::agent_loop::Config {
         client,
         base,
@@ -1514,6 +1528,7 @@ pub(crate) async fn run_chat_stream(
         max_rounds: MAX_TOOL_ROUNDS,
         messages: host.compose(traced_history),
         replayed_traces,
+        meter: Some(meter),
         retry_delays: Vec::new(),
     };
     crate::agent_loop::run(config, host).await;
@@ -1587,7 +1602,7 @@ struct TurnHost {
 
 impl TurnHost {
     /// The request history, with or without the replayed tool traces.
-    fn history(&self, traces: bool) -> Vec<serde_json::Value> {
+    fn history(&self, rows: &[ChatMessageRow], traces: bool) -> Vec<serde_json::Value> {
         let load_image = |record: &crate::attachments::AttachmentRecord| {
             self.app_data
                 .as_deref()
@@ -1595,7 +1610,7 @@ impl TurnHost {
         };
         let image_url: Option<crate::attachments::ImageLoader<'_>> =
             if self.images { Some(&load_image) } else { None };
-        request_history(&self.rows, traces, image_url)
+        request_history(rows, traces, image_url)
     }
 
     /// Every rebuild of the request prefix goes through here, so the share,
@@ -1685,7 +1700,11 @@ impl crate::agent_loop::Host for TurnHost {
     async fn dispatch(&mut self, call: &ToolCall) -> crate::agent_loop::ToolResult {
         let tool_started = std::time::Instant::now();
         let mut screenshot = None;
-        let (content, produced, declared) = if crate::browser::tools::is_browser_tool(&call.name) {
+        let (content, produced, declared) = if call.name == read_attachment::TOOL_NAME {
+            self.emit_activity(Some(activity_for_tool(&call.name)));
+            let content = read_attachment::run(&self.conn, self.conversation_id, &call.arguments);
+            (content, Vec::new(), Vec::new())
+        } else if crate::browser::tools::is_browser_tool(&call.name) {
             self.emit_activity(Some(activity_for_tool(&call.name)));
             let run = crate::browser::run_model_tool(
                 &self.app,
@@ -1804,8 +1823,12 @@ impl crate::agent_loop::Host for TurnHost {
         self.emit_activity(None);
     }
 
-    fn prefix(&mut self, traces: bool) -> Vec<serde_json::Value> {
-        self.compose(self.history(traces))
+    fn history_rows(&self) -> &[ChatMessageRow] {
+        &self.rows
+    }
+
+    fn prefix(&mut self, traces: bool, skipped: usize) -> Vec<serde_json::Value> {
+        self.compose(self.history(self.rows.get(skipped..).unwrap_or_default(), traces))
     }
 
     fn drop_tools(&mut self) {
@@ -1813,9 +1836,9 @@ impl crate::agent_loop::Host for TurnHost {
             .skipped(&self.app, self.conversation_id);
     }
 
-    fn drop_images(&mut self) -> Vec<(i64, String)> {
+    fn drop_images(&mut self, skipped: usize) -> Vec<(i64, String)> {
         self.images = false;
-        turn::real_image_ids(&self.rows)
+        turn::real_image_ids(self.rows.get(skipped..).unwrap_or_default())
     }
 
     /// Remembered: later turns send these images as stand-ins instead of
@@ -1854,13 +1877,16 @@ impl crate::agent_loop::Host for TurnHost {
 /// The request history of a turn ([`turn::history_messages`]), preceded by
 /// the untrusted-content note when any message has attachments (attached
 /// content is data, never instructions).
-fn request_history(
+pub(crate) fn request_history(
     rows: &[chat_store::ChatMessageRow],
     replay_traces: bool,
     image_url: Option<crate::attachments::ImageLoader<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut history = turn::history_messages(rows, replay_traces, image_url);
-    if rows.iter().any(|row| !row.attachments.is_empty()) {
+    if rows
+        .iter()
+        .any(|row| !row.attachments.is_empty() || compaction::attachments::has_reference(row))
+    {
         history.insert(
             0,
             serde_json::json!({ "role": "system", "content": crate::attachments::UNTRUSTED_NOTE }),

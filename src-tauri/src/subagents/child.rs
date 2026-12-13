@@ -190,6 +190,7 @@ pub fn config(
         max_rounds: MAX_ROUNDS,
         messages,
         replayed_traces: false,
+        meter: None,
         retry_delays: RETRY_DELAYS.to_vec(),
     }
 }
@@ -335,11 +336,11 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         child_budget_note(next_round, max_rounds)
     }
 
-    fn prefix(&mut self, _traces: bool) -> Vec<Value> {
+    fn prefix(&mut self, _traces: bool, _skipped: usize) -> Vec<Value> {
         self.messages.clone()
     }
 
-    fn drop_images(&mut self) -> Vec<(i64, String)> {
+    fn drop_images(&mut self, _skipped: usize) -> Vec<(i64, String)> {
         Vec::new()
     }
 

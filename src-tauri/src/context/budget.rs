@@ -18,10 +18,14 @@ pub(crate) fn note_skipped_calls(messages: &mut [Value]) {
         && last["role"] == "tool"
         && let Value::String(text) = &mut last["content"]
     {
-        text.push_str(&format!(
-            "\n\n[Note from the app: Calls beyond the limit of {MAX_ROUND_CALLS} were not run. Request only the remaining calls in smaller batches.]"
-        ));
+        text.push_str(&skipped_calls_note());
     }
+}
+
+pub(super) fn skipped_calls_note() -> String {
+    format!(
+        "\n\n[Note from the app: Calls beyond the limit of {MAX_ROUND_CALLS} were not run. Request only the remaining calls in smaller batches.]"
+    )
 }
 
 #[derive(Default)]
@@ -206,6 +210,18 @@ impl TurnBudget {
         if changed {
             tracker.masked_batches += 1;
         }
+    }
+
+    /// Overflow also masks older results. Keep any reader handle and
+    /// prevent a later budget pass from storing a stub as the full output.
+    pub(super) fn overflow_marker(&mut self, index: usize) -> Option<String> {
+        let i = self
+            .entries
+            .binary_search_by_key(&index, |e| e.index)
+            .ok()?;
+        let entry = &mut self.entries[i];
+        entry.shown = Shown::Compact;
+        entry.id.as_ref().map(|id| marker(entry, Some(id), true))
     }
 
     /// Replace older result `i` by its marker when that saves tokens, and
