@@ -31,10 +31,10 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-function renderSection() {
+function renderSection(locale: "en" | "es" = "en") {
   const onBack = vi.fn();
   render(
-    <I18nProvider initial="en">
+    <I18nProvider initial={locale}>
       <ConnectorsSettings onBack={onBack} />
     </I18nProvider>,
   );
@@ -46,15 +46,27 @@ async function card(name = "Docs") {
 }
 
 describe("ConnectorsSettings", () => {
-  it("lists my connectors with their status and tools", async () => {
+  it("distinguishes active tools from the full listing on a collapsed card", async () => {
     current = snapshot({
       connectors: [connector(), connector({ id: "c9", name: "Team", origin: "org", owner: false })],
     });
     renderSection();
     const docs = await card();
     expect(within(docs).getByText("Connected · 2 tools")).toBeTruthy();
-    expect(within(docs).getByText("1 tool")).toBeTruthy();
+    expect(within(docs).getByText("1 active tool").tagName).toBe("SUMMARY");
     expect(screen.queryByText("Team")).toBeNull();
+  });
+
+  it("labels the enabled subset in Spanish at the tool warning limit", async () => {
+    const tools = Array.from({ length: 41 }, (_, index) => ({
+      name: `tool_${index}`, title: null, description: null, enabled: index !== 0,
+    }));
+    current = snapshot({ connectors: [connector({ tools })], enabled_tools: 40 });
+    renderSection("es");
+    const docs = await card();
+    expect(within(docs).getByText("Conectado · 41 herramientas")).toBeTruthy();
+    expect(within(docs).getByText("40 herramientas activas")).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   it("shows why a connector is not connected and offers Reconnect", async () => {
@@ -88,6 +100,22 @@ describe("ConnectorsSettings", () => {
       { kind: "refresh_tools", id: "c1" },
       { kind: "sign_out", id: "c1" },
     ]);
+  });
+
+  it("locks a connector with no authentication off when the server requires authorization", async () => {
+    current = snapshot({
+      connectors: [connector({ auth: "none", status: { state: "needs_authorization" } })],
+    });
+    renderSection();
+    const docs = await card();
+    const toggle = within(docs).getByRole("switch", { name: "Use Docs" });
+    expect(toggle).toHaveProperty("checked", false);
+    expect(toggle).toHaveProperty("disabled", true);
+    expect(within(docs).getByText("Edit this connector to change its authentication method.")).toBeTruthy();
+    expect(within(docs).queryByRole("button", { name: "Reconnect" })).toBeNull();
+    toggle.click();
+    expect(invokedWith("connectors_change")).toEqual([]);
+    expect(invokedWith("connectors_authorize")).toEqual([]);
   });
 
   it("shows an unauthorized automatic connector off, and its switch authorizes it", async () => {
@@ -159,6 +187,19 @@ describe("ConnectorsSettings", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     expect(await screen.findByText("Wiki: Connected · 1 tool")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("clears the connection notice when the saved connector is switched off", async () => {
+    current = snapshot({ connectors: [connector({ id: "c2" })] });
+    renderSection();
+    const docs = await card();
+    fireEvent.click(within(docs).getByRole("button", { name: "Edit" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }));
+    await screen.findByText("Docs: Connected · 1 tool");
+    current = snapshot({ connectors: [connector({ id: "c2", enabled: false, status: { state: "off" } })] });
+    fireEvent.click(within(docs).getByRole("switch", { name: "Use Docs" }));
+    await within(docs).findByText("Off");
+    expect(screen.queryByText("Docs: Connected · 1 tool")).toBeNull();
   });
 
   it("opens Edit with the connector's settings", async () => {

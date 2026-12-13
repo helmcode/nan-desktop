@@ -53,7 +53,8 @@ export function ConnectorCard({
       <div className="connector-card-head">
         <Switch
           label={k.enabled(name)}
-          checked={connector.enabled && !awaiting}
+          checked={connector.enabled && !unauthorized}
+          disabled={unauthorized && !automatic}
           onChange={(enabled) => {
             if (awaiting) void authorize.start(id);
             else onChange({ kind: "set_enabled", id, enabled });
@@ -71,6 +72,7 @@ export function ConnectorCard({
         {connector.url}
       </code>
       {status.state === "error" && <p className="connector-reason">{c.reason[status.reason]}</p>}
+      {unauthorized && !automatic && connector.owner && <p className="connector-reason">{k.changeAuth}</p>}
       {authorize.state.kind === "waiting" ? (
         <div className="connector-authorizing" role="status">
           <span>{c.authorize.waiting}</span>
@@ -137,7 +139,7 @@ export function ConnectorCard({
             {c.authorize.again}
           </button>
         )}
-        {connector.enabled && (status.state === "error" || (unauthorized && !automatic)) && (
+        {connector.enabled && status.state === "error" && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange({ kind: "reconnect", id })}>
             {k.reconnect}
           </button>
@@ -178,11 +180,13 @@ export function ConnectorCard({
 function Switch({
   label,
   checked,
+  disabled = false,
   onChange,
   children,
 }: {
   label: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
   children: ReactNode;
 }) {
@@ -194,6 +198,7 @@ function Switch({
           role="switch"
           aria-label={label}
           checked={checked}
+          disabled={disabled}
           onChange={(e) => onChange(e.currentTarget.checked)}
         />
         <span className="switch-track" aria-hidden="true" />

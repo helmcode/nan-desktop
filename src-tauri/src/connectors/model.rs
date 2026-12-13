@@ -41,6 +41,12 @@ pub enum AuthKind {
 pub struct ConnectorPrefs {
     #[serde(default)]
     pub enabled: bool,
+    /// The server requires credentials but authentication is set to None.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auth_blocked: bool,
+    /// A new automatic connector awaiting its first authorization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_setup: bool,
     #[serde(default)]
     pub disabled_tools: BTreeSet<String>,
 }

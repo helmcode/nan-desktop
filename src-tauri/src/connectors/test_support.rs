@@ -283,6 +283,7 @@ struct Shared {
     stream: Mutex<Option<Sender<(String, bool)>>>,
     /// While set, every connection is closed without an answer.
     down: AtomicBool,
+    anonymous: AtomicBool,
     lists: AtomicUsize,
     /// Unanswered `tools/list` requests the client gave up on.
     abandoned: AtomicUsize,
@@ -312,6 +313,7 @@ impl MockServer {
             headers: Mutex::new(Vec::new()),
             stream: Mutex::new(None),
             down: AtomicBool::new(false),
+            anonymous: AtomicBool::new(false),
             lists: AtomicUsize::new(0),
             abandoned: AtomicUsize::new(0),
             streams_closed: AtomicUsize::new(0),
@@ -356,6 +358,10 @@ impl MockServer {
     /// again on the same port (`false`).
     pub fn set_down(&self, down: bool) {
         self.shared.down.store(down, Ordering::SeqCst);
+    }
+
+    pub fn allow_anonymous(&self) {
+        self.shared.anonymous.store(true, Ordering::SeqCst);
     }
 
     /// How many `tools/list` requests arrived.
@@ -540,6 +546,7 @@ fn handle(stream: TcpStream, shared: Arc<Shared>) {
         MockMode::Streamable | MockMode::LegacySse => {}
     }
     if let Some((name, value)) = &shared.config.require
+        && !shared.anonymous.load(Ordering::SeqCst)
         && request.headers.get(name) != Some(value)
     {
         return respond(stream, "401 Unauthorized", &[], "");

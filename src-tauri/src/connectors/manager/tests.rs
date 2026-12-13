@@ -78,6 +78,13 @@ impl Harness {
         });
     }
 
+    async fn reload_realm_a(&self) {
+        self.use_realm_b();
+        self.manager.sync().await;
+        self.use_realm_a();
+        self.manager.sync().await;
+    }
+
     async fn save(&self, draft: Draft, force: bool) -> SaveOutcome {
         self.manager
             .save(SaveRequest { draft, force })
@@ -923,6 +930,84 @@ fn an_unreadable_vault_is_retried_and_not_reported_as_missing_credentials() {
 }
 
 #[test]
+fn a_no_auth_challenge_disables_only_the_current_session_and_survives_reload() {
+    let h = Harness::with_http(None);
+    run(async {
+        let draft = draft("Docs", "https://example.test/mcp");
+        let id = saved_id(&h.save(draft, true).await);
+        let inner = &h.manager.inner;
+        let state = inner.state.lock().await;
+        let def = state.file.connectors[0].clone();
+        let generation = state.live[&id].generation;
+        drop(state);
+        h.change(Change::Reconnect { id: id.clone() }).await;
+        inner.needs_authorization(&def, generation).await;
+        assert!(h.manager.snapshot().await.connectors[0].enabled);
+
+        let current = inner.state.lock().await.live[&id].generation;
+        inner.needs_authorization(&def, current).await;
+        assert!(!store::load(h.realm_a.path()).prefs[&id].enabled);
+        assert!(h.manager.reply_tools().await.unavailable.is_empty());
+        h.reload_realm_a().await;
+        let snapshot = h
+            .change(Change::SetEnabled {
+                id: id.clone(),
+                enabled: true,
+            })
+            .await;
+        assert_eq!(status_of(&snapshot, 0), Some(Status::NeedsAuthorization));
+        assert!(!snapshot.connectors[0].enabled);
+        assert!(!inner.state.lock().await.live.contains_key(&id));
+    });
+}
+
+#[test]
+fn a_no_auth_401_stays_off_across_reload_even_when_the_server_opens() {
+    let server = MockServer::start(
+        MockConfig::new(MockMode::Streamable)
+            .require("x-key", "k")
+            .tools(&["search"]),
+    );
+    let h = Harness::new();
+    run(async {
+        let draft = draft("Locked", &server.url);
+        assert_eq!(
+            h.save(draft.clone(), false).await,
+            SaveOutcome::NotSaved {
+                test: TestResult::NeedsAuthorization
+            }
+        );
+        let id = saved_id(&h.save(draft.clone(), true).await);
+        let snapshot = h
+            .wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
+            .await;
+        assert!(!snapshot.connectors[0].enabled);
+        assert!(h.manager.reply_tools().await.unavailable.is_empty());
+
+        server.allow_anonymous();
+        h.reload_realm_a().await;
+        let snapshot = h.change(Change::Reconnect { id: id.clone() }).await;
+        assert_eq!(status_of(&snapshot, 0), Some(Status::NeedsAuthorization));
+        assert!(!snapshot.connectors[0].enabled);
+        assert!(!h.manager.inner.state.lock().await.live.contains_key(&id));
+        let offer = h.manager.reply_tools().await;
+        assert!(
+            offer.tools.is_empty() && offer.connecting.is_empty() && offer.unavailable.is_empty()
+        );
+        assert_eq!(server.lists(), 0);
+
+        let edited = Draft {
+            id: Some(id.clone()),
+            ..draft
+        };
+        assert_eq!(saved_id(&h.save(edited, false).await), id);
+        assert_eq!(status_of(&h.manager.snapshot().await, 0), Some(Status::Off));
+        h.change(Change::SetEnabled { id, enabled: true }).await;
+        h.wait_for(|s| s.enabled_tools == 1).await;
+    });
+}
+
+#[test]
 fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&[
         "search",
@@ -941,7 +1026,11 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
             enabled: false,
         })
         .await;
-        h.save(draft("Locked", &down.url), true).await;
+        let automatic = Draft {
+            auth: AuthKind::Automatic,
+            ..draft("Locked", &down.url)
+        };
+        h.save(automatic, true).await;
         h.wait_for(|s| status_of(s, 1) == Some(Status::NeedsAuthorization))
             .await;
 

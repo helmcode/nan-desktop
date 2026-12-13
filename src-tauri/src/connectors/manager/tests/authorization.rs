@@ -146,6 +146,121 @@ async fn authorized(h: &Harness, draft: Draft) -> String {
 }
 
 #[test]
+fn reloading_removes_pending_setup_and_its_client_secret() -> Result<(), String> {
+    let h = Harness::with_http(None);
+    let dir = h.realm_a.path();
+    let file = serde_json::json!({
+        "connectors": [
+            {"id":"pending", "name":"New", "url":"https://new.example/mcp",
+             "oauth":{"client_id":"app", "has_secret":true}},
+            {"id":"completed", "name":"Done", "url":"https://done.example/mcp"},
+            {"id":"existing", "name":"Existing", "url":"https://existing.example/mcp"}
+        ],
+        "prefs": {
+            "pending":{"enabled":true, "pending_setup":true},
+            "completed":{"enabled":true, "pending_setup":true},
+            "existing":{"enabled":false}
+        }
+    });
+    std::fs::write(dir.join("connectors.json"), file.to_string()).map_err(|e| e.to_string())?;
+    h.vault
+        .set_many(&[
+            (&account("pending", "oauth_secret"), "test"),
+            (&account("completed", "oauth"), "stored"),
+        ])
+        .map_err(|e| e.to_string())?;
+    run(h.manager.sync());
+    let snapshot = run(h.manager.snapshot());
+    assert_eq!(snapshot.connectors.len(), 2);
+    assert_eq!(snapshot.connectors[0].id, "completed");
+    assert_eq!(snapshot.connectors[1].id, "existing");
+    assert!(client_secret(&h, "pending").is_none());
+    assert!(tokens(&h, "completed").is_some());
+    let stored = store::load(dir);
+    assert!(!stored.prefs.contains_key("pending"));
+    assert!(!stored.prefs["completed"].pending_setup);
+    Ok(())
+}
+
+#[test]
+fn stored_tokens_keep_authorization_when_clearing_pending_setup_fails() -> Result<(), String> {
+    let h = Harness::with_http(None);
+    run(async {
+        let id = saved_id(&h.save(automatic("https://example.test/mcp"), true).await);
+        let dir = h.realm_a.path();
+        let mut state = h.manager.inner.state.lock().await;
+        let realm = state.realm.clone().ok_or(SIGNED_OUT)?;
+        prefs_mut(&mut state.file, &id)?.pending_setup = true;
+        store::save(dir, &state.file)?;
+        let generation = state.live[&id].generation;
+        drop(state);
+        h.vault
+            .set_many(&[(&account(&id, "oauth"), "stored")])
+            .map_err(|e| e.to_string())?;
+        let path = dir.join("connectors.json");
+        let backup = dir.join("pending.json");
+        std::fs::rename(&path, &backup).map_err(|e| e.to_string())?;
+        std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+        let notifications = h.notified.load(Ordering::SeqCst);
+        let outcome = h
+            .manager
+            .finish_authorization(&id, generation, realm, Ok(AuthorizeOutcome::Authorized))
+            .await;
+        assert_eq!(outcome, Ok(AuthorizeOutcome::Authorized));
+        assert!(h.notified.load(Ordering::SeqCst) > notifications);
+        let state = h.manager.inner.state.lock().await;
+        assert!(!state.file.prefs[&id].pending_setup);
+        assert!(state.live[&id].generation > generation);
+        drop(state);
+
+        std::fs::remove_dir(&path).map_err(|e| e.to_string())?;
+        std::fs::rename(&backup, &path).map_err(|e| e.to_string())?;
+        assert!(store::load(dir).prefs[&id].pending_setup);
+        h.reload_realm_a().await;
+        assert!(!store::load(dir).prefs[&id].pending_setup);
+        assert!(tokens(&h, &id).is_some());
+        Ok(())
+    })
+}
+
+#[test]
+fn reloading_discards_only_unfinished_oauth_setup() {
+    let (server, _auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    run(async {
+        let pending = added(&h, with_client_secret(&server.url)).await;
+        let saved = Draft {
+            name: "Saved".into(),
+            ..automatic(&server.url)
+        };
+        let kept = saved_id(&h.save(saved, true).await);
+        h.reload_realm_a().await;
+
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(snapshot.connectors.len(), 1);
+        assert_eq!(snapshot.connectors[0].id, kept);
+        assert!(client_secret(&h, &pending).is_none());
+        let stored = store::load(h.realm_a.path());
+        assert_eq!(stored.connectors.len(), 1);
+        assert!(!stored.prefs.contains_key(&pending));
+    });
+}
+
+#[test]
+fn reloading_keeps_a_completed_connector_after_sign_out() {
+    let (server, _auth) = oauth_server(MockAuth::new());
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        h.change(Change::SignOut { id: id.clone() }).await;
+        h.reload_realm_a().await;
+        let snapshot = h.manager.snapshot().await;
+        assert_eq!(snapshot.connectors.len(), 1);
+        assert_eq!(snapshot.connectors[0].id, id);
+    });
+}
+
+#[test]
 fn dynamic_registration_authorizes_and_connects() {
     let (server, auth) = oauth_server(MockAuth::new());
     let h = Harness::new();

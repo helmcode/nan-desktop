@@ -1307,7 +1307,8 @@ export const en = {
     },
     card: {
       enabled: (name: string) => `Use ${name}`,
-      tools: (count: number) => (count === 1 ? "1 tool" : `${count} tools`),
+      tools: (count: number) => (count === 1 ? "1 active tool" : `${count} active tools`),
+      changeAuth: "Edit this connector to change its authentication method.",
       tool: (name: string) => `Use the ${name} tool`,
       noTools: "This server offers no tools.",
       refresh: "Refresh tools",
