@@ -1910,6 +1910,50 @@ fn an_edit_after_sync_cuts_runs_and_reports_in_transcript_order()
 }
 
 #[test]
+fn sync_cancels_only_runs_started_before_a_parent_revision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = db()?;
+    let state = SubagentState::default();
+    let (conn, id) = (&db.conn, db.conversation_id);
+    chat_store::insert_message(conn, id, "user", "Look", None)?;
+    let parent = chat_store::insert_message(conn, id, "assistant", "Launching", None)?;
+    let stale = admit_from(&state, &db, Some(parent))?;
+    let (_, mut remote) = crate::memory::export_records(conn, "nan", "desktop", false)
+        .map_err(|err| format!("{err:?}"))?
+        .pop()
+        .ok_or("missing conversation")?;
+    remote.updated_at = "2099-01-01T00:00:00.000Z".into();
+    remote.messages[0].content = "Revised request".into();
+    remote.messages[1].content = "Revised reply".into();
+    assert!(
+        crate::memory::merge_records(conn, "nan", std::slice::from_ref(&remote))
+            .map_err(|err| format!("{err:?}"))?
+    );
+    let rows = history(&db)?;
+    assert_eq!((rows[1].id, rows[1].sync_revision), (parent, 1));
+
+    let done = settle_run(&state, stale, &completed("Obsolete")).ok_or("missing run")?;
+    assert_eq!(done.status, "cancelled");
+    assert!(done.summary.is_empty());
+    assert!(inbox_messages(&state, id, &[]).is_empty());
+    open_realm_in(&state, &db.path)?;
+    assert!(result_rows(&db)?.is_empty());
+    assert!(!pending(&db)?);
+
+    let current = admit_from(&state, &db, Some(parent))?;
+    remote.updated_at = "2099-01-02T00:00:00.000Z".into();
+    remote.title = "Renamed".into();
+    assert!(
+        crate::memory::merge_records(conn, "nan", &[remote]).map_err(|err| format!("{err:?}"))?
+    );
+    let done = settle_run(&state, current, &completed("Current")).ok_or("missing run")?;
+    assert_eq!(done.status, "completed");
+    assert_eq!(result_rows(&db)?.len(), 1);
+    take_reported();
+    Ok(())
+}
+
+#[test]
 fn sync_discarded_results_stay_out_of_the_inbox_and_recovery()
 -> Result<(), Box<dyn std::error::Error>> {
     let db = db()?;

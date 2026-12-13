@@ -28,6 +28,7 @@ pub(crate) fn reconcile(
         .collect();
     let mut matched = vec![None; messages.len()];
     let mut removed = Vec::new();
+    let mut revised = Vec::new();
     // Each gap follows the closest preceding portable row that survives.
     // Gap zero holds local rows preceding the first such message.
     let mut gaps: HashMap<usize, Vec<i64>> = HashMap::new();
@@ -58,6 +59,9 @@ pub(crate) fn reconcile(
                 }
             } else if let Some(&index) = incoming.get(&row.get::<_, String>("uuid")?) {
                 let unchanged = same_revision(row, &messages[index])?;
+                if !unchanged {
+                    revised.push(id);
+                }
                 let prompt = messages[index].role == "user";
                 intact_turn = unchanged && (prompt || (intact_turn && gap == index));
                 matched[index] = Some((id, unchanged));
@@ -70,6 +74,9 @@ pub(crate) fn reconcile(
     }
 
     // Neither the inbox nor the recovery sweep may replay a discarded report.
+    if !revised.is_empty() {
+        crate::subagents::store::cancel_for_revised_parents(tx, conversation, &revised)?;
+    }
     if !discarded_runs.is_empty() {
         crate::subagents::store::mark_delivered(tx, &discarded_runs)?;
     }

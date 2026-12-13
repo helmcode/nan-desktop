@@ -258,6 +258,23 @@ pub fn forget_from(
     Ok(())
 }
 
+/// A synced revision keeps its row id. Cancel its running children in the
+/// same transaction so settlement and recovery cannot append stale reports.
+pub fn cancel_for_revised_parents(
+    conn: &Connection,
+    conversation_id: i64,
+    message_ids: &[i64],
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE subagent_runs
+         SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE conversation_id = ?1 AND status = 'running'
+           AND parent_message_id IN (SELECT value FROM json_each(?2))",
+        rusqlite::params![conversation_id, id_list(message_ids)?],
+    )?;
+    Ok(())
+}
+
 /// Find the runs whose parent replies the committed edit removed.
 /// Synced message ids need not follow transcript order.
 pub fn running_without_parent(
