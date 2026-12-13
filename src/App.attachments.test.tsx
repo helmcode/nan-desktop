@@ -445,9 +445,13 @@ describe("composer attachments", () => {
     await screen.findByText("Estos archivos ocupan demasiado juntos. Quita alguno y vuelve a intentarlo.");
     expect(screen.getByText("gato.png")).toBeTruthy();
     expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 11 });
+    expect(screen.getByDisplayValue("mira")).toBeTruthy();
     // The blank chat has its own, empty tray.
     fireEvent.click(screen.getByRole("button", { name: "Nueva conversación" }));
     await waitFor(() => expect(screen.queryByText("gato.png")).toBeNull());
+    expect(screen.queryByDisplayValue("mira")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Nueva" }));
+    expect(await screen.findByDisplayValue("mira")).toBeTruthy();
   });
 
   it("a late extraction notice stays with its own conversation", async () => {
