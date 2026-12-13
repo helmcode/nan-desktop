@@ -4,7 +4,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 import { BrandLogo, BrandMark } from "./brand";
-import { approvalsReducer, placeCards, type ApprovalCardState } from "./chat/approvals";
+import { approvalsReducer, pendingConversationIds, placeCards, type ApprovalCardState } from "./chat/approvals";
 import { lastProducedTarget, type DeclaredOutput } from "./chat/autoOpen";
 import { rowsForDisplay, titleFromFirstMessage, withConversation } from "./chat/conversationList";
 import { messageFiles } from "./chat/filePaths";
@@ -186,6 +186,9 @@ import { useAutoGrow } from "./composer/useAutoGrow";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
 import { RecentsSection } from "./sidebar/RecentsSection";
+import { SubagentActivity } from "./subagents/SubagentActivity";
+import { lastReplyId, RESULT_ROLE } from "./subagents/types";
+import { useSubagents } from "./subagents/useSubagents";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
 import "./sidebar/sidebar.css";
@@ -1195,6 +1198,15 @@ function ChatShell({
       setMessages([]);
     }
   }, []);
+
+  // A wake-up turn (the core resumed the chat for a subagent's result)
+  // streams like any turn, so the composer queues meanwhile.
+  const subagents = useSubagents(activeConvId, (conversationId) => {
+    setStreamingIds((prev) => new Set(prev).add(conversationId));
+    setDrafts((prev) => new Map(prev).set(conversationId, ""));
+    declaredOutputsRef.current.delete(conversationId);
+    if (activeConvRef.current === conversationId) void loadMessages(conversationId);
+  }, messages);
 
   // Round 15 (F4): "Save as skill" drafts. The model's distilled draft per
   // conversation (chat://skill_draft), the conversations whose "Save as
@@ -2901,6 +2913,7 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
+  const awaitingIds = pendingConversationIds(approvals);
   const extensionCardsFor = (slot: number): ReactNode => (
     <ExtensionMissingCards
       cards={extensionCardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
@@ -2917,6 +2930,7 @@ function ChatShell({
   };
 
   const renderMessage = (m: ChatMessageRow): ReactNode => {
+    if (m.role === RESULT_ROLE) return null;
     if (m.role !== "assistant") {
       return (
         <UserMessage
@@ -2963,7 +2977,7 @@ function ChatShell({
       !streamingActive &&
       !(activeConvId !== null && wantsFlush(queues, activeConvId)) &&
       isContinuable(m.end_reason) &&
-      messages[messages.length - 1]?.id === m.id;
+      lastReplyId(messages) === m.id;
     // A row that was only tool markup has nothing to show (S16).
     if (
       visible.trim().length === 0 &&
@@ -3182,6 +3196,12 @@ function ChatShell({
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
                       <ProjectChatTitle id={c.id} title={c.title} />
+                      {awaitingIds.has(c.id) && (
+                        <>
+                          <span className="conv-approval-dot" aria-hidden="true" />{" "}
+                          <span className="visually-hidden">{t.sidebar.pendingApproval}</span>
+                        </>
+                      )}
                       {live && (
                         <>
                           <span className="pulse-dot" aria-hidden="true" />
@@ -3498,6 +3518,7 @@ function ChatShell({
                     )}
                   </article>
                 )}
+                <SubagentActivity runs={subagents.runs} messages={messages} onStop={subagents.stop} />
                 {imageGeneratingActive && (
                   <article className="msg msg-assistant">
                     <TurnIndicator startedAt={imageStarts.get(activeConvId)}

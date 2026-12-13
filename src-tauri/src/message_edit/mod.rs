@@ -169,10 +169,11 @@ const KEEP_MEDIA: &str = "INSERT INTO message_edit_kept_media (conversation_id, 
 
 /// Replace `message_id` with the edited user message and remove every
 /// later message of the conversation, in one transaction that also keeps
-/// the removed replies' image and file references and bumps the
-/// conversation's `updated_at` (memory sync uploads it). The target is
-/// checked inside the transaction: [`NOT_FOUND`] when it is no longer a
-/// user message of the conversation. Returns the new row's id; on any other
+/// the removed replies' image and file references, marks the subagent
+/// results it removes as delivered and bumps the conversation's
+/// `updated_at` (memory sync uploads it). The target is checked inside the
+/// transaction: [`NOT_FOUND`] when it is no longer a user message of the
+/// conversation. Returns the new row's id; on any other
 /// failure nothing changes and the error is [`SAVE_FAILED`].
 pub fn replace_from(
     conn: &Connection,
@@ -197,6 +198,7 @@ pub fn replace_from(
     }
     tx.execute(KEEP_MEDIA, rusqlite::params![conversation_id, message_id])
         .map_err(save_failed)?;
+    crate::subagents::store::forget_from(&tx, conversation_id, message_id).map_err(save_failed)?;
     tx.execute(
         "DELETE FROM messages WHERE conversation_id = ?1 AND id >= ?2",
         rusqlite::params![conversation_id, message_id],

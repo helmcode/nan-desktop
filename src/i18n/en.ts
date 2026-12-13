@@ -137,6 +137,8 @@ export const en = {
     noAccount: "No account",
     /** Screen-reader text on a chat whose reply is still streaming. */
     replying: "Replying",
+    /** Screen-reader text on a chat with an approval waiting. */
+    pendingApproval: "Waiting for your approval",
   },
   userMenu: {
     switchHint: "To switch accounts, sign out and choose a different account when you sign in.",
@@ -1314,6 +1316,15 @@ export const en = {
     open: "Open",
     openLabel: (title: string) => `Open ${title} in the browser`,
     copyLabel: (title: string) => `Copy the link to ${title}`,
+  },
+  // Subagents: one card per background task the assistant delegated.
+  subagents: {
+    working: "Subagent working",
+    starting: "Starting",
+    thinking: "Thinking",
+    runningTool: "Running",
+    stop: "Stop",
+    stopLabel: (description: string) => `Stop subagent: ${description}`,
   },
 };
 
