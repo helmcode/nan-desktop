@@ -27,8 +27,8 @@ const CODES: &[&str] = &[
     "exceed_context_size_error",
 ];
 
-/// A code, type or param containing one of these names another cause and
-/// wins over any message text.
+/// A code, type or param naming another cause takes precedence over
+/// both an explicit overflow code and the message text.
 const OTHER_CAUSES: &[&str] = &[
     "tool",
     "function",
@@ -65,14 +65,14 @@ pub fn matches(body: &str) -> bool {
                 .filter_map(|key| error.get(*key)?.as_str())
                 .map(str::to_ascii_lowercase)
                 .collect();
-            if labels.iter().any(|label| CODES.contains(&label.as_str())) {
-                return true;
-            }
             if labels
                 .iter()
                 .any(|label| OTHER_CAUSES.iter().any(|cause| label.contains(cause)))
             {
                 return false;
+            }
+            if labels.iter().any(|label| CODES.contains(&label.as_str())) {
+                return true;
             }
             error
                 .as_str()
