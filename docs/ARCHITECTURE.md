@@ -372,8 +372,9 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   round keeps its initial previews. If full markers cannot reach 25,000,
   the oldest become compact `[Hidden: out_…]` markers of at most ten tokens.
   Full outputs live in reply-local memory, deduplicated and capped at
-  128 MiB per reply; what does not fit is reported as not kept. Browser
-  fragments are wrapped again between fresh content markers. Reading a
+  128 MiB per reply. If a large output cannot be kept, its preview shows
+  the first 16,000 characters and explains that the rest is unavailable.
+  Browser fragments are wrapped again between fresh content markers. Reading a
   page or searching it requires no new access to the source.
 
   Each reply stores its tool exchange (`messages.tool_trace`: the assistant

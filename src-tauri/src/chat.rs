@@ -401,9 +401,8 @@ fn file_tool_definitions(run_command: bool) -> Vec<serde_json::Value> {
     defs
 }
 
-/// Every tool offered to the model for one reply: web search, image
-/// generation and "save this chat as a skill" (round 15) always, file tools
-/// only when the user set up a workspace.
+/// Common tools, including the reply-local output reader. File tools
+/// require a workspace.
 pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json::Value> {
     let mut defs = vec![
         web_search::tool_definition(),
@@ -638,6 +637,25 @@ pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -
         })
         .to_string(),
     }
+}
+
+/// The live assistant message preserves the round text and full arguments.
+pub(crate) fn live_tool_calls(text: &str, calls: &[ToolCall]) -> serde_json::Value {
+    let requested: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            serde_json::json!({
+                "id": call.id,
+                "type": "function",
+                "function": { "name": call.name, "arguments": call.arguments },
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "role": "assistant",
+        "content": (!text.is_empty()).then_some(text),
+        "tool_calls": requested,
+    })
 }
 
 /// The chat-completions request body for one round.
@@ -1456,7 +1474,7 @@ async fn run_chat_stream(
 
     let mut budget = crate::context::TurnBudget::default();
     'rounds: for round in 0..=MAX_TOOL_ROUNDS {
-        budget.before_request(&mut messages[prefix_len..], &mut tracker);
+        budget.begin_round(&mut messages[prefix_len..], &mut tracker);
         // The last round offers no tools: the model must answer in text.
         let final_round = round == MAX_TOOL_ROUNDS;
         let mut offer_tools = !final_round && !offered_tools.is_empty();
@@ -1587,32 +1605,11 @@ async fn run_chat_stream(
         turn::uniquify_call_ids(&mut round_out.tool_calls, row, round);
 
         // ---- run the requested tools, feed results back -------------------
-        let round_text = if round_out.text.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::Value::String(round_out.text.clone())
-        };
-        let requested: Vec<serde_json::Value> = round_out
-            .tool_calls
-            .iter()
-            .map(|call| {
-                serde_json::json!({
-                    "id": call.id,
-                    "type": "function",
-                    "function": { "name": call.name, "arguments": call.arguments },
-                })
-            })
-            .collect();
-        messages.push(serde_json::json!({
-            "role": "assistant",
-            "content": round_text,
-            "tool_calls": requested,
-        }));
+        messages.push(live_tool_calls(&round_out.text, &round_out.tool_calls));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
         // In-app browser screenshots, sent after the round's tool messages
         // as user image parts (a tool message cannot carry an image).
         let mut screenshots: Vec<String> = Vec::new();
-        budget.start_round();
         for call in &round_out.tool_calls {
             let tool_started = std::time::Instant::now();
             let (content, produced, declared) =
@@ -2194,8 +2191,7 @@ async fn run_tool_call(
             activity: Some(activity),
         },
     );
-    if call.name == crate::context::read_output::TOOL_NAME {
-        let content = crate::context::read_output::run(&budget.store, &call.arguments);
+    if let Some(content) = budget.dispatch_reader(call) {
         return (content, Vec::new(), Vec::new());
     }
     if call.name == web_search::TOOL_NAME {

@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Most bytes of tool output one reply keeps for `read_tool_output`.
-pub(super) const MAX_STORED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_STORED_BYTES: usize = 128 * 1024 * 1024;
+
+/// The first half of a v4 UUID has 60 random bits and a fixed display width.
+pub(super) const ID_CHARS: usize = "out_".len() + 16;
 
 struct Stored {
     text: String,
@@ -10,7 +13,7 @@ struct Stored {
 }
 
 /// Owned by one reply. Random ids keep replayed references from aliasing new results.
-pub(crate) struct OutputStore {
+pub(super) struct OutputStore {
     outputs: HashMap<String, Stored>,
     by_hash: HashMap<u64, Vec<String>>,
     bytes: usize,
@@ -39,17 +42,6 @@ impl OutputStore {
         }
     }
 
-    /// `out_` and 16 hex digits of a fresh v4 UUID: 60 random bits.
-    pub(super) fn new_id() -> String {
-        let random: String = uuid::Uuid::new_v4()
-            .simple()
-            .to_string()
-            .chars()
-            .take(16)
-            .collect();
-        format!("out_{random}")
-    }
-
     /// Keep `text` and return its id. Text kept before with the same origin
     /// returns the earlier id. `None` when it does not fit the byte limit.
     pub(super) fn insert(&mut self, text: &str, web: bool) -> Option<String> {
@@ -68,7 +60,7 @@ impl OutputStore {
         if bytes > self.limit {
             return None;
         }
-        let id = Self::new_id();
+        let id = format!("out_{:016x}", uuid::Uuid::new_v4().as_u64_pair().0);
         self.outputs.insert(
             id.clone(),
             Stored {

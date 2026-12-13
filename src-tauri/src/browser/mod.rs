@@ -31,7 +31,9 @@
 //!   pages get no channel to the app.
 
 mod backend;
-pub(crate) mod capture;
+mod capture;
+#[cfg(test)]
+pub(crate) use capture::console_result;
 mod extension_backend;
 mod extension_missing;
 #[cfg(test)]

@@ -1,5 +1,9 @@
-use super::{estimate::tokens, fence, read_output, store::OutputStore};
-use crate::{chat::ToolCall, turn::TurnTracker};
+use super::{
+    estimate::tokens,
+    read_output,
+    store::{ID_CHARS, OutputStore},
+};
+use crate::{browser::page::wrap_fragment, chat::ToolCall, turn::TurnTracker};
 use serde_json::{Value, json};
 
 pub(super) const LARGE_OUTPUT_CHARS: usize = 16_000;
@@ -9,14 +13,15 @@ const MASK_TARGET_TOKENS: usize = 25_000;
 
 #[derive(Default)]
 pub(crate) struct TurnBudget {
-    pub(crate) store: OutputStore,
+    pub(super) store: OutputStore,
     entries: Vec<Entry>,
-    latest: usize,
+    latest_start: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     Result,
+    Preview,
     Marker,
     Compact,
 }
@@ -27,7 +32,6 @@ struct Entry {
     label: String,
     chars: usize,
     id: Option<String>,
-    previewed: bool,
     web: bool,
     shown: Shown,
 }
@@ -89,17 +93,9 @@ fn marker(entry: &Entry, id: Option<&str>, compact: bool) -> String {
 }
 
 impl TurnBudget {
-    #[cfg(test)]
-    pub(super) fn with_store(store: OutputStore) -> Self {
-        Self {
-            store,
-            entries: Vec::new(),
-            latest: 0,
-        }
-    }
-
-    pub(crate) fn start_round(&mut self) {
-        self.latest = self.entries.len();
+    pub(crate) fn dispatch_reader(&self, call: &ToolCall) -> Option<String> {
+        (call.name == read_output::TOOL_NAME)
+            .then(|| read_output::run(&self.store, &call.arguments))
     }
 
     /// Browser output, or a reader page of browser output.
@@ -127,28 +123,27 @@ impl TurnBudget {
                 label: label(call),
                 chars,
                 id: None,
-                previewed: false,
                 web,
                 shown: Shown::Result,
             };
             // Reader pages are already capped. Their data warning is outside the page.
             if chars > LARGE_OUTPUT_CHARS && call.name != read_output::TOOL_NAME {
-                let head: String = content.chars().take(PREVIEW_CHARS).collect();
-                let head = if web { fence::wrap(&head) } else { head };
                 entry.id = self.store.insert(content, web);
-                let rest = match &entry.id {
-                    Some(id) => format!(
+                let (shown, rest) = match &entry.id {
+                    Some(id) => (PREVIEW_CHARS, format!(
                         "Full output: {id}. Call read_tool_output to page through it or search it."
-                    ),
-                    None => "The full output was not kept: this reply already holds as much tool output as it can.".to_owned(),
+                    )),
+                    None => (LARGE_OUTPUT_CHARS, "The full output was not kept: this reply already holds as much tool output as it can.".to_owned()),
                 };
+                let head: String = content.chars().take(shown).collect();
+                let head = if web { wrap_fragment(&head) } else { head };
                 preview = format!(
                     "{head}\n[Output truncated: first {} of {} characters shown. {rest}]",
-                    count(PREVIEW_CHARS),
+                    count(shown),
                     count(chars)
                 );
                 visible = &preview;
-                entry.previewed = true;
+                entry.shown = Shown::Preview;
                 tracker.truncated_outputs += 1;
             }
             self.entries.push(entry);
@@ -156,8 +151,10 @@ impl TurnBudget {
         messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": visible}));
     }
 
-    pub(crate) fn before_request(&mut self, live: &mut [Value], tracker: &mut TurnTracker) {
-        let older = self.latest;
+    /// Once per model round, outside the retry loop. Protect the last round
+    /// while masking older results, then track the next round from this boundary.
+    pub(crate) fn begin_round(&mut self, live: &mut [Value], tracker: &mut TurnTracker) {
+        let older = std::mem::replace(&mut self.latest_start, self.entries.len());
         let mut total: usize = self.entries[..older]
             .iter()
             .filter_map(|entry| live.get(entry.index)?["content"].as_str())
@@ -200,18 +197,23 @@ impl TurnBudget {
         let message = live.get_mut(entry.index)?;
         let text = message["content"].as_str()?;
         let old = tokens(text.chars().count());
-        let sizing = entry.id.clone().unwrap_or_else(OutputStore::new_id);
-        let new = tokens(marker(entry, Some(&sizing), compact).chars().count());
-        if new >= old {
-            return None;
-        }
-        if entry.id.is_none() && !entry.previewed {
+        if entry.shown == Shown::Result {
+            // Only reserve space for a result if its marker would save tokens.
+            if tokens(marker(entry, Some(""), compact).chars().count() + ID_CHARS) >= old {
+                return None;
+            }
             // A live step reminder can follow the original result.
-            let original: String = text.chars().take(entry.chars).collect();
-            entry.id = self.store.insert(&original, entry.web);
+            let end = text
+                .char_indices()
+                .nth(entry.chars)
+                .map_or(text.len(), |(i, _)| i);
+            entry.id = self.store.insert(&text[..end], entry.web);
         }
         let replacement = marker(entry, entry.id.as_deref(), compact);
         let new = tokens(replacement.chars().count());
+        if new >= old {
+            return None;
+        }
         message["content"] = replacement.into();
         entry.shown = target;
         Some(old - new)

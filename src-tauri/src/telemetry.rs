@@ -167,7 +167,7 @@ pub fn sanitize_os_version(raw: &str) -> String {
 /// Any other name the model invents is reported as `unknown`.
 pub const TOOL_NAMES: &[&str] = &[
     crate::web_search::TOOL_NAME,
-    "read_tool_output",
+    crate::context::read_output::TOOL_NAME,
     crate::images::TOOL_NAME,
     crate::tools::save_skill::TOOL_NAME,
     crate::tools::website::TOOL_NAME,
