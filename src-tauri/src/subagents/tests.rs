@@ -1985,7 +1985,8 @@ fn an_edit_stops_the_runs_its_cut_discards_and_keeps_the_earlier_ones() -> Resul
     let edited = insert("user", "And the tests")?;
     let second_reply = insert("assistant", "Launching again.")?;
     let discarded = admit_from(&state, &db, Some(second_reply))?;
-    let done = stop_discarded_in(&state, &db.conn, db.conversation_id, edited);
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, edited, 0, "Again", &[])?;
+    let done = stop_discarded_in(&state, &db.conn, db.conversation_id);
     assert_eq!(
         done.iter()
             .map(|done| (done.run_id, done.status))
@@ -2011,6 +2012,144 @@ fn an_edit_stops_the_runs_its_cut_discards_and_keeps_the_earlier_ones() -> Resul
     Ok(())
 }
 
+#[test]
+fn an_edit_after_sync_cuts_runs_and_reports_in_transcript_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = db()?;
+    let state = SubagentState::default();
+    let (conn, id) = (&db.conn, db.conversation_id);
+    let edited = chat_store::insert_message(conn, id, "user", "First", None)?;
+    let first = chat_store::insert_message(conn, id, "assistant", "One", None)?;
+    let discarded = settle_one(&state, &db, "One result")?;
+    chat_store::insert_message(conn, id, "user", "Second", None)?;
+    let second = chat_store::insert_message(conn, id, "assistant", "Two", None)?;
+    let kept = settle_one(&state, &db, "Two result")?;
+    let mut remote = chat_store::export_messages(conn, id)?;
+    remote.rotate_left(2);
+    let tx = conn.unchecked_transaction()?;
+    crate::message_uuid::reconcile(&tx, id, &remote)?;
+    tx.commit()?;
+    let stop = admit_from(&state, &db, Some(first))?;
+    let keep = admit_from(&state, &db, Some(second))?;
+    crate::message_edit::replace_from(conn, id, edited, 0, "Edited", &[])?;
+    stop_discarded_in(&state, conn, id);
+    assert_eq!(store::status_of(conn, stop).as_deref(), Some("cancelled"));
+    assert_eq!(store::status_of(conn, keep).as_deref(), Some("running"));
+    assert!(delivered(&db, discarded)?);
+    assert!(!delivered(&db, kept)?);
+    assert_eq!(result_rows(&db)?.len(), 1);
+    take_reported();
+    Ok(())
+}
+
+#[test]
+fn sync_cancels_only_runs_started_before_a_parent_revision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = db()?;
+    let state = SubagentState::default();
+    let (conn, id) = (&db.conn, db.conversation_id);
+    chat_store::insert_message(conn, id, "user", "Look", None)?;
+    let parent = chat_store::insert_message(conn, id, "assistant", "Launching", None)?;
+    let stale = admit_from(&state, &db, Some(parent))?;
+    let (_, mut remote) = crate::memory::export_records(conn, "nan", "desktop", false)
+        .map_err(|err| format!("{err:?}"))?
+        .pop()
+        .ok_or("missing conversation")?;
+    remote.updated_at = "2099-01-01T00:00:00.000Z".into();
+    remote.messages[0].content = "Revised request".into();
+    remote.messages[1].content = "Revised reply".into();
+    assert!(
+        crate::memory::merge_records(conn, "nan", std::slice::from_ref(&remote))
+            .map_err(|err| format!("{err:?}"))?
+    );
+    let rows = history(&db)?;
+    assert_eq!((rows[1].id, rows[1].sync_revision), (parent, 1));
+
+    let done = settle_run(&state, stale, &completed("Obsolete")).ok_or("missing run")?;
+    assert_eq!(done.status, "cancelled");
+    assert!(done.summary.is_empty());
+    assert!(inbox_messages(&state, id, &[]).is_empty());
+    open_realm_in(&state, &db.path)?;
+    assert!(result_rows(&db)?.is_empty());
+    assert!(!pending(&db)?);
+
+    let current = admit_from(&state, &db, Some(parent))?;
+    remote.updated_at = "2099-01-02T00:00:00.000Z".into();
+    remote.title = "Renamed".into();
+    assert!(
+        crate::memory::merge_records(conn, "nan", &[remote]).map_err(|err| format!("{err:?}"))?
+    );
+    let done = settle_run(&state, current, &completed("Current")).ok_or("missing run")?;
+    assert_eq!(done.status, "completed");
+    assert_eq!(result_rows(&db)?.len(), 1);
+    take_reported();
+    Ok(())
+}
+
+#[test]
+fn sync_keeps_a_delayed_report_only_if_its_parent_turn_survives()
+-> Result<(), Box<dyn std::error::Error>> {
+    for keep_parent in [true, false] {
+        let db = db()?;
+        let state = SubagentState::default();
+        let (conn, id) = (&db.conn, db.conversation_id);
+        chat_store::insert_message(conn, id, "user", "First", None)?;
+        let parent = chat_store::insert_message(conn, id, "assistant", "Launching", None)?;
+        let run = admit_from(&state, &db, Some(parent))?;
+        state.user_sent(id);
+        chat_store::insert_message(conn, id, "user", "Second", None)?;
+        chat_store::insert_message(conn, id, "assistant", "Answered", None)?;
+        settle_run(&state, run, &completed("First result")).ok_or("missing run")?;
+        let report = result_rows(&db)?.pop().ok_or("missing report")?;
+
+        let (_, mut remote) = crate::memory::export_records(conn, "nan", "desktop", false)
+            .map_err(|err| format!("{err:?}"))?
+            .pop()
+            .ok_or("missing conversation")?;
+        remote.updated_at = "2099-01-01T00:00:00.000Z".into();
+        if keep_parent {
+            remote.messages.truncate(2);
+        } else {
+            remote.messages.drain(..2);
+        }
+        assert!(
+            crate::memory::merge_records(conn, "nan", &[remote])
+                .map_err(|err| format!("{err:?}"))?
+        );
+        let rows = result_rows(&db)?;
+        assert_eq!(rows.len(), usize::from(keep_parent));
+        if keep_parent {
+            assert_eq!(rows[0].id, report.id);
+        }
+        assert_eq!(pending(&db)?, keep_parent);
+        assert_eq!(delivered(&db, run)?, !keep_parent);
+    }
+    take_reported();
+    Ok(())
+}
+
+#[test]
+fn sync_discarded_results_stay_out_of_the_inbox_and_recovery()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = db()?;
+    let state = SubagentState::default();
+    let (conn, id) = (&db.conn, db.conversation_id);
+    chat_store::insert_message(conn, id, "user", "Look", None)?;
+    chat_store::insert_message(conn, id, "assistant", "Launching", None)?;
+    let run = settle_one(&state, &db, "Found")?;
+    let mut remote = chat_store::export_messages(conn, id)?;
+    remote[0].content = "Revised".into();
+    let tx = conn.unchecked_transaction()?;
+    crate::message_uuid::reconcile(&tx, id, &remote)?;
+    tx.commit()?;
+    assert!(delivered(&db, run)?);
+    assert!(deliver(&state, conn, id, &history(&db)?).is_empty());
+    open_realm_in(&state, &db.path)?;
+    assert!(result_rows(&db)?.is_empty());
+    take_reported();
+    Ok(())
+}
+
 /// A run taken for settling, then an edit cut at the user message before
 /// its parent reply (or after it, when `cut_after` is set): the settlement
 /// that follows. Returns the run id and its `done` event.
@@ -2029,7 +2168,7 @@ fn settle_across_an_edit(
     let run = state.take(run_id).ok_or("the run was in flight")?;
     let later = insert("user", "And the tests")?;
     let cut = if cut_after { later } else { edited };
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, cut, "Edited", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, cut, 0, "Edited", &[])?;
     let done = settle_taken(state, run_id, run, &completed("Found."));
     Ok((run_id, done))
 }
@@ -2110,7 +2249,7 @@ fn an_edit_before_a_recovered_result_discards_it_and_wakes_nothing() -> Result<(
     assert_eq!(result_rows(&db)?.len(), 1);
     assert!(pending(&db)?);
     // The user edits the message before it: the result goes with the cut.
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Look again", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, 0, "Look again", &[])?;
     assert!(result_rows(&db)?.is_empty());
     assert!(delivered(&db, run_id)?, "discarded with its row");
     assert!(!pending(&db)?);
@@ -2133,7 +2272,7 @@ fn an_edit_after_a_result_keeps_it_pending() -> Result<(), String> {
     let run_id = settle_one(&state, &db, "Found.")?;
     let user = chat_store::insert_message(&db.conn, db.conversation_id, "user", "Next", None)
         .map_err(|e| e.to_string())?;
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Next!", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, 0, "Next!", &[])?;
     assert!(!delivered(&db, run_id)?);
     assert!(pending(&db)?, "its row stays before the cut");
     take_reported();
@@ -2148,7 +2287,7 @@ fn a_queued_result_an_edit_discarded_is_not_drained() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // Settled while idle, with no wake-up: the result waits in the inbox.
     let run_id = settle_one(&state, &db, "Found.")?;
-    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, "Look again", &[])?;
+    crate::message_edit::replace_from(&db.conn, db.conversation_id, user, 0, "Look again", &[])?;
     assert!(delivered(&db, run_id)?, "discarded with its row");
     let rows = history(&db)?;
     assert!(deliver(&state, &db.conn, db.conversation_id, &rows).is_empty());

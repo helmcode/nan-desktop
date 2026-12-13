@@ -212,9 +212,39 @@ so a routed image task does not continue blind on the text-only model.
 
 **Sync.** `chat_store::export_messages` uploads `attachments::sync_content`
 (text + `[Attached file: <name>]` / `[Image: <name>]`, never the
-description). `write_remote_conversation` matches a local row
-with attachments by role, timestamp and text prefix, and keeps its local
-text and attachments.
+description). Every row has a persistent UUID, unique within the
+conversation. Local edits replace the SQLite row while retaining the UUID.
+A pull updates matching UUIDs in place so links to local row IDs survive.
+It orders text rows by their position in the snapshot. Local images
+follow the nearest preceding message that survives the pull. A local
+child report stays with its turn only if the prompt and replies through
+the report still match in order.
+NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
+`uuid`. For omitted IDs the desktop reuses local UUIDs along the unchanged
+prefix (role, normalized creation time and projected text) and generates
+fresh IDs for unmatched turns. Explicit UUIDs take priority.
+`write_remote_conversation` restores device-local data only for the same
+UUID, role, normalized creation time and projected text, including
+attachment placeholders. A later edit can replace a same-named file.
+Changing a message revision increments its local `sync_revision`.
+A draft captures that value when opened. The edit transaction checks
+it before removing any rows. Attachment updates reserve the SQLite write
+before reading the attachment list so they cannot restore a removed file.
+
+The desktop limits encoded history responses to 64 MiB for NaN and
+512 MiB for Enterprise. It checks the declared length and each chunk
+before decoding individual conversations. An oversized download leaves
+the local history intact and the migration pending. A mode change that
+merges new data refreshes the sidebar and the open chat.
+
+Uploads and deletions start under the same lock that publishes a mode
+change. Switching to Local cancels prepared writes before dispatch and
+keeps pending deletions for a later sync. In-flight writes can finish.
+Acknowledgements are limited to 4 KiB. Both profiles require
+`accepted` to equal the batch size. NaN also requires `skipped` and
+`evicted`. Enterprise may omit both. Either counter, when present, must
+be zero. A partial acknowledgement keeps the batch pending and the UI
+still receives changes from the pull.
 
 **Older attachments** (`src-tauri/src/compaction/`). Each conversation
 stores a boundary message id (`attachment_trim`). In user messages before
@@ -488,11 +518,19 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   `conversations(id, title, profile_id, created_at, updated_at, remote_id,
   synced_at)`, `messages(id, conversation_id, role, content, model,
   media_path, created_at, status, sources, artifacts, parent_message_id,
-  end_reason, tool_trace, attachments, shares)` and `memory_tombstones`
+  end_reason, tool_trace, attachments, shares, uuid, uuid_snapshot,
+  sync_position, sync_revision)` and
+  `memory_tombstones`
   (`status`: `complete` default, `in_progress` while streaming — T4b;
   `sources`: JSON citation list from web search; `remote_id`/`synced_at`/
-  tombstones: memory sync). The
-  user message is stored before streaming starts; the assistant reply is
+  tombstones: memory sync). `uuid` identifies a message within its
+  conversation. Transcript reads and edits use `COALESCE(sync_position, id)`.
+  Each pull assigns consecutive positions, so new local rows append in ID
+  order. `uuid_snapshot` is a temporary, device-local sync watermark
+  for recovering legacy message UUIDs. A matching pull retires the
+  attempted snapshot. A successful upload clears older markers when it
+  advances the sync watermark. The markers never leave the device.
+  The user message is stored before streaming starts; the assistant reply is
   stored as an in-progress row whose content is overwritten per network
   chunk and finalized on done/stop (see T4b below). Commands:
   `conversation_list(profile_id)` (most recent first, last-message

@@ -890,6 +890,7 @@ fn replay(kept: Vec<Value>) -> Vec<Value> {
         sources: vec![],
         artifacts: vec![],
         shares: vec![],
+        sync_revision: 0,
         parent_message_id: None,
         end_reason: None,
         tool_trace: Some(Value::Array(kept).to_string()),

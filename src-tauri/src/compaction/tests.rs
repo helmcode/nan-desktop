@@ -332,7 +332,7 @@ fn stored_boundary_advances_to_a_smaller_id_in_transcript_order() -> rusqlite::R
 }
 
 #[test]
-fn sync_preserves_the_trim_boundary_when_message_ids_change() -> rusqlite::Result<()> {
+fn sync_preserves_the_trim_boundary_for_an_unchanged_message() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     for n in 0..4 {
         let name = format!("d{n}");
@@ -357,7 +357,7 @@ fn sync_preserves_the_trim_boundary_when_message_ids_change() -> rusqlite::Resul
     )?;
     turn(&conn, conv, &[]);
     let refreshed = rows(&conn, conv);
-    assert_ne!(before[2].id, refreshed[2].id);
+    assert_eq!(before[2].id, refreshed[2].id);
     for window in [Some(200_000), None] {
         let out = boundary::project(&conn, conv, refreshed.clone(), window, tokens);
         assert!(has_reference(&out[0]));

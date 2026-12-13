@@ -724,21 +724,16 @@ pub fn user_sent(app: &AppHandle, conversation_id: i64) {
     app.state::<SubagentState>().user_sent(conversation_id);
 }
 
-/// An edit of message `from_id`: stop the runs launched in the rows it
-/// discards, like the card's Stop (`cancelled`, nothing delivered, no
+/// After an edit commits, stop the runs launched in the rows it
+/// discarded, like the card's Stop (`cancelled`, nothing delivered, no
 /// wake-up). Runs launched before it keep running; a result one of them
 /// already stored after the edited message is discarded with the cut
 /// ([`store::forget_from`]). A run already settling
 /// is not in the registry and is skipped here: once its parent reply is
 /// gone it ends `cancelled` without a row ([`settle_taken`]).
-pub fn stop_discarded(
-    app: &AppHandle,
-    conn: &rusqlite::Connection,
-    conversation_id: i64,
-    from_id: i64,
-) {
+pub fn stop_discarded(app: &AppHandle, conn: &rusqlite::Connection, conversation_id: i64) {
     let state = app.state::<SubagentState>();
-    for done in stop_discarded_in(&state, conn, conversation_id, from_id) {
+    for done in stop_discarded_in(&state, conn, conversation_id) {
         events::emit_done(app, &done);
     }
 }
@@ -748,9 +743,8 @@ pub fn stop_discarded_in(
     state: &SubagentState,
     conn: &rusqlite::Connection,
     conversation_id: i64,
-    from_id: i64,
 ) -> Vec<DonePayload> {
-    let run_ids = store::running_from(conn, conversation_id, from_id).unwrap_or_else(|err| {
+    let run_ids = store::running_without_parent(conn, conversation_id).unwrap_or_else(|err| {
         eprintln!(
             "helmcode-desktop: subagent runs of conversation {conversation_id} not read for an edit ({err})"
         );

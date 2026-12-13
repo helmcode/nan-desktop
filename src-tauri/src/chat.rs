@@ -1152,14 +1152,16 @@ pub fn chat_send(
         .map_err(|err| err.to_string())?;
     }
     let user_row = if let Some(edit) = &edit {
-        crate::subagents::stop_discarded(&app, &conn, conversation_id, edit.message_id);
-        crate::message_edit::replace_from(
+        let row = crate::message_edit::replace_from(
             &conn,
             conversation_id,
             edit.message_id,
+            edit.revision,
             &content,
             &records,
-        )?
+        )?;
+        crate::subagents::stop_discarded(&app, &conn, conversation_id);
+        row
     } else {
         chat_store::insert_user_message(&conn, conversation_id, &content, &records)
             .map_err(|err| err.to_string())?
@@ -2613,6 +2615,7 @@ mod tests {
             sources: vec![],
             artifacts: vec![],
             shares: vec![],
+            sync_revision: 0,
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,

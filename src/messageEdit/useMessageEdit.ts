@@ -32,6 +32,7 @@ import {
 /// error when the edit did not go out or its reply did not start.
 export interface EditSubmit {
   messageId: number;
+  revision: number;
   text: string;
   kept: MessageAttachment[];
   files: PendingAttachment[];
@@ -251,6 +252,7 @@ export function useMessageEdit({
       const outcome: { error?: unknown } = {};
       const sent = await sendRef.current({
         messageId: current.messageId,
+        revision: current.revision,
         text: current.text.trim(),
         kept: current.kept,
         files: current.added,
