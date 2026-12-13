@@ -35,6 +35,7 @@ const APP_COMMANDS: &[&str] = &[
     "skills_delete",
     "skills_bundle",
     "skills_team_request",
+    "skills_team_parse_draft",
     "skills_team_cache_load",
     "skills_team_cache_store_list",
     "skills_team_cache_put",

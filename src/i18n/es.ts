@@ -940,6 +940,8 @@ export const es: Strings = {
       statusPending: "Pendiente de aprobación",
       pendingHint: "Un administrador debe aprobarla antes de que la vea tu equipo.",
       statusApproved: "Compartida",
+      teamSharingDeclined: "No se aprobó compartirla con todo el equipo",
+      linkedCopy: (title: string) => `Estás editando la copia del equipo como «${title}». Tu skill anterior sigue intacta.`,
       statusRejected: "No aprobada",
       statusHidden: "Oculta por un administrador",
       editedNote: "La has editado después de compartirla. Recompártela para que tu equipo reciba los cambios.",

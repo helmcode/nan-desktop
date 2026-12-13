@@ -948,6 +948,8 @@ export const en = {
       statusPending: "Pending approval",
       pendingHint: "An administrator must approve it before your team sees it.",
       statusApproved: "Shared",
+      teamSharingDeclined: "Team sharing declined",
+      linkedCopy: (title: string) => `You’re editing the team copy as "${title}". Your existing skill is unchanged.`,
       statusRejected: "Not approved",
       statusHidden: "Hidden by an administrator",
       editedNote: "You edited it after sharing. Share it again so your team gets the changes.",

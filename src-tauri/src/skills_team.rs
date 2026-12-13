@@ -865,6 +865,19 @@ pub async fn skills_team_request(
     .await
 }
 
+/// Validate an author's unapproved revision for the editor only. It must
+/// never replace the approved bundle that View, Use and Duplicate read.
+#[tauri::command]
+pub fn skills_team_parse_draft(skill: WireSkill) -> Result<TeamSkill, TeamError> {
+    let meta = &skill.meta;
+    if !meta.mine || !matches!(meta.status.as_str(), "pending" | "rejected") {
+        return Err(TeamError::RequestInvalid);
+    }
+    let parsed = skills::skill_from_bundle(&meta.id, &meta.title, &skill.files, 0)
+        .map_err(|reason| TeamError::Bundle { reason })?;
+    Ok(team_skill(&parsed, meta))
+}
+
 #[tauri::command]
 pub fn skills_team_cache_load(app: AppHandle, profile_id: String) -> Result<CacheView, TeamError> {
     Ok(view(&cache_dir(&app, &profile_id)?))
@@ -973,6 +986,22 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn parses_only_an_authors_valid_pending_draft_for_editing() {
+        let mut draft = wire(REMOTE, "New instructions");
+        draft.meta.status = "pending".into();
+        assert!(skills_team_parse_draft(draft.clone()).is_err());
+        draft.meta.mine = true;
+        let parsed = skills_team_parse_draft(draft.clone()).unwrap();
+        assert_eq!(parsed.instructions, "New instructions");
+        assert_eq!(parsed.references[0].content, "B");
+        draft.files.clear();
+        assert!(matches!(
+            skills_team_parse_draft(draft),
+            Err(TeamError::Bundle { .. })
+        ));
     }
 
     // ---- route allowlist -------------------------------------------------
