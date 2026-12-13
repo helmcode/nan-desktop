@@ -55,7 +55,7 @@ export type Availability = "on" | "paywall" | "off";
 
 /** `email`: the signed-in account per `/api/auth/me`, lowercased, when it
  *  says (the member picker leaves it out). */
-export type ArtifactsAccess = { availability: Availability; admin: boolean; email?: string; orgId?: string };
+export type ArtifactsAccess = { availability: Availability; admin: boolean; email?: string; orgId?: string; orgName?: string };
 
 /** One link as the list and the create reply describe it (tolerant). */
 export type SharedArtifact = {
@@ -495,6 +495,7 @@ export function parseAccess(profileId: string, body: unknown): ArtifactsAccess {
       /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(me.orgId) &&
       me.orgId !== "00000000-0000-0000-0000-000000000000") {
     access.orgId = me.orgId;
+    if (typeof me.orgName === "string" && me.orgName.trim()) access.orgName = me.orgName.trim();
   }
   return email ? { ...access, email } : access;
 }

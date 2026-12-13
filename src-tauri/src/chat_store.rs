@@ -1131,6 +1131,39 @@ fn last_message(
     }
 }
 
+#[derive(Serialize)]
+pub struct GalleryRow {
+    id: i64,
+    conversation_id: i64,
+    created_at: String,
+    media_path: Option<String>,
+    artifacts: Vec<Artifact>,
+}
+
+/// Keep the original artifact order as project image links use the index.
+pub fn gallery_list(conn: &Connection, profile_id: &str) -> rusqlite::Result<Vec<GalleryRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id, m.conversation_id, m.created_at, m.media_path, m.artifacts
+         FROM messages m JOIN conversations c ON m.conversation_id = c.id
+         WHERE c.profile_id = ?1 AND m.role = 'assistant' AND m.status != ?2
+           AND (m.media_path IS NOT NULL OR m.artifacts IS NOT NULL)
+         ORDER BY m.created_at DESC, m.id DESC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![profile_id, STATUS_IN_PROGRESS], |row| {
+        Ok(GalleryRow {
+            id: row.get(0)?,
+            conversation_id: row.get(1)?,
+            created_at: row.get(2)?,
+            media_path: row.get(3)?,
+            artifacts: row
+                .get::<_, Option<String>>(4)?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default(),
+        })
+    })?;
+    rows.collect()
+}
+
 /// List a conversation's messages in ascending id order (chat transcript
 /// order). Unknown conversation ids yield an empty list.
 pub fn list_messages(
@@ -2464,6 +2497,33 @@ mod tests {
     }
 
     // ---- Round 3: produced files / generated images ---------------------------
+
+    #[test]
+    fn gallery_only_returns_generated_references_in_this_profile() {
+        let dir = TempDir::new().unwrap();
+        let db = open_temp_db(&dir);
+        let conv = insert_conversation(&db, "nan", "demo").unwrap();
+        let other = insert_conversation(&db, "helmcode", "private").unwrap();
+        insert_image_message(&db, other, "secret", "model", "b.png").unwrap();
+        insert_message(&db, conv, "assistant", "plain", None).unwrap();
+        let user = insert_message(&db, conv, "user", "private", None).unwrap();
+        let file = insert_message(&db, conv, "assistant", "private", None).unwrap();
+        let files = [Artifact {
+            path: "kit.html".into(),
+            kind: ArtifactKind::File,
+        }];
+        for id in [user, file] {
+            set_message_artifacts(&db, id, &files).unwrap();
+        }
+        let image = insert_image_message(&db, conv, "private", "model", "a.png").unwrap();
+        let rows = gallery_list(&db, "nan").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, image);
+        assert_eq!(rows[1].artifacts, files);
+        assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+        delete_conversation(&db, conv).unwrap();
+        assert!(gallery_list(&db, "nan").unwrap().is_empty());
+    }
 
     #[test]
     fn artifacts_roundtrip_clear_and_tolerate_corrupt_json() {

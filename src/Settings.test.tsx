@@ -84,6 +84,15 @@ describe("Settings > Working folders", () => {
     ).toBeTruthy();
   });
 
+  it("keeps broad access and command controls under advanced options", () => {
+    renderSettings(workspace({ computerWide: null }));
+    const group = screen.getByText("Advanced options").closest("details")!;
+    expect(group.open).toBe(false);
+    expect(screen.getByText(/attach a copy in chat/)).toBeTruthy();
+    expect(group.querySelector('[role="switch"]')).toBeTruthy();
+    expect(group.querySelector("button")).toBeTruthy();
+  });
+
   it("adds a folder through the native picker", () => {
     const ws = workspace();
     renderSettings(ws);

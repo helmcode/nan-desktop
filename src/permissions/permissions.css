@@ -87,3 +87,53 @@
 .perm-fixed li + li {
   margin-top: 0.2rem;
 }
+
+.ws .ws-menu {
+  max-height: min(calc(100vh - 5.5rem), 39rem);
+  max-width: calc(100vw - 3rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ws-folder-path {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.ws-folder-path small {
+  display: block;
+  margin-top: .15rem;
+  font-size: .77rem;
+  color: var(--text-2);
+}
+
+.approval-card {
+  flex-wrap: wrap;
+}
+
+.approval-card .approval-text {
+  flex: 1 1 min(17rem, 75%);
+}
+
+.approval-card .approval-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+/* Let users read the whole target even with the chat in split view. */
+.approval-card .approval-target,
+.approval-card .approval-destination code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 10rem;
+  overflow: auto;
+}
+
+.approval-duration {
+  font-size: .83rem;
+  color: var(--text-2);
+  line-height: 1.4;
+}
