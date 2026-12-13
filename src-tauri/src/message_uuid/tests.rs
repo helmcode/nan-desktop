@@ -40,7 +40,8 @@ fn turn(uuid: &str) -> Value {
 
 fn pull(conn: &Connection, messages: Value, stamp: &str) -> Result<bool, String> {
     let body = json!({"conversations":[{"id":CHAT, "updated_at":stamp, "messages":messages}]});
-    let records = memory::parse_list_body(&body.to_string()).map_err(|e| format!("{e:?}"))?;
+    let records =
+        memory::parse_list_body("nan", &body.to_string()).map_err(|e| format!("{e:?}"))?;
     memory::merge_records(conn, "nan", &records).map_err(|e| format!("{e:?}"))
 }
 

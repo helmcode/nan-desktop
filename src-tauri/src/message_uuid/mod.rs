@@ -3,6 +3,8 @@
 use crate::chat_store::{self, MessageRecord, SyncConversation};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+pub(crate) mod sync;
+
 #[cfg(test)]
 mod tests;
 

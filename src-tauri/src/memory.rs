@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::chat_store::{self, MessageRecord};
+use crate::message_uuid::sync::{SyncGate, check_upsert, decode_record, reuse_prefix};
 use crate::profile;
 
 /// Settings file name inside the app data dir.
@@ -147,6 +148,8 @@ pub struct ConversationRecord {
     pub device_id: Option<String>,
     #[serde(default)]
     pub messages: Vec<MessageRecord>,
+    #[serde(skip)]
+    pub(crate) generated: HashSet<uuid::Uuid>,
 }
 
 /// Why a memory operation failed. Never shown to the user.
@@ -157,6 +160,8 @@ pub enum MemoryError {
     Unavailable,
     /// The batch was only partly acknowledged. Reconcile again next sync.
     Incomplete,
+    /// A settings or account change invalidated queued work.
+    Cancelled,
     /// A local store failure (the message is kept for `Debug` in tests).
     Local(#[allow(dead_code)] String),
 }
@@ -177,6 +182,7 @@ pub trait MemoryBackend {
         &self,
         profile_id: &str,
         records: &[ConversationRecord],
+        gate: &SyncGate<'_, impl Fn() -> bool>,
     ) -> Result<(), MemoryError>;
     async fn delete(&self, profile_id: &str, remote_id: &str) -> Result<(), MemoryError>;
 }
@@ -251,7 +257,9 @@ impl MemoryBackend for LocalMemory {
         &self,
         profile_id: &str,
         records: &[ConversationRecord],
+        gate: &SyncGate<'_, impl Fn() -> bool>,
     ) -> Result<(), MemoryError> {
+        let _guard = gate.enter()?;
         self.merge(profile_id, records).map(|_| ())
     }
 
@@ -292,6 +300,7 @@ pub fn export_records(
                 created_at: conv.created_at,
                 updated_at: conv.updated_at,
                 device_id: Some(device_id.to_string()),
+                generated: HashSet::new(),
                 messages,
             },
         ));
@@ -344,6 +353,7 @@ pub fn merge_records(
     for record in records {
         if !is_valid_remote_id(&record.id)
             || tombstones.contains(&record.id)
+            || (profile_id != profile::HELMCODE_ID && !record.generated.is_empty())
             || !valid_messages(record)
         {
             continue;
@@ -360,7 +370,9 @@ pub fn merge_records(
                     continue;
                 }
                 if updated_at <= local.updated_at {
-                    if local.synced_at.as_deref() == Some(updated_at.as_str()) {
+                    if record.generated.is_empty()
+                        && local.synced_at.as_deref() == Some(updated_at.as_str())
+                    {
                         changed |= crate::message_uuid::recover(
                             conn,
                             local,
@@ -380,7 +392,7 @@ pub fn merge_records(
                 None
             }
         };
-        let messages: Vec<MessageRecord> = record
+        let mut messages: Vec<MessageRecord> = record
             .messages
             .iter()
             .map(|message| MessageRecord {
@@ -392,6 +404,9 @@ pub fn merge_records(
                 ..message.clone()
             })
             .collect();
+        if let Some((id, _)) = local_id {
+            reuse_prefix(conn, id, &record.generated, &mut messages)?;
+        }
         chat_store::write_remote_conversation(
             conn,
             local_id,
@@ -431,7 +446,10 @@ pub fn classify_status(status: u16) -> Result<(), MemoryError> {
 /// Parse a `GET` body: either a bare JSON array of records or
 /// `{"conversations":[...]}`. Malformed records are skipped; a malformed
 /// body is `Unavailable`.
-pub fn parse_list_body(body: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
+pub fn parse_list_body(
+    profile_id: &str,
+    body: &str,
+) -> Result<Vec<ConversationRecord>, MemoryError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|_| MemoryError::Unavailable)?;
     let items = match &value {
@@ -444,7 +462,7 @@ pub fn parse_list_body(body: &str) -> Result<Vec<ConversationRecord>, MemoryErro
     };
     Ok(items
         .iter()
-        .filter_map(|item| serde_json::from_value::<ConversationRecord>(item.clone()).ok())
+        .filter_map(|item| decode_record(profile_id, item.clone()))
         .collect())
 }
 
@@ -492,29 +510,8 @@ impl RemoteMemory {
     }
 }
 
-async fn check_upsert(response: reqwest::Response, sent: usize) -> Result<(), MemoryError> {
-    #[derive(Deserialize)]
-    struct Counts {
-        accepted: usize,
-        skipped: usize,
-        evicted: usize,
-    }
-
-    classify_status(response.status().as_u16())?;
-    let counts: Counts = response
-        .json()
-        .await
-        .map_err(|_| MemoryError::Unavailable)?;
-    // No per-conversation IDs are returned. Only a full acknowledgement
-    // permits advancing the exported watermarks.
-    if counts.accepted != sent || counts.skipped != 0 || counts.evicted != 0 {
-        return Err(MemoryError::Incomplete);
-    }
-    Ok(())
-}
-
 impl MemoryBackend for RemoteMemory {
-    async fn list(&self, _profile_id: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
+    async fn list(&self, profile_id: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
         let response = self
             .client
             .get(self.url())
@@ -527,26 +524,27 @@ impl MemoryBackend for RemoteMemory {
             .text()
             .await
             .map_err(|_| MemoryError::Unavailable)?;
-        parse_list_body(&body)
+        parse_list_body(profile_id, &body)
     }
 
     async fn upsert(
         &self,
-        _profile_id: &str,
+        profile_id: &str,
         records: &[ConversationRecord],
+        gate: &SyncGate<'_, impl Fn() -> bool>,
     ) -> Result<(), MemoryError> {
         if records.is_empty() {
             return Ok(());
         }
-        let response = self
+        let request = self
             .client
             .put(self.url())
             .bearer_auth(&self.session_token)
-            .json(&upsert_body(&self.device_id, records))
-            .send()
-            .await
-            .map_err(|_| MemoryError::Unavailable)?;
-        check_upsert(response, records.len()).await
+            .json(&upsert_body(&self.device_id, records));
+        let response = gate
+            .dispatch(async { request.send().await.map_err(|_| MemoryError::Unavailable) })
+            .await?;
+        check_upsert(profile_id, response, records.len()).await
     }
 
     async fn delete(&self, _profile_id: &str, remote_id: &str) -> Result<(), MemoryError> {
@@ -634,55 +632,60 @@ impl RealmSync {
     }
 }
 
-/// Keep the change flag even if a later check cancels the operation.
-enum SyncOutcome {
-    Completed(bool),
-    Cancelled(bool),
-}
-
-impl SyncOutcome {
-    fn changed(&self) -> bool {
-        match self {
-            Self::Completed(changed) | Self::Cancelled(changed) => *changed,
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) async fn sync_remote<R: MemoryBackend>(
     profile_id: &str,
     local: &LocalMemory,
     remote: &R,
 ) -> Result<bool, MemoryError> {
-    let realm = RealmSync::for_dir(&local.dir);
-    let _guard = realm.queue.lock().await;
-    sync_remote_locked(profile_id, local, remote, || true)
-        .await
-        .map(|result| result.changed())
+    sync_for_test(profile_id, local, remote, MemoryMode::Remote).await
 }
 
-/// Caller owns the realm queue through acknowledgement and deletion flush.
-async fn sync_remote_locked<R: MemoryBackend>(
+#[cfg(test)]
+async fn sync_for_test<R: MemoryBackend>(
     profile_id: &str,
     local: &LocalMemory,
     remote: &R,
-    current: impl Fn() -> bool,
-) -> Result<SyncOutcome, MemoryError> {
+    mode: MemoryMode,
+) -> Result<bool, MemoryError> {
+    let realm = RealmSync::for_dir(&local.dir);
+    let _guard = realm.queue.lock().await;
+    let mut changed = false;
+    sync_locked(
+        profile_id,
+        local,
+        remote,
+        mode,
+        &sync_tests::test_gate(),
+        &mut changed,
+    )
+    .await?;
+    Ok(changed)
+}
+
+/// Caller owns the realm queue. A committed merge must reach the renderer
+/// even if the upload or deletion flush fails.
+async fn sync_locked<R: MemoryBackend>(
+    profile_id: &str,
+    local: &LocalMemory,
+    remote: &R,
+    mode: MemoryMode,
+    gate: &SyncGate<'_, impl Fn() -> bool>,
+    changed: &mut bool,
+) -> Result<(), MemoryError> {
     let pulled = remote.list(profile_id).await?;
-    if !current() {
-        return Ok(SyncOutcome::Cancelled(false));
+    drop(gate.enter()?);
+    *changed = local.merge(profile_id, &pulled)?;
+    if mode == MemoryMode::Local {
+        return Ok(());
     }
-    let changed = local.merge(profile_id, &pulled)?;
-    let mut outcome = Ok(SyncOutcome::Completed(changed));
+
+    let mut outcome = Ok(());
     let dirty = local.dirty(profile_id)?;
     if !dirty.is_empty() {
         let records: Vec<ConversationRecord> =
             dirty.iter().map(|(_, record)| record.clone()).collect();
-        // A switch during export invalidates the entire frozen payload.
-        if !current() {
-            return Ok(SyncOutcome::Cancelled(changed));
-        }
-        match remote.upsert(profile_id, &records).await {
+        match remote.upsert(profile_id, &records, gate).await {
             Ok(()) => local.mark_synced(&dirty)?,
             // A partial reply leaves the batch dirty. Still flush unrelated deletions.
             Err(MemoryError::Incomplete) => outcome = Err(MemoryError::Incomplete),
@@ -690,40 +693,11 @@ async fn sync_remote_locked<R: MemoryBackend>(
         }
     }
     for remote_id in local.tombstones(profile_id)? {
-        if !current() {
-            return Ok(SyncOutcome::Cancelled(changed));
-        }
+        drop(gate.enter()?);
         remote.delete(profile_id, &remote_id).await?;
         local.forget_tombstone(&remote_id)?;
     }
     outcome
-}
-
-#[cfg(test)]
-async fn download_remote<R: MemoryBackend>(
-    profile_id: &str,
-    local: &LocalMemory,
-    remote: &R,
-) -> Result<bool, MemoryError> {
-    let realm = RealmSync::for_dir(&local.dir);
-    let _guard = realm.queue.lock().await;
-    download_remote_locked(profile_id, local, remote, || true)
-        .await
-        .map(|result| result.changed())
-}
-
-/// Caller owns the realm queue. Local mode only downloads once.
-async fn download_remote_locked<R: MemoryBackend>(
-    profile_id: &str,
-    local: &LocalMemory,
-    remote: &R,
-    current: impl Fn() -> bool,
-) -> Result<SyncOutcome, MemoryError> {
-    let pulled = remote.list(profile_id).await?;
-    if !current() {
-        return Ok(SyncOutcome::Cancelled(false));
-    }
-    local.merge(profile_id, &pulled).map(SyncOutcome::Completed)
 }
 
 /// Run a sync or switch modes. The caller supplies the active realm and
@@ -797,44 +771,47 @@ async fn run_sync_with_settings<R: MemoryBackend>(
     if settings.mode == MemoryMode::Local && !needs_migration {
         return Ok(false);
     }
-    let current = || {
-        realm
-            .settings_guard()
-            .is_ok_and(|now| *now == revision && bound() && !state.is_unavailable(profile_id))
+    let gate = SyncGate {
+        revision: &realm.revision,
+        expected: revision,
+        active: || bound() && !state.is_unavailable(profile_id),
     };
     let local = LocalMemory {
         dir: dir.clone(),
         device_id: settings.device_id.clone(),
     };
+    let mut changed = false;
     let outcome = match connect(&dir, settings.device_id.clone()) {
-        Ok(_) if !current() => return Ok(false),
-        Ok(remote) => match settings.mode {
-            MemoryMode::Remote => sync_remote_locked(profile_id, &local, &remote, current).await,
-            MemoryMode::Local => download_remote_locked(profile_id, &local, &remote, current).await,
-        },
+        Ok(_) if gate.enter().is_err() => return Ok(false),
+        Ok(remote) => {
+            sync_locked(
+                profile_id,
+                &local,
+                &remote,
+                settings.mode,
+                &gate,
+                &mut changed,
+            )
+            .await
+        }
         Err(err) => Err(err),
     };
     // Persist the result before the next waiter selects its mode. A stale
     // completion cannot undo a switch or cancel an explicit retry.
-    let changed = outcome.as_ref().is_ok_and(SyncOutcome::changed);
     let Ok(now) = realm.settings_guard() else {
         return Ok(changed);
     };
     if *now != revision || !bound() || state.is_unavailable(profile_id) {
         return Ok(changed);
     }
-    Ok(match outcome {
-        Ok(SyncOutcome::Cancelled(_)) => changed,
-        Ok(SyncOutcome::Completed(_)) => {
-            if needs_migration {
-                settings
-                    .migrated
-                    .insert(profile_id.to_string(), settings.mode);
-                // Atomic replacement leaves the saved choice intact and
-                // migration pending on failure. Retry on the next sync.
-                let _ = save_migration(&dir, &settings);
-            }
-            changed
+    match outcome {
+        Ok(()) if needs_migration => {
+            settings
+                .migrated
+                .insert(profile_id.to_string(), settings.mode);
+            // Atomic replacement leaves the saved choice intact and
+            // migration pending on failure. Retry on the next sync.
+            let _ = save_migration(&dir, &settings);
         }
         Err(MemoryError::Unavailable) => {
             // Never shown (silent fallback to local), but counted: one event
@@ -844,10 +821,10 @@ async fn run_sync_with_settings<R: MemoryBackend>(
                 crate::telemetry::error_shown(crate::telemetry::Surface::Memory, &"unavailable"),
             );
             state.mark_unavailable(profile_id);
-            false
         }
-        Err(MemoryError::Incomplete | MemoryError::Local(_)) => false,
-    })
+        Ok(()) | Err(MemoryError::Cancelled | MemoryError::Incomplete | MemoryError::Local(_)) => {}
+    }
+    Ok(changed)
 }
 
 async fn run_sync(
@@ -916,6 +893,10 @@ pub async fn memory_sync(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[path = "message_uuid/sync_tests.rs"]
+mod sync_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::chat_store::WebSource;
@@ -946,6 +927,7 @@ mod tests {
             created_at: "2026-10-01T00:00:00.000Z".into(),
             updated_at: updated_at.into(),
             device_id: Some("other-device".into()),
+            generated: HashSet::new(),
             messages,
         }
     }
@@ -1050,23 +1032,28 @@ mod tests {
     }
 
     #[test]
-    fn list_body_accepts_bare_array_and_wrapped_object() {
+    fn list_body_accepts_bare_array_and_wrapped_object() -> SyncTest {
         let item = r#"{"id":"a","title":"A","updated_at":"2026-10-02T00:00:00Z","messages":[{"uuid":"16a89a40-fc07-4519-a679-3b288571c772","role":"user","content":"hi"}]}"#;
-        let bare = parse_list_body(&format!("[{item}]")).expect("bare");
-        let wrapped =
-            parse_list_body(&format!(r#"{{"conversations":[{item}]}}"#)).expect("wrapped");
+        let bare = parse_list_body("nan", &format!("[{item}]")).map_err(memory_error)?;
+        let wrapped = parse_list_body("nan", &format!(r#"{{"conversations":[{item}]}}"#))
+            .map_err(memory_error)?;
         assert_eq!(bare, wrapped);
         assert_eq!(bare[0].messages[0].content, "hi");
 
         // Malformed items are skipped, malformed bodies are unavailable.
-        let mixed = parse_list_body(&format!(r#"[{item}, {{"nope":1}}, 42]"#)).expect("mixed");
+        let mixed = parse_list_body("nan", &format!(r#"[{item}, {{"nope":1}}, 42]"#))
+            .map_err(memory_error)?;
         assert_eq!(mixed.len(), 1);
-        assert_eq!(parse_list_body("<html>"), Err(MemoryError::Unavailable));
         assert_eq!(
-            parse_list_body(r#"{"data":[]}"#),
+            parse_list_body("nan", "<html>"),
             Err(MemoryError::Unavailable)
         );
-        assert_eq!(parse_list_body("42"), Err(MemoryError::Unavailable));
+        assert_eq!(
+            parse_list_body("nan", r#"{"data":[]}"#),
+            Err(MemoryError::Unavailable)
+        );
+        assert_eq!(parse_list_body("nan", "42"), Err(MemoryError::Unavailable));
+        Ok(())
     }
 
     #[test]
@@ -1372,70 +1359,7 @@ mod tests {
 
     // ---- orchestration against a fake backend --------------------------------
 
-    /// In-memory backend recording calls; `fail` makes every call unavailable.
-    #[derive(Clone, Default)]
-    struct FakeRemote {
-        records: Arc<Mutex<Vec<ConversationRecord>>>,
-        deleted: Arc<Mutex<Vec<String>>>,
-        puts: Arc<Mutex<Vec<Vec<ConversationRecord>>>>,
-        put_reply: Option<&'static str>,
-        pause_put: Option<Arc<tokio::sync::Notify>>,
-        pause_list: Option<Arc<tokio::sync::Notify>>,
-        fail: bool,
-    }
-
-    impl MemoryBackend for FakeRemote {
-        async fn list(&self, _: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
-            if self.fail {
-                return Err(MemoryError::Unavailable);
-            }
-            if let Some(resume) = &self.pause_list {
-                resume.notified().await;
-            }
-            Ok(self
-                .records
-                .lock()
-                .map_err(|_| MemoryError::Unavailable)?
-                .clone())
-        }
-        async fn upsert(&self, _: &str, records: &[ConversationRecord]) -> Result<(), MemoryError> {
-            if self.fail {
-                return Err(MemoryError::Unavailable);
-            }
-            let first = {
-                let mut puts = self.puts.lock().map_err(|_| MemoryError::Unavailable)?;
-                puts.push(records.to_vec());
-                puts.len() == 1
-            };
-            if first && let Some(resume) = &self.pause_put {
-                resume.notified().await;
-            }
-            if let Some(body) = self.put_reply {
-                let response = tauri::http::Response::new(body);
-                return check_upsert(response.into(), records.len()).await;
-            }
-            let mut stored = self.records.lock().map_err(|_| MemoryError::Unavailable)?;
-            for record in records {
-                stored.retain(|r| r.id != record.id);
-                stored.push(record.clone());
-            }
-            Ok(())
-        }
-        async fn delete(&self, _: &str, remote_id: &str) -> Result<(), MemoryError> {
-            if self.fail {
-                return Err(MemoryError::Unavailable);
-            }
-            self.records
-                .lock()
-                .expect("lock")
-                .retain(|r| r.id != remote_id);
-            self.deleted
-                .lock()
-                .expect("lock")
-                .push(remote_id.to_string());
-            Ok(())
-        }
-    }
+    use super::sync_tests::FakeRemote;
 
     type SyncTest = Result<(), Box<dyn std::error::Error>>;
 
@@ -1883,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_between_backends_uses_the_same_abstraction() {
+    fn migration_between_backends_uses_the_same_abstraction() -> SyncTest {
         // local → remote: everything uploads; remote → local: downloads.
         let laptop = TempDir::new().expect("dir");
         let laptop_local = local(&laptop);
@@ -1894,17 +1818,24 @@ mod tests {
         }
         let remote = FakeRemote::default();
         let all = tauri::async_runtime::block_on(laptop_local.list("nan")).expect("list");
-        tauri::async_runtime::block_on(remote.upsert("nan", &all)).expect("upload");
+        tauri::async_runtime::block_on(remote.upsert("nan", &all, &sync_tests::test_gate()))
+            .map_err(memory_error)?;
         assert_eq!(remote.records.lock().expect("lock").len(), 1);
 
         let desktop = TempDir::new().expect("dir");
         let desktop_local = local(&desktop);
         assert!(
-            tauri::async_runtime::block_on(download_remote("nan", &desktop_local, &remote))
-                .expect("download")
+            tauri::async_runtime::block_on(sync_for_test(
+                "nan",
+                &desktop_local,
+                &remote,
+                MemoryMode::Local
+            ))
+            .map_err(memory_error)?
         );
         let views = chat_store::list_conversations(&conn(&desktop), "nan").expect("list");
         assert_eq!(views[0].title, "Mine");
+        Ok(())
     }
 
     #[test]
@@ -1983,6 +1914,7 @@ mod tests {
                 .upsert(
                     "nan",
                     &[record("a", "A", "2026-10-02T00:00:00.000Z", vec![])],
+                    &sync_tests::test_gate(),
                 )
                 .await
                 .expect("upsert");

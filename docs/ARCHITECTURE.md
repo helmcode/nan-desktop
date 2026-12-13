@@ -213,9 +213,21 @@ so a routed image task does not continue blind on the text-only model.
 description). Every row has a persistent UUID, unique within the
 conversation. Edits replace the SQLite row while retaining the UUID.
 A pull keeps the supplied UUIDs and the order of the remote text rows.
+NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
+`uuid`. For omitted IDs the desktop reuses local UUIDs along the unchanged
+prefix (role, normalized creation time and projected text) and generates
+fresh IDs for unmatched turns. Explicit UUIDs take priority.
 `write_remote_conversation` restores device-local data only for the same
 UUID, role, normalized creation time and projected text, including
 attachment placeholders. A later edit can replace a same-named file.
+
+Uploads start under the same lock that publishes a mode change. Switching
+to Local cancels a prepared upload before dispatch. An in-flight upload
+can finish. Acknowledgements are limited to 4 KiB. Both profiles require
+`accepted` to equal the batch size. NaN also requires `skipped` and
+`evicted`. Enterprise may omit both. Either counter, when present, must
+be zero. A partial acknowledgement keeps the batch pending and the UI
+still receives changes from the pull.
 
 ## Telemetry (S8)
 
