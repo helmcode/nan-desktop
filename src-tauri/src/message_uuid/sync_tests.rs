@@ -383,6 +383,57 @@ fn oversized_reply(declared: bool) -> Result<reqwest::Response, MemoryError> {
 
 const HISTORY: &str = r#"[{"id":"download","updated_at":"2026-01-01T00:00:00Z","messages":[{"uuid":"16a89a40-fc07-4519-a679-3b288571c772","role":"user","content":"downloaded"}]}]"#;
 
+#[test]
+fn returning_to_local_during_remote_download_migrates_again() -> Test {
+    use futures_util::FutureExt;
+
+    let dir = TempDir::new()?;
+    let state = MemoryState::default();
+    let local = Some(MemoryMode::Local);
+    assert!(!run(&dir, &state, NAN, &FakeRemote::default(), local)?);
+    assert!(!load_settings(dir.path())?.needs_migration(NAN));
+
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let remote = FakeRemote {
+        list_reply: Some(HISTORY),
+        ..FakeRemote::default()
+    };
+    let resolve = || Ok(dir.path().to_owned());
+    block_on(async {
+        let mut download = std::pin::pin!(run_sync_in(
+            &state,
+            NAN,
+            Some(MemoryMode::Remote),
+            resolve,
+            |_, _| Ok(FakeRemote {
+                pause_list: Some(resume.clone()),
+                ..remote.clone()
+            }),
+        ));
+        assert!(download.as_mut().now_or_never().is_none());
+        assert_eq!(load_settings(dir.path())?.mode, MemoryMode::Remote);
+        let mut switch = std::pin::pin!(run_sync_in(&state, NAN, local, resolve, |_, _| {
+            Ok(remote.clone())
+        }));
+        assert!(switch.as_mut().now_or_never().is_none());
+        assert_eq!(load_settings(dir.path())?.mode, MemoryMode::Local);
+        resume.notify_one();
+        assert!(!download.await?);
+        assert!(switch.await?);
+        Ok::<(), String>(())
+    })?;
+    let db = chat_store::open_db(dir.path())?;
+    assert!(chat_store::find_by_remote_id(&db, "download")?.is_some());
+    assert!(!load_settings(dir.path())?.needs_migration(NAN));
+    let offline = FakeRemote {
+        fail: true,
+        ..FakeRemote::default()
+    };
+    assert!(!run(&dir, &state, NAN, &offline, local)?);
+    assert!(!state.is_unavailable(NAN));
+    Ok(())
+}
+
 fn reject_large_history(profile: &str, response: reqwest::Response) -> Test {
     let dir = TempDir::new()?;
     let id = dirty_chat(&dir, profile)?;

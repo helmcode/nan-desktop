@@ -841,7 +841,13 @@ function ChatShell({
   const [askComputerWide, setAskComputerWide] = useState(false);
 
   const [conversations, setConversations] = useState<ConversationView[]>([]);
-  const [activeConvId, setActiveConvId] = useState<number | null>(null);
+  const [activeConvId, setSelectedId] = useState<number | null>(null);
+  const activeConvRef = useRef<number | null>(null);
+  const setActiveConvId = useCallback((id: number | null) => {
+    // Message loads can finish before React commits the selection.
+    activeConvRef.current = id;
+    setSelectedId(id);
+  }, []);
   const [messages, setMessages] = useState<ChatMessageRow[]>([]);
   const [drafts, setDrafts] = useState<Map<number, string>>(() => new Map());
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
@@ -1092,13 +1098,6 @@ function ChatShell({
   useEffect(() => {
     activeProfileRef.current = overview.active_profile;
   }, [overview.active_profile]);
-  const activeConvRef = useRef<number | null>(activeConvId);
-  // Synced in the commit (layout effect), not after it: at boot the open
-  // conversation and its messages paint together, and a click on a file
-  // chip before passive effects ran keyed the preview to "new chat".
-  useLayoutEffect(() => {
-    activeConvRef.current = activeConvId;
-  }, [activeConvId]);
   // Round 25: videos whose turn ended while their conversation was off
   // screen are checked again (as they are now) when it comes back.
   useEffect(() => {
@@ -1171,14 +1170,19 @@ function ChatShell({
     }
   }, []);
 
+  const messageLoad = useRef(0);
   const loadMessages = useCallback(async (conversationId: number): Promise<void> => {
+    if (activeConvRef.current !== conversationId) return;
+    const request = ++messageLoad.current;
+    const isCurrent = () => activeConvRef.current === conversationId && request === messageLoad.current;
     try {
       const rows = await invoke<ChatMessageRow[]>("messages_list", { conversationId });
+      if (!isCurrent()) return;
       // A conversation still streaming (the user switched away and back)
       // shows its live draft, not the core's in-progress copy of it.
       setMessages(rowsForDisplay(rows, streamingIdsRef.current.has(conversationId)));
     } catch {
-      setMessages([]);
+      if (isCurrent()) setMessages([]);
     }
   }, []);
 
@@ -1288,7 +1292,7 @@ function ChatShell({
       }
       void syncMemory();
     });
-  }, [refreshConversations, loadMessages, syncMemory]);
+  }, [refreshConversations, loadMessages, setActiveConvId, syncMemory]);
 
   // Local skills: listed once; every save/delete updates the list in place.
   useEffect(() => {
@@ -1637,7 +1641,7 @@ function ChatShell({
       setSessionExpired(false);
       void loadMessages(conversationId);
     },
-    [loadMessages],
+    [loadMessages, setActiveConvId],
   );
 
   const toggleSpeak = useCallback(
@@ -1752,7 +1756,7 @@ function ChatShell({
     });
     setImageModes((prev) => withoutKey(prev, NEW_CHAT_KEY));
     composerRef.current?.focus();
-  }, []);
+  }, [setActiveConvId]);
 
   const newChatBtnRef = useRef<HTMLButtonElement | null>(null);
   const sidebar = useSidebarPrefs();
@@ -1764,7 +1768,6 @@ function ChatShell({
         return; // keep the list untouched on failure
       }
       if (activeConvRef.current === conversationId) {
-        activeConvRef.current = null;
         setActiveConvId(null);
         setMessages([]);
       }
@@ -1798,7 +1801,7 @@ function ChatShell({
       newChatBtnRef.current?.focus();
       void syncMemory();
     },
-    [refreshConversations, syncMemory],
+    [refreshConversations, setActiveConvId, syncMemory],
   );
 
   // Deletion is permanent: the chat a confirmation dialog is asking about.
@@ -1960,7 +1963,6 @@ function ChatShell({
     if (!profileId) return null;
     if (activeConvRef.current !== null) return activeConvRef.current;
     const created = await invoke<number>("conversation_create", { profileId });
-    activeConvRef.current = created;
     setActiveConvId(created);
     // Carry a preview opened on the blank chat over to the new row.
     setPreviews((prev) => {
@@ -1982,7 +1984,7 @@ function ChatShell({
     // ...and the skill turned on there.
     setActiveSkills((prev) => adoptActiveSkill(prev, NEW_CHAT_KEY, created));
     return created;
-  }, []);
+  }, [setActiveConvId]);
 
   // Image edits happen in the chat: "Edit" on any chat image (or the
   // composer's "Edit images") opens the edit mode above the composer; the

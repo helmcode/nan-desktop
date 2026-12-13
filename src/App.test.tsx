@@ -324,6 +324,45 @@ describe("Settings as a surface (round 14, S2)", () => {
     expect(invokedWith("memory_sync")).toHaveLength(1);
   });
 
+  it.each([
+    ["success", "New chat", "How can I help?"],
+    ["error", "Notes", "Current notes"],
+    ["success", "Report", "Reopened report"],
+  ])("ignores a late migration %s after navigating to %s", async (result, destination, expected) => {
+    const refresh = Promise.withResolvers<ChatMessageRow[]>();
+    let reportLoads = 0;
+    resetTauri({
+      ...chatHandlers([]),
+      ...settingsHandlers,
+      conversation_list: () => [
+        { id: 7, title: "Report", updated_at: "", last_message: null },
+        { id: 9, title: "Notes", updated_at: "", last_message: null },
+      ],
+      memory_set_mode: () => ({ mode: "local", changed: true }),
+      messages_list: (args) => {
+        if (args?.conversationId === 9) return [{ ...row(2, "user", "Current notes"), conversation_id: 9 }];
+        reportLoads += 1;
+        if (reportLoads === 2) return refresh.promise;
+        return [row(1, "user", reportLoads === 1 ? "Original report" : "Reopened report")];
+      },
+    });
+    renderApp("en");
+    await screen.findByText("Original report");
+    await openSettings("Memory");
+    fireEvent.click(await screen.findByRole("radio", { name: /Only on this device/ }));
+    await waitFor(() => expect(reportLoads).toBe(2));
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
+    if (destination === "Report") fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: destination }));
+    await screen.findByText(expected);
+    await act(async () => {
+      if (result === "error") refresh.reject(new Error("Download failed"));
+      else refresh.resolve([row(1, "user", "Stale report")]);
+    });
+    expect(screen.queryByText("Stale report")).toBeNull();
+    expect(screen.queryByText(expected)).toBeTruthy();
+  });
+
   it("swaps the chat history for the section list and opens the Account section", async () => {
     resetTauri({ ...chatHandlers([row(1, "user", "Keep this chat")]), ...settingsHandlers });
     const { container } = renderApp("en");

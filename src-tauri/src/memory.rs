@@ -737,6 +737,7 @@ async fn run_sync_with_settings<R: MemoryBackend>(
         let mut settings = load_settings(&dir)?;
         if settings.mode != mode {
             settings.mode = mode;
+            settings.migrated.remove(profile_id);
             save_settings(&dir, &settings)?;
         }
         *revision = revision.wrapping_add(1);
