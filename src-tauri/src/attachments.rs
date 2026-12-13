@@ -158,6 +158,12 @@ pub enum AttachError {
     Unreadable,
     /// The app's own data, a credential store or a key file.
     NotAllowed,
+    /// ZIP validation errors are separate from file-level limits and access.
+    ZipEmpty,
+    ZipTooManyEntries,
+    ZipEncrypted,
+    ZipUnsafePath,
+    ZipExpandedTooLarge,
     /// The attachment is unknown (expired or already sent) or a local failure.
     Protocol,
 }
@@ -171,6 +177,11 @@ impl AttachError {
             Self::Unsupported => "unsupported",
             Self::Unreadable => "unreadable",
             Self::NotAllowed => "not_allowed",
+            Self::ZipEmpty => "zip_empty",
+            Self::ZipTooManyEntries => "zip_too_many_entries",
+            Self::ZipEncrypted => "zip_encrypted",
+            Self::ZipUnsafePath => "zip_unsafe_path",
+            Self::ZipExpandedTooLarge => "zip_expanded_too_large",
             Self::Protocol => "protocol",
         }
     }
@@ -941,8 +952,8 @@ fn archive_listing(bytes: &[u8]) -> Result<String, AttachError> {
     }
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| AttachError::Unreadable)?;
-    if archive.is_empty() || archive.len() > 1024 {
-        return Err(AttachError::Unsupported);
+    if archive.len() > 1024 {
+        return Err(AttachError::ZipTooManyEntries);
     }
     let mut total = 0u64;
     let mut listing = String::new();
@@ -953,8 +964,10 @@ fn archive_listing(bytes: &[u8]) -> Result<String, AttachError> {
         let name = file.name().map_err(|_| AttachError::Unreadable)?;
         let lower = name.to_ascii_lowercase();
         let path = Path::new(&lower);
-        if file.encrypted()
-            || file.is_symlink()
+        if file.encrypted() {
+            return Err(AttachError::ZipEncrypted);
+        }
+        if file.is_symlink()
             || file.enclosed_name().is_none()
             || name.contains(['\\', ':'])
             || name.chars().any(char::is_control)
@@ -967,16 +980,19 @@ fn archive_listing(bytes: &[u8]) -> Result<String, AttachError> {
             || READ_SECRETS.iter().any(|secret| path.ends_with(secret))
             || crate::tools::grants::is_sensitive_write_target(None, path)
         {
-            return Err(AttachError::NotAllowed);
+            return Err(AttachError::ZipUnsafePath);
         }
         total = total.saturating_add(file.size());
         if total > 200 * 1024 * 1024 {
-            return Err(AttachError::TooLarge);
+            return Err(AttachError::ZipExpandedTooLarge);
         }
         if !file.is_dir() && listing.len() < 8192 {
             listing.extend(name.chars().take(240));
             listing.push('\n');
         }
+    }
+    if listing.is_empty() {
+        return Err(AttachError::ZipEmpty);
     }
     Ok(listing)
 }
@@ -1905,6 +1921,40 @@ mod tests {
     }
 
     #[test]
+    fn zip_rejections_report_distinct_reasons_to_the_composer() {
+        use crate::video::render::zip_stored;
+        let check = |bytes: &[u8], code: &str| {
+            let error = classify("kit.ZIP", bytes).unwrap_err();
+            assert_eq!(error.as_str(), code);
+            assert_eq!(serde_json::to_value(error).unwrap(), code);
+        };
+        check(&zip_stored(&[], 1024).unwrap(), "zip_empty");
+        check(
+            &zip_stored(&[("folder/".into(), vec![])], 1024).unwrap(),
+            "zip_empty",
+        );
+        let files = (0..1025)
+            .map(|i| (format!("{i}.txt"), vec![]))
+            .collect::<Vec<_>>();
+        check(
+            &zip_stored(&files, 200_000).unwrap(),
+            "zip_too_many_entries",
+        );
+        let bytes = zip_stored(&[("a.txt".into(), vec![0])], 1024).unwrap();
+        // Change the directory metadata only. No password or expanded data is needed.
+        let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        let mut encrypted = bytes.clone();
+        encrypted[6] |= 1;
+        encrypted[central + 8] |= 1;
+        check(&encrypted, "zip_encrypted");
+        let mut large = bytes;
+        let declared = (200u32 * 1024 * 1024 + 1).to_le_bytes();
+        large[22..26].copy_from_slice(&declared);
+        large[central + 24..central + 28].copy_from_slice(&declared);
+        check(&large, "zip_expanded_too_large");
+    }
+
+    #[test]
     fn zip_attachment_rejects_bad_entries_without_unpacking() {
         assert!(classify("broken.zip", b"PK junk").is_err());
         for name in [
@@ -1917,7 +1967,11 @@ mod tests {
             "kit/Library/Keychains/a",
         ] {
             let bytes = crate::video::render::zip_stored(&[(name.into(), vec![0])], 1024).unwrap();
-            assert!(classify("kit.zip", &bytes).is_err(), "{name}");
+            assert_eq!(
+                classify("kit.zip", &bytes).unwrap_err().as_str(),
+                "zip_unsafe_path",
+                "{name}"
+            );
         }
     }
 

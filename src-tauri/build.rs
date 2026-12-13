@@ -73,6 +73,7 @@ const APP_COMMANDS: &[&str] = &[
     "permissions_set_level",
     "permissions_allow_in_chat",
     "preview_read_file",
+    "site_download_save",
     "preview_release_site",
     "preview_reveal_location",
     "web_preview_fetch",

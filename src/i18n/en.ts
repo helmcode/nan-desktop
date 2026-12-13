@@ -871,6 +871,11 @@ export const en = {
     besideChat: "Show beside chat",
     siteCaption: "Isolated preview: the site's code runs apart from the app, with no network access.",
     siteFrame: (name: string) => `Website ${name}`,
+    siteSave: (name: string) => `Save ${name}`,
+    siteInvalid: "Couldn’t read this file. Check that the page is still open and the file is at most 20 MiB.",
+    siteExists: "A file with this name already exists. Choose another name or folder.",
+    siteBusy: "Close the other save dialog and try again.",
+    siteFailed: "Couldn’t save this file. Try another folder or name.",
     artifactUnavailable: "This shared file cannot be shown here. Open it in your browser.",
     artifactGone: "This shared link is not available. It may have expired or been removed.",
   },
@@ -1193,6 +1198,18 @@ export const en = {
       too_many: "You can attach up to 10 files per message.",
       too_large: (name: string) =>
         `"${name}" is too large. Images can be up to 10 MB and documents up to 20 MB.`,
+      zip_empty: (name: string) => `"${name}" is empty. Add at least one file and compress it again.`,
+      zip_too_many_entries: (name: string) =>
+        `"${name}" contains more than 1,024 files and folders. Split it into smaller archives.`,
+      zip_encrypted: (name: string) => `"${name}" contains encrypted files. Create a copy without a password.`,
+      zip_unsafe_path: (name: string) =>
+        `"${name}" contains links or unsupported paths. Compress only the files you want to share, leaving out links and private files.`,
+      zip_expanded_too_large: (name: string) =>
+        `"${name}" exceeds 200 MiB when unpacked. Split it into smaller archives.`,
+      zip_compressed_too_large: (name: string) =>
+        `"${name}" exceeds the 20 MiB compressed size limit. Split it into smaller archives.`,
+      zip_protected: (name: string) => `"${name}" is in a protected location. Choose a file from your Documents folder.`,
+      zip_unreadable: (name: string) => `Could not open "${name}". Check that it is a valid compressed file and you can open it.`,
       total_too_large: "These files are too large together. Remove one and try again.",
       unsupported: (name: string) =>
         `"${name}" cannot be read. Try an image, a PDF, a Word document, a spreadsheet, a ZIP or a text file.`,

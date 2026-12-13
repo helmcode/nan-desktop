@@ -66,11 +66,18 @@ through the same private channel; we route them to the right team.
   same device, even of the same tenant, sees nothing of yours.
 - **Websites built by the assistant are isolated.** A site written by the
   `write_website` tool is previewed from its own `nan-site:` scheme inside an
-  `<iframe sandbox="allow-scripts allow-downloads">` (opaque origin, no `allow-same-origin`)
+  `<iframe sandbox="allow-scripts">` (opaque origin, no `allow-same-origin`)
   with a CSP header of `default-src 'none'; connect-src 'none'`: its scripts
   reach neither the app, nor storage, nor the Tauri bridge, nor the network.
-  HTML can initiate downloads, including files embedded in the page.
-  Implementation in `src-tauri/src/site_preview.rs`.
+  The main WebView refuses direct downloads. The app only accepts file
+  offers from the current opaque website or document frame. Embedded
+  download links (`data:` or locally created `blob:`) can offer up to
+  20 MiB. The user must click Save in the app and choose a new destination
+  in a native dialog. The core sanitizes the suggested name, verifies the
+  registered page before and after the dialog, and refuses to overwrite
+  files. The frame never receives the chosen path. Shared pages opened in
+  a browser use that browser's own download controls.
+  See `src-tauri/src/site_preview.rs` and `src-tauri/src/site_download.rs`.
 - **Videos are isolated, network-free and rendered only on our servers.**
   Video projects live in the signed-in user's realm (`videos/<id>/`); the
   renderer names projects by id and never sends a path or HTML (picked files
@@ -842,8 +849,9 @@ Files attached to a message (`src-tauri/src/attachments.rs`):
   rejects encrypted entries, symlinks and sensitive paths, and puts a
   copy in the conversation's session folder. The assistant receives a
   bounded list of names and a temporary path. Local tools need their
-  usual permissions to work with that copy. The archive is unavailable
-  after the session changes. Attach it again to resume work. The original
+  usual permissions to work with that copy. The session grant expires when
+  the session changes. The temporary file can remain on disk until the
+  operating system clears it. Attach it again to resume work. The original
   bytes and listing are excluded from account memory sync.
 - **Drops** are staged only while the chat composer is on screen and no
   drag that started inside the page is in progress (WebKitGTK may report

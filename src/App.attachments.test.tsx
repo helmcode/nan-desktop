@@ -140,6 +140,29 @@ describe("composer attachments", () => {
     );
   });
 
+  describe.each(["es", "en"] as const)("ZIP rejection messages in %s", (locale) => {
+    it.each([
+      ["zip_empty", "está vacío", "is empty"],
+      ["zip_too_many_entries", "1.024 archivos y carpetas", "1,024 files and folders"],
+      ["zip_encrypted", "sin contraseña", "without a password"],
+      ["zip_unsafe_path", "rutas no permitidas", "unsupported paths"],
+      ["zip_expanded_too_large", "200 MiB al descomprimir", "200 MiB when unpacked"],
+      ["too_large", "20 MiB comprimido", "20 MiB compressed"],
+      ["not_allowed", "ubicación protegida", "protected location"],
+      ["unsupported", "archivo comprimido válido", "valid compressed file"],
+      ["unreadable", "archivo comprimido válido", "valid compressed file"],
+    ])("explains %s without suggesting another format", async (reason, es, en) => {
+      resetTauri(handlers());
+      render(<I18nProvider initial={locale}><App /></I18nProvider>);
+      await screen.findByText("¿Qué tal?");
+      act(() => emit("attachments://dropped", { staged: [], rejected: [{ name: "kit.ZIP", reason }] }));
+      const message = (await screen.findByRole("alert")).textContent;
+      expect(message).toContain("kit.ZIP");
+      expect(message).toContain(locale === "es" ? es : en);
+      expect(message).not.toMatch(/Prueba con|Try an image/);
+    });
+  });
+
   it("a refused send gives the files back and says why in plain words", async () => {
     resetTauri(
       handlers({

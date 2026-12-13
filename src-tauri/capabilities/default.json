@@ -73,6 +73,7 @@
     "allow-permissions-set-level",
     "allow-permissions-allow-in-chat",
     "allow-preview-read-file",
+    "allow-site-download-save",
     "allow-preview-release-site",
     "allow-preview-reveal-location",
     "allow-web-preview-fetch",
