@@ -641,6 +641,60 @@ fn sixty_rounds_keep_the_latest_preview_and_reuse_its_id() -> Result<(), &'stati
 }
 
 #[test]
+fn attachment_pages_share_the_reply_budget_and_remain_readable()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::attachments::{AttachmentKind, AttachmentRecord};
+    use crate::{chat_store, compaction::read_attachment};
+
+    let conn = rusqlite::Connection::open_in_memory()?;
+    chat_store::ensure_schema(&conn)?;
+    let conversation = chat_store::insert_conversation(&conn, "nan", "Documents")?;
+    let mut reply = Reply::new();
+    let mut first = String::new();
+    for doc in 0..4 {
+        let id = format!("doc{doc}");
+        let record = AttachmentRecord {
+            id: id.clone(),
+            kind: AttachmentKind::Text,
+            name: format!("{id}.txt"),
+            size: 50_000,
+            path: None,
+            text: Some("x".repeat(50_000)),
+            truncated: false,
+            description: None,
+            vision_rejected: false,
+        };
+        chat_store::insert_user_message(&conn, conversation, "Read this", &[record])?;
+        for page in 0..6 {
+            let mut action = call(doc * 6 + page, read_attachment::TOOL_NAME);
+            action.arguments = json!({"id": id, "offset": page * 8_000}).to_string();
+            let raw = read_attachment::run(&conn, conversation, &action.arguments);
+            assert_eq!(serde_json::from_str::<Value>(&raw)?["ok"], true);
+            let boundary = reply.messages.len();
+            if boundary == 0 {
+                first.clone_from(&raw);
+            }
+            reply.append(&[action], std::slice::from_ref(&raw));
+            let batches = reply.tracker.masked_batches;
+            reply.next();
+            assert_eq!(text(&reply.messages[boundary + 1]), raw);
+            if reply.tracker.masked_batches > batches {
+                assert!(cost(&reply.messages[..boundary]) <= 25_000);
+            }
+        }
+    }
+    reply.check_pairs();
+    let older = cost(&reply.messages[..reply.messages.len() - 2]);
+    assert!(older <= 50_000, "{older} tokens in older attachment pages");
+    assert_eq!(reply.tracker.masked_batches, 1);
+    let marker = &reply.messages[1];
+    assert!(text(marker).contains("read_tool_output"));
+    let args = json!({"id": output_id(marker)?, "limit": 16_000}).to_string();
+    assert_eq!(read_output::read(&reply.budget.store, &args)?, first);
+    Ok(())
+}
+
+#[test]
 fn batches_are_strict_oldest_first_and_stable() -> Result<(), &'static str> {
     let mut reply = Reply::new();
     for i in 0..16 {

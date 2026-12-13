@@ -75,6 +75,7 @@ fn covered(name: &str) -> bool {
             | "delete_path"
             | "run_command"
             | crate::web_search::TOOL_NAME
+            | crate::compaction::read_attachment::TOOL_NAME
             | read_output::TOOL_NAME
     ) || crate::browser::tools::is_browser_tool(name)
 }
