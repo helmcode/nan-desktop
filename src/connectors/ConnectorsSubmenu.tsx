@@ -82,22 +82,23 @@ function ConnectorRow({
   const t = useT();
   const m = t.connectors.menu;
   const origin = connector.origin === "org" ? m.org : connector.origin === "shared" ? m.shared : null;
-  // Off until authorized; turning it on starts the authorization.
+  const unauthorized = connector.status.state === "needs_authorization";
   const authorizable = awaitsAuthorization(connector);
-  const attention =
-    connector.status.state === "needs_authorization"
-      ? t.connectors.status.needsAuthorization
-      : connector.status.state === "error"
-        ? m.cannotConnect
-        : null;
+  const locked = unauthorized && !authorizable;
+  const attention = unauthorized
+    ? t.connectors.status.needsAuthorization
+    : connector.status.state === "error"
+      ? m.cannotConnect
+      : null;
   return (
     <div className="connector-menu-row">
       <SubmenuSwitch
         icon={<ConnectorMark name={connector.name} url={connector.url} />}
         label={connector.name}
         aside={origin}
-        on={connector.enabled && !authorizable}
-        autoFocus={autoFocus}
+        on={connector.enabled && !unauthorized}
+        disabled={locked}
+        autoFocus={autoFocus && !locked}
         onClick={authorizable ? onAuthorize : onToggle}
       />
       {attention && !authorizable && (
@@ -105,6 +106,7 @@ function ConnectorRow({
           type="button"
           role="menuitem"
           className="connector-menu-status"
+          autoFocus={autoFocus && locked}
           aria-label={t.connectors.connectedNotice(connector.name, attention)}
           onClick={onManage}
         >

@@ -6,9 +6,9 @@
 //! reconnects with exponential backoff. Every state change emits
 //! `connectors://changed`.
 //!
-//! Changes to `connectors.json` are serialized by the `writing` lock: the
-//! next file is built on a copy, written off the async runtime, and only
-//! then becomes the state, so a failed write changes nothing.
+//! The `writing` lock serializes changes to `connectors.json`. User edits
+//! take effect after a successful write. Authentication outcomes apply
+//! even when their markers cannot be saved.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -286,14 +286,22 @@ impl Manager {
             Some(slot) => *slot = def.clone(),
             None => next.connectors.push(def.clone()),
         }
-        let enabled = next
+        let prefs = next
             .prefs
             .entry(def.id.clone())
             .or_insert_with(|| ConnectorPrefs {
                 enabled: true,
                 ..ConnectorPrefs::default()
-            })
-            .enabled;
+            });
+        prefs.pending_setup =
+            (current.is_none() || prefs.pending_setup) && test == TestResult::NeedsAuthorization;
+        if def.auth != AuthKind::None
+            || matches!(test, TestResult::Connected { .. })
+            || current.as_ref().is_some_and(|old| old.url != def.url)
+        {
+            prefs.auth_blocked = false;
+        }
+        let enabled = prefs.enabled;
 
         let (stored_def, stored_draft, previous) = (def.clone(), draft, current.clone());
         let stored = self
@@ -360,7 +368,11 @@ impl Manager {
         let mut cleanup = Ok(());
         let state = match change {
             Change::SetEnabled { id, enabled } => {
-                prefs_mut(&mut next, &id)?.enabled = enabled;
+                let prefs = prefs_mut(&mut next, &id)?;
+                if enabled && prefs.auth_blocked {
+                    return Ok(self.snapshot().await);
+                }
+                prefs.enabled = enabled;
                 let mut state = self.inner.commit(&realm, next).await?;
                 if enabled {
                     self.inner.start(&mut state, &id);
@@ -456,9 +468,10 @@ impl Inner {
         }
         let file = match &realm {
             Some(realm) => {
-                let dir = realm.dir.clone();
+                let inner = Arc::clone(self);
+                let realm = realm.clone();
                 let Ok(file) =
-                    tauri::async_runtime::spawn_blocking(move || store::load(&dir)).await
+                    tauri::async_runtime::spawn_blocking(move || inner.load_realm(&realm)).await
                 else {
                     return;
                 };
@@ -485,6 +498,40 @@ impl Inner {
         (self.deps.notify)();
     }
 
+    /// Discard interrupted additions before starting supervisors. Tokens can
+    /// reach the vault just before the completion flag reaches the file.
+    fn load_realm(&self, realm: &RealmRef) -> ConnectorsFile {
+        let mut file = store::load(&realm.dir);
+        if !file.prefs.values().any(|prefs| prefs.pending_setup) {
+            return file;
+        }
+        let Ok(vault) = (self.deps.vault)() else {
+            return file;
+        };
+        let secrets = Secrets::new(vault, &realm.hash);
+        file.connectors.retain(|def| {
+            let Some(prefs) = file.prefs.get_mut(&def.id) else {
+                return true;
+            };
+            if !prefs.pending_setup || def.origin != Origin::Mine || def.auth != AuthKind::Automatic
+            {
+                return true;
+            }
+            match vault.get(&secrets.oauth_account(&def.id)) {
+                Ok(Some(_)) => prefs.pending_setup = false,
+                Ok(None) if secrets.delete_all(def).is_ok() => {
+                    file.prefs.remove(&def.id);
+                    return false;
+                }
+                _ => {}
+            }
+            true
+        });
+        // A failed write leaves the marker in place for the next load.
+        let _ = store::save(&realm.dir, &file);
+        file
+    }
+
     /// Write `next` to the realm, then make it the state. On a failed write
     /// the state is unchanged. The caller holds `writing`.
     async fn commit(
@@ -492,14 +539,17 @@ impl Inner {
         realm: &RealmRef,
         next: ConnectorsFile,
     ) -> Result<MutexGuard<'_, State>, String> {
-        let dir = realm.dir.clone();
-        let written = next.clone();
-        tauri::async_runtime::spawn_blocking(move || store::save(&dir, &written))
-            .await
-            .map_err(|e| e.to_string())??;
+        Self::persist(realm, next.clone()).await?;
         let mut state = self.state.lock().await;
         state.file = next;
         Ok(state)
+    }
+
+    async fn persist(realm: &RealmRef, file: ConnectorsFile) -> Result<(), String> {
+        let dir = realm.dir.clone();
+        tauri::async_runtime::spawn_blocking(move || store::save(&dir, &file))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     /// Run vault work off the async runtime.
@@ -610,8 +660,7 @@ impl Inner {
             };
             let reason = match error {
                 ConnectError::NeedsAuthorization => {
-                    self.set_status(&id, generation, Status::NeedsAuthorization)
-                        .await;
+                    self.needs_authorization(&sup.def, generation).await;
                     return;
                 }
                 ConnectError::Failed(reason) if !reason.retryable() => {
@@ -724,6 +773,37 @@ impl Inner {
             Err(ConnectError::NeedsAuthorization) => TestResult::NeedsAuthorization,
             Err(ConnectError::Failed(reason)) => TestResult::Failed { reason },
         }
+    }
+
+    /// Automatic connectors can authorize in the browser. A connector with
+    /// no authentication stays off until its settings are corrected.
+    async fn needs_authorization(&self, def: &ConnectorDef, generation: u64) {
+        let id = &def.id;
+        if def.auth != AuthKind::None {
+            self.set_status(id, generation, Status::NeedsAuthorization)
+                .await;
+            return;
+        }
+        let _writing = self.writing.lock().await;
+        let mut state = self.state.lock().await;
+        if state
+            .live
+            .get(id)
+            .is_none_or(|live| live.generation != generation)
+        {
+            return;
+        }
+        let Some(realm) = state.realm.clone() else {
+            return;
+        };
+        let prefs = state.file.prefs.entry(id.clone()).or_default();
+        prefs.enabled = false;
+        prefs.auth_blocked = true;
+        state.live.remove(id);
+        let file = state.file.clone();
+        drop(state);
+        let _ = Self::persist(&realm, file).await;
+        (self.deps.notify)();
     }
 
     /// Update the status if `generation` is still the running one. Returns
@@ -875,6 +955,7 @@ fn snapshot_of(state: &State) -> Snapshot {
             let live = state.live.get(&def.id).filter(|_| prefs.enabled);
             let status = match live {
                 Some(live) => live.status.clone(),
+                None if prefs.auth_blocked => Status::NeedsAuthorization,
                 None if prefs.enabled => Status::Connecting,
                 None => Status::Off,
             };

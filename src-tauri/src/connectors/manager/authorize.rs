@@ -95,7 +95,17 @@ impl Manager {
         };
         let realm = started.realm.clone();
         let outcome = self.run_authorization(started, ticket, stop).await;
+        self.finish_authorization(id, ticket, realm, outcome).await
+    }
 
+    pub(super) async fn finish_authorization(
+        &self,
+        id: &str,
+        ticket: u64,
+        realm: RealmRef,
+        outcome: Result<AuthorizeOutcome, String>,
+    ) -> Result<AuthorizeOutcome, String> {
+        let _writing = self.inner.writing.lock().await;
         let mut state = self.inner.state.lock().await;
         // Stored tokens are the connector's authorization even when a cancel
         // arrived after they were committed.
@@ -105,7 +115,14 @@ impl Manager {
         }
         state.authorizations.forget(id, ticket);
         let outcome = outcome?;
+        let mut completed = None;
         if state.realm.as_ref() == Some(&realm) {
+            if authorized
+                && let Some(prefs) = state.file.prefs.get_mut(id).filter(|p| p.pending_setup)
+            {
+                prefs.pending_setup = false;
+                completed = Some(state.file.clone());
+            }
             state
                 .authorizations
                 .limiter
@@ -115,6 +132,10 @@ impl Manager {
             }
         }
         drop(state);
+        if let Some(file) = completed {
+            // The vault confirms completion on reload if the marker remains on disk.
+            let _ = Inner::persist(&realm, file).await;
+        }
         (self.inner.deps.notify)();
         Ok(outcome)
     }

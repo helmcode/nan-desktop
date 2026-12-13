@@ -99,7 +99,10 @@ export function ConnectorsSettings({ onBack }: { onBack: () => void }) {
               <ConnectorCard
                 key={connector.id}
                 connector={connector}
-                onChange={(next) => void change(next)}
+                onChange={(next) => {
+                  setNotice("");
+                  void change(next);
+                }}
                 onEdit={(target) => setForm(formFor(target))}
               />
             ))}

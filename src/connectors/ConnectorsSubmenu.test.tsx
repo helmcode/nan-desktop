@@ -85,6 +85,22 @@ describe("the Connectors submenu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Tracker: Can't connect" })).toBeTruthy();
   });
 
+  it("locks the unauthorized no-auth switch off and keeps the settings shortcut available", async () => {
+    current = snapshot({
+      connectors: [connector({ auth: "none", status: { state: "needs_authorization" } })],
+    });
+    const manage = setup();
+    const menu = await expand();
+    const docs = await within(menu).findByRole("menuitemcheckbox", { name: /Docs/ });
+    expect(docs.getAttribute("aria-checked")).toBe("false");
+    expect(docs).toHaveProperty("disabled", true);
+    docs.click();
+    expect(invokedWith("connectors_change")).toEqual([]);
+    expect(invokedWith("connectors_authorize")).toEqual([]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Docs: Needs authorization" }));
+    expect(manage).toHaveBeenCalledOnce();
+  });
+
   it("shows an unauthorized automatic connector off, and its switch opens the browser to authorize it", async () => {
     current = snapshot({
       connectors: [connector({ name: "Notes", auth: "automatic", status: { state: "needs_authorization" } })],

@@ -1381,7 +1381,8 @@ export const es: Strings = {
     },
     card: {
       enabled: (name: string) => `Usar ${name}`,
-      tools: (count: number) => (count === 1 ? "1 herramienta" : `${count} herramientas`),
+      tools: (count: number) => (count === 1 ? "1 herramienta activa" : `${count} herramientas activas`),
+      changeAuth: "Edita este conector para cambiar el método de autenticación.",
       tool: (name: string) => `Usar la herramienta ${name}`,
       noTools: "Este servidor no ofrece herramientas.",
       refresh: "Actualizar herramientas",

@@ -42,6 +42,14 @@
   gap: 12px;
 }
 
+.connector-card-head .switch-row:has(input:disabled) {
+  cursor: default;
+}
+
+.connector-card-head input:disabled + .switch-track {
+  opacity: 0.45;
+}
+
 .connector-status {
   display: inline-flex;
   align-items: center;
