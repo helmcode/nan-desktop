@@ -1954,6 +1954,48 @@ fn sync_cancels_only_runs_started_before_a_parent_revision()
 }
 
 #[test]
+fn sync_keeps_a_delayed_report_only_if_its_parent_turn_survives()
+-> Result<(), Box<dyn std::error::Error>> {
+    for keep_parent in [true, false] {
+        let db = db()?;
+        let state = SubagentState::default();
+        let (conn, id) = (&db.conn, db.conversation_id);
+        chat_store::insert_message(conn, id, "user", "First", None)?;
+        let parent = chat_store::insert_message(conn, id, "assistant", "Launching", None)?;
+        let run = admit_from(&state, &db, Some(parent))?;
+        state.user_sent(id);
+        chat_store::insert_message(conn, id, "user", "Second", None)?;
+        chat_store::insert_message(conn, id, "assistant", "Answered", None)?;
+        settle_run(&state, run, &completed("First result")).ok_or("missing run")?;
+        let report = result_rows(&db)?.pop().ok_or("missing report")?;
+
+        let (_, mut remote) = crate::memory::export_records(conn, "nan", "desktop", false)
+            .map_err(|err| format!("{err:?}"))?
+            .pop()
+            .ok_or("missing conversation")?;
+        remote.updated_at = "2099-01-01T00:00:00.000Z".into();
+        if keep_parent {
+            remote.messages.truncate(2);
+        } else {
+            remote.messages.drain(..2);
+        }
+        assert!(
+            crate::memory::merge_records(conn, "nan", &[remote])
+                .map_err(|err| format!("{err:?}"))?
+        );
+        let rows = result_rows(&db)?;
+        assert_eq!(rows.len(), usize::from(keep_parent));
+        if keep_parent {
+            assert_eq!(rows[0].id, report.id);
+        }
+        assert_eq!(pending(&db)?, keep_parent);
+        assert_eq!(delivered(&db, run)?, !keep_parent);
+    }
+    take_reported();
+    Ok(())
+}
+
+#[test]
 fn sync_discarded_results_stay_out_of_the_inbox_and_recovery()
 -> Result<(), Box<dyn std::error::Error>> {
     let db = db()?;

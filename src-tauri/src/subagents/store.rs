@@ -258,6 +258,19 @@ pub fn forget_from(
     Ok(())
 }
 
+/// Recorded parent replies by run id for one conversation.
+pub fn run_parents(
+    conn: &Connection,
+    conversation_id: i64,
+) -> rusqlite::Result<std::collections::HashMap<i64, i64>> {
+    conn.prepare_cached(
+        "SELECT id, parent_message_id FROM subagent_runs
+         WHERE conversation_id = ?1 AND parent_message_id IS NOT NULL",
+    )?
+    .query_map([conversation_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
 /// A synced revision keeps its row id. Cancel its running children in the
 /// same transaction so settlement and recovery cannot append stale reports.
 pub fn cancel_for_revised_parents(

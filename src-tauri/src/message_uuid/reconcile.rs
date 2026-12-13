@@ -33,8 +33,9 @@ pub(crate) fn reconcile(
     // Gap zero holds local rows preceding the first such message.
     let mut gaps: HashMap<usize, Vec<i64>> = HashMap::new();
     let mut gap = 0;
-    // Reports belong to a prompt and its replies. A new prompt starts
-    // an independent turn, even if an earlier turn disappears.
+    // A report can arrive several turns after the reply that launched it.
+    let parents = crate::subagents::store::run_parents(tx, conversation)?;
+    let mut intact_replies = HashMap::new();
     let mut intact_turn = false;
     let mut discarded_runs = Vec::new();
     {
@@ -47,16 +48,22 @@ pub(crate) fn reconcile(
         while let Some(row) = rows.next()? {
             let id: i64 = row.get("id")?;
             if row.get::<_, bool>("local_only")? {
-                if !intact_turn && row.get::<_, String>("role")? == crate::subagents::RESULT_ROLE {
-                    if let Some(run) =
-                        crate::subagents::child::result_run_id(&row.get::<_, String>("content")?)
-                    {
-                        discarded_runs.push(run);
-                    }
-                    removed.push(id);
-                } else {
-                    gaps.entry(gap).or_default().push(id);
+                let mut local_gap = gap;
+                if row.get::<_, String>("role")? == crate::subagents::RESULT_ROLE {
+                    let run =
+                        crate::subagents::child::result_run_id(&row.get::<_, String>("content")?);
+                    let anchor = match run.and_then(|run| parents.get(&run)) {
+                        Some(parent) => intact_replies.get(parent).copied(),
+                        None => intact_turn.then_some(gap),
+                    };
+                    let Some(parent_gap) = anchor else {
+                        discarded_runs.extend(run);
+                        removed.push(id);
+                        continue;
+                    };
+                    local_gap = gap.max(parent_gap);
                 }
+                gaps.entry(local_gap).or_default().push(id);
             } else if let Some(&index) = incoming.get(&row.get::<_, String>("uuid")?) {
                 let unchanged = same_revision(row, &messages[index])?;
                 if !unchanged {
@@ -66,6 +73,9 @@ pub(crate) fn reconcile(
                 intact_turn = unchanged && (prompt || (intact_turn && gap == index));
                 matched[index] = Some((id, unchanged));
                 gap = index + 1;
+                if intact_turn && !prompt && !parents.is_empty() {
+                    intact_replies.insert(id, gap);
+                }
             } else {
                 intact_turn = false;
                 removed.push(id);
