@@ -136,8 +136,31 @@ describe("composer attachments", () => {
     await screen.findByText("foto.jpg");
     expect(screen.queryByText("Suelta los archivos aquí para adjuntarlos")).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain(
-      "No se puede leer «programa.exe». Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.",
+      "No se puede leer «programa.exe». Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.",
     );
+  });
+
+  describe.each(["es", "en"] as const)("ZIP rejection messages in %s", (locale) => {
+    it.each([
+      ["zip_empty", "está vacío", "is empty"],
+      ["zip_too_many_entries", "1.024 archivos y carpetas", "1,024 files and folders"],
+      ["zip_encrypted", "sin contraseña", "without a password"],
+      ["zip_unsafe_path", "rutas no permitidas", "unsupported paths"],
+      ["zip_expanded_too_large", "200 MiB al descomprimir", "200 MiB when unpacked"],
+      ["too_large", "20 MiB comprimido", "20 MiB compressed"],
+      ["not_allowed", "ubicación protegida", "protected location"],
+      ["unsupported", "archivo comprimido válido", "valid compressed file"],
+      ["unreadable", "archivo comprimido válido", "valid compressed file"],
+    ])("explains %s without suggesting another format", async (reason, es, en) => {
+      resetTauri(handlers());
+      render(<I18nProvider initial={locale}><App /></I18nProvider>);
+      await screen.findByText("¿Qué tal?");
+      act(() => emit("attachments://dropped", { staged: [], rejected: [{ name: "kit.ZIP", reason }] }));
+      const message = (await screen.findByRole("alert")).textContent;
+      expect(message).toContain("kit.ZIP");
+      expect(message).toContain(locale === "es" ? es : en);
+      expect(message).not.toMatch(/Prueba con|Try an image/);
+    });
   });
 
   it("a refused send gives the files back and says why in plain words", async () => {
@@ -281,7 +304,7 @@ describe("composer attachments", () => {
     const reading = screen.getByText("notas.md").closest("li");
     expect(reading?.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("alert").textContent).toContain(
-      "«x.key» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.",
+      "«x.key» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Cerrar aviso" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

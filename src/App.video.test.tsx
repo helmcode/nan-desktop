@@ -165,29 +165,38 @@ describe("R-V1: videos in the shell", () => {
 
   it("queues the fix request while a reply runs, and sends it after, with its context", async () => {
     lintResult.problems = [{ file: "compositions/intro.html", severity: "error", code: "missing_root", message: "x" }];
+    // Keep the real editor, queue and send path. A single scene is enough
+    // for the lint action. Wait for IPC and the actual controls directly,
+    // avoiding repeated accessible-name walks across the entire editor.
+    const fixture = project();
+    fixture.meta.scenes = fixture.meta.scenes.slice(0, 1);
+    fixture.meta.variables = [];
+    resetTauri({ ...HANDLERS, video_get: () => fixture });
     render(
       <I18nProvider initial="es">
         <App />
       </I18nProvider>,
     );
-    const box = await openedComposer();
+    await screen.findByText("hazme un vídeo");
+    const box = screen.getByLabelText("Mensaje");
     fireEvent.change(box, { target: { value: "primera" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
-    await screen.findByRole("button", { name: "Detener" });
+    expect(invokedWith("chat_send")).toHaveLength(1);
     fireEvent.change(box, { target: { value: "Mi borrador" } });
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
-    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
-    fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Pedir al asistente que lo arregle" }));
-    // Queued like any message sent meanwhile; the draft stays.
-    const queue = await screen.findByRole("region", { name: "Mensajes en cola" });
+    const pane = await screen.findByLabelText("Vista previa");
+    await act(async () => {
+      fireEvent.click(await within(pane).findByText("Editar vídeo"));
+    });
+    fireEvent.click(await screen.findByText("Pedir al asistente que lo arregle"));
+    const queue = await screen.findByLabelText("Mensajes en cola");
     expect(within(queue).getByText("Arregla los problemas que ha encontrado la revisión automática de este vídeo.")).toBeTruthy();
-    expect(((await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement).value).toBe("Mi borrador");
-    expect(invokedWith("chat_send").length).toBe(1);
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("Mi borrador");
+    expect(invokedWith("chat_send")).toHaveLength(1);
     await act(async () => emit("chat://done", { conversation_id: 7, reason: "stop" }));
-    await waitFor(() => expect(invokedWith("chat_send").length).toBe(2));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(2));
     const sent = invokedWith("chat_send")[1]!;
     expect(sent.content).toBe("Arregla los problemas que ha encontrado la revisión automática de este vídeo.");
     expect(sent.videoContext).toEqual({ project_id: PROJECT_ID, title: "Promo", problems: ["missing_root"] });
@@ -289,8 +298,10 @@ describe("R-V1: videos in the shell", () => {
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
     const pane = await screen.findByRole("complementary", { name: "Vista previa" });
     fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
+    // The initial format selection runs before the quota arrives.
+    await screen.findByText(/Te quedan 120 min de exportación/);
     fireEvent.click(await screen.findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(screen.getByRole("button", { name: "Exportar 2 MP4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Exportar 2 MP4" }));
     // The own format goes at once; only the other one is checked.
     await waitFor(() => expect(invokedWith("video_export_start").map((a) => a!.aspect)).toEqual(["16:9"]));
     expect(layout.calls).toEqual([["nan", PROJECT_ID, ["9:16"], expect.anything()]]);
@@ -332,8 +343,10 @@ describe("R-V1: videos in the shell", () => {
     fireEvent.click(await within(pane).findByRole("button", { name: "Exportar" }));
     if (lastChangedIn !== 7)
       await act(async () => emit("video://changed", { conversation_id: lastChangedIn, project_id: PROJECT_ID, title: "Promo" }));
+    // The initial format selection runs before the quota arrives.
+    await within(pane).findByText(/Te quedan 120 min de exportación/);
     fireEvent.click(await within(pane).findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(within(pane).getByRole("button", { name: "Exportar 2 MP4" }));
+    fireEvent.click(await within(pane).findByRole("button", { name: "Exportar 2 MP4" }));
     await within(pane).findByText(/El formato vertical \(9:16\) necesita ajustes/);
     return pane;
   }

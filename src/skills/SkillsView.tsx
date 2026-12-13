@@ -109,7 +109,11 @@ const PEOPLE_SEARCH_DELAY_MS = 250;
  * but no summary arrived (the chat's start was copied instead). `proposed`:
  * the model called save_chat_as_skill without the user asking for it.
  */
-export type SkillFormDraft = SkillDraft & { origin?: "fallback" | "proposed" };
+export type SkillFormDraft = SkillDraft & {
+  origin?: "fallback" | "proposed";
+  /** The linked copy received a suffix to preserve an existing local skill. */
+  linkedCopyTitle?: string;
+};
 
 /** The review hint above a form opened from a chat. */
 export function reviewHintFor(
@@ -251,13 +255,15 @@ export function SkillsView({
               setTab("mine");
               setNotice(s.team.duplicated(created.title));
             }}
-            onEditOwn={(skill, created) => {
+            onEditOwn={(skill, created, originalTitle) => {
               // A new linked copy joins the list first; then its form opens
               // (both land in the same render, so the form wins).
               if (created) onSaved(skill);
               setTab("mine");
               setNotice("");
-              onFormChange(draftFromSkill(skill));
+              const draft: SkillFormDraft = draftFromSkill(skill);
+              if (created && skill.title !== cleanTitle(originalTitle)) draft.linkedCopyTitle = skill.title;
+              onFormChange(draft);
             }}
           />
         ) : (
@@ -475,6 +481,11 @@ function personDetail(person: Person): string {
   return name && person.email && name.toLowerCase() !== person.email.toLowerCase() ? person.email : "";
 }
 
+function TeamSharingDeclined() {
+  const s = useT().skills.team;
+  return <span className="skill-badge skill-badge-rejected">{s.teamSharingDeclined}</span>;
+}
+
 function ShareBadge({ state }: { state: ShareState }) {
   const s = useT().skills.team;
   const label =
@@ -487,9 +498,11 @@ function ShareBadge({ state }: { state: ShareState }) {
           : state.kind === "rejected"
             ? s.statusRejected
             : s.statusHidden;
-  // Round 17 (S3): a share still awaiting an admin says so, with the why in
-  // a tooltip (and in the badge's text for assistive tech). The next sync
-  // that brings the row approved or rejected replaces it.
+  // Only the request to reach the whole team was declined. Existing
+  // recipients keep their access to the previously approved version.
+  if ((state.kind === "rejected" || (state.kind === "approved" && state.reason)) && state.audience === "people") {
+    return <TeamSharingDeclined />;
+  }
   if (state.kind === "approved" && state.audience === "people") {
     return <span className="skill-badge skill-badge-approved">{s.statusSharedWith(state.recipients.length)}</span>;
   }
@@ -1025,7 +1038,7 @@ function TeamPanel({
   onDuplicated: (created: Skill) => void;
   /** Bug fix: open the author's own team skill in the form (`created`: a
    *  new linked local copy was made for it). */
-  onEditOwn: (skill: Skill, created: boolean) => void;
+  onEditOwn: (skill: Skill, created: boolean, originalTitle: string) => void;
 }) {
   const { t, locale } = useI18n();
   const s = t.skills.team;
@@ -1124,7 +1137,7 @@ function TeamPanel({
       return;
     }
     if (result.view !== team.state.view) team.onState({ ...team.state, view: result.view });
-    onEditOwn(result.skill, result.created);
+    onEditOwn(result.skill, result.created, meta.title);
   };
 
   const duplicate = async (meta: TeamMeta): Promise<void> => {
@@ -1275,6 +1288,9 @@ function TeamPanel({
                 <div className="skill-text">
                   <p className="skill-title">
                     {meta.title}
+                    {meta.mine && meta.audience === "people" && (meta.status === "rejected" || meta.reject_reason) && (
+                      <TeamSharingDeclined />
+                    )}
                     {meta.featured && (
                       <>
                         {" "}
@@ -1430,6 +1446,9 @@ function SkillForm({
         void save();
       }}
     >
+      {form.linkedCopyTitle && (
+        <p className="skills-notice" role="status">{s.team.linkedCopy(form.linkedCopyTitle)}</p>
+      )}
       {form.fromChat && (
         <p className="skill-review-hint" role="note">
           {reviewHintFor(s, form)}

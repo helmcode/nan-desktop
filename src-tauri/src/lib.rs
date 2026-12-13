@@ -61,6 +61,7 @@ mod artifact_link;
 mod process;
 mod profile;
 // R20-D: sandboxed preview of the websites write_website built.
+mod site_download;
 mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
@@ -373,6 +374,8 @@ pub fn run() {
                 .title("Helmcode Desktop")
                 .inner_size(1180.0, 780.0)
                 .min_inner_size(820.0, 560.0)
+                // Website downloads always require the native save dialog.
+                .on_download(|_, _| false)
                 .on_navigation(|url| links::navigation_allowed(url.as_str()));
             // macOS: no native title; the page runs to the top edge with the
             // traffic lights centred in its 52px header (src/titlebar).
@@ -459,6 +462,7 @@ pub fn run() {
             skills::import::skills_remove_file,
             skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
+            skills_team::skills_team_parse_draft,
             skills_team::skills_team_cache_load,
             skills_team::skills_team_cache_store_list,
             skills_team::skills_team_cache_put,
@@ -498,6 +502,7 @@ pub fn run() {
             permissions::commands::permissions_set_level,
             permissions::commands::permissions_allow_in_chat,
             preview::preview_read_file,
+            site_download::site_download_save,
             preview::preview_release_site,
             preview::preview_reveal_location,
             preview::web_preview_fetch,

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.25 - 2026-12-13 - Projects, website downloads and chat improvements
+
+### Added
+- Organize chats, images, videos and related projects on this device. Search recent chats by title and edit sent messages.
+- Attach ZIP files up to 20 MiB. The app explains when an archive is encrypted, empty or too large.
+- Get in-app notifications and send feedback from Desktop.
+
+### Changed
+- Websites open across the window. Switch back to a side-by-side view without reloading the page. Save embedded downloads through the system dialog using a new file name.
+- Resize the preview pane and choose one permission level for working with files and the browser. The model picker uses the service catalog.
+
+### Fixed
+- Scroll up while the assistant writes without losing your place. Return to the latest message when ready.
+- Recover the description after an image request fails. Shared skills now show updated recipients and preserve pending edits.
+- Improve PDF compatibility, playback of embedded videos, and handling of compiled websites and Windows commands.
+
 ## 0.2.24 - 2026-12-01 - Editar imagenes desde el chat y compartir skills con personas concretas
 
 ### Changed

@@ -385,3 +385,35 @@ describe("tool-declared deliverables win over name heuristics (round 17/S1)", ()
     });
   });
 });
+
+describe("compiled website selection", () => {
+  const built = "C:\\work\\kit\\launch.html";
+  const fragments = ["kit-head.html", "kit-body.html", "build.py"];
+  const turn = (content: string, paths: string[]) => [
+    row(1, "user", { content }),
+    row(2, "assistant", { content: paths.join(" "), artifacts: paths.map(path => ({ kind: "file", path })) }),
+  ];
+  it("chooses the compiled HTML when a command built it and the assistant listed the fragments", () => {
+    expect(lastProducedTarget(turn("Construye una página (artifact)", [built, ...fragments]), [
+      { path: built, role: "byproduct", kind: null },
+    ])).toEqual({ kind: "file", ref: built });
+  });
+  it("does not show an incomplete head or body when a website build was interrupted", () => {
+    expect(lastProducedTarget(turn("Build a website", fragments))).toBeNull();
+  });
+  it("prefers the assembled page if a download was also built during the turn", () => {
+    expect(lastProducedTarget(turn("Haz un artifact con un PDF para descargar", [built, "sheet.pdf", ...fragments]), [
+      { path: "sheet.pdf", role: "deliverable", kind: "document" },
+      { path: built, role: "byproduct", kind: null },
+    ])).toEqual({ kind: "file", ref: built });
+  });
+  it("still opens a spreadsheet made from a web page", () => {
+    expect(lastProducedTarget(turn("Convert this website to Excel", [built, "report.xlsx"])))
+      .toEqual({ kind: "file", ref: "report.xlsx" });
+  });
+  it("preserves the requested PDF if the source HTML was also produced", () => {
+    expect(lastProducedTarget(turn("Convierte esta web a PDF", [built, "final.pdf"]), [
+      { path: "final.pdf", role: "deliverable", kind: "document" },
+    ])).toEqual({ kind: "file", ref: "final.pdf" });
+  });
+});
