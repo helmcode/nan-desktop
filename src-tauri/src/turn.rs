@@ -403,15 +403,16 @@ pub fn tail_rounds(trace: &[serde_json::Value], budget: usize) -> (Vec<serde_jso
     let mut kept: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut used = 0;
     for round in split_rounds(trace).into_iter().rev() {
-        let size = json_len(round);
+        let round = crate::context::trace::project_round(round);
+        let size = json_len(&round);
         if used + size <= budget {
             used += size;
-            kept.push(round.to_vec());
+            kept.push(round);
             continue;
         }
         let room = budget - used;
         if room >= MIN_SHRUNK_ROUND_BYTES
-            && let Some(shrunk) = shrink_round(round, room)
+            && let Some(shrunk) = shrink_round(&round, room)
         {
             used += json_len(&shrunk);
             kept.push(shrunk);

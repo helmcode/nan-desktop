@@ -1972,7 +1972,7 @@ async fn post_completion(
 }
 
 /// What one streamed round produced.
-struct RoundOutput {
+pub(crate) struct RoundOutput {
     /// This round's text only (sent back with its tool calls).
     text: String,
     tool_calls: Vec<ToolCall>,
@@ -2010,7 +2010,7 @@ async fn stream_round(
 /// received means). Opens its own store connection: a `&Connection` (not
 /// `Sync`) must not live across awaits of a spawned task. Generic over the
 /// byte stream so it is testable without a network.
-async fn consume_round<S, B, E>(
+pub(crate) async fn consume_round<S, B, E>(
     stream: S,
     dir: &std::path::Path,
     row: i64,
@@ -2090,6 +2090,10 @@ where
     // Persist the final round text (the tail, and anything the in-loop
     // flush did not cover).
     chat_store::update_message_content(&conn, row, accumulated).map_err(|_| ErrorKind::Protocol)?;
+    // Every requested call was out of range: nothing can run, so the round failed.
+    if skipped_calls && tool_calls.is_empty() {
+        return Err(ErrorKind::Protocol);
+    }
     let end = turn::round_end(finished, finish_reason.as_deref());
     Ok(RoundOutput {
         text,

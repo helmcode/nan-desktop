@@ -3,7 +3,7 @@ use super::{
     read_output,
     store::{ID_CHARS, OutputStore},
 };
-use crate::{browser::page::wrap_fragment, chat::ToolCall, turn::TurnTracker};
+use crate::{chat::ToolCall, turn::TurnTracker};
 use serde_json::{Value, json};
 
 pub(super) const LARGE_OUTPUT_CHARS: usize = 16_000;
@@ -149,16 +149,18 @@ impl TurnBudget {
                     )),
                     None => (LARGE_OUTPUT_CHARS, "The full output was not kept: this reply already holds as much tool output as it can.".to_owned()),
                 };
-                let head: String = content.chars().take(shown).collect();
                 let head = if web {
-                    wrap_fragment(&head)
-                } else if call.name == "run_command"
-                    && let Ok(value) = serde_json::from_str::<Value>(&content)
-                    && let Some(status) = read_output::command_status(&value)
-                {
-                    format!("{status}\n{head}")
+                    super::web::preview(&content, shown)
                 } else {
-                    head
+                    let head: String = content.chars().take(shown).collect();
+                    if call.name == "run_command"
+                        && let Ok(value) = serde_json::from_str::<Value>(&content)
+                        && let Some(status) = read_output::command_status(&value)
+                    {
+                        format!("{status}\n{head}")
+                    } else {
+                        head
+                    }
                 };
                 preview = format!(
                     "{head}\n[Output truncated: first {} of {} characters shown. {rest}]",
