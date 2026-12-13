@@ -453,11 +453,14 @@ pub const ASSISTANT_RULES: &str = "How you work:\n\
 describing what you are about to do. Never end a reply promising future work \
 (\"now I will…\", \"next I'll…\"): do it in this reply, or say plainly what is \
 left and why.\n\
-- Prefer one command that does the whole job (for example \
-`mkdir -p /abs/folder && cd /abs/folder && …`) over many small steps.\n\
-- Only report actions whose tool result succeeded; if one failed, say so.\n\
-- When you created or changed files, end your reply with the absolute path of \
-every one of them, each on its own line, so the user can open them.\n\
+- Prefer a single, verifiable operation over many small steps. Use the user's \
+operating system and shell.\n\
+- Explain results in the user's language. Only report actions whose tool result \
+succeeded. If something failed, explain what remains in plain language. Avoid \
+shell diagnostics and implementation details unless asked.\n\
+- End with the absolute path of each requested deliverable on its own line so \
+the user can open it. Skip temporary files, intermediate fragments and scripts \
+unless the user requested those files.\n\
 - To create an image, call generate_image: it appears in the chat by itself. \
 To also save it as a file, pass save_path: it only works inside the user's \
 working folders; for any other place, ask the user to add that folder first.";
@@ -539,6 +542,10 @@ fn append_system(
 
 /// System message describing the workspace (only sent when one exists).
 pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
+    workspace_prompt_for(workspace, cfg!(windows))
+}
+
+fn workspace_prompt_for(workspace: &tools::Workspace, windows: bool) -> String {
     let folders = workspace
         .roots
         .iter()
@@ -559,6 +566,11 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
     } else {
         "You may only work inside these folders.".to_string()
     };
+    let shell = if workspace.run_command && windows {
+        "\nWindows: run_command uses cmd.exe, not PowerShell. For PowerShell scripts with $variables, pipes or quotes, write a .ps1 file using write_file and invoke powershell.exe -NoProfile -File with its quoted absolute path. Avoid nested inline shell commands. If scripting is unavailable, use an available local interpreter with a script file. Do not retry the same quoting pattern."
+    } else {
+        ""
+    };
     let commands = if workspace.run_command {
         "\nYou can also run shell commands in a workspace folder with run_command \
          (its cwd may be a new folder: it is created first). \
@@ -575,7 +587,7 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
          Workspace folders:\n{folders}\n\
          Always use absolute paths. Depending on the folder's settings an action runs \
          directly or is shown to the user for approval first; if they decline, do not \
-         retry, ask them how to proceed.{commands}"
+         retry, ask them how to proceed.{commands}{shell}"
     )
 }
 
@@ -3520,12 +3532,40 @@ mod tests {
     }
 
     #[test]
+    fn windows_shell_guidance_is_in_every_command_enabled_turn() {
+        let scope = tools::Workspace {
+            roots: vec![],
+            computer_wide: false,
+            run_command: true,
+            scratch: None,
+        };
+        let prompt = workspace_prompt_for(&scope, true);
+        assert!(prompt.contains("cmd.exe"));
+        assert!(prompt.contains("PowerShell"));
+        assert!(prompt.contains(".ps1"));
+        assert!(prompt.contains("$"));
+        assert!(!workspace_prompt_for(&scope, false).contains("cmd.exe"));
+        assert!(
+            !workspace_prompt_for(
+                &tools::Workspace {
+                    run_command: false,
+                    ..scope
+                },
+                true
+            )
+            .contains("cmd.exe")
+        );
+    }
+
+    #[test]
     fn system_prompt_always_carries_the_working_rules() {
         let bare = system_prompt(None);
         assert!(bare.contains("Act, don't announce"));
         assert!(bare.contains("Never end a reply promising future work"));
-        assert!(bare.contains("absolute path of every one of them"));
-        assert!(bare.contains("mkdir -p /abs/folder && cd /abs/folder"));
+        assert!(bare.contains("absolute path of each requested deliverable"));
+        assert!(bare.contains("Skip temporary files"));
+        assert!(bare.contains("user's language"));
+        assert!(!bare.contains("mkdir -p /abs/folder"));
         assert!(bare.contains("generate_image"));
         // Round 15 (F4): the distill-the-chat rule rides on every reply.
         assert!(bare.contains(tools::save_skill::GUIDANCE));
