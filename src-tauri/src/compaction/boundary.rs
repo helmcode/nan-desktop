@@ -1,8 +1,8 @@
 //! The per-conversation point before which attachments are projected
 //! ([`super::attachments::project`]). It moves only when a request would
 //! go past [`TRIM_AT_PERCENT`] of the usable window, then jumps to the
-//! start of the literal tail. It never moves back, except down to the
-//! tail when an edit removed the messages it pointed at.
+//! start of the literal tail. A boundary inside the tail moves back to
+//! its start. An absent boundary leaves all attachments pending.
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -39,37 +39,39 @@ pub fn load(conn: &Connection, conversation_id: i64) -> Option<i64> {
     .flatten()
 }
 
-/// Store `before` as the boundary unless the stored one is already later.
+/// Set the initial boundary unless another request already set one.
 pub fn store(conn: &Connection, conversation_id: i64, before: i64) -> Result<(), rusqlite::Error> {
     conn.execute(
         "INSERT INTO attachment_trim (conversation_id, mask_before_message_id) VALUES (?1, ?2)
-         ON CONFLICT(conversation_id) DO UPDATE SET
-             mask_before_message_id = max(mask_before_message_id, excluded.mask_before_message_id)",
+         ON CONFLICT(conversation_id) DO NOTHING",
         rusqlite::params![conversation_id, before],
     )?;
     Ok(())
 }
 
-/// Lower a stored boundary that is past `tail` (an edit removed the
-/// messages it pointed at) to `tail`, so the stored value is the one that
-/// applies.
-pub fn clamp(conn: &Connection, conversation_id: i64, tail: i64) -> Result<(), rusqlite::Error> {
+/// Replace the boundary only if it still matches the one we read.
+pub(crate) fn replace(
+    conn: &Connection,
+    conversation_id: i64,
+    stored: i64,
+    before: i64,
+) -> Result<(), rusqlite::Error> {
     conn.execute(
         "UPDATE attachment_trim SET mask_before_message_id = ?2
-         WHERE conversation_id = ?1 AND mask_before_message_id > ?2",
-        rusqlite::params![conversation_id, tail],
+         WHERE conversation_id = ?1 AND mask_before_message_id = ?3",
+        rusqlite::params![conversation_id, before, stored],
     )?;
     Ok(())
 }
 
-/// The id of the user message that opens the literal tail, or `None` when
-/// the conversation is all tail.
-pub fn tail_start(rows: &[ChatMessageRow]) -> Option<i64> {
+/// Transcript position of the third-newest user message.
+fn tail_start(rows: &[ChatMessageRow]) -> Option<usize> {
     rows.iter()
+        .enumerate()
         .rev()
-        .filter(|row| row.role == "user")
+        .filter(|(_, row)| row.role == "user")
         .nth(TAIL_USER_MESSAGES - 1)
-        .map(|row| row.id)
+        .map(|(index, _)| index)
 }
 
 /// Whether `measured` tokens go past [`TRIM_AT_PERCENT`] of `window`.
@@ -92,24 +94,32 @@ pub fn project(
     let Some(tail) = tail_start(&rows) else {
         return rows;
     };
+    let tail_id = rows[tail].id;
     let stored = load(conn, conversation_id);
-    if stored.is_some_and(|stored| stored > tail) {
-        let _ = clamp(conn, conversation_id, tail);
+    // A missing message establishes no trimmed prefix. Only a boundary
+    // past the protected tail needs to move back.
+    let start = stored
+        .and_then(|id| rows.iter().position(|row| row.id == id))
+        .unwrap_or_default();
+    if start >= tail {
+        if let Some(id) = stored.filter(|&id| id != tail_id) {
+            let _ = replace(conn, conversation_id, id, tail_id);
+        }
+        return attachments::project(&rows, Some(tail_id));
     }
-    let current = stored.map(|stored| stored.min(tail));
-    let projected = attachments::project(&rows, current);
+    let projected = attachments::project(&rows, stored);
     let Some(window) = window else {
         return projected;
     };
-    let pending = rows.iter().any(|row| {
-        row.role == "user"
-            && row.id < tail
-            && current.is_none_or(|before| row.id >= before)
-            && !row.attachments.is_empty()
-    });
+    let pending = rows[start..tail]
+        .iter()
+        .any(|row| row.role == "user" && !row.attachments.is_empty());
     if !pending || !over_threshold(measure(&projected), window) {
         return projected;
     }
-    let _ = store(conn, conversation_id, tail);
-    attachments::project(&rows, Some(tail))
+    let _ = match stored {
+        Some(id) => replace(conn, conversation_id, id, tail_id),
+        None => store(conn, conversation_id, tail_id),
+    };
+    attachments::project(&rows, Some(tail_id))
 }

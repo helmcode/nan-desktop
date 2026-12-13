@@ -284,6 +284,108 @@ fn past_the_threshold_the_boundary_jumps_to_the_tail() {
 }
 
 #[test]
+fn reordered_transcript_trims_the_first_turn_even_with_the_largest_id() {
+    check_reordered_transcript(0);
+}
+
+#[test]
+fn reordered_transcript_preserves_the_tail_even_with_smaller_ids() {
+    check_reordered_transcript(2);
+}
+
+fn check_reordered_transcript(start: usize) {
+    let (_dir, conn, conv) = db();
+    for n in 0..4 {
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+    }
+    let mut transcript = rows(&conn, conv);
+    // Move the final user/assistant pair without changing message identities.
+    transcript[start..].rotate_right(2);
+    let projected = boundary::project(&conn, conv, transcript.clone(), Some(25_000), tokens);
+    assert!(has_reference(&projected[0]));
+    assert_eq!(projected[1..], transcript[1..]);
+    assert_eq!(boundary::load(&conn, conv), Some(transcript[2].id));
+    assert_eq!(
+        boundary::project(&conn, conv, transcript, None, tokens),
+        projected
+    );
+}
+
+#[test]
+fn stored_boundary_advances_to_a_smaller_id_in_transcript_order() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    for n in 0..5 {
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+    }
+    let mut transcript = rows(&conn, conv);
+    transcript[2..].rotate_right(2);
+    boundary::store(&conn, conv, transcript[2].id)?;
+    let initial = boundary::project(&conn, conv, transcript.clone(), None, tokens);
+    assert!(has_reference(&initial[0]));
+    assert_eq!(initial[1..], transcript[1..]);
+    let advanced = boundary::project(&conn, conv, transcript.clone(), Some(25_000), tokens);
+    assert!(has_reference(&advanced[2]));
+    assert_eq!(advanced[3..], transcript[3..]);
+    assert_eq!(boundary::load(&conn, conv), Some(transcript[4].id));
+    Ok(())
+}
+
+#[test]
+fn sync_preserves_the_trim_boundary_when_message_ids_change() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    for n in 0..4 {
+        let name = format!("d{n}");
+        chat_store::insert_user_message(&conn, conv, &name, &[doc(&name, LARGE)])?;
+        chat_store::insert_message(&conn, conv, "assistant", "ok", None)?;
+    }
+    let before = boundary::project(&conn, conv, rows(&conn, conv), Some(25_000), tokens);
+    assert_eq!(boundary::load(&conn, conv), Some(before[2].id));
+
+    let snapshot = chat_store::export_messages(&conn, conv)?;
+    let seen =
+        chat_store::conversation_get(&conn, conv)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    chat_store::write_remote_conversation(
+        &conn,
+        Some((conv, &seen.updated_at)),
+        "nan",
+        "remote",
+        "Documents",
+        &seen.created_at,
+        "2099-01-01T00:00:00Z",
+        &snapshot,
+    )?;
+    turn(&conn, conv, &[]);
+    let refreshed = rows(&conn, conv);
+    assert_ne!(before[2].id, refreshed[2].id);
+    for window in [Some(200_000), None] {
+        let out = boundary::project(&conn, conv, refreshed.clone(), window, tokens);
+        assert!(has_reference(&out[0]));
+        assert_eq!(attachment_ids(&out[2]), ["d1"]);
+        assert_eq!(boundary::load(&conn, conv), Some(refreshed[2].id));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_boundary_needs_the_threshold_to_trim() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    turn(&conn, conv, &[doc("old", LARGE)]);
+    for _ in 0..3 {
+        turn(&conn, conv, &[]);
+    }
+    let stored = rows(&conn, conv);
+    boundary::store(&conn, conv, 999)?;
+    for window in [None, Some(200_000)] {
+        let out = boundary::project(&conn, conv, stored.clone(), window, tokens);
+        assert_eq!(attachment_ids(&out[0]), ["old"]);
+    }
+    let out = boundary::project(&conn, conv, stored.clone(), Some(1), tokens);
+    assert!(has_reference(&out[0]));
+    assert_eq!(boundary::load(&conn, conv), Some(stored[2].id));
+    Ok(())
+}
+
+#[test]
 fn the_boundary_moves_only_past_the_threshold_and_never_back() {
     let (_dir, conn, conv) = db();
     for n in 0..4 {
