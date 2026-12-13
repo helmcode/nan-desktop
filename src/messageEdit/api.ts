@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 /// ids of that message's attachments that stay.
 export interface EditPayload {
   messageId: number;
+  revision: number;
   keepAttachments: string[];
 }
 

@@ -2204,7 +2204,7 @@ function ChatShell({
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
-        ...(edit ? { edit: { messageId: edit.messageId, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
+        ...(edit ? { edit: { messageId: edit.messageId, revision: edit.revision, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
       });
       if (videoContext && !videoOverride) setVideoAsk(null);
       // An edit follows a stopped or failed turn: the held queue goes out

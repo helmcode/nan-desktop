@@ -4,6 +4,8 @@ use crate::chat_store::{self, MessageRecord, SyncConversation};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 pub(crate) mod history;
+mod reconcile;
+pub(crate) use reconcile::reconcile;
 pub(crate) mod sync;
 
 #[cfg(test)]

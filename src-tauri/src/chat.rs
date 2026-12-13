@@ -1120,6 +1120,7 @@ pub fn chat_send(
             &conn,
             conversation_id,
             edit.message_id,
+            edit.revision,
             &content,
             &records,
         )?
@@ -2733,6 +2734,7 @@ mod tests {
             sources: vec![],
             artifacts: vec![],
             shares: vec![],
+            sync_revision: 0,
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,
