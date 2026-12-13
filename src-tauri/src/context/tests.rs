@@ -82,6 +82,52 @@ impl Reply {
 }
 
 #[test]
+fn overflow_preserves_the_reader_id_of_an_older_preview() -> Result<(), &'static str> {
+    let mut reply = Reply::new();
+    reply.single(0, 20_000);
+    let id = output_id(&reply.messages[1])?.to_owned();
+    reply.single(1, 10_000);
+    let latest = reply.messages[2..].to_vec();
+    assert!(super::trim::mask(
+        &mut reply.messages,
+        Some(&mut reply.budget)
+    ));
+    assert_eq!(output_id(&reply.messages[1])?, id);
+    assert_eq!(reply.budget.store.get(&id).map(str::len), Some(20_000));
+    assert_eq!(&reply.messages[2..], latest.as_slice());
+    assert!(!super::trim::mask(
+        &mut reply.messages,
+        Some(&mut reply.budget)
+    ));
+    Ok(())
+}
+
+#[test]
+fn declined_calls_survive_skipped_call_notes_and_both_masks() {
+    let mut reply = Reply::new();
+    let declined = chat::outcome_for_model(Err(crate::tools::Rejection::new("declined", "no")));
+    reply.append(&[call(0, "write_file")], &[declined]);
+    super::note_skipped_calls(&mut reply.messages);
+    assert!(turn::append_note(
+        &mut reply.messages,
+        turn::budget_note(58, 60)
+    ));
+    reply.next();
+    let mut overflow = reply.messages.clone();
+    overflow.push(chat::live_tool_calls("", &[call(1, "read_file")]));
+    assert!(super::trim::mask(&mut overflow, None));
+    assert!(text(&overflow[1]).contains("Do not retry"));
+
+    for i in 1..=17 {
+        reply.single(i, 10_000);
+    }
+    assert_eq!(reply.tracker.masked_batches, 1);
+    assert!(text(&reply.messages[1]).contains("Do not retry"));
+    super::trim::mask(&mut reply.messages, Some(&mut reply.budget));
+    assert!(text(&reply.messages[1]).contains("Do not retry"));
+}
+
+#[test]
 fn dsml_batches_fit_the_round_and_token_limits() -> Result<(), &'static str> {
     let invoke = r#"<|DSML|invoke name="read_file"></|DSML|invoke>"#;
     let markup = format!("<|DSML|calls>{}</|DSML|calls>", invoke.repeat(85));
@@ -595,6 +641,60 @@ fn sixty_rounds_keep_the_latest_preview_and_reuse_its_id() -> Result<(), &'stati
     );
     let args = json!({"id":first, "offset":65_530}).to_string();
     assert_eq!(read_output::read(&reply.budget.store, &args)?, "xxxxxx");
+    Ok(())
+}
+
+#[test]
+fn attachment_pages_share_the_reply_budget_and_remain_readable()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::attachments::{AttachmentKind, AttachmentRecord};
+    use crate::{chat_store, compaction::read_attachment};
+
+    let conn = rusqlite::Connection::open_in_memory()?;
+    chat_store::ensure_schema(&conn)?;
+    let conversation = chat_store::insert_conversation(&conn, "nan", "Documents")?;
+    let mut reply = Reply::new();
+    let mut first = String::new();
+    for doc in 0..4 {
+        let id = format!("doc{doc}");
+        let record = AttachmentRecord {
+            id: id.clone(),
+            kind: AttachmentKind::Text,
+            name: format!("{id}.txt"),
+            size: 50_000,
+            path: None,
+            text: Some("x".repeat(50_000)),
+            truncated: false,
+            description: None,
+            vision_rejected: false,
+        };
+        chat_store::insert_user_message(&conn, conversation, "Read this", &[record])?;
+        for page in 0..6 {
+            let mut action = call(doc * 6 + page, read_attachment::TOOL_NAME);
+            action.arguments = json!({"id": id, "offset": page * 8_000}).to_string();
+            let raw = read_attachment::run(&conn, conversation, &action.arguments);
+            assert_eq!(serde_json::from_str::<Value>(&raw)?["ok"], true);
+            let boundary = reply.messages.len();
+            if boundary == 0 {
+                first.clone_from(&raw);
+            }
+            reply.append(&[action], std::slice::from_ref(&raw));
+            let batches = reply.tracker.masked_batches;
+            reply.next();
+            assert_eq!(text(&reply.messages[boundary + 1]), raw);
+            if reply.tracker.masked_batches > batches {
+                assert!(cost(&reply.messages[..boundary]) <= 25_000);
+            }
+        }
+    }
+    reply.check_pairs();
+    let older = cost(&reply.messages[..reply.messages.len() - 2]);
+    assert!(older <= 50_000, "{older} tokens in older attachment pages");
+    assert_eq!(reply.tracker.masked_batches, 1);
+    let marker = &reply.messages[1];
+    assert!(text(marker).contains("read_tool_output"));
+    let args = json!({"id": output_id(marker)?, "limit": 16_000}).to_string();
+    assert_eq!(read_output::read(&reply.budget.store, &args)?, first);
     Ok(())
 }
 

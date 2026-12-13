@@ -75,6 +75,7 @@ fn covered(name: &str) -> bool {
             | "delete_path"
             | "run_command"
             | crate::web_search::TOOL_NAME
+            | crate::compaction::read_attachment::TOOL_NAME
             | read_output::TOOL_NAME
     ) || crate::browser::tools::is_browser_tool(name)
 }
@@ -251,6 +252,13 @@ impl TurnBudget {
         let text = message["content"].as_str()?;
         let old = tokens(text.chars().count());
         if entry.shown == Shown::Result {
+            // A generic output handle would hide the user's refusal.
+            if super::trim::is_declined(text) {
+                let marker = super::trim::COMPACT_DECLINED;
+                message["content"] = marker.into();
+                entry.shown = Shown::Compact;
+                return Some(old - tokens(marker.len()));
+            }
             // Only reserve space for a result if its marker would save tokens.
             if tokens(marker(entry, Some(""), compact).chars().count() + ID_CHARS) >= old {
                 return None;

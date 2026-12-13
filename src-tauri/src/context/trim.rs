@@ -3,6 +3,7 @@ use crate::{browser, chat, turn};
 use serde_json::Value;
 
 const STUB: &str = "[Earlier tool result hidden to save context.]";
+pub(super) const COMPACT_DECLINED: &str = "[Declined. Do not retry.]";
 const DECLINED: &str =
     "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
 const SAVE_DECLINED: &str = "[The image was generated. The user declined the proposed copy. \
@@ -21,6 +22,10 @@ fn without_budget_note(content: &str) -> &str {
     } else {
         content
     }
+}
+
+pub(super) fn is_declined(content: &str) -> bool {
+    content == DECLINED || (content.contains("\"declined\"") && result_marker(content) == DECLINED)
 }
 
 fn result_marker(content: &str) -> &'static str {
@@ -68,7 +73,9 @@ pub fn mask(live: &mut [Value], mut budget: Option<&mut TurnBudget>) -> bool {
         let content = result["content"].as_str().unwrap_or_default();
         let marker = match handle.as_deref() {
             Some(marker) => marker,
-            None if matches!(content, STUB | DECLINED | SAVE_DECLINED) => continue,
+            None if matches!(content, STUB | DECLINED | COMPACT_DECLINED | SAVE_DECLINED) => {
+                continue;
+            }
             None => result_marker(content),
         };
         if marker == content {
