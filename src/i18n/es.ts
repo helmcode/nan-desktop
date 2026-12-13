@@ -1166,6 +1166,7 @@ export const es: Strings = {
     truncated: "Solo se ha usado el principio",
     kinds: {
       image: "Imagen",
+      zip: "ZIP",
       pdf: "PDF",
       docx: "Word",
       sheet: "Hoja de cálculo",
@@ -1178,10 +1179,10 @@ export const es: Strings = {
         `«${name}» es demasiado grande. Las imágenes pueden ocupar hasta 10 MB y los documentos hasta 20 MB.`,
       total_too_large: "Estos archivos ocupan demasiado juntos. Quita alguno y vuelve a intentarlo.",
       unsupported: (name: string) =>
-        `No se puede leer «${name}». Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.`,
+        `No se puede leer «${name}». Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.`,
       unreadable: (name: string) => `No se pudo abrir «${name}». Puede que esté dañado.`,
       not_allowed: (name: string) =>
-        `«${name}» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.`,
+        `«${name}» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.`,
       read_failed: (name: string) => `No se pudo leer el texto de «${name}».`,
       no_text: (name: string) =>
         `No se encontró texto en «${name}». Si es un documento escaneado, adjunta una captura como imagen.`,

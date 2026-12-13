@@ -24,6 +24,8 @@ vi.mock("mammoth", () => {
 import * as XLSX from "xlsx";
 import {
   MAX_DOC_CHARS,
+  stagedAsPending,
+  attachmentPayload,
   capForCore,
   withTimeout,
   clipboardImages,
@@ -121,4 +123,10 @@ describe("attachment helpers", () => {
     const csv = new TextEncoder().encode(rows.map((r) => r.join(",")).join("\n"));
     expect(sheetText(csv, 1_000_000, 2, 2).split("\n")).toEqual(["r0,1", "r1,1"]);
   });
+});
+
+it("sends a ZIP by id without reading its contents into the renderer", () => {
+  const item = stagedAsPending({ id: "kit", kind: "zip", size: 980265, name: "kit.zip", preview_path: null });
+  expect(item.status).toBe("ready");
+  expect(attachmentPayload([item])).toEqual([{ id: "kit" }]);
 });

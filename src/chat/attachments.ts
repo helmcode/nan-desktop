@@ -58,7 +58,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /// The `chat_send` payload of composer chips: staged ids, plus the
 /// extracted text of documents.
 export function attachmentPayload(items: readonly PendingAttachment[]): { id: string; text?: string }[] {
-  return items.map((item) => (item.kind === "image" ? { id: item.id } : { id: item.id, text: item.text ?? "" }));
+  return items.map((item) => (item.kind === "image" || item.kind === "zip" ? { id: item.id } : { id: item.id, text: item.text ?? "" }));
 }
 
 /// A file the core just staged, as a chip: images are ready, documents
@@ -70,7 +70,7 @@ export function stagedAsPending(staged: StagedAttachment): PendingAttachment {
     name: staged.name,
     size: staged.size,
     previewPath: staged.preview_path,
-    status: staged.kind === "image" ? "ready" : "reading",
+    status: staged.kind === "image" || staged.kind === "zip" ? "ready" : "reading",
   };
 }
 
@@ -189,6 +189,7 @@ export async function extractText(
     case "sheet":
       text = await inWorker(kind, bytes, max, timeoutMs);
       break;
+    case "zip":
     case "image":
       return "";
     default:

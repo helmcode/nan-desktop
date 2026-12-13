@@ -136,7 +136,7 @@ describe("composer attachments", () => {
     await screen.findByText("foto.jpg");
     expect(screen.queryByText("Suelta los archivos aquí para adjuntarlos")).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain(
-      "No se puede leer «programa.exe». Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.",
+      "No se puede leer «programa.exe». Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.",
     );
   });
 
@@ -281,7 +281,7 @@ describe("composer attachments", () => {
     const reading = screen.getByText("notas.md").closest("li");
     expect(reading?.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("alert").textContent).toContain(
-      "«x.key» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.",
+      "«x.key» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Cerrar aviso" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

@@ -1078,7 +1078,7 @@ pub fn chat_send(
     // Attachments are validated and consumed before anything is stored: a
     // refusal (`attachments:<kind>`) leaves the composer as it was.
     let app_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
-    let records = if attachments.is_empty() {
+    let mut records = if attachments.is_empty() {
         Vec::new()
     } else {
         crate::attachments::commit(
@@ -1087,6 +1087,13 @@ pub fn chat_send(
         )
         .map_err(|err| format!("attachments:{}", err.as_str()))?
     };
+    let archives = crate::attachments::prepare_archives(
+        &app.state::<crate::attachments::AttachmentsState>(),
+        &app.state::<tools::ToolsState>(),
+        conversation_id,
+        &mut records,
+    )
+    .map_err(|err| format!("attachments:{}", err.as_str()))?;
     let added = crate::attachments::counts_by_kind(&records);
     // An edit keeps some of the original's attachments, ahead of the new ones.
     let records = match &edit {
@@ -1120,6 +1127,14 @@ pub fn chat_send(
         chat_store::insert_user_message(&conn, conversation_id, &content, &records)
             .map_err(|err| err.to_string())?
     };
+    archives.keep();
+    if records
+        .iter()
+        .any(|record| record.kind == crate::attachments::AttachmentKind::Zip)
+        && let Ok(mut chats) = app.state::<tools::ToolsState>().archive_chats.lock()
+    {
+        chats.insert(conversation_id);
+    }
     // Stored: only now are the staged files consumed (a failure above leaves
     // them re-sendable).
     app.state::<crate::attachments::AttachmentsState>()

@@ -836,6 +836,14 @@ Files attached to a message (`src-tauri/src/attachments.rs`):
   "cannot be attached" message. On Unix the file is opened with
   `O_NOFOLLOW` and its type and size are checked on the open handle; size
   caps are checked before reading.
+- **ZIP attachments** stay compressed. The core checks the directory (up
+  to 1,024 entries, 20 MiB compressed and 200 MiB declared uncompressed),
+  rejects encrypted entries, symlinks and sensitive paths, and puts a
+  copy in the conversation's session folder. The assistant receives a
+  bounded list of names and a temporary path. Local tools need their
+  usual permissions to work with that copy. The archive is unavailable
+  after the session changes. Attach it again to resume work. The original
+  bytes and listing are excluded from account memory sync.
 - **Drops** are staged only while the chat composer is on screen and no
   drag that started inside the page is in progress (WebKitGTK may report
   an in-page drag of a `file://` link as a file drop). Both signals come

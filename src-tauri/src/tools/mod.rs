@@ -263,6 +263,7 @@ pub struct ToolsState {
     /// Per-conversation folder selection (grant ids), set with every chat
     /// send. A conversation without an entry sees every grant (legacy).
     scopes: Mutex<HashMap<i64, Vec<String>>>,
+    pub(crate) archive_chats: Mutex<std::collections::HashSet<i64>>,
     /// Random id naming the session temp folders. Per run, and rotated on
     /// every realm switch (privacy fix: conversation ids are per realm, so
     /// the next user's conversation 1 must never reuse the previous user's
@@ -289,6 +290,7 @@ impl Default for ToolsState {
             ttl: PROPOSAL_TTL,
             approvals: ApprovalBroker::default(),
             scopes: Mutex::new(HashMap::new()),
+            archive_chats: Mutex::default(),
             session_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
@@ -345,6 +347,9 @@ impl ToolsState {
     pub fn reset_for_realm_switch(&self) {
         if let Ok(mut scopes) = self.scopes.lock() {
             scopes.clear();
+        }
+        if let Ok(mut chats) = self.archive_chats.lock() {
+            chats.clear();
         }
         if let Ok(mut pending) = self.inner.lock() {
             pending.clear();
@@ -410,7 +415,10 @@ fn scratch_grant(profile_id: &str, conversation_id: i64, canonical: PathBuf) -> 
 }
 
 /// Create (owner-only on unix) and canonicalize a session temp folder.
-fn ensure_scratch_dir(state: &ToolsState, conversation_id: i64) -> Result<PathBuf, Rejection> {
+pub(crate) fn ensure_scratch_dir(
+    state: &ToolsState,
+    conversation_id: i64,
+) -> Result<PathBuf, Rejection> {
     verified_scratch_dir(
         &state.scratch_base,
         &state.scratch_dir(conversation_id),
@@ -508,7 +516,12 @@ pub fn effective_store(
         return Ok(store.clone());
     };
     let mut scoped = store.scoped_to(profile_id, &selected);
-    if scoped.grants_for(profile_id).is_empty() {
+    if scoped.grants_for(profile_id).is_empty()
+        || state
+            .archive_chats
+            .lock()
+            .is_ok_and(|chats| chats.contains(&conversation_id))
+    {
         let canonical = ensure_scratch_dir(state, conversation_id)?;
         scoped
             .grants
@@ -3202,6 +3215,7 @@ pub fn workspace_from_store(store: &GrantsStore, profile_id: &str) -> Option<Wor
     }
     let scratch = grants
         .iter()
+        .filter(|_| grants.len() == 1)
         .find(|grant| grant.id.starts_with(SCRATCH_GRANT_PREFIX))
         .map(|grant| grant.canonical_path.clone());
     Some(Workspace {
@@ -6014,6 +6028,31 @@ mod tests {
             st,
             _guards: vec![ga, gb, gs, gd],
         }
+    }
+
+    #[test]
+    fn archive_scope_keeps_selected_folders_and_resets_with_the_realm() {
+        let TwoFolders {
+            dir,
+            b,
+            st,
+            _guards,
+            ..
+        } = two_folder_layout();
+        st.archive_chats.lock().unwrap().insert(1);
+        for id in [1, 2] {
+            st.set_conversation_scope(id, Some(vec!["g2".into()]));
+        }
+        let roots = |id| {
+            workspace_for_conversation_in(&dir, &st, "nan", id)
+                .unwrap()
+                .roots
+        };
+        assert_eq!(roots(1), vec![b.clone(), canon(&st.scratch_dir(1))]);
+        assert_eq!(roots(2), vec![b.clone()]);
+        st.reset_for_realm_switch();
+        st.set_conversation_scope(1, Some(vec!["g2".into()]));
+        assert_eq!(roots(1), vec![b]);
     }
 
     #[test]
