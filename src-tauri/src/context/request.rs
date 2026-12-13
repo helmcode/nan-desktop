@@ -63,36 +63,48 @@ impl Session {
         Self::new(meter, messages, plain, tools, include_usage)
     }
 
+    fn replace_prefix(&mut self, prefix: Vec<Value>) {
+        let new_len = prefix.len();
+        self.messages = chat::rebase_messages(&self.messages, self.prefix_len, prefix);
+        self.prefix_len = new_len;
+    }
+
     fn drop_traces(&mut self) {
         if let Some(prefix) = self.plain.take() {
-            let new_len = prefix.len();
-            self.messages = chat::rebase_messages(&self.messages, self.prefix_len, prefix);
-            self.prefix_len = new_len;
+            self.replace_prefix(prefix);
         }
     }
 
-    /// Return whether the outgoing projection changed.
-    fn trim(&mut self, offer: bool, measured: u64) -> bool {
-        let before = self.messages.clone();
-        trim::mask(&mut self.messages[self.prefix_len..]);
+    /// Keep the rejected request's calibration, subtracting only estimated
+    /// savings. An overflow inside the estimated window gives no reliable
+    /// target, so remove all eligible turns just as for an unknown window.
+    fn trim(&mut self, measured: u64) -> bool {
+        // Without replay, only the live suffix can change before the cuts.
+        let start = if self.plain.is_some() {
+            0
+        } else {
+            self.prefix_len
+        };
+        let budget = self.meter.window.filter(|&w| measured > w).map(|w| {
+            let target = (u128::from(w) * 4 / 5) as u64;
+            (
+                measured - target,
+                usage::request(&self.messages[start..], &[]),
+            )
+        });
+        let masked = trim::mask(&mut self.messages[self.prefix_len..]);
+        let changed = masked || self.plain.is_some();
         self.drop_traces();
-        let changed = self.messages != before;
-        // The server counted more than the window, so an estimate inside it is low.
-        let force = !changed || self.meter.window.is_some_and(|w| measured <= w);
-        let tools = if offer { self.tools.as_slice() } else { &[] };
-        let calibrated = self.meter.calibrated(&self.messages, tools);
-        let live = self.messages.split_off(self.prefix_len);
-        let cut = trim::history(
-            &mut self.messages,
-            &live,
-            tools,
-            self.meter.window,
-            calibrated,
-            force,
-        );
+        let to_free = budget.map(|(needed, before)| {
+            if !changed {
+                return needed;
+            }
+            let after = usage::request(&self.messages[start..], &[]);
+            needed.saturating_add(after).saturating_sub(before)
+        });
+        let cut = trim::history(&mut self.messages, self.prefix_len, to_free);
         self.skipped += cut;
-        self.prefix_len = self.messages.len();
-        self.messages.extend(live);
+        self.prefix_len -= cut;
         changed || cut > 0
     }
 
@@ -124,10 +136,7 @@ impl Session {
             let response = post(body).await?;
             let status = response.status().as_u16();
             self.rejected = chat::rejection_to_persist(&mut pending, status, screenshots);
-            if status != 400 {
-                if !response.status().is_success() {
-                    return Err(chat::classify_chat_status(status));
-                }
+            if response.status().is_success() {
                 if usage_suspect {
                     usage::reject(&self.meter.profile, &self.meter.model);
                 }
@@ -139,43 +148,37 @@ impl Session {
             }
             recovering = false;
             usage_suspect = false;
-            if overflow::read(response).await {
+            if status == 400 && overflow::read(response).await {
                 record(telemetry::context_overflow(false));
                 if !trimmed {
                     trimmed = true;
-                    if self.trim(offer, measured) {
+                    if self.trim(measured) {
                         recovering = true;
                         continue;
                     }
                 }
-            } else if self.include_usage && !self.usage_accepted {
+            } else if matches!(status, 400 | 422) && self.include_usage && !self.usage_accepted {
                 // The option may be the cause: retry once without it.
                 self.include_usage = false;
                 usage_suspect = true;
                 continue;
+            } else if status != 400 {
+                return Err(chat::classify_chat_status(status));
             } else if !self.images_dropped && attachments::has_media_parts(&self.messages) {
                 self.images_dropped = true;
                 browser::tools::drop_screenshot_tool(&mut self.tools);
-                let kept = &rows[self.skipped..];
+                let kept = rows.get(self.skipped..).unwrap_or(&[]);
                 pending = Some(turn::real_image_ids(kept));
                 if self.plain.is_some() {
                     self.plain = Some(text_prefix(kept, false));
                 }
-                let prefix = text_prefix(kept, self.plain.is_some());
-                let new_len = prefix.len();
-                self.messages = chat::rebase_messages(&self.messages, self.prefix_len, prefix);
-                self.prefix_len = new_len;
+                self.replace_prefix(text_prefix(kept, self.plain.is_some()));
                 screenshots = browser::stub_screenshots(&mut self.messages) > 0;
                 continue;
             }
             match turn::retry_after_400(round, offer, self.plain.is_none(), self.plain.is_some()) {
                 turn::Retry400::WithoutTraces => self.drop_traces(),
-                turn::Retry400::WithoutTools => {
-                    self.tools.clear();
-                    if round == 0 {
-                        self.drop_traces();
-                    }
-                }
+                turn::Retry400::WithoutTools => self.tools.clear(),
                 turn::Retry400::GiveUp => return Err(chat::classify_chat_status(status)),
             }
         }

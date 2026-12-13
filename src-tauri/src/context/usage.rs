@@ -118,7 +118,7 @@ impl Meter {
             .unwrap_or_else(|| request(messages, tools))
     }
 
-    pub fn calibrated(&self, messages: &[Value], tools: &[Value]) -> Option<u64> {
+    fn calibrated(&self, messages: &[Value], tools: &[Value]) -> Option<u64> {
         let last = self.last?;
         let previous = messages.get(..last.count)?;
         (last.prefix == fingerprint((previous, tools))).then(|| {
@@ -145,24 +145,29 @@ impl Meter {
 
 pub const IMAGE_TOKENS: u64 = 768;
 
+fn json_tokens(value: &Value) -> u64 {
+    tokens(value.to_string().chars().count()) as u64
+}
+
 pub fn message(value: &Value) -> u64 {
     let Some(parts) = value["content"].as_array() else {
-        return tokens(value.to_string().chars().count()) as u64;
+        return json_tokens(value);
     };
     // Only the text parts and a fixed cost per image enter the estimate.
-    let mut total = tokens(value["role"].to_string().chars().count()) as u64;
+    let mut total = json_tokens(&value["role"]);
     for part in parts {
         total += match part["type"].as_str() {
             Some("image_url" | "image") => IMAGE_TOKENS,
-            _ => tokens(part.to_string().chars().count()) as u64,
+            _ => json_tokens(part),
         };
     }
     total
 }
 
 pub fn request(messages: &[Value], tools: &[Value]) -> u64 {
-    let schemas = tools
+    messages
         .iter()
-        .map(|tool| tokens(tool.to_string().chars().count()) as u64);
-    messages.iter().map(message).chain(schemas).sum()
+        .map(message)
+        .chain(tools.iter().map(json_tokens))
+        .sum()
 }

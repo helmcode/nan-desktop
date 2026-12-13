@@ -352,19 +352,21 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   the model how many steps are left (`turn::apply_budget_note`; never
   stored). The streaming request uses the routed model's catalog window
   minus its output limit. Listed routes ask for final usage
-  (`context::usage`); a route whose 400 clears once the option is left
-  out is not asked again until restart. The last reported prompt size
+  (`context::usage`). Until a request with that option succeeds in a
+  reply, a non-context 400 or a 422 gets one retry without it. A 2xx
+  on that retry disables the option for the route until restart.
+  The last reported prompt size
   plus estimated additions applies while the message prefix and schemas
   match. Otherwise the estimate covers the entire request, with a fixed
   cost per image. An overflow 400 (anchored codes and phrasings in
   `context::overflow`) gets one retry per round with tools unchanged. The
   live projection masks older results and screenshots, omits replay and
-  drops oldest turns to fit 80% of the usable window, at least one when
-  the estimate was already inside the window. With unknown limits it
-  drops all eligible turns only on overflow. A projection that cannot
+  drops oldest turns to fit 80% of the usable window. Each cut subtracts
+  the estimated savings from the rejected request's measured size.
+  If the window is unknown or the request appeared to fit, a confirmed
+  overflow drops all eligible turns. A projection that cannot
   change is not resent. System messages, the two preceding turns and the
-  current user message stay. Other 400s try the request without the usage
-  option, then image stand-ins. Remaining 400s follow
+  current user message stay. Only a 400 can trigger image stand-ins or
   `turn::retry_after_400`, which can drop replay on round zero and then
   withdraw tools for the reply.
 

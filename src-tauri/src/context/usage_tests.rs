@@ -6,8 +6,10 @@ use super::{
 };
 use crate::{
     chat::{self, ErrorKind},
+    chat_store::{self, ChatMessageRow},
     models,
     telemetry::EventSpec,
+    turn,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -165,7 +167,8 @@ fn trim_keeps_system_tail_pairs_and_last_round() {
     live.extend(exchange("new"));
     let original = live.clone();
     assert!(crate::attachments::has_media_parts(&original));
-    trim::mask(&mut live);
+    assert!(trim::mask(&mut live));
+    assert!(!trim::mask(&mut live));
     for i in [1, 2] {
         assert_ne!(live[i]["content"], original[i]["content"]);
         assert_eq!(live[i]["tool_call_id"], original[i]["tool_call_id"]);
@@ -174,12 +177,9 @@ fn trim_keeps_system_tail_pairs_and_last_round() {
     assert_eq!(live[3]["role"], "user");
     assert!(!crate::attachments::has_media_parts(&live));
     assert_eq!(live[4..], original[4..]);
-    for window in [Some(1), None] {
+    for to_free in [Some(1), None] {
         let mut trimmed = prefix.clone();
-        assert_eq!(
-            trim::history(&mut trimmed, &live, &tools(), window, None, false),
-            2
-        );
+        assert_eq!(trim::history(&mut trimmed, prefix.len(), to_free), 2);
         let mut expected = prefix.clone();
         expected.drain(3..5);
         assert_eq!(trimmed, expected);
@@ -195,26 +195,23 @@ fn trim_stops_at_eighty_and_includes_tools_and_live_results() {
     expected.drain(3..5);
     let total = usage::request(&expected, &tools()) + usage::request(&live, &[]);
     let window = (total * 5).div_ceil(4);
-    let mut exact = prefix.clone();
-    assert_eq!(
-        trim::history(&mut exact, &live, &tools(), Some(window), None, false),
-        2
-    );
-    assert_eq!(exact, expected);
-    assert_eq!(
-        trim::history(&mut prefix, &live, &tools(), Some(window - 1), None, false),
-        4
-    );
-    assert_eq!(
-        trim::history(&mut prefix, &live, &tools(), Some(100000), None, false),
-        0
-    );
-    let mut forced = history();
-    assert_eq!(
-        trim::history(&mut forced, &live, &tools(), Some(100000), None, true),
-        2
-    );
-    assert_eq!(forced[3..], history()[5..]);
+    for (limit, extra_cut) in [(window, false), (window - 1, true)] {
+        let mut meter = Meter::new(Path::new("boundary"), "p", 1, chat::DEFAULT_MODEL);
+        meter.window = Some(limit);
+        let mut session = Session::new(meter, prefix.clone(), prefix.clone(), tools(), false);
+        session.messages.extend(live.clone());
+        let mut script = Script::default();
+        assert_eq!(
+            script.run(&mut session, 1, &[(400, OVER), (200, "")]),
+            Ok(true)
+        );
+        let mut kept = expected.clone();
+        if extra_cut {
+            kept.drain(3..5);
+        }
+        kept.extend(live.clone());
+        assert_eq!(script.bodies[1]["messages"], json!(kept));
+    }
 }
 
 fn session(usage: bool) -> Session {
@@ -227,6 +224,7 @@ fn session(usage: bool) -> Session {
 
 #[derive(Default)]
 struct Script {
+    rows: Vec<ChatMessageRow>,
     bodies: Vec<Value>,
     events: Vec<EventSpec>,
 }
@@ -236,29 +234,39 @@ impl Script {
         &mut self,
         session: &mut Session,
         round: usize,
-        responses: &[(u16, &'static str)],
+        responses: &[(u16, &str)],
     ) -> Result<bool, ErrorKind> {
+        self.send(session, round, responses)
+            .map(|(_, offered)| offered)
+    }
+
+    fn send(
+        &mut self,
+        session: &mut Session,
+        round: usize,
+        responses: &[(u16, &str)],
+    ) -> Result<(reqwest::Response, bool), ErrorKind> {
         let mut replies = responses.iter();
         let reply = tauri::async_runtime::block_on(session.send(
             round,
-            &[],
-            |_, _| vec![msg("system", "rules"), msg("user", "[Image]")],
+            &self.rows,
+            |rows, replay| turn::history_messages(rows, replay, None),
             |body| {
                 self.bodies.push(body);
                 std::future::ready(replies.next().ok_or(ErrorKind::Protocol).and_then(
                     |&(status, text)| {
                         tauri::http::Response::builder()
                             .status(status)
-                            .body(text)
+                            .body(text.to_owned())
                             .map(reqwest::Response::from)
-                            .map_err(|_| ErrorKind::Protocol)
+                            .map_err(protocol)
                     },
                 ))
             },
             |event| self.events.push(event),
         ));
         assert_eq!(replies.len(), 0);
-        reply.map(|(_, offered)| offered)
+        reply
     }
 
     fn stages(&self) -> Vec<&str> {
@@ -370,6 +378,78 @@ fn unrelated_image_rejection_and_non_400_still_use_existing_paths() {
 }
 
 #[test]
+fn image_retry_after_trim_only_flags_retained_rows() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let conn = chat_store::open_db(dir.path())?;
+    let conv = chat_store::insert_conversation(&conn, "p", "images")?;
+    for name in ["old", "kept", "recent"] {
+        let images = if name == "recent" {
+            vec![]
+        } else {
+            vec![serde_json::from_value(json!({
+                "id":name, "kind":"image", "name":format!("{name}.jpg"), "size":1
+            }))?]
+        };
+        chat_store::insert_user_message(&conn, conv, name, &images)?;
+        chat_store::insert_message(&conn, conv, "assistant", "ok", None)?;
+    }
+    chat_store::insert_user_message(&conn, conv, "now", &[])?;
+    let rows = chat_store::list_messages(&conn, conv)?;
+    let load = |_: &crate::attachments::AttachmentRecord| Some("data:image/jpeg;base64,AA".into());
+    let prefix = turn::history_messages(&rows, false, Some(&load));
+    let meter = Meter::new(dir.path(), "p", conv, chat::DEFAULT_MODEL);
+    let mut session = Session::new(meter, prefix.clone(), prefix, tools(), false);
+    session.meter.window = None;
+    let mut script = Script {
+        rows,
+        ..Script::default()
+    };
+    assert_eq!(
+        script.run(
+            &mut session,
+            0,
+            &[(400, OVER), (400, "bad image"), (200, "")]
+        ),
+        Ok(true)
+    );
+    let kept = &script.rows[2..];
+    assert_eq!(
+        script.bodies[1]["messages"],
+        json!(turn::history_messages(kept, false, Some(&load)))
+    );
+    assert_eq!(
+        script.bodies[2]["messages"],
+        json!(turn::history_messages(kept, false, None))
+    );
+    assert_eq!(session.rejected, Some(vec![(kept[0].id, "kept".into())]));
+    assert_eq!(script.stages(), ["received"]);
+    Ok(())
+}
+
+#[test]
+fn missing_rows_after_trim_still_allow_a_screenshot_retry() {
+    let mut session = session(false);
+    session.messages.extend(exchange("live"));
+    crate::browser::attach_screenshots(
+        &mut session.messages,
+        &["data:image/jpeg;base64,AA".into()],
+        true,
+    );
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(
+            &mut session,
+            1,
+            &[(400, OVER), (400, "bad image"), (200, "")]
+        ),
+        Ok(true)
+    );
+    assert!(!crate::attachments::has_media_parts(&session.messages));
+    assert_eq!(session.messages[0], exchange("live")[0]);
+    assert!(session.rejected.is_none());
+}
+
+#[test]
 fn invalid_usage_and_unknown_routes_are_estimate_only() {
     for data in [
         r#"{"usage":{"prompt_tokens":"10"}}"#,
@@ -385,9 +465,21 @@ fn invalid_usage_and_unknown_routes_are_estimate_only() {
 }
 
 #[test]
-fn actual_occupancy_can_require_a_cut_even_when_text_looks_small() {
+fn calibrated_occupancy_requires_two_cuts_even_when_text_looks_small() {
     let mut prefix = history();
     prefix[3] = msg("user", "short");
+    prefix.splice(
+        5..5,
+        [
+            msg("user", &"y".repeat(900)),
+            msg("assistant", "second"),
+            msg("user", "keep"),
+            msg("assistant", "third"),
+        ],
+    );
+    let mut expected = prefix.clone();
+    expected.drain(3..7);
+    expected.extend(exchange("live"));
     let mut meter = Meter::new(Path::new("actual"), "p", 2, chat::DEFAULT_MODEL);
     meter.window = Some(1000);
     let mut session = Session::new(meter, prefix.clone(), prefix, tools(), true);
@@ -395,14 +487,37 @@ fn actual_occupancy_can_require_a_cut_even_when_text_looks_small() {
     assert_eq!(script.run(&mut session, 0, &[(200, "")]), Ok(true));
     session.meter.finish(Some(990));
     session.messages.extend(exchange("live"));
+    assert!(usage::request(&session.messages, &tools()) < 800);
     assert_eq!(
         script.run(&mut session, 1, &[(400, OVER), (200, "")]),
         Ok(true)
     );
     assert_eq!(script.events[1].props["bucket"], "gt100");
-    assert!(!script.bodies[2].to_string().contains("short"));
-    assert!(script.bodies[2].to_string().contains("live2"));
+    assert_eq!(script.bodies[2]["messages"], json!(expected));
     assert_eq!(script.events[3].props["bucket"], "lt50");
+}
+
+#[test]
+fn replay_and_mask_savings_can_spare_the_oldest_turn() {
+    let mut session = session(false);
+    let mut older = exchange("old");
+    older[1]["content"] = "x".repeat(3000).into();
+    session.messages.extend(older);
+    session.messages.extend(exchange("new"));
+    let mut expected = history();
+    let mut masked = exchange("old");
+    masked.extend(exchange("new"));
+    trim::mask(&mut masked);
+    expected.extend(masked);
+    let target = usage::request(&expected, &tools());
+    session.meter.window = Some((target * 5).div_ceil(4));
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 2, &[(400, OVER), (200, "")]),
+        Ok(true)
+    );
+    assert_eq!(script.events[0].props["bucket"], "gt100");
+    assert_eq!(script.bodies[1]["messages"], json!(expected));
 }
 
 #[test]
@@ -425,10 +540,12 @@ fn oversized_errors_and_failed_retries_never_report_success() -> Result<(), taur
 
 #[test]
 fn confirmed_overflow_changes_the_retry_body_or_skips_it() {
+    let mut prefix = history();
+    prefix.splice(5..5, [msg("user", "more"), msg("assistant", "answer")]);
     let mut session = Session::new(
         Meter::new(Path::new("forced"), "p", 3, chat::DEFAULT_MODEL),
-        history(),
-        history(),
+        prefix.clone(),
+        prefix,
         tools(),
         false,
     );
@@ -438,8 +555,9 @@ fn confirmed_overflow_changes_the_retry_body_or_skips_it() {
         script.run(&mut session, 0, &[(400, OVER), (200, "")]),
         Ok(true)
     );
-    assert_ne!(script.bodies[0]["messages"], script.bodies[1]["messages"]);
-    assert!(!script.bodies[1].to_string().contains(&"x".repeat(6000)));
+    let mut expected = history();
+    expected.drain(3..5);
+    assert_eq!(script.bodies[1]["messages"], json!(expected));
     assert_eq!(script.bodies[1]["tools"], json!(tools()));
     assert_eq!(script.stages(), ["received", "recovered"]);
 
@@ -465,6 +583,7 @@ fn a_rejected_usage_option_is_retried_without_it_and_remembered() {
             &[(400, "unknown field"), (200, "")][..],
             true,
         ),
+        ("invalid-option", &[(422, OVER), (200, "")][..], true),
         (
             "rejects-tools",
             &[(400, "bad tools"), (400, "bad tools"), (200, "")][..],
@@ -490,11 +609,36 @@ fn a_rejected_usage_option_is_retried_without_it_and_remembered() {
     let mut script = Script::default();
     assert_eq!(script.run(&mut session, 0, &[(200, "")]), Ok(true));
     assert_eq!(
+        script.run(&mut session, 1, &[(422, OVER)]),
+        Err(ErrorKind::Server)
+    );
+    assert!(script.stages().is_empty());
+    assert_eq!(
         script.run(&mut session, 1, &[(400, "bad tools"), (200, "")]),
         Ok(false)
     );
-    assert!(script.bodies[2]["stream_options"].is_object());
-    assert!(script.bodies[1]["stream_options"].is_object());
+    assert!(
+        script
+            .bodies
+            .iter()
+            .all(|body| body["stream_options"].is_object())
+    );
+}
+
+#[test]
+fn repeated_422_does_not_trim_or_remove_tools_or_disable_the_route() {
+    let meter = Meter::new(Path::new("tolerated"), "usage-test", 9, "invalid-request");
+    let mut session = Session::new(meter, history(), history(), tools(), true);
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 0, &[(422, OVER), (422, OVER)]),
+        Err(ErrorKind::Server)
+    );
+    assert_eq!(script.bodies.len(), 2);
+    assert_eq!(script.bodies[0]["messages"], script.bodies[1]["messages"]);
+    assert_eq!(script.bodies[1]["tools"], json!(tools()));
+    assert!(script.stages().is_empty());
+    assert!(!usage::rejected("usage-test", "invalid-request"));
 }
 
 fn protocol<E>(_: E) -> ErrorKind {
@@ -504,10 +648,9 @@ fn protocol<E>(_: E) -> ErrorKind {
 #[test]
 fn the_route_and_the_stream_feed_the_next_estimate() -> Result<(), ErrorKind> {
     let dir = tempfile::TempDir::new().map_err(protocol)?;
-    let conn = crate::chat_store::open_db(dir.path()).map_err(protocol)?;
-    let conv = crate::chat_store::insert_conversation(&conn, "nan", "t").map_err(protocol)?;
-    let row = crate::chat_store::insert_in_progress_assistant(&conn, conv, Some("m"))
-        .map_err(protocol)?;
+    let conn = chat_store::open_db(dir.path()).map_err(protocol)?;
+    let conv = chat_store::insert_conversation(&conn, "nan", "t").map_err(protocol)?;
+    let row = chat_store::insert_in_progress_assistant(&conn, conv, Some("m")).map_err(protocol)?;
     let history = vec![msg("system", "rules"), msg("user", &"x".repeat(6000))];
     let text = r#"data: {"choices":[{"delta":{"content":"ok"}}]}"#;
     let usage = r#"data: {"choices":[],"usage":{"prompt_tokens":72}}"#;
@@ -528,40 +671,32 @@ fn the_route_and_the_stream_feed_the_next_estimate() -> Result<(), ErrorKind> {
             "gt100",
         ),
     ] {
-        let (messages, plain) = (history.clone(), history.clone());
         let mut session = Session::for_route(
             dir.path(),
             route,
             id,
             chat::DEFAULT_MODEL,
-            messages,
-            plain,
+            history.clone(),
+            history.clone(),
             tools(),
         );
         session.meter.window = Some(1000);
-        let (mut bodies, mut buckets) = (Vec::new(), Vec::new());
+        let mut script = Script::default();
         for round in 0..2 {
-            let (response, _) = tauri::async_runtime::block_on(session.send(
-                round,
-                &[],
-                |_, _| Vec::new(),
-                |body| {
-                    bodies.push(body);
-                    let reply = tauri::http::Response::builder()
-                        .status(200)
-                        .body(stream.clone());
-                    std::future::ready(reply.map(reqwest::Response::from).map_err(protocol))
-                },
-                |event| buckets.push(event.props["bucket"].clone()),
+            let (response, _) = script.send(&mut session, round, &[(200, &stream)])?;
+            tauri::async_runtime::block_on(chat::consume_measured(
+                &mut session.meter,
+                response.bytes_stream(),
+                dir.path(),
+                row,
+                &mut String::new(),
+                drop,
             ))?;
-            let (meter, chunks, mut shown) =
-                (&mut session.meter, response.bytes_stream(), String::new());
-            let consumed = chat::consume_measured(meter, chunks, dir.path(), row, &mut shown, drop);
-            tauri::async_runtime::block_on(consumed)?;
             session.messages.push(msg("user", "next"));
         }
-        assert_eq!(bodies[0]["stream_options"].is_object(), wire);
-        assert_eq!(buckets, ["gt100", second]);
+        assert_eq!(script.bodies[0]["stream_options"].is_object(), wire);
+        assert_eq!(script.events[0].props["bucket"], "gt100");
+        assert_eq!(script.events[1].props["bucket"], second);
     }
     Ok(())
 }
