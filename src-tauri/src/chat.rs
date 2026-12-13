@@ -191,10 +191,6 @@ pub fn extract_delta(data: &str) -> DeltaOutcome {
 /// capped turn ends as `tool_cap`, which the UI offers to continue.
 pub const MAX_TOOL_ROUNDS: usize = 60;
 
-/// Longest tool output fed back to the model (chars). Keeps one big file
-/// read from flooding the context window.
-pub const MAX_TOOL_RESULT_CHARS: usize = 60_000;
-
 /// One complete tool call requested by the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCall {
@@ -411,6 +407,7 @@ fn file_tool_definitions(run_command: bool) -> Vec<serde_json::Value> {
 pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json::Value> {
     let mut defs = vec![
         web_search::tool_definition(),
+        crate::context::read_output::tool_definition(),
         images::tool_definition(),
         tools::save_skill::tool_definition(),
         tools::website::tool_definition(),
@@ -599,31 +596,22 @@ pub fn action_from_call(name: &str, arguments: &str) -> Result<tools::ToolAction
         .map_err(|rejection| rejection.message)
 }
 
-fn cap_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut capped: String = text.chars().take(max).collect();
-    capped.push_str("\n… (truncated)");
-    capped
-}
-
 /// The tool-message content fed back to the model for a file action.
 pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -> String {
     match result {
         Ok(outcome) => {
             let mut value = serde_json::json!({ "ok": true, "summary": outcome.summary });
             if let Some(content) = outcome.content {
-                value["content"] = cap_chars(&content, MAX_TOOL_RESULT_CHARS).into();
+                value["content"] = content.into();
             }
             if let Some(entries) = outcome.entries {
                 value["entries"] = entries.into();
             }
             if let Some(stdout) = outcome.stdout {
-                value["stdout"] = cap_chars(&stdout, MAX_TOOL_RESULT_CHARS).into();
+                value["stdout"] = stdout.into();
             }
             if let Some(stderr) = outcome.stderr {
-                value["stderr"] = cap_chars(&stderr, MAX_TOOL_RESULT_CHARS).into();
+                value["stderr"] = stderr.into();
             }
             if let Some(code) = outcome.exit_code {
                 value["exit_code"] = code.into();
@@ -1466,7 +1454,9 @@ async fn run_chat_stream(
     // This turn's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<serde_json::Value> = Vec::new();
 
+    let mut budget = crate::context::TurnBudget::default();
     'rounds: for round in 0..=MAX_TOOL_ROUNDS {
+        budget.before_request(&mut messages[prefix_len..], &mut tracker);
         // The last round offers no tools: the model must answer in text.
         let final_round = round == MAX_TOOL_ROUNDS;
         let mut offer_tools = !final_round && !offered_tools.is_empty();
@@ -1622,6 +1612,7 @@ async fn run_chat_stream(
         // In-app browser screenshots, sent after the round's tool messages
         // as user image parts (a tool message cannot carry an image).
         let mut screenshots: Vec<String> = Vec::new();
+        budget.start_round();
         for call in &round_out.tool_calls {
             let tool_started = std::time::Instant::now();
             let (content, produced, declared) =
@@ -1656,6 +1647,7 @@ async fn run_chat_stream(
                         &mut sources,
                         share_tool,
                         &mut shares,
+                        &budget,
                     )
                     .await
                 };
@@ -1685,11 +1677,7 @@ async fn run_chat_stream(
             for output in declared {
                 let _ = window.emit(OUTPUT_EVENT, OutputPayload::new(conversation_id, output));
             }
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": content,
-            }));
+            budget.push(&mut messages, prefix_len, call, &content, &mut tracker);
             results.push(content);
         }
         // Live request only (not in the stored trace: images stay out of
@@ -2192,6 +2180,7 @@ async fn run_tool_call(
     sources: &mut Vec<WebSource>,
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
+    budget: &crate::context::TurnBudget,
 ) -> (
     String,
     Vec<chat_store::Artifact>,
@@ -2205,6 +2194,10 @@ async fn run_tool_call(
             activity: Some(activity),
         },
     );
+    if call.name == crate::context::read_output::TOOL_NAME {
+        let content = crate::context::read_output::run(&budget.store, &call.arguments);
+        return (content, Vec::new(), Vec::new());
+    }
     if call.name == web_search::TOOL_NAME {
         let results = match web_search::parse_query(&call.arguments) {
             Some(query) => web_search::search(profile_id, &query).await,
@@ -2348,7 +2341,7 @@ async fn run_tool_call(
     }
 }
 
-fn invalid_call(message: &str) -> String {
+pub(crate) fn invalid_call(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": "invalid_call", "message": message }).to_string()
 }
 
@@ -2956,6 +2949,7 @@ mod tests {
             names(tool_definitions(None)),
             vec![
                 "web_search",
+                "read_tool_output",
                 "generate_image",
                 "save_chat_as_skill",
                 "write_website",
@@ -2977,6 +2971,7 @@ mod tests {
             names(tool_definitions(Some(&ws))),
             vec![
                 "web_search",
+                "read_tool_output",
                 "generate_image",
                 "save_chat_as_skill",
                 "write_website",
@@ -3411,25 +3406,22 @@ mod tests {
     }
 
     #[test]
-    fn tool_outcomes_are_capped_and_declines_say_do_not_retry() {
-        let big = "x".repeat(MAX_TOOL_RESULT_CHARS + 10);
+    fn tool_outcomes_keep_the_tail_and_declines_say_do_not_retry() -> Result<(), serde_json::Error>
+    {
+        let big = "x".repeat(tools::MAX_OUTPUT_BYTES);
         let text = outcome_for_model(Ok(tools::ToolOutcome {
             action: "read_file".into(),
             summary: "read".into(),
-            content: Some(big),
+            content: Some(big.clone()),
             ..Default::default()
         }));
-        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
-        assert!(
-            value["content"]
-                .as_str()
-                .expect("content")
-                .ends_with("(truncated)")
-        );
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        assert_eq!(value["content"], big);
         let declined = outcome_for_model(Err(tools::Rejection::new("declined", "no")));
         assert!(declined.contains("Do not retry"));
         let rejected = outcome_for_model(Err(tools::Rejection::new("escape", "outside")));
         assert!(rejected.contains("\"error\":\"escape\""));
+        Ok(())
     }
 
     // ---- Round 3: act-don't-narrate, produced files, images ----------------

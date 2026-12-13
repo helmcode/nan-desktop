@@ -31,7 +31,7 @@
 //!   pages get no channel to the app.
 
 mod backend;
-mod capture;
+pub(crate) mod capture;
 mod extension_backend;
 mod extension_missing;
 #[cfg(test)]
