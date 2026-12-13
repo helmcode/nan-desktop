@@ -22,9 +22,10 @@ export function chatErrorLabel(t: Strings, kind: string): string {
   return t.chatErrors[kind] ?? t.app.genericError;
 }
 
-/// Image errors: on this surface 429 means the monthly allowance is used up;
+/// Image errors: temporary throttling and the monthly limit have different copy;
 /// tenant-specific kinds (not_available, forbidden) get an actionable line.
 export function imageErrorLabel(t: Strings, kind: string): string {
+  if (kind === "busy") return t.chatErrors.rate_limited;
   return t.imageErrors[kind] ?? chatErrorLabel(t, kind);
 }
 

@@ -85,6 +85,9 @@ export const es: Strings = {
     decode: "No hemos podido reproducir el audio. Vuelve a intentarlo.",
   },
   imageErrors: {
+    service_unavailable: "La creación de imágenes no está disponible en este momento. Inténtalo más tarde.",
+    timed_out: "La imagen ha tardado demasiado en generarse. Inténtalo de nuevo en unos instantes.",
+    server: "No se ha podido crear la imagen. Vuelve a intentarlo en unos instantes.",
     rate_limited: "Has llegado al límite de imágenes de este mes. Se renueva el mes que viene.",
     decode: "No hemos podido abrir la imagen generada. Vuelve a intentarlo.",
     not_available: "La generación de imágenes no está disponible en esta cuenta.",
@@ -111,6 +114,8 @@ export const es: Strings = {
     generic: "No se ha podido completar. Vuelve a intentarlo.",
   },
   sidebar: {
+    find: "Buscar conversación",
+    noMatches: "No hay coincidencias.",
     conversations: "Conversaciones",
     history: "Historial",
     newChat: "Nueva conversación",
@@ -226,6 +231,7 @@ export const es: Strings = {
     },
   },
   chat: {
+    jumpToLatest: "Ir al final",
     sessionExpired: "Tu sesión ha caducado. Vuelve a entrar para seguir.",
     signInAgain: "Volver a entrar",
     settings: "Ajustes",

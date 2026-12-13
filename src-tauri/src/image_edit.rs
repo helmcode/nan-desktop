@@ -186,7 +186,10 @@ pub enum EditErrorKind {
     InvalidRequest,
     /// 429.
     RateLimited,
-    /// 5xx and any other non-2xx status.
+    Busy,
+    ServiceUnavailable,
+    TimedOut,
+    /// Other non-2xx status.
     Server,
     /// Transport failure.
     Network,
@@ -214,6 +217,9 @@ impl EditErrorKind {
             Self::TierRestricted => "tier_restricted",
             Self::InvalidRequest => "invalid_request",
             Self::RateLimited => "rate_limited",
+            Self::Busy => "busy",
+            Self::ServiceUnavailable => "service_unavailable",
+            Self::TimedOut => "timed_out",
             Self::Server => "server",
             Self::Network => "network",
             Self::Protocol => "protocol",
@@ -843,6 +849,13 @@ pub async fn edit_at(
         .map_err(|_| EditErrorKind::Network)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
+        if status == 429
+            && response
+                .headers()
+                .contains_key(reqwest::header::RETRY_AFTER)
+        {
+            return Err(EditErrorKind::Busy);
+        }
         return Err(classify_edit_status(status));
     }
     if response
@@ -2434,6 +2447,36 @@ mod tests {
                     Err(kind),
                     "{profile} {status}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn marked_multi_image_edits_reach_each_tenant_with_all_sources() {
+        for (profile, route, caps) in [
+            ("nan", "/v1/images/edits", nan_caps()),
+            ("helmcode", "/v1/desktop/images/edits", helmcode_caps()),
+        ] {
+            for count in [4, 5] {
+                let (_tmp, app) = app_data();
+                let images: Vec<_> = (0..count).map(|_| chat_image(&app, &png())).collect();
+                let marked = stage_annotation(&app, &png()).unwrap();
+                let (prompt, paths, annotation) =
+                    validate_annotated_request(&app, "snow", &images, Some(&marked.path), caps)
+                        .unwrap();
+                assert_eq!(paths.get(1), annotation.as_ref());
+                let sources = paths.iter().map(|p| read_image_file(p).unwrap()).collect();
+                let fitted = crate::image_edit_fit::fit_for_bridge(sources, Some(1)).unwrap();
+                let (base, rx) = serve_once(
+                    "200 OK",
+                    format!(r#"{{"data":[{{"b64_json":"{TINY_PNG_B64}"}}]}}"#),
+                );
+                let result = block_on(edit_at(&base, profile, "test", &prompt, fitted)).unwrap();
+                assert_eq!(result, png());
+                let request = rx.recv().unwrap();
+                let text = String::from_utf8_lossy(&request);
+                assert!(text.starts_with(&format!("POST {route} ")));
+                assert_eq!(text.matches("name=\"image[]\"").count(), count + 1);
             }
         }
     }

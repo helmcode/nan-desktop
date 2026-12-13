@@ -82,6 +82,9 @@ export const en = {
     decode: "Could not play the audio. Try again.",
   } as Record<string, string>,
   imageErrors: {
+    service_unavailable: "Image creation is temporarily unavailable. Try again later.",
+    timed_out: "Creating the image took too long. Try again in a moment.",
+    server: "The image service could not create your image. Try again in a moment.",
     rate_limited: "You reached this month's image limit. It renews next month.",
     decode: "Could not open the generated image. Try again.",
     not_available: "Image generation is not available on this account.",
@@ -108,6 +111,8 @@ export const en = {
     generic: "Could not complete that. Try again.",
   },
   sidebar: {
+    find: "Find a chat",
+    noMatches: "No matching chats.",
     conversations: "Conversations",
     history: "History",
     newChat: "New chat",
@@ -225,6 +230,7 @@ export const en = {
     },
   },
   chat: {
+    jumpToLatest: "Jump to latest",
     sessionExpired: "Your session expired. Sign in again to continue.",
     signInAgain: "Sign in again",
     settings: "Settings",
