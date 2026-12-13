@@ -50,6 +50,7 @@ struct Entry {
     chars: usize,
     id: Option<String>,
     web: bool,
+    notice: &'static str,
     shown: Shown,
 }
 
@@ -93,16 +94,24 @@ fn label(call: &ToolCall) -> String {
 /// The text left in place of a hidden result. The compact form costs at most
 /// ten tokens, so every older result fits the budget even at the round cap.
 fn marker(entry: &Entry, id: Option<&str>, compact: bool) -> String {
-    match (compact, id) {
-        (true, Some(id)) => format!("[Hidden: {id}]"),
-        (true, None) => "[Hidden: not kept]".to_owned(),
-        (false, Some(id)) => format!(
-            "[Earlier result of {} hidden to save context: {} characters, id {id}. Call read_tool_output to read it again.]",
+    if compact {
+        let label = if entry.notice.is_empty() {
+            "Hidden"
+        } else {
+            "Capped"
+        };
+        return format!("[{label}: {}]", id.unwrap_or("not kept"));
+    }
+    match id {
+        Some(id) => format!(
+            "{}[Earlier result of {} hidden to save context: {} characters, id {id}. Call read_tool_output to read it again.]",
+            entry.notice,
             entry.label,
             count(entry.chars)
         ),
-        (false, None) => format!(
-            "[Earlier result of {} hidden to save context: {} characters. It was not kept, so it cannot be read again.]",
+        None => format!(
+            "{}[Earlier result of {} hidden to save context: {} characters. It was not kept, so it cannot be read again.]",
+            entry.notice,
             entry.label,
             count(entry.chars)
         ),
@@ -136,17 +145,22 @@ impl TurnBudget {
         if covered(&call.name) {
             let chars = content.chars().count();
             let web = self.web_source(call);
+            let outcome = match call.name.as_str() {
+                "run_command" | "list_files" => serde_json::from_str::<Value>(&content).ok(),
+                _ => None,
+            };
             let mut entry = Entry {
                 index: messages.len() - prefix_len,
                 label: label(call),
                 chars,
                 id: None,
                 web,
+                notice: outcome.as_ref().map_or("", read_output::capture_notice),
                 shown: Shown::Result,
             };
             // Reader pages are already capped. Their data warning is outside the page.
             if chars > LARGE_OUTPUT_CHARS && call.name != read_output::TOOL_NAME {
-                entry.id = self.store.insert(&content, web);
+                entry.id = self.store.insert_with_notice(&content, web, entry.notice);
                 let (shown, rest) = match &entry.id {
                     Some(id) => (PREVIEW_CHARS, format!(
                         "Full output: {id}. Call read_tool_output to page through it or search it."
@@ -156,13 +170,10 @@ impl TurnBudget {
                 let head = if web {
                     super::web::preview(&content, shown)
                 } else {
-                    let mut head = if matches!(call.name.as_str(), "run_command" | "list_files")
-                        && let Ok(value) = serde_json::from_str::<Value>(&content)
-                    {
-                        read_output::preview_status(&value)
-                    } else {
-                        String::new()
-                    };
+                    let mut head = outcome
+                        .as_ref()
+                        .map(read_output::preview_status)
+                        .unwrap_or_default();
                     head.extend(content.chars().take(shown));
                     head
                 };
@@ -249,7 +260,9 @@ impl TurnBudget {
                 .char_indices()
                 .nth(entry.chars)
                 .map_or(text.len(), |(i, _)| i);
-            entry.id = self.store.insert(&text[..end], entry.web);
+            entry.id = self
+                .store
+                .insert_with_notice(&text[..end], entry.web, entry.notice);
         }
         let replacement = marker(entry, entry.id.as_deref(), compact);
         let new = tokens(replacement.chars().count());

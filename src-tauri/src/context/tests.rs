@@ -248,11 +248,56 @@ fn check_capture(
         read(json!({"id":id, "match":"item", "offset":3, "limit":4}))?,
         format!("{notice}item")
     );
-    assert_eq!(read(json!({"id":id, "limit":8}))?, &raw[..8]);
+    assert_eq!(
+        read(json!({"id":id, "limit":8}))?,
+        format!("{notice}{}", &raw[..8])
+    );
     reply.budget.store = OutputStore::with_limit(0);
     reply.append(&[tool], &[raw]);
     assert!(text(&reply.messages[3]).starts_with(&format!("{status}{notice}{{")));
     assert!(text(&reply.messages[3]).contains("not kept"));
+    Ok(())
+}
+
+#[test]
+fn masked_command_keeps_capture_notice_on_marker_and_pages() -> Result<(), &'static str> {
+    let raw = chat::outcome_for_model(Ok(crate::tools::ToolOutcome {
+        action: "run_command".into(),
+        summary: "Command finished (output truncated at 64 KiB)".into(),
+        stdout: Some("x".repeat(65_536)),
+        stderr: Some(String::new()),
+        exit_code: Some(0),
+        ..Default::default()
+    }));
+    let mut reply = Reply::new();
+    reply.append(&[call(0, "run_command")], std::slice::from_ref(&raw));
+    let id = output_id(&reply.messages[1])?.to_owned();
+    let notice = "[Source truncated: command output limited to 64 KiB.]\n";
+    assert!(text(&reply.messages[1]).contains(notice));
+    reply.next();
+    for i in 1..=12 {
+        reply.single(i, 16_000);
+    }
+    let marker = &reply.messages[1];
+    assert_eq!(output_id(marker)?, id);
+    assert!(text(marker).contains("hidden to save context"));
+    assert!(text(marker).contains(notice));
+    assert_eq!(reply.budget.store.get(&id), Some(raw.as_str()));
+    for offset in [0, 100, raw.len() - 100] {
+        let args = json!({"id":id, "offset":offset, "limit":100}).to_string();
+        assert_eq!(
+            read_output::read(&reply.budget.store, &args)?,
+            format!("{notice}{}", &raw[offset..offset + 100])
+        );
+    }
+    let calls: Vec<_> = (0..32).map(|i| call(i, "read_file")).collect();
+    let results = vec!["x".repeat(10_000); calls.len()];
+    for _ in 0..20 {
+        reply.append(&calls, &results);
+        reply.next();
+    }
+    assert_eq!(text(&reply.messages[1]), format!("[Capped: {id}]"));
+    assert!(cost(&reply.messages[..reply.messages.len() - 33]) <= 25_000);
     Ok(())
 }
 
@@ -416,6 +461,17 @@ fn reader_is_offered_without_a_workspace_and_pages_exactly() -> Result<(), &'sta
     assert!(read(json!({"id": id, "offset":-1})).is_err());
     assert!(read(json!({"id": id, "limit":0})).is_err());
     assert!(read_output::read(&store, "{").is_err());
+    Ok(())
+}
+
+#[test]
+fn search_matches_all_greek_sigma_forms_and_preserves_original_lines() -> Result<(), &'static str> {
+    let mut store = OutputStore::default();
+    let id = store.insert("ΟΣ\nος\nοσ", false).ok_or("not kept")?;
+    for query in ["Σ", "ς", "σ", "ΟΣ"] {
+        let args = json!({"id":id, "match":query}).to_string();
+        assert_eq!(read_output::read(&store, &args)?, "1: ΟΣ\n2: ος\n3: οσ");
+    }
     Ok(())
 }
 
