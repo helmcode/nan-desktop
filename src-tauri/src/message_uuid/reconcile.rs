@@ -84,18 +84,19 @@ pub(crate) fn reconcile(
              status = ?5, sources = ?6, uuid_snapshot = NULL,
              sync_revision = CASE WHEN ?7 THEN sync_revision ELSE sync_revision + 1 END,
              content = CASE WHEN ?7 THEN content ELSE ?8 END,
+             synced_document = CASE WHEN ?7 THEN synced_document ELSE ?9 END,
              artifacts = CASE WHEN ?7 THEN artifacts END,
              end_reason = CASE WHEN ?7 THEN end_reason END,
              tool_trace = CASE WHEN ?7 THEN tool_trace END,
              attachments = CASE WHEN ?7 THEN attachments END,
              shares = CASE WHEN ?7 THEN shares END,
              connector_calls = CASE WHEN ?7 THEN connector_calls END
-         WHERE id = ?9",
+         WHERE id = ?10",
     )?;
     let mut insert = tx.prepare(
         "INSERT INTO messages (conversation_id, uuid, sync_position, role, content, model,
-                               created_at, status, sources)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                               created_at, status, sources, synced_document)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     let mut place_local = |gap: usize, position: &mut i64| -> rusqlite::Result<()> {
         if let Some(local) = gaps.get(&gap) {
@@ -115,6 +116,9 @@ pub(crate) fn reconcile(
         } else {
             serde_json::to_string(&message.sources).ok()
         };
+        // Only classify incoming text. Unchanged rows may contain literal local markers.
+        let synced_document = message.role == "user"
+            && crate::compaction::attachments::has_file_marker(&message.content);
         if let Some((id, keep_local)) = existing {
             update.execute(params![
                 position,
@@ -125,6 +129,7 @@ pub(crate) fn reconcile(
                 sources,
                 keep_local,
                 message.content,
+                synced_document,
                 id
             ])?;
         } else {
@@ -137,7 +142,8 @@ pub(crate) fn reconcile(
                 message.model,
                 message.created_at,
                 STATUS_COMPLETE,
-                sources
+                sources,
+                synced_document
             ])?;
         }
         place_local(index + 1, &mut position)?;

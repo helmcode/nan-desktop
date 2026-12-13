@@ -379,6 +379,7 @@ fn same_name_attachment_stays_only_for_the_same_revision() -> Test {
     assert!(pull(&conn, json!([msg]), LATER)?);
     let same = store::list_messages(&conn, conv)?.remove(0);
     assert_eq!((same.id, same.sync_revision), (row, 0));
+    assert!(!same.synced_document);
     assert_eq!(same.attachments[0].text.as_deref(), Some("LOCAL SECRET"));
     msg["created_at"] = json!(LATER);
     assert!(pull(&conn, json!([msg]), "2026-01-04T03:04:05Z")?);
@@ -387,9 +388,18 @@ fn same_name_attachment_stays_only_for_the_same_revision() -> Test {
     assert_eq!(identity(&conn, edited.id)?, uuid);
     assert_eq!(edited.content, msg["content"]);
     assert!(edited.attachments.is_empty());
+    assert!(edited.synced_document);
     let prompt =
         crate::attachments::user_content(&edited.content, &edited.attachments, &mut |_| None);
     assert!(!prompt.to_string().contains("LOCAL SECRET"));
+
+    assert!(pull(&conn, json!([msg]), "2026-01-05T03:04:05Z")?);
+    assert_eq!(store::list_messages(&conn, conv)?[0], edited);
+    msg["content"] = json!("plain text");
+    assert!(pull(&conn, json!([msg]), "2026-01-06T03:04:05Z")?);
+    let plain = store::list_messages(&conn, conv)?.remove(0);
+    assert_eq!((plain.id, plain.sync_revision), (row, 2));
+    assert!(!plain.synced_document);
     Ok(())
 }
 

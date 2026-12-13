@@ -18,7 +18,7 @@ const SYNC_END: &str =
 pub(super) const SYNC_PREFIX: &str = "synced-";
 
 /// The final paragraph produced by `sync_content` contains only file and image markers.
-pub(super) fn has_file_marker(content: &str) -> bool {
+pub(crate) fn has_file_marker(content: &str) -> bool {
     let markers = content
         .rsplit_once("\n\n")
         .map_or(content, |(_, tail)| tail);
@@ -39,14 +39,10 @@ pub(super) fn has_file_marker(content: &str) -> bool {
     file
 }
 
-pub(super) fn has_synced_document(row: &ChatMessageRow) -> bool {
-    row.role == "user" && row.attachments.is_empty() && has_file_marker(&row.content)
-}
-
 /// Synced documents share a message-local availability reference. Their ids never travel.
 pub(super) fn explain_synced_documents(rows: &mut [ChatMessageRow]) {
     for row in rows {
-        if has_synced_document(row) {
+        if row.synced_document {
             row.content.push_str(&format!(
                 "\n[Synced documents above. Call read_attachment with id \"{SYNC_PREFIX}{}\" {SYNC_END}",
                 row.id

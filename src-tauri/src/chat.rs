@@ -2147,6 +2147,7 @@ pub fn image_declaration<E>(result: &Result<std::path::PathBuf, E>) -> Vec<tools
 pub fn activity_for_tool(name: &str) -> &'static str {
     match name {
         web_search::TOOL_NAME => "searching",
+        read_attachment::TOOL_NAME => "reading_attachment",
         images::TOOL_NAME => "generating_image",
         name if crate::browser::tools::is_browser_tool(name) => "browsing",
         _ => "working",
@@ -2713,6 +2714,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,
+            synced_document: false,
             attachments: vec![AttachmentRecord {
                 id: "i".into(),
                 kind: AttachmentKind::Image,

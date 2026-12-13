@@ -2359,6 +2359,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,
+            synced_document: false,
             attachments: vec![rec.clone()],
         };
         let rows = vec![row.clone()];
@@ -2534,6 +2535,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,
+            synced_document: false,
             attachments: recs,
         };
         let rows = vec![

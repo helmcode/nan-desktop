@@ -255,7 +255,11 @@ interface ChatError {
 // What the assistant is doing between text deltas.
 interface ChatActivity {
   conversation_id: number;
-  activity: "searching" | "browsing" | "working" | "generating_image" | null;
+  activity: "searching" | "browsing" | "working" | "generating_image" | "reading_attachment" | null;
+}
+interface TurnActivity {
+  activity: ChatActivity["activity"];
+  attachmentLookup: boolean;
 }
 interface TtsError {
   kind: string;
@@ -866,7 +870,7 @@ function ChatShell({
   const [messages, setMessages] = useState<ChatMessageRow[]>([]);
   const [drafts, setDrafts] = useState<Map<number, string>>(() => new Map());
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
-  const [activities, setActivities] = useState<Map<number, string>>(() => new Map());
+  const [activities, setActivities] = useState<Map<number, TurnActivity>>(() => new Map());
   const [composerText, setComposer] = useState("");
   const [chatSearch, setChatSearch] = useState("");
   const visibleChats = conversations.filter(c =>
@@ -1433,7 +1437,9 @@ function ChatShell({
         const { conversation_id, activity } = event.payload;
         setActivities((prev) => {
           const next = new Map(prev);
-          if (activity) next.set(conversation_id, activity);
+          // A local read can finish before the next paint. Keep one chip for the turn.
+          const attachmentLookup = activity === "reading_attachment" || prev.get(conversation_id)?.attachmentLookup === true;
+          if (activity || attachmentLookup) next.set(conversation_id, { activity, attachmentLookup });
           else next.delete(conversation_id);
           return next;
         });
@@ -1886,7 +1892,9 @@ function ChatShell({
   const activeTurnStart = activeConvId !== null ? turnStarts.get(activeConvId) : undefined;
   const activeDraft = activeConvId !== null ? drafts.get(activeConvId) : undefined;
   const visibleDraft = activeDraft !== undefined ? stripToolMarkup(activeDraft, { streaming: true }) : undefined;
-  const activeActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
+  const turnActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
+  const activeActivity = turnActivity?.activity;
+  const readingAttachment = activeActivity === "reading_attachment";
   const browser = useBrowserView();
   const browsingHost = browsingHostOf(browser.view);
   const imageGeneratingActive = activeConvId !== null && imageGeneratingIds.has(activeConvId);
@@ -3460,6 +3468,11 @@ function ChatShell({
                 {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}
                 {streamingActive && visibleDraft !== undefined && (
                   <article className="msg msg-assistant streaming" aria-live="polite">
+                    {turnActivity?.attachmentLookup && !readingAttachment && (
+                      <div className="artifact-chips">
+                        <span className="artifact-chip"><IconFile size={13} />{t.chat.attachmentLookup}</span>
+                      </div>
+                    )}
                     {visibleDraft.length > 0 && <Markdown text={visibleDraft} onOpenLink={openWebPreview} />}
                     {activeActivity || visibleDraft.length === 0 ? (
                       <TurnIndicator
@@ -3467,6 +3480,8 @@ function ChatShell({
                         icon={
                           activeActivity === "searching" || activeActivity === "browsing" ? (
                             <IconGlobe size={15} />
+                          ) : readingAttachment ? (
+                            <IconFile size={15} />
                           ) : activeActivity && activeActivity !== "generating_image" ? (
                             <IconFolder size={15} />
                           ) : undefined
@@ -3480,9 +3495,11 @@ function ChatShell({
                                 : t.chat.browsing
                               : activeActivity === "generating_image"
                                 ? t.chat.generatingImage
-                                : activeActivity
-                                  ? t.chat.working
-                                  : t.chat.thinking
+                                : readingAttachment
+                                  ? t.chat.readingAttachment
+                                  : activeActivity
+                                    ? t.chat.working
+                                    : t.chat.thinking
                         }
                       />
                     ) : (

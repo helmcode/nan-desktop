@@ -795,6 +795,7 @@ fn replay(kept: Vec<Value>) -> Vec<Value> {
         end_reason: None,
         tool_trace: Some(Value::Array(kept).to_string()),
         attachments: vec![],
+        synced_document: false,
     };
     turn::history_messages(&[row], true, None)
 }
