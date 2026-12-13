@@ -5,8 +5,8 @@ use serde_json::Value;
 const STUB: &str = "[Earlier tool result hidden to save context.]";
 const DECLINED: &str =
     "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
-const SAVE_DECLINED: &str = "[The image was generated. The user declined saving it to the requested \
-    path. It was not saved there. Do not retry the save.]";
+const SAVE_DECLINED: &str = "[The image was generated. The user declined the proposed copy. \
+    The image was not saved to the requested path. Do not retry the save.]";
 
 /// Only an exact suffix from `turn::apply_budget_note` belongs outside the JSON.
 fn without_budget_note(content: &str) -> &str {

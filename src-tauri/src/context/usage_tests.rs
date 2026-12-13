@@ -254,21 +254,21 @@ fn mask_preserves_declines_with_only_the_app_budget_note() {
 fn mask_distinguishes_declined_image_saves_from_generation_and_other_save_errors() {
     use crate::{images, tools};
 
-    let result = |kind| {
+    let result = |kind, outside| {
         let save = tools::image_save_for_model(&tools::ImageSave::Failed {
             requested: "requested.png".into(),
-            outside: false,
+            outside,
             rejection: tools::Rejection::new(kind, "private details"),
         });
         images::tool_result_with_save(&Ok("generated.png".into()), Some(save))
     };
-    for with_note in [false, true] {
+    for (outside, with_note) in [(true, false), (true, true), (false, false), (false, true)] {
         let mut live = exchange("images");
         for call in [0, 1] {
             live[0]["tool_calls"][call]["function"] = json!({"name":images::TOOL_NAME});
         }
-        live[1]["content"] = result("io").into();
-        live[2]["content"] = result("declined").into();
+        live[1]["content"] = result("io", outside).into();
+        live[2]["content"] = result("declined", outside).into();
         if with_note {
             let max = chat::MAX_TOOL_ROUNDS;
             assert!(turn::apply_budget_note(&mut live, max - 1, max));
@@ -282,7 +282,8 @@ fn mask_distinguishes_declined_image_saves_from_generation_and_other_save_errors
         );
         assert_eq!(
             live[2]["content"],
-            "[The image was generated. The user declined saving it to the requested path. It was not saved there. Do not retry the save.]"
+            "[The image was generated. The user declined the proposed copy. The image was not saved to the requested path. Do not retry the save.]",
+            "outside={outside}, with_note={with_note}"
         );
         assert!(!trim::mask(&mut live));
     }
