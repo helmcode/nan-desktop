@@ -16,6 +16,14 @@ pub const MAX_LIMIT: usize = 8_000;
 const DELEGATION_TOKENS: usize = 15_000;
 const DELEGATION_PAGES: usize = 10;
 
+pub(super) fn is_large(record: &AttachmentRecord, chars: usize) -> bool {
+    estimate::tokens(chars) > DELEGATION_TOKENS
+        || record
+            .pdf_pages
+            .as_ref()
+            .is_some_and(|pages| pages.count > DELEGATION_PAGES)
+}
+
 fn delegation(id: &str) -> Value {
     json!({
         "message": "For a focused answer, delegate to a subagent. Replace <question> with the user's question. For full text, follow next_offset.",
@@ -200,11 +208,7 @@ fn page(record: &AttachmentRecord, arguments: &Arguments, can_delegate: bool) ->
     let offset = arguments.offset.unwrap_or(0);
     let limit = arguments.limit.unwrap_or(MAX_LIMIT).clamp(1, MAX_LIMIT);
     let total = text.chars().count();
-    let large = estimate::tokens(total) > DELEGATION_TOKENS
-        || record
-            .pdf_pages
-            .as_ref()
-            .is_some_and(|pages| pages.count > DELEGATION_PAGES);
+    let large = is_large(record, total);
     let pages = record.pdf_pages.as_ref().filter(|_| large);
     let pattern = arguments
         .pattern

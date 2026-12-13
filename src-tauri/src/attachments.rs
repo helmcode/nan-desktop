@@ -24,7 +24,7 @@
 //!   preview pane already ships (pdf.js, mammoth, SheetJS). The extracted
 //!   text, capped here ([`MAX_DOC_CHARS`] per file, [`MAX_TOTAL_DOC_CHARS`]
 //!   per message, with an explicit truncation note to the model), is what is
-//!   persisted with the user message, so history replays it verbatim. The
+//!   persisted with the user message for inline delivery or on-demand reads. The
 //!   staged copy is deleted when the message is sent.
 //!
 //! Persistence: the user row keeps the typed text in `content` and the
@@ -85,7 +85,7 @@ pub const MAX_DESCRIPTION_CHARS: usize = 400;
 /// Staged entries kept in memory at once (unsent composer attachments).
 pub const MAX_STAGED: usize = 64;
 
-/// Told to the model inside a document block that was cut.
+/// Warns the model when only part of the document text is available.
 pub const TRUNCATED_NOTE: &str =
     "[truncated: the rest of this file was not included because it is too long]";
 
@@ -1175,7 +1175,7 @@ pub fn user_content(
                 None => blocks.push(image_stand_in(record)),
             }
         } else {
-            blocks.push(document_block(record));
+            blocks.push(crate::compaction::attachments::history_document(record));
         }
     }
     let joined = blocks.join("\n\n");

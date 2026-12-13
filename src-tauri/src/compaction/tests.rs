@@ -4,11 +4,13 @@ use tempfile::TempDir;
 
 use super::attachments::{REATTACH_MAX, has_reference, project, reference};
 use super::{boundary, read_attachment};
-use crate::attachments::{AttachmentKind, AttachmentRecord, UNTRUSTED_NOTE};
+use crate::attachments::{AttachmentKind, AttachmentRecord, TRUNCATED_NOTE, UNTRUSTED_NOTE};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::context::{estimate, usage};
 
 const LARGE: usize = 50_000;
+// Large enough to trigger trimming while still traveling inline on the first turn.
+const LARGE_INLINE: usize = 45_000;
 const SMALL: usize = 2_000;
 
 fn db() -> (TempDir, Connection, i64) {
@@ -30,6 +32,19 @@ fn doc(id: &str, chars: usize) -> AttachmentRecord {
         description: None,
         pdf_pages: None,
         vision_rejected: false,
+    }
+}
+
+fn pdf(id: &str, name: &str, count: usize, page: &str) -> AttachmentRecord {
+    AttachmentRecord {
+        kind: AttachmentKind::Pdf,
+        name: name.into(),
+        text: Some(vec![page; count].join("\n\n")),
+        pdf_pages: Some(crate::attachments::PdfPages {
+            count,
+            starts: (0..count).map(|p| p * (page.chars().count() + 2)).collect(),
+        }),
+        ..doc(id, count * page.len())
     }
 }
 
@@ -131,6 +146,27 @@ fn reattach_keeps_the_five_newest_small_documents() {
         "a large document is always a reference"
     );
     assert!(row.content.ends_with(&reference(&doc("big", LARGE))));
+}
+
+#[test]
+fn reattach_keeps_five_small_documents_alongside_a_sparse_pdf() {
+    let (_dir, conn, conv) = db();
+    let small: Vec<_> = (0..5).map(|n| doc(&format!("s{n}"), SMALL)).collect();
+    let first = turn(&conn, conv, &small);
+    let sparse = pdf("sparse", "slides.pdf", 11, "one word");
+    let second = turn(&conn, conv, std::slice::from_ref(&sparse));
+    let before = turn(&conn, conv, &[]);
+    let projected = project(&rows(&conn, conv), Some(before));
+
+    assert_eq!(
+        attachment_ids(find(&projected, first)),
+        ["s0", "s1", "s2", "s3", "s4"]
+    );
+    assert!(
+        find(&projected, second)
+            .content
+            .ends_with(&reference(&sparse))
+    );
 }
 
 #[test]
@@ -297,7 +333,7 @@ fn reordered_transcript_preserves_the_tail_even_with_smaller_ids() {
 fn check_reordered_transcript(start: usize) {
     let (_dir, conn, conv) = db();
     for n in 0..4 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE_INLINE)]);
     }
     let mut transcript = rows(&conn, conv);
     // Move the final user/assistant pair without changing message identities.
@@ -316,7 +352,7 @@ fn check_reordered_transcript(start: usize) {
 fn stored_boundary_advances_to_a_smaller_id_in_transcript_order() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     for n in 0..5 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE_INLINE)]);
     }
     let mut transcript = rows(&conn, conv);
     transcript[2..].rotate_right(2);
@@ -336,7 +372,7 @@ fn sync_preserves_the_trim_boundary_for_an_unchanged_message() -> rusqlite::Resu
     let (_dir, conn, conv) = db();
     for n in 0..4 {
         let name = format!("d{n}");
-        chat_store::insert_user_message(&conn, conv, &name, &[doc(&name, LARGE)])?;
+        chat_store::insert_user_message(&conn, conv, &name, &[doc(&name, LARGE_INLINE)])?;
         chat_store::insert_message(&conn, conv, "assistant", "ok", None)?;
     }
     let before = boundary::project(&conn, conv, rows(&conn, conv), Some(25_000), tokens);
@@ -498,7 +534,7 @@ fn large_documents_never_push_occupancy_past_eighty_percent() {
     let (_dir, conn, conv) = db();
     let window = 100_000;
     for n in 0..10 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE_INLINE)]);
         let out = boundary::project(&conn, conv, rows(&conn, conv), Some(window), tokens);
         let used = tokens(&out);
         assert!(used * 100 <= window * 80, "turn {n}: {used} of {window}");
@@ -507,6 +543,79 @@ fn large_documents_never_push_occupancy_past_eighty_percent() {
 }
 
 // ---- request wiring ---------------------------------------------------------------
+
+#[test]
+fn first_turn_references_a_large_pdf_and_inlines_a_small_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, conn, conv) = db();
+    let large = pdf("att_42", "atlas.pdf", 12, &"x".repeat(3_000));
+    let small = pdf("att_43", "notes.pdf", 2, "short note");
+    let inline = crate::attachments::document_block(&small);
+    chat_store::insert_user_message(&conn, conv, "Which pages?", &[large, small])?;
+    let stored = rows(&conn, conv);
+    assert!(read_attachment::offered(&stored));
+    let fresh = boundary::project(&conn, conv, stored, Some(16_000), tokens);
+    let history = crate::chat::request_history(&fresh, true, None);
+    let used = usage::request(&history, &[]);
+    assert!(used < 300, "first turn uses {used} estimated tokens");
+    let text = history[1]["content"].as_str().ok_or("missing user text")?;
+    for part in [
+        "Which pages?",
+        "atlas.pdf",
+        "att_42",
+        "12 pages",
+        "read_attachment",
+        "focused question",
+        "subagent",
+    ] {
+        assert!(text.contains(part), "missing {part} in {text}");
+    }
+    assert!(!text.contains("xxxx"));
+    assert!(!text.contains(TRUNCATED_NOTE));
+    assert!(text.ends_with(&inline));
+    let tail = call(&conn, conv, json!({"id":"att_42", "offset":33_022}));
+    assert_eq!(tail["total_chars"], 36_022);
+    assert!(
+        tail["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Page 12 of 12"))
+    );
+    Ok(())
+}
+
+#[test]
+fn first_turn_warns_when_a_referenced_pdf_is_truncated() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    let partial = AttachmentRecord {
+        truncated: true,
+        pdf_pages: Some(crate::attachments::PdfPages {
+            count: 12,
+            starts: vec![0],
+        }),
+        ..pdf("partial", "partial.pdf", 1, "available text")
+    };
+    chat_store::insert_user_message(&conn, conv, "", &[partial])?;
+    let history = crate::turn::history_messages(&rows(&conn, conv), false, None);
+    let text = history[0]["content"].as_str().unwrap_or_default();
+    assert!(text.contains("id partial"));
+    assert!(text.contains(TRUNCATED_NOTE));
+    assert!(!text.contains("available text"));
+    Ok(())
+}
+
+#[test]
+fn first_turn_references_text_only_above_the_delegation_limit() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    let limit = doc("limit", 46_153);
+    let inline = crate::attachments::document_block(&limit);
+    chat_store::insert_user_message(&conn, conv, "", &[limit, doc("over", 46_154)])?;
+    let history = crate::turn::history_messages(&rows(&conn, conv), false, None);
+    let text = history[0]["content"].as_str().unwrap_or_default();
+    assert!(text.starts_with(&inline));
+    assert!(text.contains("id over"));
+    assert!(text.len() < inline.len() + 300);
+    Ok(())
+}
 
 #[test]
 fn a_history_of_references_keeps_the_untrusted_note() {

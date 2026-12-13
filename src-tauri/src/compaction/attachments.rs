@@ -1,9 +1,8 @@
-//! The row-level projection of older attachments: what a user message
-//! before the boundary carries in the request.
+//! Document references and the projection of older attachments in request history.
 
 use std::collections::HashSet;
 
-use crate::attachments::{AttachmentRecord, document_block, image_stand_in};
+use crate::attachments::{AttachmentRecord, TRUNCATED_NOTE, document_block, image_stand_in};
 use crate::chat_store::ChatMessageRow;
 use crate::context::estimate;
 
@@ -51,6 +50,33 @@ pub(super) fn explain_synced_documents(rows: &mut [ChatMessageRow]) {
     }
 }
 
+fn referenced_chars(record: &AttachmentRecord) -> Option<usize> {
+    let text = record.text.as_deref()?;
+    let chars = text.chars().count();
+    (super::read_attachment::is_large(record, chars) && !text.trim().is_empty()).then_some(chars)
+}
+
+/// Large documents travel by id even on the first turn.
+pub(crate) fn history_document(record: &AttachmentRecord) -> String {
+    let Some(chars) = referenced_chars(record) else {
+        return document_block(record);
+    };
+    let size = record.pdf_pages.as_ref().map_or_else(
+        || format!("{} characters", thousands(chars)),
+        |pages| format!("{} pages", pages.count),
+    );
+    let reference = format!(
+        "[Document \"{}\" ({size}), id {}. Use read_attachment to read it or delegate a \
+         focused question to the explore subagent with this id.]",
+        record.name, record.id
+    );
+    if record.truncated {
+        format!("{reference}\n{TRUNCATED_NOTE}")
+    } else {
+        reference
+    }
+}
+
 /// The line that stands in for a document the request no longer carries.
 pub fn reference(record: &AttachmentRecord) -> String {
     let chars = record
@@ -83,7 +109,8 @@ fn thousands(n: usize) -> String {
 }
 
 fn small(record: &AttachmentRecord) -> bool {
-    estimate::tokens(document_block(record).chars().count()) <= REATTACH_MAX_TOKENS
+    referenced_chars(record).is_none()
+        && estimate::tokens(document_block(record).chars().count()) <= REATTACH_MAX_TOKENS
 }
 
 /// `(message id, attachment id)` of the documents in the prefix that

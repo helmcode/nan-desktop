@@ -475,8 +475,8 @@ pub fn real_image_ids(rows: &[ChatMessageRow]) -> Vec<(i64, String)> {
 /// [`REPLAY_BUDGET_BYTES`]. `replay_traces: false` gives the plain history
 /// (the fallback for a server that rejects tool messages).
 ///
-/// Attachments: a user row's documents are inlined as delimited text
-/// blocks. Its images are sent as IMAGE parts only when `image_url` is
+/// A user row carries large documents by reference and smaller ones as
+/// delimited text blocks. Images are sent as IMAGE parts only when `image_url` is
 /// given (the request goes to a model that accepts images) and only the
 /// [`crate::attachments::MAX_IMAGES_PER_REQUEST`] newest ones; every other
 /// image becomes its text stand-in ([`crate::attachments::image_stand_in`]).
