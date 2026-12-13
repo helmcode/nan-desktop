@@ -457,11 +457,14 @@ pub const ASSISTANT_RULES: &str = "How you work:\n\
 describing what you are about to do. Never end a reply promising future work \
 (\"now I will…\", \"next I'll…\"): do it in this reply, or say plainly what is \
 left and why.\n\
-- Prefer one command that does the whole job (for example \
-`mkdir -p /abs/folder && cd /abs/folder && …`) over many small steps.\n\
-- Only report actions whose tool result succeeded; if one failed, say so.\n\
-- When you created or changed files, end your reply with the absolute path of \
-every one of them, each on its own line, so the user can open them.\n\
+- Prefer a single, verifiable operation over many small steps. Use the user's \
+operating system and shell.\n\
+- Explain results in the user's language. Only report actions whose tool result \
+succeeded. If something failed, explain what remains in plain language. Avoid \
+shell diagnostics and implementation details unless asked.\n\
+- End with the absolute path of each requested deliverable on its own line so \
+the user can open it. Skip temporary files, intermediate fragments and scripts \
+unless the user requested those files.\n\
 - To create an image, call generate_image: it appears in the chat by itself. \
 To also save it as a file, pass save_path: it only works inside the user's \
 working folders; for any other place, ask the user to add that folder first.";
@@ -543,6 +546,10 @@ fn append_system(
 
 /// System message describing the workspace (only sent when one exists).
 pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
+    workspace_prompt_for(workspace, cfg!(windows))
+}
+
+fn workspace_prompt_for(workspace: &tools::Workspace, windows: bool) -> String {
     let folders = workspace
         .roots
         .iter()
@@ -563,6 +570,11 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
     } else {
         "You may only work inside these folders.".to_string()
     };
+    let shell = if workspace.run_command && windows {
+        "\nWindows: run_command uses cmd.exe, not PowerShell. For PowerShell scripts with $variables, pipes or quotes, write a .ps1 file using write_file and invoke powershell.exe -NoProfile -File with its quoted absolute path. Avoid nested inline shell commands. If scripting is unavailable, use an available local interpreter with a script file. Do not retry the same quoting pattern."
+    } else {
+        ""
+    };
     let commands = if workspace.run_command {
         "\nYou can also run shell commands in a workspace folder with run_command \
          (its cwd may be a new folder: it is created first). \
@@ -579,7 +591,7 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
          Workspace folders:\n{folders}\n\
          Always use absolute paths. Depending on the folder's settings an action runs \
          directly or is shown to the user for approval first; if they decline, do not \
-         retry, ask them how to proceed.{commands}"
+         retry, ask them how to proceed.{commands}{shell}"
     )
 }
 
@@ -1080,7 +1092,7 @@ pub fn chat_send(
     // Attachments are validated and consumed before anything is stored: a
     // refusal (`attachments:<kind>`) leaves the composer as it was.
     let app_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
-    let records = if attachments.is_empty() {
+    let mut records = if attachments.is_empty() {
         Vec::new()
     } else {
         crate::attachments::commit(
@@ -1089,6 +1101,13 @@ pub fn chat_send(
         )
         .map_err(|err| format!("attachments:{}", err.as_str()))?
     };
+    let archives = crate::attachments::prepare_archives(
+        &app.state::<crate::attachments::AttachmentsState>(),
+        &app.state::<tools::ToolsState>(),
+        conversation_id,
+        &mut records,
+    )
+    .map_err(|err| format!("attachments:{}", err.as_str()))?;
     let added = crate::attachments::counts_by_kind(&records);
     // An edit keeps some of the original's attachments, ahead of the new ones.
     let records = match &edit {
@@ -1122,6 +1141,14 @@ pub fn chat_send(
         chat_store::insert_user_message(&conn, conversation_id, &content, &records)
             .map_err(|err| err.to_string())?
     };
+    archives.keep();
+    if records
+        .iter()
+        .any(|record| record.kind == crate::attachments::AttachmentKind::Zip)
+        && let Ok(mut chats) = app.state::<tools::ToolsState>().archive_chats.lock()
+    {
+        chats.insert(conversation_id);
+    }
     // Stored: only now are the staged files consumed (a failure above leaves
     // them re-sendable).
     app.state::<crate::attachments::AttachmentsState>()
@@ -1637,16 +1664,19 @@ async fn run_chat_stream(
                     (run.content, Vec::new(), Vec::new())
                 } else {
                     run_tool_call(
-                        &app,
-                        &window,
-                        &dir,
-                        &profile_id,
-                        conversation_id,
+                        ToolCallContext {
+                            app: &app,
+                            window: &window,
+                            app_data: &dir,
+                            profile_id: &profile_id,
+                            conversation_id,
+                        },
                         call,
                         &mut sources,
                         share_tool,
                         &mut shares,
                         &budget,
+                        &artifacts,
                     )
                     .await
                 };
@@ -2157,22 +2187,32 @@ pub fn activity_for_tool(name: &str) -> &'static str {
     }
 }
 
+struct ToolCallContext<'a> {
+    app: &'a AppHandle,
+    window: &'a Window,
+    app_data: &'a std::path::Path,
+    profile_id: &'a str,
+    conversation_id: i64,
+}
+
 /// Run one model tool call and return the tool-message content, the
 /// files/images it produced and the roles the tool declared for them. Web search degrades silently; image
 /// generation reports failures to the model; file actions go through the
 /// core's per-action approval (`tools::run_model_action`).
-#[allow(clippy::too_many_arguments)]
 async fn run_tool_call(
-    app: &AppHandle,
-    window: &Window,
-    app_data: &std::path::Path,
-    profile_id: &str,
-    conversation_id: i64,
+    ToolCallContext {
+        app,
+        window,
+        app_data,
+        profile_id,
+        conversation_id,
+    }: ToolCallContext<'_>,
     call: &ToolCall,
     sources: &mut Vec<WebSource>,
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
     budget: &crate::context::TurnBudget,
+    turn_outputs: &[chat_store::Artifact],
 ) -> (
     String,
     Vec<chat_store::Artifact>,
@@ -2249,7 +2289,17 @@ async fn run_tool_call(
         // the session folder through the core's write rules (asking as the
         // permission level says) and declared the turn's deliverable.
         let outcome = match tools::website::parse_draft(&call.arguments) {
-            Ok(draft) => tools::write_model_website(app, profile_id, conversation_id, &draft).await,
+            Ok(tools::website::Input::Inline(draft)) => {
+                tools::write_model_website(app, profile_id, conversation_id, &draft).await
+            }
+            Ok(tools::website::Input::Compiled(path)) => tools::website::compiled(
+                app_data,
+                &app.state::<tools::ToolsState>(),
+                profile_id,
+                conversation_id,
+                &path,
+                turn_outputs,
+            ),
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
         let produced = file_artifacts(&outcome);
@@ -3503,12 +3553,40 @@ mod tests {
     }
 
     #[test]
+    fn windows_shell_guidance_is_in_every_command_enabled_turn() {
+        let scope = tools::Workspace {
+            roots: vec![],
+            computer_wide: false,
+            run_command: true,
+            scratch: None,
+        };
+        let prompt = workspace_prompt_for(&scope, true);
+        assert!(prompt.contains("cmd.exe"));
+        assert!(prompt.contains("PowerShell"));
+        assert!(prompt.contains(".ps1"));
+        assert!(prompt.contains("$"));
+        assert!(!workspace_prompt_for(&scope, false).contains("cmd.exe"));
+        assert!(
+            !workspace_prompt_for(
+                &tools::Workspace {
+                    run_command: false,
+                    ..scope
+                },
+                true
+            )
+            .contains("cmd.exe")
+        );
+    }
+
+    #[test]
     fn system_prompt_always_carries_the_working_rules() {
         let bare = system_prompt(None);
         assert!(bare.contains("Act, don't announce"));
         assert!(bare.contains("Never end a reply promising future work"));
-        assert!(bare.contains("absolute path of every one of them"));
-        assert!(bare.contains("mkdir -p /abs/folder && cd /abs/folder"));
+        assert!(bare.contains("absolute path of each requested deliverable"));
+        assert!(bare.contains("Skip temporary files"));
+        assert!(bare.contains("user's language"));
+        assert!(!bare.contains("mkdir -p /abs/folder"));
         assert!(bare.contains("generate_image"));
         // Round 15 (F4): the distill-the-chat rule rides on every reply.
         assert!(bare.contains(tools::save_skill::GUIDANCE));

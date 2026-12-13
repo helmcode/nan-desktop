@@ -19,7 +19,7 @@ import { SitePreview } from "./sitePreview";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { folderName, hostOf } from "../copy";
 import { useT } from "../i18n";
-import { IconDownload, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
+import { IconDownload, IconExpand, IconPanel, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
 import { BrandMark } from "../brand";
 import { Markdown, openExternal } from "../Markdown";
 import { isEditableImagePath } from "../imageEdit/imageEdit";
@@ -114,7 +114,15 @@ function releaseArtifact(artifact: ArtifactLinkPreview): void {
 /// sandboxed frame, every other type in the existing renderers. A link the
 /// core cannot show here (restricted, expired, an unknown type) falls back
 /// to the open-in-browser card.
-function ArtifactBody({ url, onOpenLink }: { url: string; onOpenLink: (url: string) => void }) {
+function ArtifactBody({
+  url,
+  onOpenLink,
+  onSiteReady,
+}: {
+  url: string;
+  onOpenLink: (url: string) => void;
+  onSiteReady: (ready: boolean) => void;
+}) {
   const t = useT();
   const state = useLoad<ArtifactLinkPreview>(`artifact:${url}`, () => fetchArtifactLinkPreview(url), releaseArtifact);
   if (state.status === "loading") return <p className="preview-note">{t.preview.loading}</p>;
@@ -130,7 +138,7 @@ function ArtifactBody({ url, onOpenLink }: { url: string; onOpenLink: (url: stri
     // A direct child of .preview-body, like a local HTML file, so the frame
     // fills the pane (App.css `.preview-body:has(> .preview-site)`).
     return artifact.siteUrl !== null ? (
-      <SitePreview url={artifact.siteUrl} name={name} />
+      <SitePreview url={artifact.siteUrl} name={name} onReady={onSiteReady} />
     ) : (
       <LinkOutCard url={url} message={t.preview.artifactUnavailable} />
     );
@@ -264,9 +272,11 @@ function FileBody({
   profileId,
   path,
   onOpenLink,
+  onSiteReady,
 }: {
   profileId: string;
   path: string;
+  onSiteReady: (ready: boolean) => void;
   onOpenLink: (url: string) => void;
 }) {
   const t = useT();
@@ -288,7 +298,7 @@ function FileBody({
   // class). The core decides; the whitelist renderer is for non-HTML only.
   if (kind === "html") {
     return siteUrl !== null ? (
-      <SitePreview url={siteUrl} name={folderName(path)} />
+      <SitePreview url={siteUrl} name={folderName(path)} onReady={onSiteReady} />
     ) : (
       <p className="preview-note">{t.preview.failed}</p>
     );
@@ -368,6 +378,16 @@ export default function PreviewPane({
   const [exportingFor, setExportingFor] = useState<string | null>(null);
   const exporting = isVideo && exportingFor === key;
 
+  // Only a mounted website takes the whole window. Resizing uses CSS
+  // so switching views preserves the page's scroll and interactive state.
+  const [siteReady, setSiteReady] = useState(false);
+  const [splitFor, setSplitFor] = useState<string | null>(null);
+  const expanded = siteReady && splitFor !== key;
+  const toggleSite = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (expanded) toggleSite.current?.focus({ preventScroll: true });
+  }, [expanded]);
+
   // Round 17 review (U1): the pane is an escape layer like every other inner
   // surface. A surface opened after it (a row menu, a dialog) sits above it
   // and takes Escape first; a key another handler already consumed
@@ -379,15 +399,28 @@ export default function PreviewPane({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
       if (!isTopLayer(layer)) return;
-      onClose();
+      if (expanded) setSplitFor(key);
+      else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [layer, onClose]);
+  }, [layer, onClose, expanded, key]);
 
   return (
-    <aside className="preview-pane" aria-label={t.preview.title}>
+    <aside className={expanded ? "preview-pane preview-expanded" : "preview-pane"} aria-label={t.preview.title}>
       <header className="preview-header">
+        {siteReady && (
+          <button
+            type="button"
+            ref={toggleSite}
+            className={expanded ? "btn btn-secondary btn-sm" : "icon-btn"}
+            aria-label={expanded ? t.preview.besideChat : t.video.fullscreen}
+            title={expanded ? t.preview.besideChat : t.video.fullscreen}
+            onClick={() => setSplitFor(expanded ? key : null)}
+          >
+            {expanded ? <><IconPanel size={16} />{t.preview.besideChat}</> : <IconExpand size={16} />}
+          </button>
+        )}
         <span className="preview-title" title={target.ref}>
           {isWeb && <IconGlobe size={15} />}
           {title}
@@ -468,7 +501,7 @@ export default function PreviewPane({
                 {target.kind === "media" ? (
                   <img className="preview-image" src={convertFileSrc(target.ref)} alt={title} />
                 ) : (
-                  <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} />
+                  <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} onSiteReady={setSiteReady} />
                 )}
                 <button
                   type="button"
@@ -492,12 +525,12 @@ export default function PreviewPane({
               previewKind(target) !== "web" ? (
                 <p className="preview-note">{t.preview.unsupported}</p>
               ) : isArtifactShareUrl(target.ref) ? (
-                <ArtifactBody url={target.ref} onOpenLink={onOpenLink} />
+                <ArtifactBody url={target.ref} onOpenLink={onOpenLink} onSiteReady={setSiteReady} />
               ) : (
                 <WebBody profileId={profileId} url={target.ref} onOpenLink={onOpenLink} />
               )
             ) : (
-              <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} />
+              <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} onSiteReady={setSiteReady} />
             )}
           </Suspense>
         </ErrorBoundary>
