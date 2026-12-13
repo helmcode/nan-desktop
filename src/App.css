@@ -546,6 +546,26 @@ button:disabled {
   gap: 2px;
 }
 
+.chat-search {
+  flex: none;
+  min-width: 0;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  font-size: 0.875rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.start-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .conv-empty {
   color: var(--text-2);
   font-size: 0.87rem;
@@ -1155,7 +1175,7 @@ button:disabled {
   flex-direction: column;
   align-items: center;
   gap: 0.75rem;
-  margin-top: 18vh;
+  margin-top: clamp(12px, 12vh, 128px);
   text-align: center;
 }
 
@@ -2039,7 +2059,29 @@ button:disabled {
 
 /* ---- composer --------------------------------------------------------- */
 
+.image-failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.jump-latest {
+  position: absolute;
+  bottom: calc(100% + 0.5rem);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 8px #0003;
+}
+
+.jump-latest svg {
+  transform: rotate(180deg);
+}
+
 .composer {
+  position: relative;
   padding: 0 1.5rem 1.25rem;
 }
 
@@ -3804,13 +3846,6 @@ button:disabled {
   flex-direction: column;
   height: 100%;
   margin: 0;
-}
-
-.preview-site-caption {
-  margin: 0;
-  padding: 0.5rem 1rem;
-  font-size: 0.8rem;
-  border-bottom: 1px solid var(--border);
 }
 
 .preview-site-frame {

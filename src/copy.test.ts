@@ -34,6 +34,8 @@ describe("copy helpers", () => {
   });
 
   it("gives image errors a specific, actionable line (S23)", () => {
+    expect(imageErrorLabel(en, "busy")).toBe(en.chatErrors.rate_limited);
+    expect(imageErrorLabel(es, "busy")).toBe(es.chatErrors.rate_limited);
     expect(imageErrorLabel(en, "rate_limited")).toBe(en.imageErrors.rate_limited);
     expect(imageErrorLabel(en, "not_available")).toBe(en.imageErrors.not_available);
     expect(imageErrorLabel(en, "forbidden")).toBe(en.imageErrors.forbidden);
