@@ -69,21 +69,6 @@ fn synced_at(conn: &Connection, conv: i64) -> Option<String> {
     .expect("synced_at")
 }
 
-/// The conversation's messages as memory sync uploads them.
-fn remote_copy(conn: &Connection, conv: i64) -> Vec<MessageRecord> {
-    chat_store::list_messages(conn, conv)
-        .expect("list")
-        .into_iter()
-        .map(|row| MessageRecord {
-            role: row.role,
-            content: row.content,
-            model: row.model,
-            created_at: row.created_at,
-            sources: Vec::new(),
-        })
-        .collect()
-}
-
 /// Memory sync writing `records` over the conversation as a remote copy
 /// stamped `remote_updated_at`, after a snapshot that saw `seen` as the
 /// local `updated_at`.
@@ -109,10 +94,11 @@ fn write_remote(
 
 /// The conversation rewritten from its remote copy, as memory sync does:
 /// every text row gets a new id.
-fn rewrite_from_remote(conn: &Connection, conv: i64) {
-    let records = remote_copy(conn, conv);
+fn rewrite_from_remote(conn: &Connection, conv: i64) -> rusqlite::Result<()> {
+    let records = chat_store::export_messages(conn, conv)?;
     let seen = updated_at(conn, conv);
     write_remote(conn, conv, &seen, "2099-01-01T00:00:00.000Z", &records);
+    Ok(())
 }
 
 // ---- replace_from ---------------------------------------------------------
@@ -211,7 +197,7 @@ fn touching_a_conversation_moves_it_past_its_previous_timestamps() {
 }
 
 #[test]
-fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
+fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     reply(&conn, conv, "r1");
@@ -221,8 +207,9 @@ fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
     )
     .expect("synced");
     // Memory sync has decided the remote copy is newer than the local one.
-    let mut stale = remote_copy(&conn, conv);
+    let mut stale = chat_store::export_messages(&conn, conv)?;
     stale.push(MessageRecord {
+        uuid: uuid::Uuid::new_v4(),
         role: "user".to_string(),
         content: "from another device".to_string(),
         model: None,
@@ -242,10 +229,12 @@ fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
         synced_at(&conn, conv).as_deref(),
         Some("2026-01-01T00:00:00.000Z")
     );
+    Ok(())
 }
 
 #[test]
-fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp() {
+fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp()
+-> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     let ahead = "2099-01-01T00:00:00.000Z";
@@ -255,7 +244,7 @@ fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp() {
     )
     .expect("server clock ahead");
     let seen = updated_at(&conn, conv);
-    let stale = remote_copy(&conn, conv);
+    let stale = chat_store::export_messages(&conn, conv)?;
 
     replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
     write_remote(&conn, conv, &seen, "2099-06-01T00:00:00.000Z", &stale);
@@ -266,6 +255,7 @@ fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp() {
         updated_at(&conn, conv) > synced,
         "the edit is still to upload"
     );
+    Ok(())
 }
 
 #[test]
@@ -319,18 +309,19 @@ fn a_failed_timestamp_bump_leaves_the_conversation_unchanged() {
 }
 
 #[test]
-fn an_edit_of_a_message_rewritten_by_sync_is_refused_without_changes() {
+fn an_edit_of_a_message_rewritten_by_sync_is_refused_without_changes() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     user(&conn, conv, "u1");
     reply(&conn, conv, "r1");
     let target = user(&conn, conv, "u2");
     reply(&conn, conv, "r2");
-    rewrite_from_remote(&conn, conv);
+    rewrite_from_remote(&conn, conv)?;
 
     let err = replace_from(&conn, conv, target, "fixed", &[]).expect_err("gone");
 
     assert_eq!(err, NOT_FOUND);
     assert_eq!(contents(&conn, conv), vec!["u1", "r1", "u2", "r2"]);
+    Ok(())
 }
 
 #[test]

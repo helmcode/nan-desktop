@@ -34,7 +34,7 @@ tauri-plugin-dialog = "2"
 # tauri.conf.json). Driven only by the core's update_check/update_install.
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 reqwest = { version = "0.13.5", features = ["json", "stream", "multipart"] }
 # MCP connectors (issue #99): the official Rust SDK, client side only, over
 # our own reqwest client (no extra TLS stack, no server code). `auth`: OAuth
@@ -66,7 +66,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # Inline image generation (T5, S5): uuid v4 file names for the saved PNGs and
 # base64 decoding of the OpenAI images `b64_json` reply. Both are already in
 # the dependency tree transitively (tauri uses uuid; reqwest/tauri use base64).
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 # Read attachment directories and import compressed skill bundles.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.23"
