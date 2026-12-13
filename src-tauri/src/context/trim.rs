@@ -1,14 +1,15 @@
-use super::usage;
+use super::{TurnBudget, usage};
 use crate::{browser, chat, turn};
 use serde_json::Value;
 
 const STUB: &str = "[Earlier tool result hidden to save context.]";
+pub(super) const COMPACT_DECLINED: &str = "[Declined. Do not retry.]";
 const DECLINED: &str =
     "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
 const SAVE_DECLINED: &str = "[The image was generated. The user declined the proposed copy. \
     The image was not saved to the requested path. Do not retry the save.]";
 
-/// Only an exact suffix from `turn::apply_budget_note` belongs outside the JSON.
+/// The step reminder follows any skipped-call notice. Strip only exact app notes.
 fn without_budget_note(content: &str) -> &str {
     let Some((result, suffix)) = content.rsplit_once("\n\n") else {
         return content;
@@ -23,8 +24,16 @@ fn without_budget_note(content: &str) -> &str {
     }
 }
 
+pub(super) fn is_declined(content: &str) -> bool {
+    content == DECLINED || (content.contains("\"declined\"") && result_marker(content) == DECLINED)
+}
+
 fn result_marker(content: &str) -> &'static str {
-    let Ok(result) = serde_json::from_str::<Value>(without_budget_note(content)) else {
+    let content = without_budget_note(content);
+    let content = content
+        .strip_suffix(&super::budget::skipped_note())
+        .unwrap_or(content);
+    let Ok(result) = serde_json::from_str::<Value>(content) else {
         return STUB;
     };
     if result["timed_out"] == true {
@@ -40,10 +49,15 @@ fn result_marker(content: &str) -> &'static str {
     STUB
 }
 
+#[cfg(test)]
+pub fn mask(live: &mut [Value]) -> bool {
+    mask_with_budget(live, &mut TurnBudget::default())
+}
+
 /// Only the live suffix is passed here. A round can have many results
 /// and a trailing user-role browser screenshot. Results and screenshots
 /// before the last tool-call block become stubs.
-pub fn mask(live: &mut [Value]) -> bool {
+pub(super) fn mask_with_budget(live: &mut [Value], budget: &mut TurnBudget) -> bool {
     let Some(last) = live
         .iter()
         .rposition(|m| m["role"] == "assistant" && m["tool_calls"].is_array())
@@ -52,12 +66,19 @@ pub fn mask(live: &mut [Value]) -> bool {
     };
     let older = &mut live[..last];
     let mut changed = browser::stub_screenshots(older) > 0;
-    for result in older {
+    for (index, result) in older.iter_mut().enumerate() {
         if result["role"] != "tool" {
             continue;
         }
+        if let Some(marker) = budget.overflow_marker(index) {
+            if result["content"] != marker {
+                result["content"] = marker.into();
+                changed = true;
+            }
+            continue;
+        }
         result["content"] = match result["content"].as_str() {
-            Some(STUB | DECLINED | SAVE_DECLINED) => continue,
+            Some(STUB | DECLINED | COMPACT_DECLINED | SAVE_DECLINED) => continue,
             Some(content) => result_marker(content),
             None => STUB,
         }

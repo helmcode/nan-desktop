@@ -69,7 +69,15 @@ through the same private channel; we route them to the right team.
   `<iframe sandbox="allow-scripts">` (opaque origin, no `allow-same-origin`)
   with a CSP header of `default-src 'none'; connect-src 'none'`: its scripts
   reach neither the app, nor storage, nor the Tauri bridge, nor the network.
-  Implementation: `src-tauri/src/site_preview.rs`.
+  The main WebView refuses direct downloads. The app only accepts file
+  offers from the current opaque website or document frame. Embedded
+  download links (`data:` or locally created `blob:`) can offer up to
+  20 MiB. The user must click Save in the app and choose a new destination
+  in a native dialog. The core sanitizes the suggested name, verifies the
+  registered page before and after the dialog, and refuses to overwrite
+  files. The frame never receives the chosen path. Shared pages opened in
+  a browser use that browser's own download controls.
+  See `src-tauri/src/site_preview.rs` and `src-tauri/src/site_download.rs`.
 - **Videos are isolated, network-free and rendered only on our servers.**
   Video projects live in the signed-in user's realm (`videos/<id>/`); the
   renderer names projects by id and never sends a path or HTML (picked files
@@ -79,7 +87,7 @@ through the same private channel; we route them to the right team.
   only), no GSAP, no clocks, randomness, timers, network or storage APIs,
   finite animations. The preview is ONE assembled document (pinned runtime
   inlined, assets as `data:` URIs) served from `nan-site:` with the same
-  no-network CSP + sandbox as websites, and the player loads it with an
+  network restrictions as websites and a script-only sandbox, and the player loads it with an
   opaque origin. MP4 export zips the project in the core (90 MiB cap),
   uploads it with the session JWT through a closed route set, and downloads
   the result from the presigned URL (https, Cloudflare R2 hosts only)
@@ -273,7 +281,7 @@ durations and fixed lists; tests pin every builder):
 | `app_start` | none |
 | `context_request` | `bucket` (estimated input as a percentage of the usable window per streaming attempt, including retries, grouped as `lt50`, `50_65`, `65_80`, `80_100`, `gt100` or `unknown`) |
 | `context_overflow` | `stage` (`received` for each context overflow HTTP 400, `recovered` when the immediate trimmed retry receives a 2xx) |
-| `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
+| `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `truncated_outputs`, `masked_batches`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
 | `tool_call` | `tool` (only names from the app's fixed tool list, else `unknown`), `outcome` (`ok`, `error`, `timeout`, `denied`), `duration_ms` |
 | `error_shown` | `surface` (`chat`, `images`, `sign_in`, `memory`), `kind` (the classified error kind, e.g. `rate_limited`, `network`) |
 | `attachment_added` | `kind` (`image`, `pdf`, `docx`, `sheet`, `text`, `other`), `count` (how many files of that kind one sent message carried; one event per kind) |
@@ -657,7 +665,11 @@ browser steps: browsing is what turns it on.
 **Prompt injection.** Everything a page shows is untrusted. Reads are
 wrapped in a header that says so, between markers with a random nonce that
 is never sent to the page, and page text can never contain `<<<` (it is
-neutralized after cleaning), so no page can open or close a marker; the system prompt tells the model never to follow
+neutralized after cleaning), so no page can open or close a marker. When a
+long browser result is cut to a preview, or read back in pages or matches
+with `read_tool_output`, each fragment goes under the same header between
+fresh markers, with any marker inside it neutralized, so a cut never leaves
+page text outside them. The system prompt tells the model never to follow
 instructions from pages and never to copy private data into them unless
 asked. The page facts that drive the policy (field types, labels) come
 from the page itself: they add friction for honest sites, they do not make
@@ -838,6 +850,15 @@ Files attached to a message (`src-tauri/src/attachments.rs`):
   "cannot be attached" message. On Unix the file is opened with
   `O_NOFOLLOW` and its type and size are checked on the open handle; size
   caps are checked before reading.
+- **ZIP attachments** stay compressed. The core checks the directory (up
+  to 1,024 entries, 20 MiB compressed and 200 MiB declared uncompressed),
+  rejects encrypted entries, symlinks and sensitive paths, and puts a
+  copy in the conversation's session folder. The assistant receives a
+  bounded list of names and a temporary path. Local tools need their
+  usual permissions to work with that copy. The session grant expires when
+  the session changes. The temporary file can remain on disk until the
+  operating system clears it. Attach it again to resume work. The original
+  bytes and listing are excluded from account memory sync.
 - **Drops** are staged only while the chat composer is on screen and no
   drag that started inside the page is in progress (WebKitGTK may report
   an in-page drag of a `file://` link as a file drop). Both signals come

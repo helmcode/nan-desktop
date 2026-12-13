@@ -1,0 +1,133 @@
+.projects {
+  min-width: 0;
+  overflow: auto;
+  padding: clamp(20px, 4vw, 56px);
+}
+
+.projects-body {
+  max-width: 900px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+
+.projects-body > button {
+  justify-self: start;
+}
+
+.projects-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.projects h1, .projects h2, .projects-row > p {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.projects p:not(.inline-error), .project-card span, .project-open small {
+  color: var(--text-2);
+}
+
+.projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr));
+  gap: 12px;
+}
+
+.project-card, .projects-panel {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+}
+
+.project-card {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 4px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.project-card svg {
+  color: var(--accent-text);
+  margin-bottom: 16px;
+}
+
+.project-card span {
+  font-size: .86rem;
+  margin-top: auto;
+}
+
+.projects-panel {
+  align-items: end;
+}
+
+.projects-panel label {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.projects-panel select, .projects-panel input {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  min-height: 40px;
+  min-width: 0;
+}
+
+.projects-panel > label, .projects-options {
+  margin-top: 12px;
+}
+
+.projects-options {
+  max-height: 36vh;
+  overflow: auto;
+  padding: 4px;
+}
+
+.project-item {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  flex-wrap: nowrap;
+}
+
+.project-open {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+
+.project-open small {
+  display: block;
+}
+
+.project-card:hover, .project-open:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.project-open img {
+  flex: none;
+  width: 72px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}

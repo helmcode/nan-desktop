@@ -25,6 +25,8 @@ voice-ui = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Read attachment directories without decompressing entries.
+zip = { version = "9", default-features = false }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 # T8: native folder picker for tools folder grants (capability dialog:allow-open —
@@ -63,7 +65,7 @@ base64 = "0.23"
 # Local skills (T14/S1): NFC checks on bundle paths and accent folding for
 # the generated skill name. Already in the tree transitively (url -> idna).
 icu_normalizer = "2"
-# Unicode case folding for literal searches in attached documents.
+# Unicode case folding for literal searches in attached documents and tool outputs.
 unicase = "2.10"
 # Shared skills (S4): content hash of a bundle (share link + the offline
 # cache file name). Already in the tree transitively.
@@ -134,6 +136,3 @@ cairo-rs = { version = "0.18", features = ["png"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-# R-V1: reads back the hand-written export zip in tests (already in the
-# lock file through the updater).
-zip = { version = "9", default-features = false }

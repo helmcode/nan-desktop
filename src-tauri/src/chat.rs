@@ -87,7 +87,7 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
 use crate::compaction::{self, read_attachment};
-use crate::context::{request::Session, usage};
+use crate::context::{MAX_ROUND_CALLS, request::Session, usage};
 use crate::profile;
 use crate::skills;
 use crate::skills_team;
@@ -193,10 +193,6 @@ pub fn extract_delta(data: &str) -> DeltaOutcome {
 /// capped turn ends as `tool_cap`, which the UI offers to continue.
 pub const MAX_TOOL_ROUNDS: usize = 60;
 
-/// Longest tool output fed back to the model (chars). Keeps one big file
-/// read from flooding the context window.
-pub const MAX_TOOL_RESULT_CHARS: usize = 60_000;
-
 /// One complete tool call requested by the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCall {
@@ -211,6 +207,7 @@ pub struct ToolCall {
 #[derive(Debug, Default)]
 pub struct ToolCallAccumulator {
     calls: Vec<ToolCall>,
+    overflow: bool,
 }
 
 impl ToolCallAccumulator {
@@ -236,7 +233,8 @@ impl ToolCallAccumulator {
                 .and_then(|i| usize::try_from(i).ok())
                 .unwrap_or(position);
             // A bounded index: a hostile stream cannot make us allocate.
-            if index >= 32 {
+            if index >= MAX_ROUND_CALLS {
+                self.overflow = true;
                 continue;
             }
             if self.calls.len() <= index {
@@ -280,14 +278,16 @@ impl ToolCallAccumulator {
 /// model (S16). When both exist, the markup is the same calls leaked as
 /// text, so it is not executed twice.
 pub fn merge_tool_calls(
-    native: Vec<ToolCall>,
+    mut native: Vec<ToolCall>,
     fallback: Vec<tool_markup::MarkupCall>,
 ) -> Vec<ToolCall> {
     if !native.is_empty() {
+        native.truncate(MAX_ROUND_CALLS);
         return native;
     }
     fallback
         .into_iter()
+        .take(MAX_ROUND_CALLS)
         .enumerate()
         .map(|(i, call)| ToolCall {
             id: format!("markup_call_{i}"),
@@ -343,10 +343,13 @@ impl RoundParser {
         }
     }
 
-    /// End of the round: trailing visible text and the complete tool calls.
-    pub fn finish(self) -> (String, Vec<ToolCall>) {
+    /// Trailing visible text, calls to dispatch and whether the limit skipped calls.
+    pub fn finish(self) -> (String, Vec<ToolCall>, bool) {
         let (tail, fallback) = self.markup.finish();
-        (tail, merge_tool_calls(self.calls.finish(), fallback))
+        let native_overflow = self.calls.overflow;
+        let native = self.calls.finish();
+        let overflow = native_overflow || (native.is_empty() && fallback.len() > MAX_ROUND_CALLS);
+        (tail, merge_tool_calls(native, fallback), overflow)
     }
 }
 
@@ -411,12 +414,12 @@ fn file_tool_definitions(run_command: bool) -> Vec<serde_json::Value> {
     defs
 }
 
-/// Every tool offered to the model for one reply: web search, image
-/// generation and "save this chat as a skill" (round 15) always, file tools
-/// only when the user set up a workspace.
+/// Common tools, including the reply-local output reader. File tools
+/// require a workspace.
 pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json::Value> {
     let mut defs = vec![
         web_search::tool_definition(),
+        crate::context::read_output::tool_definition(),
         images::tool_definition(),
         tools::save_skill::tool_definition(),
         tools::website::tool_definition(),
@@ -459,11 +462,14 @@ pub const ASSISTANT_RULES: &str = "How you work:\n\
 describing what you are about to do. Never end a reply promising future work \
 (\"now I will…\", \"next I'll…\"): do it in this reply, or say plainly what is \
 left and why.\n\
-- Prefer one command that does the whole job (for example \
-`mkdir -p /abs/folder && cd /abs/folder && …`) over many small steps.\n\
-- Only report actions whose tool result succeeded; if one failed, say so.\n\
-- When you created or changed files, end your reply with the absolute path of \
-every one of them, each on its own line, so the user can open them.\n\
+- Prefer a single, verifiable operation over many small steps. Use the user's \
+operating system and shell.\n\
+- Explain results in the user's language. Only report actions whose tool result \
+succeeded. If something failed, explain what remains in plain language. Avoid \
+shell diagnostics and implementation details unless asked.\n\
+- End with the absolute path of each requested deliverable on its own line so \
+the user can open it. Skip temporary files, intermediate fragments and scripts \
+unless the user requested those files.\n\
 - To create an image, call generate_image: it appears in the chat by itself. \
 To also save it as a file, pass save_path: it only works inside the user's \
 working folders; for any other place, ask the user to add that folder first.";
@@ -545,6 +551,10 @@ fn append_system(
 
 /// System message describing the workspace (only sent when one exists).
 pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
+    workspace_prompt_for(workspace, cfg!(windows))
+}
+
+fn workspace_prompt_for(workspace: &tools::Workspace, windows: bool) -> String {
     let folders = workspace
         .roots
         .iter()
@@ -565,6 +575,11 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
     } else {
         "You may only work inside these folders.".to_string()
     };
+    let shell = if workspace.run_command && windows {
+        "\nWindows: run_command uses cmd.exe, not PowerShell. For PowerShell scripts with $variables, pipes or quotes, write a .ps1 file using write_file and invoke powershell.exe -NoProfile -File with its quoted absolute path. Avoid nested inline shell commands. If scripting is unavailable, use an available local interpreter with a script file. Do not retry the same quoting pattern."
+    } else {
+        ""
+    };
     let commands = if workspace.run_command {
         "\nYou can also run shell commands in a workspace folder with run_command \
          (its cwd may be a new folder: it is created first). \
@@ -581,7 +596,7 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
          Workspace folders:\n{folders}\n\
          Always use absolute paths. Depending on the folder's settings an action runs \
          directly or is shown to the user for approval first; if they decline, do not \
-         retry, ask them how to proceed.{commands}"
+         retry, ask them how to proceed.{commands}{shell}"
     )
 }
 
@@ -605,31 +620,22 @@ pub fn action_from_call(name: &str, arguments: &str) -> Result<tools::ToolAction
         .map_err(|rejection| rejection.message)
 }
 
-fn cap_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut capped: String = text.chars().take(max).collect();
-    capped.push_str("\n… (truncated)");
-    capped
-}
-
 /// The tool-message content fed back to the model for a file action.
 pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -> String {
     match result {
         Ok(outcome) => {
             let mut value = serde_json::json!({ "ok": true, "summary": outcome.summary });
             if let Some(content) = outcome.content {
-                value["content"] = cap_chars(&content, MAX_TOOL_RESULT_CHARS).into();
+                value["content"] = content.into();
             }
             if let Some(entries) = outcome.entries {
                 value["entries"] = entries.into();
             }
             if let Some(stdout) = outcome.stdout {
-                value["stdout"] = cap_chars(&stdout, MAX_TOOL_RESULT_CHARS).into();
+                value["stdout"] = stdout.into();
             }
             if let Some(stderr) = outcome.stderr {
-                value["stderr"] = cap_chars(&stderr, MAX_TOOL_RESULT_CHARS).into();
+                value["stderr"] = stderr.into();
             }
             if let Some(code) = outcome.exit_code {
                 value["exit_code"] = code.into();
@@ -656,6 +662,25 @@ pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -
         })
         .to_string(),
     }
+}
+
+/// The live assistant message preserves the round text and full arguments.
+pub(crate) fn live_tool_calls(text: &str, calls: &[ToolCall]) -> serde_json::Value {
+    let requested: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            serde_json::json!({
+                "id": call.id,
+                "type": "function",
+                "function": { "name": call.name, "arguments": call.arguments },
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "role": "assistant",
+        "content": (!text.is_empty()).then_some(text),
+        "tool_calls": requested,
+    })
 }
 
 /// The chat-completions request body for one round.
@@ -1072,7 +1097,7 @@ pub fn chat_send(
     // Attachments are validated and consumed before anything is stored: a
     // refusal (`attachments:<kind>`) leaves the composer as it was.
     let app_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
-    let records = if attachments.is_empty() {
+    let mut records = if attachments.is_empty() {
         Vec::new()
     } else {
         crate::attachments::commit(
@@ -1081,6 +1106,13 @@ pub fn chat_send(
         )
         .map_err(|err| format!("attachments:{}", err.as_str()))?
     };
+    let archives = crate::attachments::prepare_archives(
+        &app.state::<crate::attachments::AttachmentsState>(),
+        &app.state::<tools::ToolsState>(),
+        conversation_id,
+        &mut records,
+    )
+    .map_err(|err| format!("attachments:{}", err.as_str()))?;
     let added = crate::attachments::counts_by_kind(&records);
     // An edit keeps some of the original's attachments, ahead of the new ones.
     let records = match &edit {
@@ -1114,6 +1146,14 @@ pub fn chat_send(
         chat_store::insert_user_message(&conn, conversation_id, &content, &records)
             .map_err(|err| err.to_string())?
     };
+    archives.keep();
+    if records
+        .iter()
+        .any(|record| record.kind == crate::attachments::AttachmentKind::Zip)
+        && let Ok(mut chats) = app.state::<tools::ToolsState>().archive_chats.lock()
+    {
+        chats.insert(conversation_id);
+    }
     // Stored: only now are the staged files consumed (a failure above leaves
     // them re-sendable).
     app.state::<crate::attachments::AttachmentsState>()
@@ -1470,12 +1510,13 @@ async fn run_chat_stream(
     // This reply's shares: the links created (cards under the reply) and
     // the approval-fatigue state (stops after a "no" or 3 questions).
     let mut shares = tools::share_artifact::ShareTurn::default();
-    let mut failed: Option<ErrorKind> = None;
-    let mut ended: Option<TurnEndReason> = None;
+    let mut outcome = Ok(TurnEndReason::Completed);
     // This turn's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<serde_json::Value> = Vec::new();
 
     for round in 0..=MAX_TOOL_ROUNDS {
+        session.begin_round(&mut tracker);
+        // The last round offers no tools: the model must answer in text.
         let final_round = round == MAX_TOOL_ROUNDS;
         tracker.rounds += 1;
         let result = session
@@ -1496,7 +1537,7 @@ async fn run_chat_stream(
         let (response, offer_tools) = match result {
             Ok(reply) => reply,
             Err(err) => {
-                failed = Some(err);
+                outcome = Err(err);
                 break;
             }
         };
@@ -1510,7 +1551,7 @@ async fn run_chat_stream(
                         id
                     }
                     Err(_) => {
-                        failed = Some(ErrorKind::Protocol);
+                        outcome = Err(ErrorKind::Protocol);
                         break;
                     }
                 }
@@ -1530,17 +1571,12 @@ async fn run_chat_stream(
         {
             Ok(round_out) => round_out,
             Err(kind) => {
-                failed = Some(kind);
+                outcome = Err(kind);
                 break;
             }
         };
-        if let Some(reason) = turn::turn_end_after_round(
-            round_out.end,
-            !round_out.tool_calls.is_empty(),
-            offer_tools,
-            final_round,
-        ) {
-            ended = Some(reason);
+        if let Some(reason) = round_out.turn_end(offer_tools, final_round) {
+            outcome = Ok(reason);
             break;
         }
         // Ids the app synthesized must not repeat across rounds or turns
@@ -1548,27 +1584,9 @@ async fn run_chat_stream(
         turn::uniquify_call_ids(&mut round_out.tool_calls, row, round);
 
         // ---- run the requested tools, feed results back -------------------
-        let round_text = if round_out.text.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::Value::String(round_out.text.clone())
-        };
-        let requested: Vec<serde_json::Value> = round_out
-            .tool_calls
-            .iter()
-            .map(|call| {
-                serde_json::json!({
-                    "id": call.id,
-                    "type": "function",
-                    "function": { "name": call.name, "arguments": call.arguments },
-                })
-            })
-            .collect();
-        session.messages.push(serde_json::json!({
-            "role": "assistant",
-            "content": round_text,
-            "tool_calls": requested,
-        }));
+        session
+            .messages
+            .push(live_tool_calls(&round_out.text, &round_out.tool_calls));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
         // In-app browser screenshots, sent after the round's tool messages
         // as user image parts (a tool message cannot carry an image).
@@ -1600,15 +1618,19 @@ async fn run_chat_stream(
                 (run.content, Vec::new(), Vec::new())
             } else {
                 run_tool_call(
-                    &app,
-                    &window,
-                    &dir,
-                    &profile_id,
-                    conversation_id,
+                    ToolCallContext {
+                        app: &app,
+                        window: &window,
+                        app_data: &dir,
+                        profile_id: &profile_id,
+                        conversation_id,
+                    },
                     call,
                     &mut sources,
                     share_tool,
                     &mut shares,
+                    &session.budget,
+                    &artifacts,
                 )
                 .await
             };
@@ -1638,12 +1660,10 @@ async fn run_chat_stream(
             for output in declared {
                 let _ = window.emit(OUTPUT_EVENT, OutputPayload::new(conversation_id, output));
             }
-            session.messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": content,
-            }));
-            results.push(content);
+            results.push(session.push_result(call, content, &mut tracker));
+        }
+        if round_out.skipped_calls {
+            crate::context::note_skipped_calls(&mut session.messages);
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
@@ -1673,58 +1693,29 @@ async fn run_chat_stream(
         );
     }
 
-    // A failure after tool work was done keeps the reply and lets the user
-    // continue (`interrupted`); a cut before anything arrived is a plain
-    // network failure (nothing to keep or continue).
-    let mut kept_error: Option<ErrorKind> = None;
-    if let Some(kind) = failed
-        && row_id.is_some()
-        && turn::keeps_reply_on_error(kind, !trace.is_empty())
-    {
-        failed = None;
-        kept_error = Some(kind);
-        ended = Some(TurnEndReason::Interrupted);
-    }
-    if failed.is_none()
-        && let Some(kind) = turn::cut_outcome(ended, &accumulated, trace.is_empty())
-    {
-        failed = Some(kind);
-    }
-
-    // ---- persist + notify --------------------------------------------------
-    match (failed, row_id) {
-        (Some(kind), row) => {
-            // A failed stream drops the partial text by design (unchanged
-            // from T4): remove the in-progress row, then report the error.
-            if let Some(row) = row {
-                let _ = chat_store::delete_message(&conn, row);
-            }
+    match crate::context::finish_turn(
+        &conn,
+        conversation_id,
+        row_id,
+        &accumulated,
+        &sources,
+        tracker.tool_calls,
+        outcome,
+    ) {
+        Err(kind) => {
             emit_error(kind);
             tracker.finish(TurnEndReason::Error, Some(kind));
         }
-        (None, Some(row)) => {
-            let reason = ended.unwrap_or(TurnEndReason::Completed);
-            match persist_turn_end(&conn, conversation_id, row, &accumulated, &sources, reason) {
-                Ok(()) => {
-                    let _ = window.emit(
-                        "chat://done",
-                        DonePayload {
-                            conversation_id,
-                            reason,
-                            error_kind: kept_error,
-                        },
-                    );
-                    tracker.finish(reason, kept_error);
-                }
-                Err(_) => {
-                    emit_error(ErrorKind::Protocol);
-                    tracker.finish(TurnEndReason::Error, Some(ErrorKind::Protocol));
-                }
-            }
-        }
-        (None, None) => {
-            emit_error(ErrorKind::Protocol);
-            tracker.finish(TurnEndReason::Error, Some(ErrorKind::Protocol));
+        Ok((reason, error_kind)) => {
+            let _ = window.emit(
+                "chat://done",
+                DonePayload {
+                    conversation_id,
+                    reason,
+                    error_kind,
+                },
+            );
+            tracker.finish(reason, error_kind);
         }
     }
     commands.disarm();
@@ -1942,8 +1933,23 @@ pub(crate) struct RoundOutput {
     /// This round's text only (sent back with its tool calls).
     text: String,
     tool_calls: Vec<ToolCall>,
+    skipped_calls: bool,
     /// How the stream ended (clean, truncated by length, or cut).
     end: RoundEnd,
+}
+
+impl RoundOutput {
+    pub(crate) fn turn_end(&self, offer_tools: bool, final_round: bool) -> Option<TurnEndReason> {
+        if self.end == RoundEnd::Clean && self.skipped_calls && self.tool_calls.is_empty() {
+            return Some(TurnEndReason::Interrupted);
+        }
+        turn::turn_end_after_round(
+            self.end,
+            !self.tool_calls.is_empty(),
+            offer_tools,
+            final_round,
+        )
+    }
 }
 
 /// Stream one SSE reply into `row`, forwarding text deltas as
@@ -1995,7 +2001,7 @@ where
 /// received means). Opens its own store connection: a `&Connection` (not
 /// `Sync`) must not live across awaits of a spawned task. Generic over the
 /// byte stream so it is testable without a network.
-async fn consume_round<S, B, E>(
+pub(crate) async fn consume_round<S, B, E>(
     stream: S,
     dir: &std::path::Path,
     row: i64,
@@ -2069,7 +2075,7 @@ where
     }
     let prompt_tokens = parser.prompt_tokens;
     let finish_reason = parser.finish_reason().map(str::to_string);
-    let (tail, tool_calls) = parser.finish();
+    let (tail, tool_calls, skipped_calls) = parser.finish();
     if !tail.is_empty() {
         push_delta(tail, &mut text, &mut *accumulated);
     }
@@ -2077,10 +2083,19 @@ where
     // flush did not cover).
     chat_store::update_message_content(&conn, row, accumulated).map_err(|_| ErrorKind::Protocol)?;
     let end = turn::round_end(finished, finish_reason.as_deref());
+    // Text from any round makes a skipped-only reply continuable.
+    if end == RoundEnd::Clean
+        && skipped_calls
+        && tool_calls.is_empty()
+        && accumulated.trim().is_empty()
+    {
+        return Err(ErrorKind::Protocol);
+    }
     Ok(RoundOutput {
         prompt_tokens,
         text,
         tool_calls,
+        skipped_calls,
         end,
     })
 }
@@ -2161,26 +2176,40 @@ pub fn activity_for_tool(name: &str) -> &'static str {
     }
 }
 
+struct ToolCallContext<'a> {
+    app: &'a AppHandle,
+    window: &'a Window,
+    app_data: &'a std::path::Path,
+    profile_id: &'a str,
+    conversation_id: i64,
+}
+
 /// Run one model tool call and return the tool-message content, the
 /// files/images it produced and the roles the tool declared for them. Web search degrades silently; image
 /// generation reports failures to the model; file actions go through the
 /// core's per-action approval (`tools::run_model_action`).
-#[allow(clippy::too_many_arguments)]
 async fn run_tool_call(
-    app: &AppHandle,
-    window: &Window,
-    app_data: &std::path::Path,
-    profile_id: &str,
-    conversation_id: i64,
+    ToolCallContext {
+        app,
+        window,
+        app_data,
+        profile_id,
+        conversation_id,
+    }: ToolCallContext<'_>,
     call: &ToolCall,
     sources: &mut Vec<WebSource>,
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
+    budget: &crate::context::TurnBudget,
+    turn_outputs: &[chat_store::Artifact],
 ) -> (
     String,
     Vec<chat_store::Artifact>,
     Vec<tools::DeclaredOutput>,
 ) {
+    if let Some(content) = budget.dispatch_reader(call) {
+        return (content, Vec::new(), Vec::new());
+    }
     if call.name == web_search::TOOL_NAME {
         let results = match web_search::parse_query(&call.arguments) {
             Some(query) => web_search::search(profile_id, &query).await,
@@ -2241,7 +2270,17 @@ async fn run_tool_call(
         // the session folder through the core's write rules (asking as the
         // permission level says) and declared the turn's deliverable.
         let outcome = match tools::website::parse_draft(&call.arguments) {
-            Ok(draft) => tools::write_model_website(app, profile_id, conversation_id, &draft).await,
+            Ok(tools::website::Input::Inline(draft)) => {
+                tools::write_model_website(app, profile_id, conversation_id, &draft).await
+            }
+            Ok(tools::website::Input::Compiled(path)) => tools::website::compiled(
+                app_data,
+                &app.state::<tools::ToolsState>(),
+                profile_id,
+                conversation_id,
+                &path,
+                turn_outputs,
+            ),
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
         let produced = file_artifacts(&outcome);
@@ -2324,7 +2363,7 @@ async fn run_tool_call(
     }
 }
 
-fn invalid_call(message: &str) -> String {
+pub(crate) fn invalid_call(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": "invalid_call", "message": message }).to_string()
 }
 
@@ -2933,6 +2972,7 @@ mod tests {
             names(tool_definitions(None)),
             vec![
                 "web_search",
+                "read_tool_output",
                 "generate_image",
                 "save_chat_as_skill",
                 "write_website",
@@ -2954,6 +2994,7 @@ mod tests {
             names(tool_definitions(Some(&ws))),
             vec![
                 "web_search",
+                "read_tool_output",
                 "generate_image",
                 "save_chat_as_skill",
                 "write_website",
@@ -3075,7 +3116,7 @@ mod tests {
             let piece = std::str::from_utf8(piece).expect("ascii sample");
             shown.push_str(&parser.absorb(&content_chunk(piece)));
         }
-        let (tail, calls) = parser.finish();
+        let (tail, calls, _) = parser.finish();
         shown.push_str(&tail);
         assert_eq!(shown, "Actualizo el informe. ");
         assert!(!shown.contains("DSML"));
@@ -3100,7 +3141,7 @@ mod tests {
         let shown = parser.absorb(&content_chunk(
             "<|DSML|calls><|DSML|invoke name=\"read_file\"><|DSML|parameter name=\"path\" string=\"true\">/a</|DSML|parameter></|DSML|invoke></|DSML|calls>",
         ));
-        let (tail, calls) = parser.finish();
+        let (tail, calls, _) = parser.finish();
         assert!(shown.is_empty() && tail.is_empty(), "markup hidden anyway");
         assert_eq!(calls.len(), 1, "not executed twice");
         assert_eq!(calls[0].id, "call_x");
@@ -3388,25 +3429,22 @@ mod tests {
     }
 
     #[test]
-    fn tool_outcomes_are_capped_and_declines_say_do_not_retry() {
-        let big = "x".repeat(MAX_TOOL_RESULT_CHARS + 10);
+    fn tool_outcomes_keep_the_tail_and_declines_say_do_not_retry() -> Result<(), serde_json::Error>
+    {
+        let big = "x".repeat(tools::MAX_OUTPUT_BYTES);
         let text = outcome_for_model(Ok(tools::ToolOutcome {
             action: "read_file".into(),
             summary: "read".into(),
-            content: Some(big),
+            content: Some(big.clone()),
             ..Default::default()
         }));
-        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
-        assert!(
-            value["content"]
-                .as_str()
-                .expect("content")
-                .ends_with("(truncated)")
-        );
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        assert_eq!(value["content"], big);
         let declined = outcome_for_model(Err(tools::Rejection::new("declined", "no")));
         assert!(declined.contains("Do not retry"));
         let rejected = outcome_for_model(Err(tools::Rejection::new("escape", "outside")));
         assert!(rejected.contains("\"error\":\"escape\""));
+        Ok(())
     }
 
     // ---- Round 3: act-don't-narrate, produced files, images ----------------
@@ -3497,12 +3535,40 @@ mod tests {
     }
 
     #[test]
+    fn windows_shell_guidance_is_in_every_command_enabled_turn() {
+        let scope = tools::Workspace {
+            roots: vec![],
+            computer_wide: false,
+            run_command: true,
+            scratch: None,
+        };
+        let prompt = workspace_prompt_for(&scope, true);
+        assert!(prompt.contains("cmd.exe"));
+        assert!(prompt.contains("PowerShell"));
+        assert!(prompt.contains(".ps1"));
+        assert!(prompt.contains("$"));
+        assert!(!workspace_prompt_for(&scope, false).contains("cmd.exe"));
+        assert!(
+            !workspace_prompt_for(
+                &tools::Workspace {
+                    run_command: false,
+                    ..scope
+                },
+                true
+            )
+            .contains("cmd.exe")
+        );
+    }
+
+    #[test]
     fn system_prompt_always_carries_the_working_rules() {
         let bare = system_prompt(None);
         assert!(bare.contains("Act, don't announce"));
         assert!(bare.contains("Never end a reply promising future work"));
-        assert!(bare.contains("absolute path of every one of them"));
-        assert!(bare.contains("mkdir -p /abs/folder && cd /abs/folder"));
+        assert!(bare.contains("absolute path of each requested deliverable"));
+        assert!(bare.contains("Skip temporary files"));
+        assert!(bare.contains("user's language"));
+        assert!(!bare.contains("mkdir -p /abs/folder"));
         assert!(bare.contains("generate_image"));
         // Round 15 (F4): the distill-the-chat rule rides on every reply.
         assert!(bare.contains(tools::save_skill::GUIDANCE));

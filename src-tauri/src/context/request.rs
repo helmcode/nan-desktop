@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{
-    overflow, trim,
+    TurnBudget, overflow, trim,
     usage::{self, Meter},
 };
 use crate::{
@@ -20,6 +20,7 @@ pub struct Session {
     tools: Vec<Value>,
     plain: Option<Vec<Value>>,
     prefix_len: usize,
+    pub budget: TurnBudget,
     skipped: usize,
     include_usage: bool,
     usage_accepted: bool,
@@ -35,6 +36,7 @@ impl Session {
     ) -> Self {
         Self {
             meter,
+            budget: TurnBudget::default(),
             prefix_len: messages.len(),
             plain: (plain.len() != messages.len()).then_some(plain),
             messages,
@@ -56,6 +58,21 @@ impl Session {
     ) -> Self {
         let include_usage = usage::supported(&meter.profile, &meter.model);
         Self::new(meter, messages, plain, tools, include_usage)
+    }
+
+    pub fn begin_round(&mut self, tracker: &mut turn::TurnTracker) {
+        self.budget
+            .begin_round(&mut self.messages[self.prefix_len..], tracker);
+    }
+
+    pub fn push_result(
+        &mut self,
+        call: &chat::ToolCall,
+        content: String,
+        tracker: &mut turn::TurnTracker,
+    ) -> String {
+        self.budget
+            .push(&mut self.messages, self.prefix_len, call, content, tracker)
     }
 
     fn replace_prefix(&mut self, prefix: Vec<Value>) {
@@ -87,7 +104,8 @@ impl Session {
                 usage::request(&self.messages[start..], &[]),
             )
         });
-        let masked = trim::mask(&mut self.messages[self.prefix_len..]);
+        let masked =
+            trim::mask_with_budget(&mut self.messages[self.prefix_len..], &mut self.budget);
         let changed = masked || self.plain.is_some();
         self.drop_traces();
         let to_free = budget.map(|(needed, before)| {

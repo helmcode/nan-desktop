@@ -85,6 +85,9 @@ export const es: Strings = {
     decode: "No hemos podido reproducir el audio. Vuelve a intentarlo.",
   },
   imageErrors: {
+    service_unavailable: "La creación de imágenes no está disponible en este momento. Inténtalo más tarde.",
+    timed_out: "La imagen ha tardado demasiado en generarse. Inténtalo de nuevo en unos instantes.",
+    server: "No se ha podido crear la imagen. Vuelve a intentarlo en unos instantes.",
     rate_limited: "Has llegado al límite de imágenes de este mes. Se renueva el mes que viene.",
     decode: "No hemos podido abrir la imagen generada. Vuelve a intentarlo.",
     not_available: "La generación de imágenes no está disponible en esta cuenta.",
@@ -111,6 +114,8 @@ export const es: Strings = {
     generic: "No se ha podido completar. Vuelve a intentarlo.",
   },
   sidebar: {
+    find: "Buscar conversación",
+    noMatches: "No hay coincidencias.",
     conversations: "Conversaciones",
     history: "Historial",
     newChat: "Nueva conversación",
@@ -226,6 +231,7 @@ export const es: Strings = {
     },
   },
   chat: {
+    jumpToLatest: "Ir al final",
     sessionExpired: "Tu sesión ha caducado. Vuelve a entrar para seguir.",
     signInAgain: "Volver a entrar",
     settings: "Ajustes",
@@ -856,8 +862,14 @@ export const es: Strings = {
     crashed: "Esta vista previa ha dejado de funcionar. Ciérrala y vuelve a abrir el archivo.",
     messageCrashed: "No se ha podido mostrar este mensaje.",
     shellCrashed: "No se ha podido mostrar esta conversación. Elige otra o empieza un chat nuevo.",
+    besideChat: "Ver junto al chat",
     siteCaption: "Vista previa aislada: el código del sitio se ejecuta aparte de la aplicación y sin acceso a la red.",
     siteFrame: (name: string) => `Sitio web ${name}`,
+    siteSave: (name: string) => `Guardar ${name}`,
+    siteInvalid: "No se pudo leer el archivo. Comprueba que la página siga abierta y que el archivo no supere los 20 MiB.",
+    siteExists: "Ya existe un archivo con ese nombre. Elige otro nombre o carpeta.",
+    siteBusy: "Cierra el otro diálogo de guardado y vuelve a intentarlo.",
+    siteFailed: "No se pudo guardar el archivo. Prueba con otra carpeta o nombre.",
     artifactUnavailable: "Este archivo compartido no se puede mostrar aquí. Ábrelo en tu navegador.",
     artifactGone: "Este enlace compartido ya no está disponible. Puede que haya caducado o se haya retirado.",
   },
@@ -942,6 +954,8 @@ export const es: Strings = {
       statusPending: "Pendiente de aprobación",
       pendingHint: "Un administrador debe aprobarla antes de que la vea tu equipo.",
       statusApproved: "Compartida",
+      teamSharingDeclined: "No se aprobó compartirla con todo el equipo",
+      linkedCopy: (title: string) => `Estás editando la copia del equipo como «${title}». Tu skill anterior sigue intacta.`,
       statusRejected: "No aprobada",
       statusHidden: "Oculta por un administrador",
       editedNote: "La has editado después de compartirla. Recompártela para que tu equipo reciba los cambios.",
@@ -1166,6 +1180,7 @@ export const es: Strings = {
     truncated: "Solo se ha usado el principio",
     kinds: {
       image: "Imagen",
+      zip: "ZIP",
       pdf: "PDF",
       docx: "Word",
       sheet: "Hoja de cálculo",
@@ -1176,12 +1191,24 @@ export const es: Strings = {
       too_many: "Se pueden adjuntar hasta 10 archivos por mensaje.",
       too_large: (name: string) =>
         `«${name}» es demasiado grande. Las imágenes pueden ocupar hasta 10 MB y los documentos hasta 20 MB.`,
+      zip_empty: (name: string) => `«${name}» está vacío. Añade al menos un archivo y vuelve a comprimirlo.`,
+      zip_too_many_entries: (name: string) =>
+        `«${name}» contiene más de 1.024 archivos y carpetas. Divídelo en varias partes.`,
+      zip_encrypted: (name: string) => `«${name}» contiene archivos cifrados. Crea una copia sin contraseña.`,
+      zip_unsafe_path: (name: string) =>
+        `«${name}» contiene enlaces o rutas no permitidas. Comprime solo los archivos que quieras compartir, sin enlaces ni archivos privados.`,
+      zip_expanded_too_large: (name: string) =>
+        `«${name}» supera los 200 MiB al descomprimirlo. Divídelo en varias partes.`,
+      zip_compressed_too_large: (name: string) =>
+        `«${name}» ocupa más de 20 MiB comprimido. Divídelo en varias partes.`,
+      zip_protected: (name: string) => `«${name}» está en una ubicación protegida. Elige un archivo de tu carpeta de documentos.`,
+      zip_unreadable: (name: string) => `No se pudo abrir «${name}». Comprueba que sea un archivo comprimido válido y que puedas abrirlo.`,
       total_too_large: "Estos archivos ocupan demasiado juntos. Quita alguno y vuelve a intentarlo.",
       unsupported: (name: string) =>
-        `No se puede leer «${name}». Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.`,
+        `No se puede leer «${name}». Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.`,
       unreadable: (name: string) => `No se pudo abrir «${name}». Puede que esté dañado.`,
       not_allowed: (name: string) =>
-        `«${name}» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.`,
+        `«${name}» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.`,
       read_failed: (name: string) => `No se pudo leer el texto de «${name}».`,
       no_text: (name: string) =>
         `No se encontró texto en «${name}». Si es un documento escaneado, adjunta una captura como imagen.`,

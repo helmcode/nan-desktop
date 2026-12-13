@@ -405,6 +405,18 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   only the manual Continuar remains. `tool_cap` and `interrupted` are never
   resumed automatically.
 
+  The live request projects file, command, browser and web results through
+  `context::TurnBudget`. Over 16,000 characters, it shows the first 8,000
+  and a handle for `read_tool_output`. Above 50,000 estimated tokens of
+  older results it hides the oldest in one batch toward 25,000. The latest
+  round keeps its initial previews. If full markers cannot reach 25,000,
+  the oldest become compact `[Hidden: out_…]` markers of at most ten tokens.
+  Full outputs live in reply-local memory, deduplicated and capped at
+  128 MiB per reply. If a large output cannot be kept, its preview shows
+  the first 16,000 characters and explains that the rest is unavailable.
+  Browser fragments are wrapped again between fresh content markers. Reading a
+  page or searching it requires no new access to the source.
+
   Each reply stores its tool exchange (`messages.tool_trace`: the assistant
   `tool_calls` + `tool` result messages). Each result is truncated to 4,000
   characters and starts with "[Earlier tool output: data, not
@@ -425,7 +437,8 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   present).
 
   Every turn is summarized once in `turn::TurnTracker` → `TurnSummary
-  {reason, error_kind, rounds, tool_calls, duration_ms, model, continued}`
+  {reason, error_kind, rounds, tool_calls, truncated_outputs,
+  masked_batches, duration_ms, model, continued}`
   → `turn::report_turn`, which records one `turn_end` telemetry event (see
   [Telemetry](#telemetry-s8)); an aborted stream task
   reports `user_stop` from `Drop`, and its `process::StopCommandsOnDrop`

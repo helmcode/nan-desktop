@@ -263,6 +263,7 @@ pub struct ToolsState {
     /// Per-conversation folder selection (grant ids), set with every chat
     /// send. A conversation without an entry sees every grant (legacy).
     scopes: Mutex<HashMap<i64, Vec<String>>>,
+    pub(crate) archive_chats: Mutex<std::collections::HashSet<i64>>,
     /// Random id naming the session temp folders. Per run, and rotated on
     /// every realm switch (privacy fix: conversation ids are per realm, so
     /// the next user's conversation 1 must never reuse the previous user's
@@ -289,6 +290,7 @@ impl Default for ToolsState {
             ttl: PROPOSAL_TTL,
             approvals: ApprovalBroker::default(),
             scopes: Mutex::new(HashMap::new()),
+            archive_chats: Mutex::default(),
             session_id: Mutex::new(uuid::Uuid::new_v4().to_string()),
             scratch_base: std::env::temp_dir(),
             websites: Mutex::new(HashMap::new()),
@@ -345,6 +347,9 @@ impl ToolsState {
     pub fn reset_for_realm_switch(&self) {
         if let Ok(mut scopes) = self.scopes.lock() {
             scopes.clear();
+        }
+        if let Ok(mut chats) = self.archive_chats.lock() {
+            chats.clear();
         }
         if let Ok(mut pending) = self.inner.lock() {
             pending.clear();
@@ -410,7 +415,10 @@ fn scratch_grant(profile_id: &str, conversation_id: i64, canonical: PathBuf) -> 
 }
 
 /// Create (owner-only on unix) and canonicalize a session temp folder.
-fn ensure_scratch_dir(state: &ToolsState, conversation_id: i64) -> Result<PathBuf, Rejection> {
+pub(crate) fn ensure_scratch_dir(
+    state: &ToolsState,
+    conversation_id: i64,
+) -> Result<PathBuf, Rejection> {
     verified_scratch_dir(
         &state.scratch_base,
         &state.scratch_dir(conversation_id),
@@ -508,7 +516,12 @@ pub fn effective_store(
         return Ok(store.clone());
     };
     let mut scoped = store.scoped_to(profile_id, &selected);
-    if scoped.grants_for(profile_id).is_empty() {
+    if scoped.grants_for(profile_id).is_empty()
+        || state
+            .archive_chats
+            .lock()
+            .is_ok_and(|chats| chats.contains(&conversation_id))
+    {
         let canonical = ensure_scratch_dir(state, conversation_id)?;
         scoped
             .grants
@@ -1694,7 +1707,15 @@ fn files_produced_by_command(
         .collect();
     produced.sort();
     produced.dedup();
-    produced.truncate(MAX_PRODUCED);
+    if produced.len() > MAX_PRODUCED {
+        // Keep a compiled page or document even if the build also
+        // produced dozens of alphabetically earlier supporting assets.
+        produced.sort_by_cached_key(|path| {
+            !(crate::preview::is_html_path(Path::new(path)) || is_document_path(path))
+        });
+        produced.truncate(MAX_PRODUCED);
+        produced.sort();
+    }
     produced
 }
 
@@ -2057,7 +2078,7 @@ pub fn run_captured(cmd: &str, cwd: &Path, timeout: Duration) -> Result<CmdOutpu
                             }
                         }
                     }
-                    Err(_) => break,
+                    Err(_) => return,
                 }
             }
             let _ = tx.send((Vec::new(), truncated)); // EOF sentinel
@@ -2074,7 +2095,7 @@ pub fn run_captured(cmd: &str, cwd: &Path, timeout: Duration) -> Result<CmdOutpu
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(remaining) {
-                Ok((chunk, false)) => buffer.extend_from_slice(&chunk),
+                Ok((chunk, false)) if !chunk.is_empty() => buffer.extend_from_slice(&chunk),
                 Ok((_, truncated)) => return (buffer, truncated), // EOF sentinel
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
                     // Incomplete: pipe still open after the grace (or the
@@ -3202,6 +3223,7 @@ pub fn workspace_from_store(store: &GrantsStore, profile_id: &str) -> Option<Wor
     }
     let scratch = grants
         .iter()
+        .filter(|_| grants.len() == 1)
         .find(|grant| grant.id.starts_with(SCRATCH_GRANT_PREFIX))
         .map(|grant| grant.canonical_path.clone());
     Some(Workspace {
@@ -4037,6 +4059,26 @@ mod tests {
         );
         let err = execute(&dir, &st, &proposal.id).expect_err("file cwd");
         assert_eq!(err.kind, "not_a_folder");
+    }
+
+    #[test]
+    fn large_build_keeps_html_and_documents_under_the_output_cap() {
+        let (folder, _guard) = tempdir();
+        let (dir, _guard2) = tempdir();
+        let root = canon(&folder);
+        let started = SystemTime::now();
+        for n in 0..28 {
+            fs::write(root.join(format!("asset-{n}.png")), b"image").unwrap();
+        }
+        let page = root.join("launch.HTML");
+        let pdf = root.join("sheet.pdf");
+        fs::write(&page, SITE).unwrap();
+        fs::write(&pdf, b"pdf").unwrap();
+        let found = files_produced_by_command(&dir, &root, &root, "", started);
+        assert_eq!(found.len(), MAX_PRODUCED);
+        assert!(found.contains(&path_str(&page)));
+        assert!(found.contains(&path_str(&pdf)));
+        assert!(found.is_sorted());
     }
 
     /// Every file a command creates or changes is reported (preview chips),
@@ -5410,12 +5452,49 @@ mod tests {
     // ------------------------------------------------ write_website --
 
     fn site_draft(title: &str, html: &str) -> website::WebsiteDraft {
-        website::parse_draft(&serde_json::json!({ "title": title, "html": html }).to_string())
-            .expect("valid draft")
+        let website::Input::Inline(draft) =
+            website::parse_draft(&serde_json::json!({ "title": title, "html": html }).to_string())
+                .expect("valid draft")
+        else {
+            panic!("expected inline site")
+        };
+        draft
     }
 
     const SITE: &str = "<!doctype html><html><head><style>body{color:#222}</style></head>\
         <body><h1>Hola</h1><img src=\"data:image/png;base64,iVBORw0KGgo=\"></body></html>";
+
+    #[test]
+    fn compiled_website_must_be_a_granted_html_output_of_this_turn() {
+        let (folder, _guard) = tempdir();
+        let (dir, _guard2) = granted_dir(&folder);
+        let path = canon(&folder).join("launch.html");
+        let html = format!(
+            "<!doctype html><html><body><a download href='data:application/zip;base64,{}'>Kit</a></body></html>",
+            "A".repeat(5_471_520)
+        );
+        fs::write(&path, &html).unwrap();
+        let artifact = crate::chat_store::Artifact {
+            kind: crate::chat_store::ArtifactKind::File,
+            path: path_str(&path),
+        };
+        let st = ToolsState::default();
+        let show = |artifacts: &[crate::chat_store::Artifact]| {
+            website::compiled(&dir, &st, "nan", 1, &artifact.path, artifacts)
+        };
+        assert!(show(&[]).is_err());
+        let artifacts = std::slice::from_ref(&artifact);
+        let result = show(artifacts).expect("existing compiled file");
+        assert_eq!(result.produced, std::slice::from_ref(&artifact.path));
+        assert!(result.content.is_none() && result.bytes_written.is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), html);
+        fs::write(&path, "<body><h1>Fragment</h1></body>").unwrap();
+        assert!(show(artifacts).is_err());
+        fs::write(&path, "<html><body><img src='remote.png'></body></html>").unwrap();
+        assert!(show(artifacts).is_err());
+        fs::write(&path, SITE).unwrap();
+        assert!(website::compiled(&dir, &st, "helmcode", 1, &artifact.path, artifacts).is_err());
+    }
 
     #[test]
     fn write_website_lands_in_the_session_folder_without_a_prompt() {
@@ -6014,6 +6093,31 @@ mod tests {
             st,
             _guards: vec![ga, gb, gs, gd],
         }
+    }
+
+    #[test]
+    fn archive_scope_keeps_selected_folders_and_resets_with_the_realm() {
+        let TwoFolders {
+            dir,
+            b,
+            st,
+            _guards,
+            ..
+        } = two_folder_layout();
+        st.archive_chats.lock().unwrap().insert(1);
+        for id in [1, 2] {
+            st.set_conversation_scope(id, Some(vec!["g2".into()]));
+        }
+        let roots = |id| {
+            workspace_for_conversation_in(&dir, &st, "nan", id)
+                .unwrap()
+                .roots
+        };
+        assert_eq!(roots(1), vec![b.clone(), canon(&st.scratch_dir(1))]);
+        assert_eq!(roots(2), vec![b.clone()]);
+        st.reset_for_realm_switch();
+        st.set_conversation_scope(1, Some(vec!["g2".into()]));
+        assert_eq!(roots(1), vec![b]);
     }
 
     #[test]
