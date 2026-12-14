@@ -79,8 +79,11 @@ it("filters results, keeps the source chat and opens its preview without reading
 
 it("keeps the video library usable on a gallery error and retries locally", async () => {
   setup(true);
-  fireEvent.click(await screen.findByRole("button", { name: "Galería" }));
+  // Wait for the source chat so a list refresh cannot trigger a second gallery request.
+  await screen.findByRole("button", { name: "Chat 7" });
+  fireEvent.click(screen.getByRole("button", { name: "Galería" }));
   expect(await screen.findByText("Trailer")).toBeTruthy();
+  expect(screen.queryByText("kit.html")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Volver a intentarlo" }));
   expect(await screen.findByText("kit.html")).toBeTruthy();
 });
