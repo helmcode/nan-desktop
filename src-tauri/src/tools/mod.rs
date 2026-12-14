@@ -2065,7 +2065,7 @@ pub fn run_captured(cmd: &str, cwd: &Path, timeout: Duration) -> Result<CmdOutpu
                             }
                         }
                     }
-                    Err(_) => break,
+                    Err(_) => return,
                 }
             }
             let _ = tx.send((Vec::new(), truncated)); // EOF sentinel
@@ -2082,7 +2082,7 @@ pub fn run_captured(cmd: &str, cwd: &Path, timeout: Duration) -> Result<CmdOutpu
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(remaining) {
-                Ok((chunk, false)) => buffer.extend_from_slice(&chunk),
+                Ok((chunk, false)) if !chunk.is_empty() => buffer.extend_from_slice(&chunk),
                 Ok((_, truncated)) => return (buffer, truncated), // EOF sentinel
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
                     // Incomplete: pipe still open after the grace (or the

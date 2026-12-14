@@ -100,6 +100,29 @@ describe("preview pane divider", () => {
     expect(window.localStorage.getItem(PREVIEW_WIDTH_STORAGE_KEY)).toBe("0.5");
   });
 
+  it("ends the drag when Escape closes the preview and ignores hover after reopening", async () => {
+    const divider = await openWebPreview();
+    chatArea().getBoundingClientRect = () => ({ left: 0, width: 1000 }) as DOMRect;
+    fireEvent.pointerDown(divider, { clientX: 350, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(divider, { clientX: 500, buttons: 1, pointerId: 1 });
+    expect(ratio()).toBeCloseTo(0.5);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("separator", { name: "Resize preview" })).toBeNull();
+    expect(chatArea().classList.contains("is-resizing")).toBe(false);
+    fireEvent.pointerUp(chatArea(), { pointerId: 1 });
+    fireEvent.click(screen.getByRole("link", { name: /the site/ }));
+    const reopened = await screen.findByRole("separator", { name: "Resize preview" });
+    fireEvent.pointerMove(reopened, { clientX: 600, buttons: 0, pointerId: 1 });
+    expect(ratio()).toBeCloseTo(0.5);
+    expect(reopened.getAttribute("aria-valuenow")).toBe("50");
+
+    fireEvent.pointerDown(reopened, { button: 0, pointerId: 1 });
+    fireEvent.pointerMove(reopened, { clientX: 600, buttons: 1, pointerId: 1 });
+    fireEvent.pointerUp(reopened, { pointerId: 1 });
+    expect(ratio()).toBeCloseTo(0.4);
+  });
+
   it("stops at the minimum widths of the chat and the pane", async () => {
     const divider = await openWebPreview();
     chatArea().getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 800 }) as DOMRect;
