@@ -10,7 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
-import { chooseFromAddMenu, openAddMenu } from "./test/composerAddMenu";
+import { openAddMenu, openSkillPicker } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import type { Skill, SkillInput } from "./skills/skills";
@@ -309,11 +309,29 @@ describe("Skills view", () => {
 });
 
 describe("Using a skill in the chat", () => {
-  it("Skills in the + menu lists the skills; picking one shows the pill and sends its id", async () => {
+  it("View skills in the + menu switches a skill off and on, and Manage skills opens Skills", async () => {
+    resetTauri({ ...handlers([skill(ID_A, "Tone", "Formal tone")]), skills_set_connected: () => null });
+    renderApp();
+    await screen.findByText("Summarize my notes weekly");
+    const entry = within(openAddMenu()).getByRole("menuitem", { name: "View skills" });
+    fireEvent.mouseEnter(entry.parentElement as HTMLElement);
+    const tone = screen.getByRole("menuitemcheckbox", { name: /Tone/ });
+    expect(tone.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      fireEvent.click(tone);
+    });
+    expect(invokedWith("skills_set_connected")).toEqual([{ request: { id: ID_A, connected: false } }]);
+    expect(screen.getByRole("menuitemcheckbox", { name: /Tone/ }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Manage skills" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
+  });
+
+  it("typing / lists the skills; picking one shows the pill and sends its id", async () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Report", "Weekly report")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    chooseFromAddMenu("View skills");
+    openSkillPicker();
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "ToneFormal tone",
@@ -335,7 +353,7 @@ describe("Using a skill in the chat", () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    chooseFromAddMenu("View skills");
+    openSkillPicker();
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("first");
     await waitFor(() => expect(invokedWith("chat_send")[0]?.skillId).toBe(ID_A));
@@ -343,7 +361,7 @@ describe("Using a skill in the chat", () => {
     // enabled again for the second message.
     await act(async () => emit("chat://done", { conversation_id: 7 }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop using Tone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off Tone in this chat" }));
     expect(screen.queryByText("Using: Tone")).toBeNull();
     await sendMessage("second");
     await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(2));
@@ -423,7 +441,7 @@ describe("Using a skill in the chat", () => {
     });
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    chooseFromAddMenu("View skills");
+    openSkillPicker();
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("hello");
     expect(
