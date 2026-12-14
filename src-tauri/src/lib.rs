@@ -23,9 +23,12 @@ mod attachments;
 mod browser;
 mod chat;
 mod chat_store;
+// Older attachments of long conversations: references and read_attachment.
+mod compaction;
 mod conn_test;
 // MCP connectors (issue #99): Settings → Connectors and their sessions.
 mod connectors;
+mod context;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;

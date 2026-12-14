@@ -119,6 +119,7 @@ export const es: Strings = {
     conversations: "Conversaciones",
     history: "Historial",
     newChat: "Nueva conversación",
+    draft: "Borrador",
     recents: "Recientes",
     collapse: "Plegar panel lateral",
     expand: "Desplegar panel lateral",
@@ -279,6 +280,8 @@ export const es: Strings = {
     browsing: "Usando el navegador…",
     browsingOn: (host: string) => `Usando el navegador en ${host}…`,
     working: "Trabajando…",
+    readingAttachment: "Leyendo adjunto…",
+    attachmentLookup: "Consulta del adjunto",
     writing: "Escribiendo…",
     turnElapsed: (seconds: number) =>
       seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
