@@ -5,7 +5,7 @@ import { useT } from "../i18n";
 import { IconCheck, IconFolder, IconPlus, IconProjectFolder, IconX } from "../icons";
 import { projectFileId } from "./media";
 import { ChatFilesContext, ChatMediaContext, useProjectLibrary } from "./ProjectProvider";
-import { type Kind, type Link, type Project } from "./store";
+import { hasProjectTitle, type Kind, type Link, type Project } from "./store";
 import { useProjectStrings } from "./strings";
 import "./projects.css";
 
@@ -101,7 +101,7 @@ function Picker({ link, linked, close }: { link: Link; linked: Project[]; close:
   const [creating, setCreating] = useState(!projects?.length);
   const [error, setError] = useState(false);
   const title = name.trim();
-  const duplicate = projects?.some(p => p.title.toLowerCase() === title.toLowerCase());
+  const duplicate = projects !== null && hasProjectTitle(projects, title);
   useEscape(true, e => { e.preventDefault(); close(); });
 
   function persist(next: Project[]) {
