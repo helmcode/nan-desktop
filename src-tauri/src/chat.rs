@@ -1216,7 +1216,7 @@ pub fn chat_send(
     // Only once the user's message is persisted (a send that failed before
     // this point changes nothing): a new message (not a "continue") lets a
     // browser the user closed be used again and ends this conversation's
-    // post-browsing guard.
+    // outside-content guard.
     if send_starts_new_task(continuation) {
         crate::browser::user_message_sent(&app);
         app.state::<tools::ToolsState>()
@@ -1429,6 +1429,7 @@ async fn run_chat_stream(
             rows = fresh;
         }
     }
+    let connector_tools = crate::connectors::chat::ChatTools::for_reply(&app, &model, &dir).await;
     // Images travel as images only to a model that accepts them.
     let app_data = app.path().app_data_dir().ok();
     let load_image = |record: &crate::attachments::AttachmentRecord| {
@@ -1454,13 +1455,13 @@ async fn run_chat_stream(
     // Every rebuild of the request prefix goes through here, so the share
     // and browser guidance ride along with their tools.
     let compose = |history: Vec<serde_json::Value>| {
-        let mut messages = with_browser_guidance(
+        let mut messages = connector_tools.with_guidance(with_browser_guidance(
             with_share_guidance(
                 compose_messages(workspace.as_ref(), skill.as_ref(), history),
                 share_offer,
             ),
             browser_backend,
-        );
+        ));
         if let Some(note) = &video_note {
             crate::video::context::insert_note(&mut messages, note);
         }
@@ -1470,6 +1471,7 @@ async fn run_chat_stream(
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
+    offered_tools.extend(connector_tools.definitions());
     read_attachment::offer(&rows, &mut offered_tools);
     // Past the trim threshold, older documents travel as references.
     let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
@@ -1526,6 +1528,10 @@ async fn run_chat_stream(
                 &rows,
                 |kept, replay| compose(request_history(kept, replay, None)),
                 |body| {
+                    // A retry without tools skips connectors. The final round is always text-only.
+                    if !final_round && body.get("tools").is_none() {
+                        connector_tools.skipped(&app, conversation_id);
+                    }
                     let (client, base, key) = (&client, &base, &key);
                     async move { post_completion(client, base, key, &body).await }
                 },
@@ -1589,9 +1595,10 @@ async fn run_chat_stream(
             .messages
             .push(live_tool_calls(&round_out.text, &round_out.tool_calls));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
-        // In-app browser screenshots, sent after the round's tool messages
-        // as user image parts (a tool message cannot carry an image).
-        let mut screenshots: Vec<String> = Vec::new();
+        // Tool images (browser screenshots, connector images), sent after the
+        // round's tool messages as user image parts (a tool message cannot
+        // carry an image).
+        let mut images = Vec::new();
         for call in &round_out.tool_calls {
             let tool_started = std::time::Instant::now();
             let _ = window.emit(
@@ -1615,7 +1622,21 @@ async fn run_chat_stream(
                     &call.arguments,
                 )
                 .await;
-                screenshots.extend(run.image);
+                images.extend(run.image.map(crate::browser::ToolImage::Screenshot));
+                (run.content, Vec::new(), Vec::new())
+            } else if connector_tools.handles(&call.name) {
+                let input = crate::connectors::chat::CallInput {
+                    conversation_id,
+                    message_id: row,
+                    profile_id: &profile_id,
+                    call_id: &call.id,
+                    name: &call.name,
+                    arguments: &call.arguments,
+                    images: !session.images_dropped,
+                    view: false,
+                };
+                let run = connector_tools.call(&app, &input).await;
+                images.extend(run.image.map(crate::browser::ToolImage::Connector));
                 (run.content, Vec::new(), Vec::new())
             } else {
                 run_tool_call(
@@ -1668,11 +1689,7 @@ async fn run_chat_stream(
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
-        crate::browser::attach_screenshots(
-            &mut session.messages,
-            &screenshots,
-            !session.images_dropped,
-        );
+        crate::browser::attach_screenshots(&mut session.messages, &images, !session.images_dropped);
         // The round is complete (every call has its result): keep it for
         // the next turns. Written per round so a stopped turn keeps the
         // rounds that finished; only the newest rounds within the replay

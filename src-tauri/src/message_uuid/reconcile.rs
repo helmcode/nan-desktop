@@ -81,6 +81,7 @@ pub(crate) fn reconcile(
              tool_trace = CASE WHEN ?7 THEN tool_trace END,
              attachments = CASE WHEN ?7 THEN attachments END,
              shares = CASE WHEN ?7 THEN shares END,
+             connector_calls = CASE WHEN ?7 THEN connector_calls END,
              synced_document = CASE WHEN ?7 THEN synced_document ELSE ?9 END
          WHERE id = ?10",
     )?;

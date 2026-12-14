@@ -1,0 +1,137 @@
+/* A submenu entry of the composer's "+" menu and its flyout. */
+.submenu {
+  position: relative;
+}
+
+.submenu-chevron {
+  transform: rotate(-90deg);
+}
+
+/* The flyout opens beside the "+" menu, aligned with its bottom edge. */
+.submenu-flyout {
+  position: absolute;
+  left: calc(100% + 0.75rem);
+  bottom: -0.35rem;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 19rem;
+  max-height: min(26rem, 70vh);
+  overflow-y: auto;
+  padding: 0.35rem;
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.2);
+  animation: submenu-flyout-in 0.14s ease-out;
+}
+
+/* Covers the gap to the entry, so the pointer can cross it without closing the flyout. */
+.submenu-flyout::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 0.75rem;
+}
+
+@keyframes submenu-flyout-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+
+.submenu-grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.submenu-text {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+.submenu-label,
+.submenu-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.submenu-detail {
+  color: var(--text-3);
+  font-size: 0.72rem;
+}
+
+.submenu-aside {
+  flex: none;
+  color: var(--text-3);
+  font-size: 0.72rem;
+}
+
+/* An on/off switch like `.switch-track`: a knob on the left when off, on the right when on. */
+.submenu-switch {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  transition: background-color 0.15s ease;
+}
+
+.submenu-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition:
+    transform 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.submenu-switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.submenu-switch.on::after {
+  transform: translateX(14px);
+  background: #ffffff;
+}
+
+.submenu-switch-item[aria-busy="true"] {
+  cursor: progress;
+}
+
+.submenu-note {
+  margin: 4px 0.5rem;
+  color: var(--text-2);
+  font-size: 0.8rem;
+}
+
+.submenu-note.warning {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--text);
+}
+
+.submenu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}

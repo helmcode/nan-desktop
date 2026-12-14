@@ -213,6 +213,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     // The edit tables.
     crate::message_edit::migrate(conn)?;
+    ensure_column(conn, "messages", "connector_calls", "TEXT")?;
     crate::compaction::boundary::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
