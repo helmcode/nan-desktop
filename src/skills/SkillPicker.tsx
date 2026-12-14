@@ -50,10 +50,13 @@ export function SkillPicker({ items, hasSkills, activeIndex, onPick, onCreate }:
         <p className="skill-picker-empty">{hasSkills ? s.pickerNoMatch : s.pickerEmpty}</p>
       )}
       {!hasSkills && (
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onCreate}>
-          <IconPlus size={14} />
-          {s.pickerCreate}
-        </button>
+        <>
+          <p className="skill-picker-empty">{s.intro}</p>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onCreate}>
+            <IconPlus size={14} />
+            {s.pickerCreate}
+          </button>
+        </>
       )}
     </div>
   );

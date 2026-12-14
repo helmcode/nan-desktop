@@ -131,3 +131,87 @@
   object-fit: cover;
   border-radius: var(--radius-sm);
 }
+
+.project-chat-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-chat-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: .78rem;
+  color: var(--accent-text);
+}
+
+.project-trigger {
+  min-width: 34px;
+  max-width: 13rem;
+}
+
+.project-trigger[data-linked="true"] {
+  color: var(--accent-text);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.project-trigger svg,
+.project-chat-label svg,
+.project-choices svg {
+  flex: none;
+}
+
+.project-trigger span,
+.project-chat-label span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.project-picker-backdrop {
+  z-index: 1100;
+}
+
+.project-picker {
+  max-width: 24rem;
+  max-height: 100%;
+  overflow: auto;
+}
+
+.project-picker h2,
+.project-choices span {
+  flex: 1;
+}
+
+.project-picker p {
+  color: var(--text-2);
+  font-size: .9rem;
+}
+
+.project-picker form {
+  display: grid;
+  gap: 14px;
+  padding: 0;
+  background: none;
+  border: none;
+}
+
+.project-picker form label {
+  margin: 0;
+}
+
+.project-choices {
+  overflow: auto;
+  padding: 4px;
+  min-height: 4rem;
+}
+
+.project-choices .project-open:hover {
+  background: var(--surface-3);
+}
+
+.project-choices .project-open[aria-pressed=true] {
+  color: var(--accent-text);
+}
