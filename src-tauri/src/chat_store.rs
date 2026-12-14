@@ -213,6 +213,9 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     // The edit tables.
     crate::message_edit::migrate(conn)?;
+    // Subagent runs.
+    crate::subagents::store::migrate(conn)?;
+    crate::skills::session::migrate(conn)?;
     ensure_column(conn, "messages", "connector_calls", "TEXT")?;
     crate::compaction::boundary::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
@@ -1131,7 +1134,7 @@ pub fn list_conversations(
 }
 
 /// Column list read by [`map_message_row`] (order matters).
-const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, sync_revision, synced_document";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, synced_document, sync_revision";
 
 fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::Error> {
     let status: String = row.get(7)?;
@@ -1143,7 +1146,7 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
         model: row.get(4)?,
         media_path: row.get(5)?,
         created_at: row.get(6)?,
-        sync_revision: row.get(15)?,
+        sync_revision: row.get(16)?,
         partial: status == STATUS_IN_PROGRESS,
         sources: decode_sources(row.get(8)?),
         artifacts: row
@@ -1158,17 +1161,20 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
             .get::<_, Option<String>>(14)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
-        synced_document: row.get(16)?,
+        synced_document: row.get(15)?,
     })
 }
 
-/// The newest message of a conversation, if any.
+/// The newest message of a conversation, if any (stored subagent results
+/// are not a preview).
 fn last_message(
     conn: &Connection,
     conversation_id: i64,
 ) -> Result<Option<ChatMessageRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 ORDER BY COALESCE(sync_position, id) DESC LIMIT 1"
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND role != '{}'
+         ORDER BY COALESCE(sync_position, id) DESC LIMIT 1",
+        crate::subagents::RESULT_ROLE
     ))?;
     let mut rows = stmt.query_map([conversation_id], map_message_row)?;
     match rows.next() {
@@ -1389,7 +1395,8 @@ pub fn find_by_remote_id(
 }
 
 /// The portable messages of a conversation: complete text rows only (image
-/// rows are device-local, in-progress rows are not final).
+/// rows and subagent results are device-local, in-progress rows are not
+/// final).
 pub fn export_messages(
     conn: &Connection,
     conversation_id: i64,
@@ -2669,6 +2676,7 @@ mod tests {
             text: (!kind.is_image()).then(|| "PRIVATE EXTRACTED TEXT".to_string()),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         }
     }
@@ -2850,6 +2858,30 @@ mod tests {
     }
 
     #[test]
+    fn synced_document_tracks_remote_revisions_of_the_same_message() -> rusqlite::Result<()> {
+        let conn = Connection::open_in_memory()?;
+        ensure_schema(&conn)?;
+        let conv = insert_conversation(&conn, "nan", "Original")?;
+        let id = insert_user_message(&conn, conv, "original", &[])?;
+        let mut remote = export_messages(&conn, conv)?;
+        let tx = conn.unchecked_transaction()?;
+        for (text, revision, synced) in [
+            ("[Attached file: report.txt]", 1, true),
+            ("[Attached file: report.txt]", 1, true),
+            ("removed", 2, false),
+        ] {
+            remote[0].content = text.into();
+            crate::message_uuid::reconcile(&tx, conv, &remote)?;
+            let row = &list_messages(&tx, conv)?[0];
+            assert_eq!(
+                (row.id, row.sync_revision, row.synced_document),
+                (id, revision, synced)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sync_title_only_keeps_prompt_and_parent_ids() -> rusqlite::Result<()> {
         let conn = Connection::open_in_memory()?;
         ensure_schema(&conn)?;
@@ -2930,6 +2962,19 @@ mod tests {
             assert!(message_in_conversation(&conn, conv, image)?);
             assert_eq!(list_messages(&conn, conv)?.len(), remote.len() + 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sync_drops_an_untracked_report_after_an_unanswered_prompt() -> rusqlite::Result<()> {
+        let conn = Connection::open_in_memory()?;
+        ensure_schema(&conn)?;
+        let conv = insert_conversation(&conn, "nan", "Test")?;
+        insert_message(&conn, conv, "user", "start", None)?;
+        let report = insert_message(&conn, conv, crate::subagents::RESULT_ROLE, "done", None)?;
+        let remote = export_messages(&conn, conv)?;
+        pull_snapshot(&conn, conv, &remote)?;
+        assert!(!message_in_conversation(&conn, conv, report)?);
         Ok(())
     }
 
@@ -3140,6 +3185,64 @@ mod tests {
             1
         );
         assert_eq!(messages.last().expect("last").sources.len(), 1);
+    }
+
+    #[test]
+    fn write_remote_conversation_keeps_device_local_subagent_results() -> Result<(), String> {
+        let dir = TempDir::new().map_err(|e| e.to_string())?;
+        let conn = open_temp_db(&dir);
+        let record = |role: &str, content: &str, at: &str| MessageRecord {
+            uuid: uuid::Uuid::new_v4(),
+            role: role.into(),
+            content: content.into(),
+            model: None,
+            created_at: at.into(),
+            sources: vec![],
+        };
+        let first = vec![record("user", "hola", "2026-10-01T00:00:00.000Z")];
+        let id = write_remote_conversation(
+            &conn,
+            None,
+            "nan",
+            "rid-r",
+            "t",
+            "2026-10-01T00:00:00.000Z",
+            "2026-10-01T00:00:01.000Z",
+            &first,
+        )
+        .map_err(|e| e.to_string())?;
+        let result_row = insert_message(
+            &conn,
+            id,
+            crate::subagents::RESULT_ROLE,
+            "<subagent-result id=\"1\">done</subagent-result>",
+            Some("m"),
+        )
+        .map_err(|e| e.to_string())?;
+        let second = vec![
+            first[0].clone(),
+            record("assistant", "hecho", "2026-10-02T00:00:00.000Z"),
+        ];
+        write_remote_conversation(
+            &conn,
+            Some((id, &seen(&conn, id))),
+            "nan",
+            "rid-r",
+            "t",
+            "2026-10-01T00:00:00.000Z",
+            "2099-10-03T00:00:00.000Z",
+            &second,
+        )
+        .map_err(|e| e.to_string())?;
+        let messages = list_messages(&conn, id).map_err(|e| e.to_string())?;
+        let results: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role == crate::subagents::RESULT_ROLE)
+            .collect();
+        assert_eq!(results.len(), 1, "the result row survives once");
+        assert_eq!(results[0].id, result_row);
+        assert_eq!(messages.len(), 3, "2 remote text rows + the kept result");
+        Ok(())
     }
 
     #[test]

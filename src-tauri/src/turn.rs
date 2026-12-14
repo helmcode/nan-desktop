@@ -150,16 +150,12 @@ pub fn budget_note(next_round: usize, max_rounds: usize) -> Option<String> {
     })
 }
 
-/// Append the step-budget note (if any, see [`budget_note`]) to the last
-/// message (the round's last tool result) before round `next_round`.
+/// Append `note` (if any, see [`budget_note`]) to the last message when
+/// it is a tool result (the round's last one, before the next round).
 /// Live request only: the stored trace is built from the raw results.
 /// Returns whether a note was added.
-pub fn apply_budget_note(
-    messages: &mut [serde_json::Value],
-    next_round: usize,
-    max_rounds: usize,
-) -> bool {
-    let Some(note) = budget_note(next_round, max_rounds) else {
+pub fn append_note(messages: &mut [serde_json::Value], note: Option<String>) -> bool {
+    let Some(note) = note else {
         return false;
     };
     let Some(last) = messages.last_mut() else {
@@ -479,8 +475,8 @@ pub fn real_image_ids(rows: &[ChatMessageRow]) -> Vec<(i64, String)> {
 /// [`REPLAY_BUDGET_BYTES`]. `replay_traces: false` gives the plain history
 /// (the fallback for a server that rejects tool messages).
 ///
-/// Attachments: a user row's documents are inlined as delimited text
-/// blocks. Its images are sent as IMAGE parts only when `image_url` is
+/// A user row carries large documents by reference and smaller ones as
+/// delimited text blocks. Images are sent as IMAGE parts only when `image_url` is
 /// given (the request goes to a model that accepts images) and only the
 /// [`crate::attachments::MAX_IMAGES_PER_REQUEST`] newest ones; every other
 /// image becomes its text stand-in ([`crate::attachments::image_stand_in`]).
@@ -533,7 +529,13 @@ pub fn history_messages(
                 image_url.and_then(|load| load(record))
             })
         };
-        messages.push(serde_json::json!({ "role": row.role, "content": content }));
+        // A stored subagent result reaches the model as a user message.
+        let role = if row.role == crate::subagents::RESULT_ROLE {
+            "user"
+        } else {
+            row.role.as_str()
+        };
+        messages.push(serde_json::json!({ "role": role, "content": content }));
     }
     messages
 }
@@ -577,7 +579,7 @@ pub struct TurnTracker {
     pub tool_calls: usize,
     pub truncated_outputs: usize,
     pub masked_batches: usize,
-    finished: bool,
+    report_on_drop: bool,
 }
 
 impl TurnTracker {
@@ -591,8 +593,15 @@ impl TurnTracker {
             tool_calls: 0,
             truncated_outputs: 0,
             masked_batches: 0,
-            finished: false,
+            report_on_drop: true,
         }
+    }
+
+    /// A child has its own tool budget but reports through its run, not turn telemetry.
+    pub(crate) fn for_subagent(model: &str) -> Self {
+        let mut tracker = Self::start("", model, false);
+        tracker.report_on_drop = false;
+        tracker
     }
 
     fn summary(&self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
@@ -612,7 +621,7 @@ impl TurnTracker {
 
     /// The turn ended: build its summary and report it.
     pub fn finish(mut self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
-        self.finished = true;
+        self.report_on_drop = false;
         let summary = self.summary(reason, error_kind);
         report_turn(&summary);
         summary
@@ -621,7 +630,7 @@ impl TurnTracker {
 
 impl Drop for TurnTracker {
     fn drop(&mut self) {
-        if !self.finished {
+        if self.report_on_drop {
             report_turn(&self.summary(TurnEndReason::UserStop, None));
         }
     }
@@ -639,12 +648,12 @@ pub fn report_turn(summary: &TurnSummary) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
     thread_local! {
-        pub(super) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
+        pub(crate) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
     }
 
     fn take_reported() -> Vec<TurnSummary> {
@@ -754,11 +763,11 @@ mod tests {
             serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": "ok" }),
         ];
         assert!(
-            !apply_budget_note(&mut live, 10, 60),
+            !append_note(&mut live, budget_note(10, 60)),
             "plenty left: no note"
         );
         assert_eq!(live[1]["content"], "ok");
-        assert!(apply_budget_note(&mut live, 58, 60));
+        assert!(append_note(&mut live, budget_note(58, 60)));
         let noted = live[1]["content"].as_str().expect("text");
         assert!(noted.starts_with("ok\n\n[Note from the app: 2 tool steps left"));
         // The stored trace comes from the raw results: no note in it.
@@ -766,7 +775,7 @@ mod tests {
         assert!(!stored.contains("Note from the app"));
         // Never on a non-tool message.
         let mut text_only = vec![serde_json::json!({ "role": "user", "content": "hi" })];
-        assert!(!apply_budget_note(&mut text_only, 60, 60));
+        assert!(!append_note(&mut text_only, budget_note(60, 60)));
     }
 
     #[test]
@@ -1035,6 +1044,7 @@ mod tests {
             text: None,
             truncated: false,
             description: description.map(str::to_string),
+            pdf_pages: None,
             vision_rejected: false,
         }
     }
@@ -1134,6 +1144,7 @@ mod tests {
             text: Some("Step one.".into()),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         let rows = vec![with_attachments(msg(1, "user", "read", None), vec![doc])];

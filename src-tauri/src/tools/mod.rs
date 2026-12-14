@@ -34,16 +34,19 @@
 //! Audit: every propose/approve/deny/execute outcome is appended to
 //! `tools-audit.log` (paths + summaries only — never file contents).
 
+mod action_scope;
 pub mod approvals;
 pub mod audit;
 pub mod diff;
 pub mod grants;
-pub mod save_skill;
+pub use crate::skills::save_tool as save_skill;
 pub mod share_artifact;
+pub mod show_files;
+use action_scope::ActionScope;
 pub mod trash;
 pub mod website;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -590,10 +593,11 @@ pub struct ToolOutcome {
     pub stderr: Option<String>,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
-    /// Absolute paths of the regular files this action created or changed
-    /// (inside the grant). The chat shows them as preview chips and the
-    /// model is told where its work landed.
+    /// Paths reported to the model, including move destinations.
     pub produced: Vec<String>,
+    /// File versions written by this action, kept only for this turn.
+    #[serde(skip)]
+    pub(crate) writes: Writes,
 }
 
 /// `tools_settings_get` view.
@@ -608,21 +612,18 @@ pub struct ToolsSettingsView {
 //
 // Round 17: the tool that PRODUCES a file declares what it is for the turn,
 // so the preview pane opens the file the user asked for instead of guessing
-// from names. A command that renders a document (html -> PDF, a docx/xlsx
-// generator) declares that document the DELIVERABLE; everything else a
-// command leaves behind (page and cover rasterisations, downloaded fonts,
-// screenshots, helper output) is a BYPRODUCT. A moved/renamed document stays
-// the deliverable. Generated images are declared by the chat core (the
-// generate_image tool). Files the model writes itself (write_file,
-// replace_file) are NOT declared: they are byproducts unless the final
-// message names them, which the renderer already checks.
+// from names. A written website is the DELIVERABLE; generated images are
+// declared by the chat core (the generate_image tool). Files the model
+// writes itself (write_file, replace_file) are NOT declared: they are
+// byproducts unless the final message names them, which the renderer
+// already checks. Command outputs need `show_files` to become chips.
+// Renaming a file alone does not count as writing it.
 
 /// What a produced file is for the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputRole {
     Deliverable,
-    Byproduct,
 }
 
 /// The kind of a declared deliverable.
@@ -649,53 +650,12 @@ impl DeclaredOutput {
             kind: Some(kind),
         }
     }
-
-    pub fn byproduct(path: impl Into<String>) -> Self {
-        Self {
-            path: path.into(),
-            role: OutputRole::Byproduct,
-            kind: None,
-        }
-    }
-}
-
-/// Final-document formats: what a render/convert step exists to produce.
-const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "doc", "odt", "rtf", "pptx", "ppt", "odp", "key", "xlsx", "xls", "ods", "epub",
-    "pages", "numbers",
-];
-
-/// Whether `path` is a final-document format (case-insensitive extension).
-pub fn is_document_path(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            DOCUMENT_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(ext))
-        })
 }
 
 /// The roles the tool `action_kind` (`ToolAction::kind`) declares for the
 /// files it produced. See the section comment for the contract.
 pub fn declare_outputs(action_kind: &str, produced: &[String]) -> Vec<DeclaredOutput> {
     match action_kind {
-        "run_command" => produced
-            .iter()
-            .map(|path| {
-                if is_document_path(path) {
-                    DeclaredOutput::deliverable(path.clone(), DeliverableKind::Document)
-                } else {
-                    DeclaredOutput::byproduct(path.clone())
-                }
-            })
-            .collect(),
-        "move_path" => produced
-            .iter()
-            .filter(|path| is_document_path(path))
-            .map(|path| DeclaredOutput::deliverable(path.clone(), DeliverableKind::Document))
-            .collect(),
         // R20-D: the website the user asked for IS the turn's deliverable.
         "write_website" => produced
             .iter()
@@ -1366,29 +1326,14 @@ fn propose_in(
         return Err(rejection);
     }
     let full = load_store(dir)?;
-    // Validate against the conversation's selected grants only; the
-    // protected-removal roots stay the FULL set (an unselected grant root is
-    // still never deletable) plus the session temp folder.
-    let store = match effective_store(&full, state, profile_id, conversation_id).and_then(|store| {
-        with_session_scratch(store, state, profile_id, conversation_id, with_scratch)
-    }) {
-        Ok(store) => store,
+    let scope = match ActionScope::new(full, state, profile_id, conversation_id, with_scratch) {
+        Ok(scope) => scope,
         Err(rejection) => {
             audit_rejection(dir, action, profile_id, &rejection)?;
             return Err(rejection);
         }
     };
-    let mut protect = full;
-    protect.grants.extend(
-        store
-            .grants
-            .iter()
-            .filter(|grant| grant.id.starts_with(SCRATCH_GRANT_PREFIX))
-            .cloned(),
-    );
-    let validated = match validate_action(&store, profile_id, action)
-        .and_then(|validated| reject_protected(dir, &protect, validated))
-    {
+    let validated = match scope.validate(dir, profile_id, action) {
         Ok(validated) => validated,
         Err(rejection) => {
             audit_rejection(dir, action, profile_id, &rejection)?;
@@ -1577,10 +1522,12 @@ fn execute_proposal_with(
             })
         }
         ToolAction::RunCommand { cmd, .. } => {
+            let snapshot = || command_files(dir, &grant.canonical_path, canonical, cmd);
+            let before = snapshot();
             let started = SystemTime::now();
             let output = run_captured(cmd, canonical, COMMAND_TIMEOUT)?;
-            let produced =
-                files_produced_by_command(dir, &grant.canonical_path, canonical, cmd, started);
+            let writes = files_produced_by_command(&before, snapshot(), started);
+            let produced = writes.keys().map(|p| p.display().to_string()).collect();
             let truncated_note = if output.stdout_truncated || output.stderr_truncated {
                 " (output truncated at 64 KiB)"
             } else {
@@ -1606,6 +1553,7 @@ fn execute_proposal_with(
                 exit_code: output.exit_code,
                 timed_out: output.timed_out,
                 produced,
+                writes,
                 ..Default::default()
             })
         }
@@ -1655,33 +1603,91 @@ const PRODUCED_SCAN_DEPTH: usize = 3;
 const PRODUCED_SCAN_BUDGET: usize = 5_000;
 /// Produced files reported at most per command.
 const MAX_PRODUCED: usize = 20;
+/// A coarse filesystem clock can stamp a new file slightly before command start.
+const COMMAND_MTIME_TOLERANCE: Duration = Duration::from_secs(1);
 
-/// Regular files a command created or changed: files under its cwd (a few
-/// levels deep, hidden folders and `node_modules` skipped) plus absolute
-/// paths named on the command line, modified since it started, inside the
-/// grant and never inside the app's own data dir. Symlinks are never
-/// followed or reported. Sorted, deduplicated, capped.
-fn files_produced_by_command(
-    app_dir: &Path,
-    root: &Path,
-    cwd: &Path,
-    cmd: &str,
-    started: SystemTime,
-) -> Vec<String> {
-    // Whole-second floor: some filesystems store mtimes in seconds.
-    let since = started
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|elapsed| SystemTime::UNIX_EPOCH + Duration::from_secs(elapsed.as_secs()))
-        .unwrap_or(started);
-    let protected = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
-    let fresh = |path: &Path| -> bool {
-        std::fs::symlink_metadata(path).is_ok_and(|meta| {
-            meta.file_type().is_file() && meta.modified().is_ok_and(|modified| modified >= since)
+/// Metadata shared by command output detection and the preview eligibility check.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct FileVersion {
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    size: u64,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl FileVersion {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        Some(Self {
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            size: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
         })
-    };
-    let mut found: Vec<PathBuf> = Vec::new();
+    }
+}
+
+pub(crate) type Writes = BTreeMap<PathBuf, FileVersion>;
+
+fn written_file(path: &Path) -> Writes {
+    FileVersion::read(path)
+        .map(|version| (path.to_path_buf(), version))
+        .into_iter()
+        .collect()
+}
+
+fn is_document_path(path: &Path) -> bool {
+    const DOCUMENT_EXTENSIONS: &[&str] = &[
+        "pdf", "docx", "doc", "odt", "rtf", "pptx", "ppt", "odp", "key", "xlsx", "xls", "ods",
+        "epub", "pages", "numbers",
+    ];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            DOCUMENT_EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ext))
+        })
+}
+
+fn files_produced_by_command(before: &Writes, after: Writes, started: SystemTime) -> Writes {
+    let earliest = started
+        .checked_sub(COMMAND_MTIME_TOLERANCE)
+        .unwrap_or(started);
+    // Compare across paths so a rename of an unchanged file cannot qualify.
+    let previous: HashSet<_> = before.values().collect();
+    let mut produced: Vec<_> = after
+        .into_iter()
+        .filter(|(path, version)| {
+            // A new path may be an older file moved in from outside the scan.
+            !previous.contains(version)
+                && (before.contains_key(path) || version.modified >= earliest)
+        })
+        .collect();
+    if produced.len() > MAX_PRODUCED {
+        // Prioritize pages and documents over supporting assets only after
+        // filtering out unchanged files. The map restores path order.
+        produced.sort_by_cached_key(|(path, _)| {
+            !(crate::preview::is_html_path(path) || is_document_path(path))
+        });
+        produced.truncate(MAX_PRODUCED);
+    }
+    produced.into_iter().collect()
+}
+
+/// Snapshot the same bounded set of candidates before and after the command.
+fn command_files(app_dir: &Path, root: &Path, cwd: &Path, cmd: &str) -> Writes {
+    let protected = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
+    let mut found = Writes::new();
     let mut budget = PRODUCED_SCAN_BUDGET;
-    scan_produced(cwd, 1, &mut budget, &fresh, &mut found);
+    scan_produced(cwd, 1, &mut budget, &mut found);
     let separators = |c: char| {
         c.is_whitespace()
             || matches!(
@@ -1693,39 +1699,20 @@ fn files_produced_by_command(
         if !token.starts_with('/') || grants::has_parent_component(Path::new(token)) {
             continue;
         }
-        if !fresh(Path::new(token)) {
-            continue;
-        }
-        if let Ok(canonical) = std::fs::canonicalize(token) {
-            found.push(canonical);
+        let path = Path::new(token);
+        if grants::is_under(root, path)
+            && grants::reject_symlink_components(path).is_ok()
+            && let Ok(canonical) = std::fs::canonicalize(path)
+            && let Some(version) = FileVersion::read(&canonical)
+        {
+            found.insert(canonical, version);
         }
     }
-    let mut produced: Vec<String> = found
-        .into_iter()
-        .filter(|path| grants::is_under(root, path) && !grants::is_under(&protected, path))
-        .map(|path| path.display().to_string())
-        .collect();
-    produced.sort();
-    produced.dedup();
-    if produced.len() > MAX_PRODUCED {
-        // Keep a compiled page or document even if the build also
-        // produced dozens of alphabetically earlier supporting assets.
-        produced.sort_by_cached_key(|path| {
-            !(crate::preview::is_html_path(Path::new(path)) || is_document_path(path))
-        });
-        produced.truncate(MAX_PRODUCED);
-        produced.sort();
-    }
-    produced
+    found.retain(|path, _| grants::is_under(root, path) && !grants::is_under(&protected, path));
+    found
 }
 
-fn scan_produced(
-    folder: &Path,
-    depth: usize,
-    budget: &mut usize,
-    fresh: &dyn Fn(&Path) -> bool,
-    found: &mut Vec<PathBuf>,
-) {
+fn scan_produced(folder: &Path, depth: usize, budget: &mut usize, found: &mut Writes) {
     if depth > PRODUCED_SCAN_DEPTH {
         return;
     }
@@ -1747,9 +1734,11 @@ fn scan_produced(
         };
         let path = entry.path();
         if file_type.is_dir() {
-            scan_produced(&path, depth + 1, budget, fresh, found);
-        } else if file_type.is_file() && fresh(&path) {
-            found.push(path);
+            scan_produced(&path, depth + 1, budget, found);
+        } else if file_type.is_file()
+            && let Some(version) = FileVersion::read(&path)
+        {
+            found.insert(path, version);
         }
     }
 }
@@ -1854,6 +1843,7 @@ fn exec_write_file(path: &Path, content: &str) -> Result<ToolOutcome, Rejection>
         summary: format!("wrote {} bytes to {}", content.len(), path.display()),
         bytes_written: Some(content.len() as u64),
         produced: vec![path.display().to_string()],
+        writes: written_file(path),
         ..Default::default()
     })
 }
@@ -1878,6 +1868,7 @@ fn exec_save_image(source: &Path, path: &Path) -> Result<ToolOutcome, Rejection>
         ),
         bytes_written: Some(bytes.len() as u64),
         produced: vec![path.display().to_string()],
+        writes: written_file(path),
         ..Default::default()
     })
 }
@@ -1917,6 +1908,7 @@ fn exec_replace_file(path: &Path, old: &str, new: &str) -> Result<ToolOutcome, R
         ),
         bytes_written: Some(updated.len() as u64),
         produced: vec![path.display().to_string()],
+        writes: written_file(path),
         ..Default::default()
     })
 }
@@ -2903,6 +2895,20 @@ pub(crate) async fn run_model_action(
     conversation_id: i64,
     action: ToolAction,
 ) -> Result<ToolOutcome, Rejection> {
+    let turn = crate::process::Owner::Turn;
+    run_model_action_as(app, profile_id, conversation_id, action, turn).await
+}
+
+/// [`run_model_action`] on behalf of `owner`: the commands it runs are
+/// registered under that owner, so stopping the turn or one subagent run
+/// ends only its own commands.
+pub(crate) async fn run_model_action_as(
+    app: &AppHandle,
+    profile_id: &str,
+    conversation_id: i64,
+    action: ToolAction,
+    owner: crate::process::Owner,
+) -> Result<ToolOutcome, Rejection> {
     let dir = data_dir(app).map_err(|err| Rejection::new("io", err))?;
     let proposal = {
         let state = app.state::<ToolsState>();
@@ -2917,6 +2923,7 @@ pub(crate) async fn run_model_action(
     let exec_app = app.clone();
     let proposal_id = proposal.id.clone();
     off_main_thread(move || {
+        let _owner = crate::process::OwnerScope::enter(owner);
         let state = exec_app.state::<ToolsState>();
         execute(&dir, &state, &proposal_id)
     })
@@ -2950,6 +2957,13 @@ pub enum ImageSave {
 }
 
 impl ImageSave {
+    pub(crate) fn saved_outcome_mut(&mut self) -> Option<&mut ToolOutcome> {
+        match self {
+            Self::Saved(outcome) | Self::SavedToTemp { outcome, .. } => Some(outcome),
+            Self::Failed { .. } => None,
+        }
+    }
+
     /// The file the image was copied to, when the copy happened.
     pub fn saved_path(&self) -> Option<&str> {
         match self {
@@ -3296,68 +3310,13 @@ mod tests {
     // ---- round 17: output roles ------------------------------------------
 
     #[test]
-    fn a_command_declares_its_document_the_deliverable_and_the_rest_byproducts() {
-        // The owner's slide deck turn: the render command leaves the PDF,
-        // a cover rasterisation named after it, and slide renders.
-        let produced: Vec<String> = [
-            "/w/Cristian-Cordova-Helmcode.pdf",
-            "/w/Cristian-Cordova-Helmcode.pdf.png",
-            "/w/s0.png",
-            "/w/fonts/Roboto-Regular.ttf",
-        ]
-        .iter()
-        .map(|p| p.to_string())
-        .collect();
-        assert_eq!(
-            declare_outputs("run_command", &produced),
-            vec![
-                DeclaredOutput::deliverable(
-                    "/w/Cristian-Cordova-Helmcode.pdf",
-                    DeliverableKind::Document
-                ),
-                DeclaredOutput::byproduct("/w/Cristian-Cordova-Helmcode.pdf.png"),
-                DeclaredOutput::byproduct("/w/s0.png"),
-                DeclaredOutput::byproduct("/w/fonts/Roboto-Regular.ttf"),
-            ]
-        );
-    }
-
-    #[test]
-    fn document_formats_are_recognised_case_insensitively() {
-        for path in [
-            "/a/x.pdf",
-            "/a/X.PDF",
-            "/a/deck.pptx",
-            "/a/q.xlsx",
-            "/a/r.docx",
-            "/a/b.odt",
-        ] {
-            assert!(is_document_path(path), "{path}");
-        }
-        for path in [
-            "/a/x.pdf.png",
-            "/a/index.html",
-            "/a/check.js",
-            "/a/pdf",
-            "/a/notes.md",
-        ] {
-            assert!(!is_document_path(path), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_renamed_document_stays_the_deliverable_and_writes_are_undeclared() {
-        assert_eq!(
-            declare_outputs("move_path", &["/w/final.pdf".to_string()]),
-            vec![DeclaredOutput::deliverable(
-                "/w/final.pdf",
-                DeliverableKind::Document
-            )]
-        );
-        assert!(declare_outputs("move_path", &["/w/a.png".to_string()]).is_empty());
+    fn only_a_website_is_declared() {
         // write_file / replace_file: byproduct unless the final message
         // names the file (the renderer's rule), so nothing is declared.
+        // Commands and moves make no chips, so they declare nothing either.
         for kind in [
+            "run_command",
+            "move_path",
             "write_file",
             "replace_file",
             "save_image",
@@ -3381,11 +3340,6 @@ mod tests {
         assert_eq!(
             value,
             serde_json::json!({ "path": "/w/a.pdf", "role": "deliverable", "kind": "document" })
-        );
-        let value = serde_json::to_value(DeclaredOutput::byproduct("/w/p1.png")).expect("json");
-        assert_eq!(
-            value,
-            serde_json::json!({ "path": "/w/p1.png", "role": "byproduct", "kind": null })
         );
     }
 
@@ -4062,23 +4016,55 @@ mod tests {
     }
 
     #[test]
-    fn large_build_keeps_html_and_documents_under_the_output_cap() {
+    fn command_outputs_tolerate_coarse_mtime_but_exclude_old_files() {
+        let started = SystemTime::UNIX_EPOCH + Duration::from_secs(600);
+        let version = |age: Duration| FileVersion {
+            modified: started - age,
+            created: None,
+            size: 1,
+            #[cfg(unix)]
+            identity: (1, 1),
+        };
+        let after = Writes::from([
+            (
+                PathBuf::from("index.html"),
+                version(Duration::from_millis(5)),
+            ),
+            (PathBuf::from("old.pdf"), version(Duration::from_secs(300))),
+        ]);
+
+        let found = files_produced_by_command(&Writes::new(), after, started);
+        assert!(found.contains_key(Path::new("index.html")));
+        assert!(!found.contains_key(Path::new("old.pdf")));
+    }
+
+    #[test]
+    fn large_build_keeps_html_and_documents_under_the_output_cap() -> std::io::Result<()> {
         let (folder, _guard) = tempdir();
-        let (dir, _guard2) = tempdir();
+        let (dir, _guard2) = granted_dir(&folder);
         let root = canon(&folder);
-        let started = SystemTime::now();
+        let snapshot = || command_files(&dir, &root, &root, "");
+        let before = snapshot();
+        // Use the fixture filesystem's clock, including its timestamp resolution.
+        let started = fs::metadata(&root)?.modified()?;
         for n in 0..28 {
-            fs::write(root.join(format!("asset-{n}.png")), b"image").unwrap();
+            fs::write(root.join(format!("asset-{n}.png")), b"image")?;
         }
         let page = root.join("launch.HTML");
         let pdf = root.join("sheet.pdf");
-        fs::write(&page, SITE).unwrap();
-        fs::write(&pdf, b"pdf").unwrap();
-        let found = files_produced_by_command(&dir, &root, &root, "", started);
+        fs::write(&page, SITE)?;
+        fs::write(&pdf, b"pdf")?;
+        let found = files_produced_by_command(&before, snapshot(), started);
         assert_eq!(found.len(), MAX_PRODUCED);
-        assert!(found.contains(&path_str(&page)));
-        assert!(found.contains(&path_str(&pdf)));
-        assert!(found.is_sorted());
+        assert!(found.contains_key(&page));
+        assert!(found.contains_key(&pdf));
+        assert!(found.keys().is_sorted());
+        let st = ToolsState::default();
+        let select = || website::compiled(&dir, &st, "nan", 1, &path_str(&page), &found);
+        assert!(select().is_ok());
+        fs::write(&page, "<html><body>Replaced</body></html>")?;
+        assert!(select().is_err());
+        Ok(())
     }
 
     /// Every file a command creates or changes is reported (preview chips),
@@ -4092,13 +4078,6 @@ mod tests {
         fs::create_dir_all(root.join("site")).expect("mkdir");
         fs::create_dir_all(root.join("other")).expect("mkdir");
         fs::write(root.join("site/old.css"), "old").expect("write");
-        // Untouched before the command: an mtime well in the past (the
-        // detection floors the start time to whole seconds).
-        fs::File::options()
-            .write(true)
-            .open(root.join("site/old.css"))
-            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(120)))
-            .expect("age old.css");
         let (dir, _guard2) = enabled_dir(&folder);
         let st = state();
         let report = root.join("other/report.pdf");
@@ -5474,26 +5453,20 @@ mod tests {
             "A".repeat(5_471_520)
         );
         fs::write(&path, &html).unwrap();
-        let artifact = crate::chat_store::Artifact {
-            kind: crate::chat_store::ArtifactKind::File,
-            path: path_str(&path),
-        };
+        let name = path_str(&path);
         let st = ToolsState::default();
-        let show = |artifacts: &[crate::chat_store::Artifact]| {
-            website::compiled(&dir, &st, "nan", 1, &artifact.path, artifacts)
-        };
-        assert!(show(&[]).is_err());
-        let artifacts = std::slice::from_ref(&artifact);
-        let result = show(artifacts).expect("existing compiled file");
-        assert_eq!(result.produced, std::slice::from_ref(&artifact.path));
+        let show = |writes: &Writes| website::compiled(&dir, &st, "nan", 1, &name, writes);
+        assert!(show(&Writes::new()).is_err());
+        let result = show(&written_file(&path)).expect("existing compiled file");
+        assert_eq!(result.produced, std::slice::from_ref(&name));
         assert!(result.content.is_none() && result.bytes_written.is_none());
         assert_eq!(fs::read_to_string(&path).unwrap(), html);
         fs::write(&path, "<body><h1>Fragment</h1></body>").unwrap();
-        assert!(show(artifacts).is_err());
+        assert!(show(&written_file(&path)).is_err());
         fs::write(&path, "<html><body><img src='remote.png'></body></html>").unwrap();
-        assert!(show(artifacts).is_err());
+        assert!(show(&written_file(&path)).is_err());
         fs::write(&path, SITE).unwrap();
-        assert!(website::compiled(&dir, &st, "helmcode", 1, &artifact.path, artifacts).is_err());
+        assert!(website::compiled(&dir, &st, "helmcode", 1, &name, &written_file(&path)).is_err());
     }
 
     #[test]

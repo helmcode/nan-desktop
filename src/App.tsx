@@ -4,7 +4,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 import { BrandLogo, BrandMark } from "./brand";
-import { approvalsReducer, placeCards, type ApprovalCardState } from "./chat/approvals";
+import { approvalsReducer, pendingConversationIds, placeCards, type ApprovalCardState } from "./chat/approvals";
 import { lastProducedTarget, type DeclaredOutput } from "./chat/autoOpen";
 import { rowsForDisplay, titleFromFirstMessage, withConversation } from "./chat/conversationList";
 import { messageFiles } from "./chat/filePaths";
@@ -138,11 +138,12 @@ import {
   setLink,
   syncTeam,
   teamAsSkill,
-  teamLibrary,
+  TEAM_PREFIX,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
 } from "./skills/team";
+import { withTeamConnected } from "./skills/connected";
 import {
   activeSkillFor,
   adoptActiveSkill,
@@ -163,7 +164,7 @@ import {
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
 import { ProjectProvider, ProjectButton, ProjectChatTitle } from "./projects/ProjectButton";
-import { TurnIndicator, useTurnStarts } from "./chat/TurnIndicator";
+import { TurnIndicator, useTurnStarts, type ChatActivity, type TurnActivity } from "./chat/TurnIndicator";
 import { AUTO_RETRY_DELAY_MS, isContinuable, shouldAutoRetry, UnfinishedTurn } from "./chat/UnfinishedTurn";
 import {
   dropQueue,
@@ -193,6 +194,9 @@ import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
 import { RecentsSection } from "./sidebar/RecentsSection";
+import { SubagentActivity } from "./subagents/SubagentActivity";
+import { lastReplyId, RESULT_ROLE } from "./subagents/types";
+import { useSubagents } from "./subagents/useSubagents";
 import { SidebarToggle } from "./sidebar/SidebarToggle";
 import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
 import "./sidebar/sidebar.css";
@@ -250,15 +254,6 @@ interface ChatIdPayload {
 interface ChatError {
   conversation_id: number;
   kind: string;
-}
-// What the assistant is doing between text deltas.
-interface ChatActivity {
-  conversation_id: number;
-  activity: "searching" | "browsing" | "working" | "generating_image" | "reading_attachment" | null;
-}
-interface TurnActivity {
-  activity: ChatActivity["activity"];
-  attachmentLookup: boolean;
 }
 interface TtsError {
   kind: string;
@@ -384,7 +379,7 @@ function SourceChips({ sources, onOpen }: { sources: WebSource[]; onOpen: (url: 
   );
 }
 
-/// Chips for local files the assistant mentions (inside working folders).
+/// Chips for the local files recorded on a reply.
 function FileChips({
   paths,
   onOpen,
@@ -979,7 +974,6 @@ function ChatShell({
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const [skillForm, setSkillForm] = useState<SkillFormDraft | null>(null);
   const [activeSkills, setActiveSkills] = useState<ActiveSkills>(() => new Map());
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
 
@@ -987,13 +981,13 @@ function ChatShell({
   // library as the core caches it plus the last sync problem, and the org's
   // `skills_sharing` flag (the share actions). A team skill turns on like a
   // local one; its id is `team:<id>` and the core reads the cached bundle.
+  // Only team skills in use resolve for the picker and the pill, so a skill
+  // the user stopped using (or the org revoked) drops out of the composer.
   const teamProfile = overview.active_profile === TEAM_PROFILE ? TEAM_PROFILE : null;
   const [teamState, setTeamState] = useState<TeamState>({ view: EMPTY_VIEW, problem: null });
   const [skillsSharing, setSkillsSharing] = useState<boolean | null>(null);
-  const teamSkills = useMemo(() => teamLibrary(teamState.view).map(teamAsSkill), [teamState.view]);
   const pickerSkills = useMemo(() => [...skills, ...usableTeamSkills(teamState.view)], [skills, teamState.view]);
-  const knownSkills = useMemo(() => [...skills, ...teamSkills], [skills, teamSkills]);
-  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, knownSkills);
+  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
 
   // Shared artifacts (design 5.1): whether the share action shows for the
   // active profile (Helmcode org flag, community capability) and whether
@@ -1203,6 +1197,15 @@ function ChatShell({
       if (isCurrent()) setMessages([]);
     }
   }, []);
+
+  // A wake-up turn (the core resumed the chat for a subagent's result)
+  // streams like any turn, so the composer queues meanwhile.
+  const subagents = useSubagents(activeConvId, (conversationId) => {
+    setStreamingIds((prev) => new Set(prev).add(conversationId));
+    setDrafts((prev) => new Map(prev).set(conversationId, ""));
+    declaredOutputsRef.current.delete(conversationId);
+    if (activeConvRef.current === conversationId) void loadMessages(conversationId);
+  }, messages);
 
   // Round 15 (F4): "Save as skill" drafts. The model's distilled draft per
   // conversation (chat://skill_draft), the conversations whose "Save as
@@ -1939,10 +1942,6 @@ function ChatShell({
     });
   }, []);
 
-  const fileRoots: string[] | "any" = workspace.computerWide
-    ? "any"
-    : workspace.folders.map((grant) => grant.canonical_path);
-
   // The open conversation's folder selection (only folders that exist).
   const selectedFolders = pruneSelection(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY), workspace.folders);
   const changeSelection = useCallback((grantIds: string[]): void => {
@@ -2663,12 +2662,11 @@ function ChatShell({
   // ---- skills -------------------------------------------------------------
   // While a reply runs a leading "/" is plain text: skills wait too.
   const slash = imageMode || editingImage || slashDismissed || composerBusy ? null : slashQuery(composer);
-  const pickerVisible = view === "chat" && !composerBusy && (skillPickerOpen || slash !== null);
+  const pickerVisible = view === "chat" && !composerBusy && slash !== null;
   const pickerItems = pickerVisible ? filterSkills(pickerSkills, slash ?? "") : [];
   const pickerActive = Math.min(pickerIndex, Math.max(pickerItems.length - 1, 0));
 
   const closeSkillPicker = useCallback((): void => {
-    setSkillPickerOpen(false);
     setPickerIndex(0);
   }, []);
 
@@ -2676,7 +2674,6 @@ function ChatShell({
   const activateSkill = useCallback(
     (skill: Skill): void => {
       setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, skill.id));
-      setSkillPickerOpen(false);
       setPickerIndex(0);
       // A "/query" typed to find it is not part of the message.
       setComposer((prev) => (slashQuery(prev) !== null ? "" : prev));
@@ -2690,9 +2687,16 @@ function ChatShell({
     setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, null));
   }, []);
 
+  // The "View skills" submenu changed a skill's "Connected" switch.
+  const setConnectedLocally = useCallback((id: string, connected: boolean): void => {
+    if (id.startsWith(TEAM_PREFIX)) {
+      const teamId = id.slice(TEAM_PREFIX.length);
+      setTeamState((prev) => ({ ...prev, view: withTeamConnected(prev.view, teamId, connected) }));
+    } else setSkills((prev) => prev.map((skill) => (skill.id === id ? { ...skill, connected } : skill)));
+  }, []);
+
   const openSkills = useCallback(
     (form: SkillFormDraft | null): void => {
-      setSkillPickerOpen(false);
       setSkillForm(form);
       openSettings("skills");
     },
@@ -2915,6 +2919,7 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
+  const awaitingIds = pendingConversationIds(approvals);
   const chatCardsFor = (slot: number): ReactNode => (
     <>
       <ConnectorCallCards
@@ -2940,6 +2945,7 @@ function ChatShell({
   };
 
   const renderMessage = (m: ChatMessageRow): ReactNode => {
+    if (m.role === RESULT_ROLE) return null;
     if (m.role !== "assistant") {
       return (
         <UserMessage
@@ -2979,14 +2985,14 @@ function ChatShell({
       );
     }
     const visible = stripToolMarkup(m.content);
-    const files = messageFiles(visible, fileRoots, m.artifacts);
+    const files = messageFiles(m.artifacts);
     // Only the latest reply offers to continue, and not while a reply runs.
     // A queued message about to go out replaces it too.
     const offerContinue =
       !streamingActive &&
       !(activeConvId !== null && wantsFlush(queues, activeConvId)) &&
       isContinuable(m.end_reason) &&
-      messages[messages.length - 1]?.id === m.id;
+      lastReplyId(messages) === m.id;
     // A row that was only tool markup has nothing to show (S16).
     if (
       visible.trim().length === 0 &&
@@ -3213,6 +3219,12 @@ function ChatShell({
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
                       <ProjectChatTitle id={c.id} title={c.title} />
+                      {awaitingIds.has(c.id) && (
+                        <>
+                          <span className="conv-approval-dot" aria-hidden="true" />{" "}
+                          <span className="visually-hidden">{t.sidebar.pendingApproval}</span>
+                        </>
+                      )}
                       {live && (
                         <>
                           <span className="pulse-dot" aria-hidden="true" />
@@ -3348,6 +3360,7 @@ function ChatShell({
               form={skillForm}
               onFormChange={setSkillForm}
               onSaved={onSkillSaved}
+              onUpdated={(saved) => setSkills((prev) => upsertSkill(prev, saved))}
               onDeleted={onSkillDeleted}
               onUse={activateSkill}
               onBack={leaveSettings}
@@ -3541,6 +3554,7 @@ function ChatShell({
                     )}
                   </article>
                 )}
+                <SubagentActivity runs={subagents.runs} messages={messages} onStop={subagents.stop} />
                 {imageGeneratingActive && (
                   <article className="msg msg-assistant">
                     <TurnIndicator startedAt={imageStarts.get(activeConvId)}
@@ -3594,8 +3608,8 @@ function ChatShell({
                     <button
                       type="button"
                       className="skill-pill-x"
-                      aria-label={t.skills.stopUsing(activeSkill.title)}
-                      title={t.skills.stopUsing(activeSkill.title)}
+                      aria-label={t.skills.turnOff(activeSkill.title)}
+                      title={t.skills.turnOff(activeSkill.title)}
                       onClick={deactivateSkill}
                     >
                       <IconX size={13} />
@@ -3782,11 +3796,16 @@ function ChatShell({
                   {!editingImage && (
                     <ComposerAddMenu
                       imageMode={imageMode}
-                      skillsOpen={pickerVisible}
+                      skills={{
+                        skills,
+                        team: teamState.view,
+                        onConnected: setConnectedLocally,
+                        onCreate: () => openSkills(emptyDraft()),
+                        onManage: () => openSkills(null),
+                      }}
                       disabled={imageGeneratingActive}
                       uploadOnly={streamingActive || !!videoAsk}
                       onUpload={() => void attach.pick()}
-                      onSkills={() => setSkillPickerOpen(true)}
                       onSaveSkill={
                         messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
                           ? () => void saveChatAsSkill()

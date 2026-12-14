@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { discardAttachment, pickAttachments, readAttachment, type StageResult } from "../core";
 import {
   EXTRACTION_TIMEOUT_MS,
-  extractText,
+  extractDocument,
   stagedAsPending,
   withTimeout,
   type PendingAttachment,
@@ -192,7 +192,7 @@ export function useMessageEdit({
     async (file: PendingAttachment, session: number): Promise<void> => {
       try {
         const extracted = await withTimeout(
-          readAttachment(file.id).then((bytes) => extractText(file.kind, bytes)),
+          readAttachment(file.id).then((bytes) => extractDocument(file.kind, bytes)),
           EXTRACTION_TIMEOUT_MS,
         );
         if (sessionRef.current !== session) return;

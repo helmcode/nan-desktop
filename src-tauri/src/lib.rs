@@ -14,6 +14,8 @@
 // metadata (never conversation content, files, paths or anything the user
 // writes) goes only to the signed-in profile's own platform API.
 
+// The model ↔ tool rounds loop shared by every run of the model with tools.
+mod agent_loop;
 // Shared artifacts (F1): snapshot upload of a granted file + link list/revoke.
 mod artifacts;
 // Chat attachments: composer files (pick, drop, paste), vision routing.
@@ -68,10 +70,12 @@ mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
 mod realm;
-// Local skills (T14/S1): store, bundle validation and the context block.
+// Skills: local store, bundle validation, the context block, the team
+// library and the save_chat_as_skill tool.
 mod skills;
-// Shared skills (S4): org library API passthrough + offline team cache.
-mod skills_team;
+use skills::team as skills_team;
+// Subagents: the task tool, child runs, their store and live events.
+mod subagents;
 // Incremental SSE parser shared by the streaming chat surface.
 mod sse;
 mod stt;
@@ -300,6 +304,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(device_flow::DeviceLoginState::default())
         .manage(chat::ChatState::default())
+        .manage(subagents::SubagentState::default())
         .manage(attachments::AttachmentsState::default())
         .manage(image_edit::EditDropState::default())
         .manage(feedback::FeedbackDropState::default())
@@ -366,6 +371,8 @@ pub fn run() {
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
+            // The signed-in realm opens: subagent housekeeping (background).
+            subagents::open_realm(app.handle());
             let main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")
@@ -430,6 +437,7 @@ pub fn run() {
             device_flow::device_logout,
             chat::chat_send,
             chat::chat_stop,
+            subagents::subagents_stop,
             models::models_list,
             models::models_catalog,
             chat::conversation_list,
@@ -449,10 +457,15 @@ pub fn run() {
             memory::memory_set_mode,
             memory::memory_sync,
             skills::skills_list,
+            skills::skills_unreadable,
             skills::skills_create,
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
+            skills::import::skills_import,
+            skills::import::skills_add_files,
+            skills::import::skills_remove_file,
+            skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
             skills_team::skills_team_parse_draft,
             skills_team::skills_team_cache_load,
@@ -461,6 +474,8 @@ pub fn run() {
             skills_team::skills_team_cache_get,
             skills_team::skills_team_cache_clear,
             skills_team::skills_team_link,
+            skills_team::skills_team_use,
+            skills_team::skills_team_stop_using,
             artifacts::artifacts_request,
             artifacts::artifact_share,
             notifications::notify_unseen,

@@ -81,12 +81,27 @@ pub fn mask(live: &mut [Value], budget: &mut TurnBudget) -> bool {
 /// Free the requested tokens in whole turns, or all eligible turns when
 /// the estimate is unreliable. Keep the two previous turns, current user
 /// and live suffix. Each removed non-system message maps to one stored row.
-pub fn history(messages: &mut Vec<Value>, prefix_len: usize, mut to_free: Option<u64>) -> usize {
+pub fn history(
+    messages: &mut Vec<Value>,
+    prefix_len: usize,
+    mut to_free: Option<u64>,
+    rows: &[crate::chat_store::ChatMessageRow],
+) -> usize {
     let prefix = &messages[..prefix_len];
-    let mut starts = prefix
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| (m["role"] == "user").then_some(i));
+    // A child report travels as a user message but belongs to the turn
+    // that precedes it. Only a real user prompt can start a retained turn.
+    let mut stored = rows.iter();
+    let mut starts = Vec::new();
+    for (index, message) in prefix.iter().enumerate() {
+        if message["role"] == "system" {
+            continue;
+        }
+        let row = stored.next();
+        if message["role"] == "user" && row.is_none_or(|row| row.role == "user") {
+            starts.push(index);
+        }
+    }
+    let mut starts = starts.into_iter();
     // The last two user starts are never cut points.
     starts.next_back();
     starts.next_back();

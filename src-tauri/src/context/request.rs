@@ -13,12 +13,14 @@ use crate::{
 
 /// One reply. Only the outgoing projection can change during retries.
 pub struct Session {
+    /// Original projected rows, including the local roles of child reports.
+    pub rows: Vec<ChatMessageRow>,
     pub meter: Meter,
     pub budget: TurnBudget,
     pub messages: Vec<Value>,
     pub images_dropped: bool,
     pub rejected: Option<Vec<(i64, String)>>,
-    tools: Vec<Value>,
+    pub(crate) tools: Vec<Value>,
     plain: Option<Vec<Value>>,
     prefix_len: usize,
     skipped: usize,
@@ -34,11 +36,23 @@ impl Session {
         tools: Vec<Value>,
         include_usage: bool,
     ) -> Self {
+        let plain = (plain.len() != messages.len()).then_some(plain);
+        Self::with_history(meter, messages, plain, tools, include_usage)
+    }
+
+    pub(crate) fn with_history(
+        meter: Meter,
+        messages: Vec<Value>,
+        plain: Option<Vec<Value>>,
+        tools: Vec<Value>,
+        include_usage: bool,
+    ) -> Self {
         Self {
+            rows: Vec::new(),
             meter,
             budget: TurnBudget::default(),
             prefix_len: messages.len(),
-            plain: (plain.len() != messages.len()).then_some(plain),
+            plain,
             messages,
             tools,
             images_dropped: false,
@@ -116,7 +130,8 @@ impl Session {
             let after = usage::request(&self.messages[start..], &[]);
             needed.saturating_add(after).saturating_sub(before)
         });
-        let cut = trim::history(&mut self.messages, self.prefix_len, to_free);
+        let kept = self.rows.get(self.skipped..).unwrap_or_default();
+        let cut = trim::history(&mut self.messages, self.prefix_len, to_free, kept);
         self.skipped += cut;
         self.prefix_len -= cut;
         changed || cut > 0
@@ -125,9 +140,10 @@ impl Session {
     pub async fn send<F>(
         &mut self,
         round: usize,
-        rows: &[ChatMessageRow],
-        text_prefix: impl Fn(&[ChatMessageRow], bool) -> Vec<Value>,
+        max_rounds: usize,
+        mut text_prefix: impl FnMut(&[ChatMessageRow], bool) -> Vec<Value>,
         mut post: impl FnMut(Value) -> F,
+        mut retry: impl FnMut(&Result<reqwest::Response, ErrorKind>) -> Option<std::time::Duration>,
         mut record: impl FnMut(telemetry::EventSpec),
     ) -> Result<(reqwest::Response, bool), ErrorKind>
     where
@@ -139,7 +155,7 @@ impl Session {
         let mut screenshots = false;
         let mut usage_suspect = false;
         loop {
-            let offer = round != chat::MAX_TOOL_ROUNDS && !self.tools.is_empty();
+            let offer = round != max_rounds && !self.tools.is_empty();
             let tools = if offer { self.tools.as_slice() } else { &[] };
             let mut body = chat::request_body(&self.meter.model, &self.messages, tools);
             if self.include_usage {
@@ -147,7 +163,13 @@ impl Session {
             }
             let measured = self.meter.measure(&body);
             record(telemetry::context_request(measured, self.meter.window));
-            let response = post(body).await?;
+            let response = post(body).await;
+            if let Some(wait) = retry(&response) {
+                drop(response);
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let response = response?;
             let status = response.status().as_u16();
             self.rejected = chat::rejection_to_persist(&mut pending, status, screenshots);
             if response.status().is_success() {
@@ -183,7 +205,7 @@ impl Session {
             if !self.images_dropped && attachments::has_media_parts(&self.messages) {
                 self.images_dropped = true;
                 browser::tools::drop_screenshot_tool(&mut self.tools);
-                let kept = rows.get(self.skipped..).unwrap_or(&[]);
+                let kept = self.rows.get(self.skipped..).unwrap_or_default();
                 // A context limit says nothing about image compatibility.
                 pending = (!overflow).then(|| turn::real_image_ids(kept));
                 if self.plain.is_some() {

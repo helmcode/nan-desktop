@@ -176,3 +176,12 @@
 .confirm-dialog-confirm {
   background-color: var(--error-soft);
 }
+
+/* A conversation waiting for an approval. */
+.conv-approval-dot {
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background-color: var(--accent-text);
+}

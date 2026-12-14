@@ -289,6 +289,7 @@ durations and fixed lists; tests pin every builder):
 | `update_install` | `from`, `to` (app versions): the user clicked Update, before the download |
 | `update_applied` | `from`, `to`, `seconds`: the next launch runs the new version; seconds from the click to that launch |
 | `update_not_applied` | `from`, `to`, `running`: the next launch runs a different version than the one installed (the install did not take) |
+| `subagent_run` | `agent` (`explore`, `general`, `verifier`, else `unknown`), `status` (`completed`, `error`, `cancelled`, `interrupted`, else `unknown`), `model` (only ids from the app's built-in model list, else `other`), `rounds`, `tool_calls`, `duration_ms`: one settled subagent run, never its task, prompt or result |
 | `crash` | `source` (`rust_panic`, `renderer`), `location` (Rust: `file:line` where the panic happened, the app's or a library's source file, build-machine path prefixes removed; renderer: the error name, only standard error classes such as `TypeError` or the `typeof` of a non-Error rejection, anything else is sent as `Error`) |
 
 The `tool` list includes the in-app browser tools (`browser_open`,
@@ -428,6 +429,13 @@ a write from a view asks.
 The guard is held in memory only and ends when the conversation is deleted
 or the account switches; it fails closed (an unreadable state counts as
 "browsed"). Browser specifics: [In-app browser](#in-app-browser).
+
+Skills do not mark the guard. Local skills are the user's own, and team
+skills are published inside the user's organization, so both are trusted
+by origin, like a shared repository. The descriptions of team skills in
+the catalog the model sees on every request are framed as data, capped in
+length and cleaned of the catalog's own tags. A zip or folder the user
+imports counts as the user's own skill.
 
 **Always asked, at every level** (Full access included): submitting a
 sign-in, paying or buying, opening a local-network address, using a site on

@@ -4,11 +4,13 @@ use tempfile::TempDir;
 
 use super::attachments::{REATTACH_MAX, has_reference, project, reference};
 use super::{boundary, read_attachment};
-use crate::attachments::{AttachmentKind, AttachmentRecord, UNTRUSTED_NOTE};
+use crate::attachments::{AttachmentKind, AttachmentRecord, TRUNCATED_NOTE, UNTRUSTED_NOTE};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::context::{estimate, usage};
 
 const LARGE: usize = 50_000;
+// Large enough to trigger trimming while still traveling inline on the first turn.
+const LARGE_INLINE: usize = 45_000;
 const SMALL: usize = 2_000;
 
 fn db() -> (TempDir, Connection, i64) {
@@ -28,7 +30,21 @@ fn doc(id: &str, chars: usize) -> AttachmentRecord {
         text: Some("x".repeat(chars)),
         truncated: false,
         description: None,
+        pdf_pages: None,
         vision_rejected: false,
+    }
+}
+
+fn pdf(id: &str, name: &str, count: usize, page: &str) -> AttachmentRecord {
+    AttachmentRecord {
+        kind: AttachmentKind::Pdf,
+        name: name.into(),
+        text: Some(vec![page; count].join("\n\n")),
+        pdf_pages: Some(crate::attachments::PdfPages {
+            count,
+            starts: (0..count).map(|p| p * (page.chars().count() + 2)).collect(),
+        }),
+        ..doc(id, count * page.len())
     }
 }
 
@@ -130,6 +146,27 @@ fn reattach_keeps_the_five_newest_small_documents() {
         "a large document is always a reference"
     );
     assert!(row.content.ends_with(&reference(&doc("big", LARGE))));
+}
+
+#[test]
+fn reattach_keeps_five_small_documents_alongside_a_sparse_pdf() {
+    let (_dir, conn, conv) = db();
+    let small: Vec<_> = (0..5).map(|n| doc(&format!("s{n}"), SMALL)).collect();
+    let first = turn(&conn, conv, &small);
+    let sparse = pdf("sparse", "slides.pdf", 11, "one word");
+    let second = turn(&conn, conv, std::slice::from_ref(&sparse));
+    let before = turn(&conn, conv, &[]);
+    let projected = project(&rows(&conn, conv), Some(before));
+
+    assert_eq!(
+        attachment_ids(find(&projected, first)),
+        ["s0", "s1", "s2", "s3", "s4"]
+    );
+    assert!(
+        find(&projected, second)
+            .content
+            .ends_with(&reference(&sparse))
+    );
 }
 
 #[test]
@@ -296,7 +333,7 @@ fn reordered_transcript_preserves_the_tail_even_with_smaller_ids() {
 fn check_reordered_transcript(start: usize) {
     let (_dir, conn, conv) = db();
     for n in 0..4 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE_INLINE)]);
     }
     let mut transcript = rows(&conn, conv);
     // Move the final user/assistant pair without changing message identities.
@@ -315,7 +352,7 @@ fn check_reordered_transcript(start: usize) {
 fn stored_boundary_advances_to_a_smaller_id_in_transcript_order() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     for n in 0..5 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE_INLINE)]);
     }
     let mut transcript = rows(&conn, conv);
     transcript[2..].rotate_right(2);
@@ -331,11 +368,11 @@ fn stored_boundary_advances_to_a_smaller_id_in_transcript_order() -> rusqlite::R
 }
 
 #[test]
-fn sync_preserves_the_trim_boundary_and_message_id() -> rusqlite::Result<()> {
+fn sync_preserves_the_trim_boundary_for_an_unchanged_message() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     for n in 0..4 {
         let name = format!("d{n}");
-        chat_store::insert_user_message(&conn, conv, &name, &[doc(&name, LARGE)])?;
+        chat_store::insert_user_message(&conn, conv, &name, &[doc(&name, LARGE_INLINE)])?;
         chat_store::insert_message(&conn, conv, "assistant", "ok", None)?;
     }
     let before = boundary::project(&conn, conv, rows(&conn, conv), Some(25_000), tokens);
@@ -497,7 +534,7 @@ fn large_documents_never_push_occupancy_past_eighty_percent() {
     let (_dir, conn, conv) = db();
     let window = 100_000;
     for n in 0..10 {
-        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE)]);
+        turn(&conn, conv, &[doc(&format!("d{n}"), LARGE_INLINE)]);
         let out = boundary::project(&conn, conv, rows(&conn, conv), Some(window), tokens);
         let used = tokens(&out);
         assert!(used * 100 <= window * 80, "turn {n}: {used} of {window}");
@@ -506,6 +543,79 @@ fn large_documents_never_push_occupancy_past_eighty_percent() {
 }
 
 // ---- request wiring ---------------------------------------------------------------
+
+#[test]
+fn first_turn_references_a_large_pdf_and_inlines_a_small_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, conn, conv) = db();
+    let large = pdf("att_42", "atlas.pdf", 12, &"x".repeat(3_000));
+    let small = pdf("att_43", "notes.pdf", 2, "short note");
+    let inline = crate::attachments::document_block(&small);
+    chat_store::insert_user_message(&conn, conv, "Which pages?", &[large, small])?;
+    let stored = rows(&conn, conv);
+    assert!(read_attachment::offered(&stored));
+    let fresh = boundary::project(&conn, conv, stored, Some(16_000), tokens);
+    let history = crate::chat::request_history(&fresh, true, None);
+    let used = usage::request(&history, &[]);
+    assert!(used < 300, "first turn uses {used} estimated tokens");
+    let text = history[1]["content"].as_str().ok_or("missing user text")?;
+    for part in [
+        "Which pages?",
+        "atlas.pdf",
+        "att_42",
+        "12 pages",
+        "read_attachment",
+        "focused question",
+        "subagent",
+    ] {
+        assert!(text.contains(part), "missing {part} in {text}");
+    }
+    assert!(!text.contains("xxxx"));
+    assert!(!text.contains(TRUNCATED_NOTE));
+    assert!(text.ends_with(&inline));
+    let tail = call(&conn, conv, json!({"id":"att_42", "offset":33_022}));
+    assert_eq!(tail["total_chars"], 36_022);
+    assert!(
+        tail["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Page 12 of 12"))
+    );
+    Ok(())
+}
+
+#[test]
+fn first_turn_warns_when_a_referenced_pdf_is_truncated() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    let partial = AttachmentRecord {
+        truncated: true,
+        pdf_pages: Some(crate::attachments::PdfPages {
+            count: 12,
+            starts: vec![0],
+        }),
+        ..pdf("partial", "partial.pdf", 1, "available text")
+    };
+    chat_store::insert_user_message(&conn, conv, "", &[partial])?;
+    let history = crate::turn::history_messages(&rows(&conn, conv), false, None);
+    let text = history[0]["content"].as_str().unwrap_or_default();
+    assert!(text.contains("id partial"));
+    assert!(text.contains(TRUNCATED_NOTE));
+    assert!(!text.contains("available text"));
+    Ok(())
+}
+
+#[test]
+fn first_turn_references_text_only_above_the_delegation_limit() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    let limit = doc("limit", 46_153);
+    let inline = crate::attachments::document_block(&limit);
+    chat_store::insert_user_message(&conn, conv, "", &[limit, doc("over", 46_154)])?;
+    let history = crate::turn::history_messages(&rows(&conn, conv), false, None);
+    let text = history[0]["content"].as_str().unwrap_or_default();
+    assert!(text.starts_with(&inline));
+    assert!(text.contains("id over"));
+    assert!(text.len() < inline.len() + 300);
+    Ok(())
+}
 
 #[test]
 fn a_history_of_references_keeps_the_untrusted_note() {
@@ -795,6 +905,180 @@ fn sqlite_read_failure_asks_for_retry() -> rusqlite::Result<()> {
             .as_str()
             .is_some_and(|m| m.contains("Try again"))
     );
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_cites_token_large_pdf_pages() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, conn, conv) = db();
+    let pages: Vec<_> = (0..10)
+        .map(|n| format!("Fact {n}{}", "x".repeat(4694)))
+        .collect();
+    let record = serde_json::from_value(json!({
+        "kind":"pdf", "id":"book", "name":"book.pdf", "size":47018,
+        "text":pages.join("\n\n"),
+        "pdf_pages":{"count":10, "starts":(0..10).map(|n| n * 4702).collect::<Vec<_>>()}
+    }))?;
+    turn(&conn, conv, &[record]);
+    let first = call(&conn, conv, json!({"id":"book"}));
+    assert!(first.get("attachment_delegation").is_some());
+    assert_eq!(first["next_offset"], 8000);
+    let body = first["content"].as_str().ok_or("missing first chunk")?;
+    assert!(body.contains("Page 1 of 10") && body.contains("Page 2 of 10"));
+    let mut offset = 0;
+    let mut recovered = String::new();
+    loop {
+        let chunk = call(&conn, conv, json!({"id":"book", "offset":offset}));
+        let body = chunk["content"].as_str().ok_or("missing chunk")?;
+        let expected = format!("## Page {} of 10 [{offset}]", offset / 4702 + 1);
+        assert_eq!(body.lines().nth(1), Some(expected.as_str()));
+        let raw = body
+            .split_once('\n')
+            .and_then(|(_, s)| s.strip_suffix("\n</attached_file>"))
+            .ok_or("missing file delimiters")?;
+        recovered.extend(
+            raw.split_inclusive('\n')
+                .filter(|line| !line.starts_with("## Page ")),
+        );
+        let Some(next) = chunk["next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    assert_eq!(recovered, pages.join("\n\n"));
+    let hit = call(&conn, conv, json!({"id":"book", "match":"Fact 9"}));
+    let line = hit["content"].as_str().ok_or("missing match")?;
+    assert!(line.contains("Page 10 of 10") && line.contains("[42318]"));
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_only_for_large_unfocused_reads() -> Result<(), String> {
+    let (_dir, conn, conv) = db();
+    let pdf = |pages| AttachmentRecord {
+        kind: AttachmentKind::Pdf,
+        text: Some(vec!["A"; pages].join("\n\n")),
+        pdf_pages: Some(crate::attachments::PdfPages {
+            count: pages,
+            starts: (0..pages).map(|p| p * 3).collect(),
+        }),
+        ..doc(&format!("pdf{pages}"), 0)
+    };
+    turn(
+        &conn,
+        conv,
+        &[
+            doc("small", SMALL),
+            doc("boundary", 46_153),
+            doc("large", LARGE),
+            pdf(10),
+            pdf(11),
+        ],
+    );
+    for args in [
+        json!({"id":"small"}),
+        json!({"id":"boundary"}),
+        json!({"id":"pdf10"}),
+        json!({"id":"large", "match":"x"}),
+        json!({"id":"large", "limit":100}),
+        json!({"id":"large", "offset":8000}),
+    ] {
+        assert!(
+            call(&conn, conv, args)
+                .get("attachment_delegation")
+                .is_none()
+        );
+    }
+    let small = call(&conn, conv, json!({"id":"pdf10"}));
+    assert!(
+        !small["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Page "))
+    );
+    for id in ["large", "pdf11"] {
+        let result = call(&conn, conv, json!({"id":id}));
+        let hint = &result["attachment_delegation"];
+        assert_eq!(hint["tool"], crate::subagents::TOOL_NAME);
+        let task = crate::subagents::agents::parse_task(&hint["arguments"].to_string())
+            .map_err(|error| error.message)?;
+        assert_eq!(task.agent.name(), "explore");
+        for word in [
+            id,
+            "read_attachment",
+            "question",
+            "every fact",
+            "page",
+            "sheet",
+            "section",
+            "offset",
+        ] {
+            assert!(
+                task.prompt.contains(word),
+                "{word} missing from {}",
+                task.prompt
+            );
+        }
+        assert_eq!(result["note"], UNTRUSTED_NOTE);
+    }
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_survives_a_budget_preview() {
+    let (_dir, conn, conv) = db();
+    let mut record = doc("escaped", LARGE);
+    record.text = Some("\"".repeat(LARGE));
+    turn(&conn, conv, &[record]);
+    let call = crate::chat::ToolCall {
+        id: "read".into(),
+        name: read_attachment::TOOL_NAME.into(),
+        arguments: json!({"id":"escaped"}).to_string(),
+    };
+    let mut messages = Vec::new();
+    let mut tracker = crate::turn::TurnTracker::for_subagent("m");
+    crate::context::TurnBudget::default().push(
+        &mut messages,
+        0,
+        &call,
+        read_attachment::run(&conn, conv, &call.arguments),
+        &mut tracker,
+    );
+    assert_eq!(tracker.truncated_outputs, 1);
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("explore"))
+    );
+}
+
+#[test]
+fn attachment_delegation_keeps_all_pages_readable() -> Result<(), &'static str> {
+    let (_dir, conn, conv) = db();
+    turn(&conn, conv, &[doc("large", LARGE)]);
+    let mut offset = 0;
+    for _ in 0..LARGE.div_ceil(read_attachment::MAX_LIMIT) {
+        let result = call(
+            &conn,
+            conv,
+            json!({"id":"large","offset":offset,"match":"  "}),
+        );
+        assert_eq!(result.get("attachment_delegation").is_some(), offset == 0);
+        let body = result["content"]
+            .as_str()
+            .and_then(|block| block.lines().nth(1))
+            .ok_or("missing page")?;
+        assert_eq!(
+            body,
+            "x".repeat(read_attachment::MAX_LIMIT.min(LARGE - offset))
+        );
+        offset += body.len();
+        assert_eq!(
+            result["next_offset"],
+            json!((offset < LARGE).then_some(offset))
+        );
+    }
+    assert_eq!(offset, LARGE);
     Ok(())
 }
 

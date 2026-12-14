@@ -6,12 +6,39 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::attachments::SYNC_PREFIX;
-use crate::attachments::{AttachmentRecord, UNTRUSTED_NOTE, neutralize_delimiters};
+use crate::attachments::{AttachmentRecord, PdfPages, UNTRUSTED_NOTE, neutralize_delimiters};
 use crate::chat_store::ChatMessageRow;
+use crate::context::estimate;
 
 pub const TOOL_NAME: &str = "read_attachment";
 /// Most characters one call returns, and the default.
 pub const MAX_LIMIT: usize = 8_000;
+const DELEGATION_TOKENS: usize = 15_000;
+const DELEGATION_PAGES: usize = 10;
+
+pub(super) fn is_large(record: &AttachmentRecord, chars: usize) -> bool {
+    estimate::tokens(chars) > DELEGATION_TOKENS
+        || record
+            .pdf_pages
+            .as_ref()
+            .is_some_and(|pages| pages.count > DELEGATION_PAGES)
+}
+
+fn delegation(id: &str) -> Value {
+    json!({
+        "message": "For a focused answer, delegate to a subagent. Replace <question> with the user's question. For full text, follow next_offset.",
+        "tool": crate::subagents::TOOL_NAME,
+        "arguments": {
+            "agent": crate::subagents::agents::Agent::Explore.name(),
+            "description": "Answer attachment question",
+            "prompt": format!(
+                "Use read_attachment with id {}. Answer only this question: <question>. \
+                 Cite the page, sheet or section and character offset for every fact. \
+                 Use the offset alone if no label exists.", json!(id)
+            )
+        }
+    })
+}
 
 const NOT_ON_DEVICE: &str = "The text of this document is only stored on the device where the \
      user attached it, so it cannot be read here. Tell the user, and ask them to attach it again \
@@ -65,10 +92,12 @@ pub(super) fn offered(rows: &[ChatMessageRow]) -> bool {
     })
 }
 
-pub fn offer(rows: &[ChatMessageRow], tools: &mut Vec<Value>) {
-    if offered(rows) {
+pub fn offer(rows: &[ChatMessageRow], tools: &mut Vec<Value>) -> bool {
+    let available = offered(rows);
+    if available {
         tools.push(tool_definition());
     }
+    available
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +113,15 @@ struct Arguments {
 
 /// The tool result for the model's raw `arguments`.
 pub fn run(conn: &Connection, conversation_id: i64, arguments: &str) -> String {
+    run_with_delegation(conn, conversation_id, arguments, true)
+}
+
+pub(crate) fn run_with_delegation(
+    conn: &Connection,
+    conversation_id: i64,
+    arguments: &str,
+    can_delegate: bool,
+) -> String {
     let Ok(arguments) = serde_json::from_str::<Arguments>(arguments) else {
         return failure(
             "invalid_call",
@@ -91,7 +129,7 @@ pub fn run(conn: &Connection, conversation_id: i64, arguments: &str) -> String {
              offset and limit, when given, must be non-negative integers.",
         );
     };
-    match read(conn, conversation_id, &arguments) {
+    match read(conn, conversation_id, &arguments, can_delegate) {
         Ok(result) => result,
         Err(_) => failure(
             "unavailable",
@@ -104,6 +142,7 @@ fn read(
     conn: &Connection,
     conversation_id: i64,
     arguments: &Arguments,
+    can_delegate: bool,
 ) -> rusqlite::Result<String> {
     if let Some(message_id) = arguments
         .id
@@ -141,7 +180,7 @@ fn read(
         })?;
         for record in &records {
             if record.id == arguments.id {
-                return Ok(page(record, arguments));
+                return Ok(page(record, arguments, can_delegate));
             }
             has_local_text |= !record.kind.is_image() && record.text.is_some();
         }
@@ -153,7 +192,7 @@ fn read(
     })
 }
 
-fn page(record: &AttachmentRecord, arguments: &Arguments) -> String {
+fn page(record: &AttachmentRecord, arguments: &Arguments, can_delegate: bool) -> String {
     if record.kind.is_image() {
         return failure(
             "not_a_document",
@@ -169,13 +208,19 @@ fn page(record: &AttachmentRecord, arguments: &Arguments) -> String {
     let offset = arguments.offset.unwrap_or(0);
     let limit = arguments.limit.unwrap_or(MAX_LIMIT).clamp(1, MAX_LIMIT);
     let total = text.chars().count();
+    let large = is_large(record, total);
+    let pages = record.pdf_pages.as_ref().filter(|_| large);
     let pattern = arguments
         .pattern
         .as_deref()
         .filter(|p| !p.trim().is_empty());
-    let (body, next, matches) = match pattern {
-        Some(pattern) => matching_lines(text, offset, limit, pattern),
-        None => {
+    let (body, next, matches) = match (pattern, pages) {
+        (Some(pattern), pages) => matching_lines(text, offset, limit, pattern, pages),
+        (None, Some(pages)) => {
+            let (body, end) = pdf_chunk(text, offset, limit, pages);
+            (body, (end < total).then_some(end), None)
+        }
+        (None, None) => {
             let body = chars(text, offset, limit);
             let end = offset.saturating_add(body.chars().count());
             (body.to_string(), (end < total).then_some(end), None)
@@ -197,11 +242,40 @@ fn page(record: &AttachmentRecord, arguments: &Arguments) -> String {
     });
     if let Some(matches) = matches {
         result["matches"] = json!(matches);
+    } else if can_delegate && offset == 0 && limit == MAX_LIMIT && large {
+        // Sort ahead of content so a budget preview includes the task.
+        result["attachment_delegation"] = delegation(&record.id);
     }
     if record.truncated {
         result["cut_when_attached"] = json!(true);
     }
     result.to_string()
+}
+
+/// Label the first fragment and each page boundary. Only source characters
+/// advance the cursor, even when a read starts halfway through a page.
+fn pdf_chunk(text: &str, offset: usize, limit: usize, pages: &PdfPages) -> (String, usize) {
+    let mut page = pages.starts.partition_point(|&start| start <= offset);
+    let mut body = String::new();
+    let mut end = offset;
+    let mut labels = 0;
+    for ch in text.chars().skip(offset).take(limit) {
+        if end == offset || pages.starts.get(page) == Some(&end) {
+            // Bound label overhead for documents with many nearly empty pages.
+            if end - offset + labels >= MAX_LIMIT {
+                break;
+            }
+            if end != offset {
+                page += 1;
+            }
+            let label = format!("## Page {page} of {} [{end}]\n", pages.count);
+            labels += label.len();
+            body.push_str(&label);
+        }
+        body.push(ch);
+        end += 1;
+    }
+    (body, end)
 }
 
 /// Up to `limit` characters of `text` from character `offset`.
@@ -225,6 +299,7 @@ fn matching_lines(
     offset: usize,
     limit: usize,
     pattern: &str,
+    pages: Option<&PdfPages>,
 ) -> (String, Option<usize>, Option<usize>) {
     let needle = unicase::UniCase::new(pattern).to_folded_case();
     let mut body = String::new();
@@ -242,7 +317,12 @@ fn matching_lines(
         {
             continue;
         }
-        let entry = format!("[{line_start}] {line}\n");
+        let entry = if let Some(pages) = pages {
+            let page = pages.starts.partition_point(|&start| start <= line_start);
+            format!("[{line_start}] Page {page} of {}: {line}\n", pages.count)
+        } else {
+            format!("[{line_start}] {line}\n")
+        };
         let size = entry.chars().count();
         if count > 0 && used + size > limit {
             return (body, Some(line_start), Some(count));
