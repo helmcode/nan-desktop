@@ -385,7 +385,7 @@ function SourceChips({ sources, onOpen }: { sources: WebSource[]; onOpen: (url: 
   );
 }
 
-/// Chips for local files the assistant mentions (inside working folders).
+/// Chips for the local files recorded on a reply.
 function FileChips({
   paths,
   onOpen,
@@ -1939,10 +1939,6 @@ function ChatShell({
     });
   }, []);
 
-  const fileRoots: string[] | "any" = workspace.computerWide
-    ? "any"
-    : workspace.folders.map((grant) => grant.canonical_path);
-
   // The open conversation's folder selection (only folders that exist).
   const selectedFolders = pruneSelection(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY), workspace.folders);
   const changeSelection = useCallback((grantIds: string[]): void => {
@@ -2984,7 +2980,7 @@ function ChatShell({
       );
     }
     const visible = stripToolMarkup(m.content);
-    const files = messageFiles(visible, fileRoots, m.artifacts);
+    const files = messageFiles(m.artifacts);
     // Only the latest reply offers to continue, and not while a reply runs.
     // A queued message about to go out replaces it too.
     const offerContinue =

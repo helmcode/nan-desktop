@@ -427,6 +427,7 @@ pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json:
     defs.extend(crate::video::tool::tool_definitions());
     if let Some(workspace) = workspace {
         defs.extend(file_tool_definitions(workspace.run_command));
+        defs.push(tools::show_files::tool_definition());
     }
     defs
 }
@@ -454,8 +455,7 @@ pub fn offered_tool_definitions(
 
 /// How the assistant must work with tools (round 3). The owner's session
 /// showed the model narrating intentions ("now I'll create…") several
-/// times without acting, and a final answer that never said where the
-/// files landed.
+/// times without acting.
 pub const ASSISTANT_RULES: &str = "How you work:\n\
 - Act, don't announce. When a task needs a tool, call it right away instead of \
 describing what you are about to do. Never end a reply promising future work \
@@ -466,9 +466,8 @@ operating system and shell.\n\
 - Explain results in the user's language. Only report actions whose tool result \
 succeeded. If something failed, explain what remains in plain language. Avoid \
 shell diagnostics and implementation details unless asked.\n\
-- End with the absolute path of each requested deliverable on its own line so \
-the user can open it. Skip temporary files, intermediate fragments and scripts \
-unless the user requested those files.\n\
+- Focus on the requested deliverables. Skip temporary files, intermediate fragments \
+and scripts unless the user requested those files.\n\
 - To create an image, call generate_image: it appears in the chat by itself. \
 To also save it as a file, pass save_path: it only works inside the user's \
 working folders; for any other place, ask the user to add that folder first.";
@@ -595,7 +594,8 @@ fn workspace_prompt_for(workspace: &tools::Workspace, windows: bool) -> String {
          Workspace folders:\n{folders}\n\
          Always use absolute paths. Depending on the folder's settings an action runs \
          directly or is shown to the user for approval first; if they decline, do not \
-         retry, ask them how to proceed.{commands}{shell}"
+         retry, ask them how to proceed.{commands}{shell}\n{}",
+        tools::show_files::GUIDANCE
     )
 }
 
@@ -1519,7 +1519,9 @@ async fn run_chat_stream(
     let mut artifacts: Vec<chat_store::Artifact> = Vec::new();
     // This reply's shares: the links created (cards under the reply) and
     // the approval-fatigue state (stops after a "no" or 3 questions).
-    let mut shares = tools::share_artifact::ShareTurn::default();
+    let mut shares = tools::share_artifact::ShareTurn::new(workspace.is_some());
+    // File versions written during this reply, including command outputs.
+    let mut writes = tools::Writes::new();
     let mut outcome = Ok(TurnEndReason::Completed);
     // This turn's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<serde_json::Value> = Vec::new();
@@ -1645,6 +1647,17 @@ async fn run_chat_stream(
                 let run = connector_tools.call(&app, &input).await;
                 images.extend(run.image.map(crate::browser::ToolImage::Connector));
                 (run.content, Vec::new(), Vec::new())
+            } else if call.name == tools::show_files::TOOL_NAME {
+                let job = tools::show_files::Job::new(
+                    &dir,
+                    &profile_id,
+                    conversation_id,
+                    &call.arguments,
+                    &artifacts,
+                    &writes,
+                );
+                let done = tools::show_files::run_model_show(&app, job).await;
+                (done.content, done.added, Vec::new())
             } else {
                 run_tool_call(
                     ToolCallContext {
@@ -1660,7 +1673,7 @@ async fn run_chat_stream(
                     share_tool,
                     &mut shares,
                     &session.budget,
-                    &artifacts,
+                    &mut writes,
                 )
                 .await
             };
@@ -2136,7 +2149,7 @@ pub fn persist_shares(
     !links.is_empty() && chat_store::set_message_shares(conn, row, links).is_ok()
 }
 
-/// Add newly produced artifacts (deduplicated by path, first kind wins).
+/// Keep all distinct artifacts in order for automatic preview selection.
 /// Returns whether anything was added.
 pub fn merge_artifacts(
     artifacts: &mut Vec<chat_store::Artifact>,
@@ -2151,12 +2164,17 @@ pub fn merge_artifacts(
     artifacts.len() > before
 }
 
-/// The files a tool outcome produced, as chat artifacts.
+/// Direct writes make chips automatically. Command outputs need `show_files`.
 pub fn file_artifacts(
+    action_kind: &str,
     outcome: &Result<tools::ToolOutcome, tools::Rejection>,
 ) -> Vec<chat_store::Artifact> {
+    let writes = matches!(
+        action_kind,
+        "write_file" | "replace_file" | "save_image" | tools::website::TOOL_NAME
+    );
     match outcome {
-        Ok(outcome) => outcome
+        Ok(outcome) if writes => outcome
             .produced
             .iter()
             .map(|path| chat_store::Artifact {
@@ -2164,7 +2182,7 @@ pub fn file_artifacts(
                 kind: chat_store::ArtifactKind::File,
             })
             .collect(),
-        Err(_) => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -2229,7 +2247,7 @@ async fn run_tool_call(
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
     budget: &crate::context::TurnBudget,
-    turn_outputs: &[chat_store::Artifact],
+    writes: &mut tools::Writes,
 ) -> (
     String,
     Vec<chat_store::Artifact>,
@@ -2305,10 +2323,9 @@ async fn run_tool_call(
         );
     }
     if call.name == tools::website::TOOL_NAME {
-        // R20-D: validated here (self-contained, 8 MiB), then written to
-        // the session folder through the core's write rules (asking as the
-        // permission level says) and declared the turn's deliverable.
-        let outcome = match tools::website::parse_draft(&call.arguments) {
+        // Write inline HTML to the session folder or select a verified build
+        // output in place. Both declare the validated page as the deliverable.
+        let mut outcome = match tools::website::parse_draft(&call.arguments) {
             Ok(tools::website::Input::Inline(draft)) => {
                 tools::write_model_website(app, profile_id, conversation_id, &draft).await
             }
@@ -2318,11 +2335,14 @@ async fn run_tool_call(
                 profile_id,
                 conversation_id,
                 &path,
-                turn_outputs,
+                writes,
             ),
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
-        let produced = file_artifacts(&outcome);
+        if let Ok(result) = &mut outcome {
+            writes.append(&mut result.writes);
+        }
+        let produced = file_artifacts(tools::website::TOOL_NAME, &outcome);
         let declared = declared_outputs(tools::website::TOOL_NAME, &outcome);
         return (outcome_for_model(outcome), produced, declared);
     }
@@ -2368,12 +2388,15 @@ async fn run_tool_call(
         // Round 6: `save_path` copies the generated image into the user's
         // folders through the core's write rules (or, outside every grant,
         // into the session temp folder), asking as the permission level says.
-        let save = match (&result, images::parse_save_path(&call.arguments)) {
+        let mut save = match (&result, images::parse_save_path(&call.arguments)) {
             (Ok(source), Some(save_path)) => Some(
                 tools::save_model_image(app, profile_id, conversation_id, source, &save_path).await,
             ),
             _ => None,
         };
+        if let Some(outcome) = save.as_mut().and_then(tools::ImageSave::saved_outcome_mut) {
+            writes.append(&mut outcome.writes);
+        }
         if let Some(saved) = save.as_ref().and_then(tools::ImageSave::saved_path) {
             produced.push(chat_store::Artifact {
                 path: saved.to_string(),
@@ -2393,8 +2416,12 @@ async fn run_tool_call(
     match action_from_call(&call.name, &call.arguments) {
         Ok(action) => {
             let action_kind = action.kind();
-            let outcome = tools::run_model_action(app, profile_id, conversation_id, action).await;
-            let produced = file_artifacts(&outcome);
+            let mut outcome =
+                tools::run_model_action(app, profile_id, conversation_id, action).await;
+            if let Ok(result) = &mut outcome {
+                writes.append(&mut result.writes);
+            }
+            let produced = file_artifacts(action_kind, &outcome);
             let declared = declared_outputs(action_kind, &outcome);
             (outcome_for_model(outcome), produced, declared)
         }
@@ -3058,7 +3085,8 @@ mod tests {
                 "write_file",
                 "replace_file",
                 "move_path",
-                "delete_path"
+                "delete_path",
+                "show_files"
             ]
         );
         let ws = tools::Workspace {
@@ -3632,7 +3660,7 @@ mod tests {
         let bare = system_prompt(None);
         assert!(bare.contains("Act, don't announce"));
         assert!(bare.contains("Never end a reply promising future work"));
-        assert!(bare.contains("absolute path of each requested deliverable"));
+        assert!(!bare.contains("on its own line"));
         assert!(bare.contains("Skip temporary files"));
         assert!(bare.contains("user's language"));
         assert!(!bare.contains("mkdir -p /abs/folder"));
@@ -3688,23 +3716,38 @@ mod tests {
             produced: vec!["/Users/me/Descargas/informe/index.html".into()],
             ..Default::default()
         });
-        let artifacts = file_artifacts(&outcome);
-        assert_eq!(
-            artifacts,
-            vec![chat_store::Artifact {
-                path: "/Users/me/Descargas/informe/index.html".into(),
-                kind: chat_store::ArtifactKind::File,
-            }]
-        );
         let value: serde_json::Value =
             serde_json::from_str(&outcome_for_model(outcome)).expect("json");
         assert_eq!(
             value["files"],
             serde_json::json!(["/Users/me/Descargas/informe/index.html"])
         );
-        assert!(file_artifacts(&Err(tools::Rejection::new("io", "x"))).is_empty());
         let none = outcome_for_model(Ok(tools::ToolOutcome::default()));
         assert!(!none.contains("\"files\""));
+    }
+
+    #[test]
+    fn only_files_the_agent_writes_become_chips() {
+        let outcome = Ok(tools::ToolOutcome {
+            produced: vec!["/w/report.md".into()],
+            ..Default::default()
+        });
+        let chip = vec![chat_store::Artifact {
+            path: "/w/report.md".into(),
+            kind: chat_store::ArtifactKind::File,
+        }];
+        for kind in [
+            "write_file",
+            "replace_file",
+            "save_image",
+            tools::website::TOOL_NAME,
+        ] {
+            assert_eq!(file_artifacts(kind, &outcome), chip, "{kind}");
+        }
+        for kind in ["run_command", "move_path", "delete_path", "read_file"] {
+            assert!(file_artifacts(kind, &outcome).is_empty(), "{kind}");
+        }
+        assert!(file_artifacts("write_file", &Err(tools::Rejection::new("io", "x"))).is_empty());
     }
 
     #[test]
@@ -3762,21 +3805,14 @@ mod tests {
     }
 
     #[test]
-    fn file_tools_declare_their_outputs_and_failures_declare_nothing() {
+    fn files_a_command_leaves_are_never_declared_so_they_never_open_by_themselves() {
         let outcome = Ok(tools::ToolOutcome {
             action: "run_command".into(),
             produced: vec!["/w/deck.pdf".into(), "/w/deck.pdf.png".into()],
             ..Default::default()
         });
-        let declared = declared_outputs("run_command", &outcome);
-        assert_eq!(
-            declared,
-            vec![
-                tools::DeclaredOutput::deliverable("/w/deck.pdf", tools::DeliverableKind::Document),
-                tools::DeclaredOutput::byproduct("/w/deck.pdf.png"),
-            ]
-        );
-        assert!(declared_outputs("run_command", &Err(tools::Rejection::new("io", "x"))).is_empty());
+        assert!(declared_outputs("run_command", &outcome).is_empty());
+        assert!(declared_outputs("move_path", &outcome).is_empty());
         assert!(declared_outputs("write_file", &outcome).is_empty());
     }
 
@@ -3796,7 +3832,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            file_artifacts(&outcome),
+            file_artifacts(tools::website::TOOL_NAME, &outcome),
             vec![chat_store::Artifact {
                 path: "/tmp/s/conversation-7/website-hola.html".into(),
                 kind: chat_store::ArtifactKind::File,
