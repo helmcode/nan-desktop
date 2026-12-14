@@ -69,6 +69,8 @@
 .submenu-detail {
   color: var(--text-3);
   font-size: 0.72rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .submenu-aside {

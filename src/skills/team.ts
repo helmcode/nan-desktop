@@ -612,7 +612,7 @@ export function parseBundleResponse(body: unknown, version: "approved" | "pendin
 async function fetchWire(
   profileId: string,
   id: string,
-  version: "approved" | "pending" = APPROVED_VERSION,
+  version: "approved" | "pending",
 ): Promise<{ wire: WireSkill } | { problem: TeamProblem }> {
   let res: TeamResponse;
   try {
@@ -659,7 +659,7 @@ export async function startUsingTeamSkill(
   profileId: string,
   id: string,
 ): Promise<{ view: CacheView } | { problem: TeamProblem }> {
-  const fetched = await fetchWire(profileId, id);
+  const fetched = await fetchWire(profileId, id, APPROVED_VERSION);
   if ("problem" in fetched) return fetched;
   try {
     return { view: await cacheAndStartUsing(profileId, fetched.wire) };

@@ -992,6 +992,7 @@ describe("bug fix: editing your own team skill", () => {
     core.state.adopted = [row.id];
     const parse = vi.fn(() => created);
     const create = vi.fn(() => created);
+    core.state.adopted = [row.id];
     resetTauri({ ...core.handlers, skills_team_parse_draft: parse, skills_create: create });
     const { view } = await syncTeam(P);
     const result = await ownTeamSkillForEdit(P, pending, [], view);

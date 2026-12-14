@@ -90,8 +90,24 @@ describe("SkillsSubmenu", () => {
     expect(rows.map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "false", "true"]);
     // Team skills say where they come from; a team skill not in use is not listed.
     expect(row(/Release notes/).textContent).toContain("Team");
-    expect(row(/Weekly/).textContent).not.toContain("Team");
+    expect(row(/^Weekly$/).textContent).not.toContain("Team");
     expect(screen.queryByText("Not adopted")).toBeNull();
+  });
+
+  it("distinguishes same-title switches by slug and toggles only the selected skill", async () => {
+    resetTauri({ skills_set_connected: () => null });
+    const scripts = { ...local("a".repeat(32), "Scripts"), name: "scripts" };
+    const repeat = { ...local("b".repeat(32), "Scripts"), name: "repeat" };
+    const menu = setup({ skills: [scripts, repeat] });
+    hover();
+    expect(row(/^Scripts repeat$/).textContent).toContain("repeat");
+    const target = row(/^Scripts scripts$/);
+    expect(target.textContent).toContain("scripts");
+    await act(async () => {
+      fireEvent.click(target);
+    });
+    expect(invokedWith("skills_set_connected")).toEqual([{ request: { id: scripts.id, connected: false } }]);
+    expect(menu.onConnected).toHaveBeenCalledWith(scripts.id, false);
   });
 
   it("a switch disconnects a local skill in the core and reports it", async () => {
