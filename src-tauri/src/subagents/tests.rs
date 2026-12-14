@@ -483,8 +483,29 @@ fn a_failure_after_tool_work_reports_the_last_text() -> Result<(), String> {
 }
 
 #[test]
+fn only_child_tools_apply_the_standalone_character_cap() -> Result<(), serde_json::Error> {
+    let full = "界".repeat(child::MAX_RESULT_CHARS + 1);
+    let output = || {
+        Ok(ToolOutcome {
+            content: Some(full.clone()),
+            stdout: Some(full.clone()),
+            stderr: Some(full.clone()),
+            ..ToolOutcome::default()
+        })
+    };
+    let parent: Value = serde_json::from_str(&crate::chat::outcome_for_model(output()))?;
+    let child: Value = serde_json::from_str(&child::tool_result_for_child(output()))?;
+    let capped = format!("{}\n… (truncated)", "界".repeat(child::MAX_RESULT_CHARS));
+    for field in ["content", "stdout", "stderr"] {
+        assert_eq!(parent[field], full);
+        assert_eq!(child[field], capped);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_last_text_of_a_failure_fits_the_result_cap() {
-    let cap = crate::chat::MAX_TOOL_RESULT_CHARS;
+    let cap = child::MAX_RESULT_CHARS;
     let report = child::with_last_text("Failed.".into(), Some(&"w".repeat(cap * 2)));
     assert_eq!(report.chars().count(), cap);
     assert!(report.starts_with("Failed.\n\n"));
@@ -1077,7 +1098,7 @@ fn the_result_message_escapes_its_tag_and_marks_the_body_as_data() {
         "d",
         Status::Completed,
         None,
-        &"z".repeat(crate::chat::MAX_TOOL_RESULT_CHARS + 10),
+        &"z".repeat(child::MAX_RESULT_CHARS + 10),
     );
     assert!(long.contains("… (truncated)"));
 }

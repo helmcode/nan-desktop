@@ -116,6 +116,7 @@ export const en = {
     conversations: "Conversations",
     history: "History",
     newChat: "New chat",
+    draft: "Draft",
     recents: "Recents",
     collapse: "Collapse sidebar",
     expand: "Expand sidebar",
@@ -278,6 +279,8 @@ export const en = {
     browsing: "Using the browser…",
     browsingOn: (host: string) => `Using the browser on ${host}…`,
     working: "Working…",
+    readingAttachment: "Reading attachment…",
+    attachmentLookup: "Attachment lookup",
     writing: "Writing…",
     turnElapsed: (seconds: number) =>
       seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`,

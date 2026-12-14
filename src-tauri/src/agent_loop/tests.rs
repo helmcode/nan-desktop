@@ -19,13 +19,12 @@ struct Fake {
     begun: usize,
     deltas: Vec<String>,
     flushes: Vec<String>,
+    storage: Option<(rusqlite::Connection, i64)>,
     /// `start <id>` / `end <id>` per dispatched call, in order.
     events: Vec<String>,
     calls: Vec<ToolCall>,
     traces: Vec<Vec<Value>>,
     prefixes: Vec<bool>,
-    /// How many times `drop_images` ran.
-    dropped: usize,
     /// Every `images_rejected` call.
     rejected: Vec<Vec<(i64, String)>>,
     /// The screenshot every browser call returns.
@@ -37,7 +36,7 @@ const REPLY_ID: i64 = 7;
 impl Host for Fake {
     type Output = (Fake, Outcome);
 
-    fn before_round(&mut self, _messages: &mut Vec<Value>) {
+    fn before_round(&mut self, _session: &mut Session) {
         self.rounds += 1;
     }
 
@@ -51,11 +50,15 @@ impl Host for Fake {
     }
 
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind> {
+        if let Some((conn, id)) = &self.storage {
+            crate::chat_store::update_message_content(conn, *id, text)
+                .map_err(|_| ErrorKind::Protocol)?;
+        }
         self.flushes.push(text.to_string());
         Ok(())
     }
 
-    async fn dispatch(&mut self, call: &ToolCall) -> ToolResult {
+    async fn dispatch(&mut self, call: &ToolCall, _budget: &TurnBudget) -> ToolResult {
         self.events.push(format!("start {}", call.id));
         tokio::task::yield_now().await;
         self.events.push(format!("end {}", call.id));
@@ -75,14 +78,10 @@ impl Host for Fake {
         self.traces.push(trace.to_vec());
     }
 
-    fn prefix(&mut self, traces: bool) -> Vec<Value> {
+    fn text_prefix(&mut self, kept: &[ChatMessageRow], traces: bool) -> Vec<Value> {
+        assert_eq!(turn::real_image_ids(kept), image_ids());
         self.prefixes.push(traces);
         history(traces)
-    }
-
-    fn drop_images(&mut self) -> Vec<(i64, String)> {
-        self.dropped += 1;
-        image_ids()
     }
 
     fn images_rejected(&mut self, images: &[(i64, String)]) {
@@ -94,9 +93,9 @@ impl Host for Fake {
     }
 }
 
-/// The images `drop_images` reports as sent.
+/// The images in the fake history.
 fn image_ids() -> Vec<(i64, String)> {
-    vec![(3, "att-1".to_string())]
+    vec![(1, "att-1".to_string())]
 }
 
 /// The request prefix: system prompt and a history that names whether it
@@ -232,15 +231,18 @@ fn config(base: String, max_rounds: usize, replayed_traces: bool) -> Result<Conf
         client,
         base,
         key: "test-key".into(),
-        model: "test-model".into(),
-        tools: vec![
-            tool_definition("read_file"),
-            tool_definition("browser_click"),
-            tool_definition("browser_screenshot"),
-        ],
+        session: Session::with_history(
+            crate::context::usage::Meter::standalone("test-model".into()),
+            history(true),
+            replayed_traces.then(|| history(false)),
+            vec![
+                tool_definition("read_file"),
+                tool_definition("browser_click"),
+                tool_definition("browser_screenshot"),
+            ],
+            false,
+        ),
         max_rounds,
-        messages: history(true),
-        replayed_traces,
         retry_delays: Vec::new(),
     })
 }
@@ -267,7 +269,19 @@ fn run_with(
     let (base, requests) = serve(replies)?;
     let mut config = config(base, max_rounds, replayed_traces)?;
     if let Some(messages) = messages {
-        config.messages = messages;
+        let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+        crate::chat_store::ensure_schema(&conn).map_err(|e| e.to_string())?;
+        let conv = crate::chat_store::insert_conversation(&conn, "p", "test")
+            .map_err(|e| e.to_string())?;
+        let image = serde_json::from_value(json!({
+            "id":"att-1", "kind":"image", "name":"pic.jpg", "size":1
+        }))
+        .map_err(|e| e.to_string())?;
+        crate::chat_store::insert_user_message(&conn, conv, "mira", &[image])
+            .map_err(|e| e.to_string())?;
+        config.session.rows =
+            crate::chat_store::list_messages(&conn, conv).map_err(|e| e.to_string())?;
+        config.session.messages = messages;
     }
     let (host, outcome) = tauri::async_runtime::block_on(run(config, host));
     Ok((host, outcome, requests.try_iter().collect()))
@@ -405,7 +419,7 @@ fn a_400_is_retried_without_traces_then_without_tools_then_given_up() -> Result<
     assert!(offers_tools(&requests[1]), "tools kept on the first retry");
     assert_eq!(messages(&requests[2]), history(false));
     assert!(!offers_tools(&requests[2]), "then tools dropped");
-    assert_eq!(host.prefixes, vec![false]);
+    assert!(host.prefixes.is_empty(), "the plain history is cached");
     assert_eq!(host.begun, 0);
     assert_eq!(
         outcome.end,
@@ -487,8 +501,11 @@ fn a_400_with_images_is_retried_without_them_first() -> Result<(), String> {
     let (host, outcome, requests) = run_with(replies, 5, true, first, Fake::default())?;
     assert_eq!(requests.len(), 2);
     assert!(tool_names(&requests[0]).contains(&"browser_screenshot".to_string()));
-    assert_eq!(host.dropped, 1);
-    assert_eq!(host.prefixes, vec![true], "traces kept on the image retry");
+    assert_eq!(
+        host.prefixes,
+        vec![true, false],
+        "both histories lose images"
+    );
     assert_eq!(messages(&requests[1]), history(true));
     assert_eq!(
         tool_names(&requests[1]),
@@ -514,7 +531,6 @@ fn a_400_after_dropping_images_goes_on_down_the_ladder() -> Result<(), String> {
     let first = Some(history_with_image());
     let (host, outcome, requests) = run_with(replies, 5, true, first, Fake::default())?;
     assert_eq!(requests.len(), 4);
-    assert_eq!(host.dropped, 1);
     assert_eq!(host.prefixes, vec![true, false]);
     assert_eq!(
         messages(&requests[2]),
@@ -889,4 +905,51 @@ fn a_clean_or_truncated_stream_is_classified_by_its_end() -> Result<(), String> 
     assert_eq!(accumulated, "ok\n\nlong", "later rounds are separated");
     assert_eq!(host.deltas, vec!["ok".to_string(), "\n\nlong".into()]);
     Ok(())
+}
+
+#[test]
+fn final_usage_is_metadata_with_or_without_done() -> Result<(), ErrorKind> {
+    let sse = |data: &str| chunk(&format!("data: {data}\n\n"));
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":72}}"#;
+    for (tail, expected) in [
+        (vec![sse(usage), sse("[DONE]")], Some(72)),
+        (vec![Ok(format!("data: {usage}").into_bytes())], Some(72)),
+        (vec![sse("[DONE]")], None),
+    ] {
+        let mut chunks = vec![
+            sse(&content_chunk("ok").to_string()),
+            sse(r#"{"choices":[{"finish_reason":"stop"}],"usage":null}"#),
+        ];
+        chunks.extend(tail);
+        let mut host = Fake::default();
+        let out = tauri::async_runtime::block_on(consume_round(
+            futures_util::stream::iter(chunks),
+            &mut String::new(),
+            &mut host,
+        ))?;
+        assert_eq!(out.prompt_tokens, expected);
+        assert_eq!(out.end, RoundEnd::Clean);
+        assert_eq!(host.deltas.concat(), "ok");
+        assert_eq!(out.text, "ok");
+    }
+    Ok(())
+}
+
+/// Exercise the shared parser and per-chunk persistence without a window.
+pub(crate) async fn consume_stored<S, B, E>(
+    stream: S,
+    dir: &std::path::Path,
+    row: i64,
+    accumulated: &mut String,
+) -> Result<RoundOutput, ErrorKind>
+where
+    S: futures_util::Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    let conn = crate::chat_store::open_db(dir).map_err(|_| ErrorKind::Protocol)?;
+    let mut host = Fake {
+        storage: Some((conn, row)),
+        ..Fake::default()
+    };
+    consume_round(stream, accumulated, &mut host).await
 }

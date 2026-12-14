@@ -142,6 +142,9 @@ pub struct ChatMessageRow {
     /// views without the extracted document text.
     #[serde(serialize_with = "crate::attachments::serialize_views")]
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// A remote user message with file placeholders and no local records.
+    #[serde(skip)]
+    pub synced_document: bool,
 }
 
 /// What a produced artifact is: a file inside the user's folders (opened in
@@ -202,10 +205,17 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_column(conn, "messages", "tool_trace", "TEXT")?;
     ensure_column(conn, "messages", "attachments", "TEXT")?;
     ensure_column(conn, "messages", "shares", "TEXT")?;
+    ensure_column(
+        conn,
+        "messages",
+        "synced_document",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     // The edit tables.
     crate::message_edit::migrate(conn)?;
     // Subagent runs.
     crate::subagents::store::migrate(conn)?;
+    crate::compaction::boundary::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
     crate::message_uuid::migrate(conn)?;
@@ -1122,7 +1132,7 @@ pub fn list_conversations(
 }
 
 /// Column list read by [`map_message_row`] (order matters).
-const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, sync_revision";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, sync_revision, synced_document";
 
 fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::Error> {
     let status: String = row.get(7)?;
@@ -1149,6 +1159,7 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
             .get::<_, Option<String>>(14)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
+        synced_document: row.get(16)?,
     })
 }
 
@@ -2840,6 +2851,30 @@ mod tests {
             "2099-12-01",
             messages,
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn synced_document_tracks_remote_revisions_of_the_same_message() -> rusqlite::Result<()> {
+        let conn = Connection::open_in_memory()?;
+        ensure_schema(&conn)?;
+        let conv = insert_conversation(&conn, "nan", "Original")?;
+        let id = insert_user_message(&conn, conv, "original", &[])?;
+        let mut remote = export_messages(&conn, conv)?;
+        let tx = conn.unchecked_transaction()?;
+        for (text, revision, synced) in [
+            ("[Attached file: report.txt]", 1, true),
+            ("[Attached file: report.txt]", 1, true),
+            ("removed", 2, false),
+        ] {
+            remote[0].content = text.into();
+            crate::message_uuid::reconcile(&tx, conv, &remote)?;
+            let row = &list_messages(&tx, conv)?[0];
+            assert_eq!(
+                (row.id, row.sync_revision, row.synced_document),
+                (id, revision, synced)
+            );
+        }
         Ok(())
     }
 

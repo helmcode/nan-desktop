@@ -18,7 +18,7 @@ const scope = globalThis as unknown as {
 scope.addEventListener("message", (event) => {
   const { kind, bytes, max } = event.data;
   extractInWorkerKinds(kind, bytes, max).then(
-    (text) => scope.postMessage({ ok: true, text }),
-    () => scope.postMessage({ ok: false }),
+    (result) => scope.postMessage(result),
+    () => scope.postMessage(null),
   );
 });

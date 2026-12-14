@@ -5,6 +5,19 @@ export type Kind = typeof kinds[number];
 export type Link = { kind: Kind; id: string };
 export type Project = { id: string; title: string; links: Link[] };
 
+function titleKey(title: string): string {
+  // Fold both forms of sharp S to SS and both Greek sigmas to Σ.
+  // Dotless ı stays distinct from i under locale-independent case folding.
+  return title.normalize("NFKC").trim().toLowerCase()
+    .replace(/[^ı]+/gu, part => part.toUpperCase()).normalize("NFKC");
+}
+
+export function hasProjectTitle(projects: Project[], title: string, exceptId: string | null = null): boolean {
+  if (!title) return false;
+  const candidate = titleKey(title);
+  return projects.some(p => p.id !== exceptId && titleKey(p.title) === candidate);
+}
+
 function key(profileId: string, realm: string) {
   if (!profileId || !realm) throw Error("No active account");
   return `helmcode.projects.v1:${profileId}:${realm}`;

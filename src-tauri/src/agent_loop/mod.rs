@@ -19,6 +19,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::chat::{self, ErrorKind, RoundParser, ToolCall};
+use crate::chat_store::ChatMessageRow;
+use crate::context::{TurnBudget, request::Session};
 use crate::sse::{flush_sse_buffer, parse_sse_buffer};
 use crate::turn::{self, RoundEnd, TurnEndReason};
 
@@ -33,18 +35,11 @@ pub struct Config {
     pub base: String,
     /// The bearer key for that base.
     pub key: String,
-    pub model: String,
-    /// The tools offered on every round but the last.
-    pub tools: Vec<Value>,
+    /// The request, tools and context state for this run alone.
+    pub session: Session,
     /// Rounds `0..max_rounds` offer tools; round `max_rounds` offers none,
     /// so the model has to answer in text.
     pub max_rounds: usize,
-    /// The first request's messages (system prompt and history), the prefix
-    /// [`Host::prefix`] rebuilds on a retry.
-    pub messages: Vec<Value>,
-    /// Whether `messages` replays earlier tool traces: a 400 on round 0 is
-    /// first retried without them.
-    pub replayed_traces: bool,
     /// The waits before each retry of a request that failed with a
     /// transient error (a 429, a 5xx or a transport failure), per round.
     /// Empty: a transient error fails the run at once.
@@ -117,13 +112,13 @@ pub struct Outcome {
 /// order: per round `before_round`, then after the first accepted response
 /// `begin_reply` once, `on_text`/`flush` while the round streams,
 /// `dispatch` per tool call and `after_round`; `finish` once at the end.
-/// `prefix`, `drop_images` and `images_rejected` only run on a 400.
+/// `text_prefix` rebuilds the retained history for an image retry.
 pub trait Host: Send {
     /// What [`run`] returns.
     type Output;
 
-    /// A round is about to be sent; `messages` is the live request.
-    fn before_round(&mut self, messages: &mut Vec<Value>);
+    /// A round is about to be sent. The host can append live messages.
+    fn before_round(&mut self, session: &mut Session);
 
     /// The first request was accepted (2xx): start the reply. Returns its
     /// id, which also namespaces the call ids the app synthesizes.
@@ -137,21 +132,25 @@ pub trait Host: Send {
     /// text and at the end of every round.
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind>;
 
+    /// Chat replies budget results against their turn. Standalone children
+    /// keep the raw results of their allowlisted tools.
+    fn tracker(&mut self) -> Option<&mut turn::TurnTracker> {
+        None
+    }
+
     /// Run one tool call.
-    fn dispatch(&mut self, call: &ToolCall) -> impl Future<Output = ToolResult> + Send;
+    fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        budget: &TurnBudget,
+    ) -> impl Future<Output = ToolResult> + Send;
 
     /// A tool round completed: `trace` is the reply's stored tool exchange
     /// so far (see [`turn::trace_after_round`]).
     fn after_round(&mut self, trace: &[Value]);
 
-    /// The request prefix for a retry (the counterpart of
-    /// [`Config::messages`]), with or without the replayed tool traces.
-    fn prefix(&mut self, traces: bool) -> Vec<Value>;
-
-    /// A request with image parts got a 400: from now on [`Host::prefix`]
-    /// sends text stand-ins. Returns the `(message id, attachment id)` of
-    /// the images that request sent.
-    fn drop_images(&mut self) -> Vec<(i64, String)>;
+    /// Rebuild the text-only prefix after skipping trimmed rows.
+    fn text_prefix(&mut self, kept: &[ChatMessageRow], traces: bool) -> Vec<Value>;
 
     /// The retry without images got past the 400: those images were the
     /// cause.
@@ -168,12 +167,28 @@ pub trait Host: Send {
 }
 
 /// What one streamed round produced.
-struct RoundOutput {
+pub(crate) struct RoundOutput {
+    pub(crate) prompt_tokens: Option<u64>,
+    skipped_calls: bool,
     /// This round's text only (sent back with its tool calls).
     text: String,
     tool_calls: Vec<ToolCall>,
     /// How the stream ended (clean, truncated by length, or cut).
     end: RoundEnd,
+}
+
+impl RoundOutput {
+    pub(crate) fn turn_end(&self, offer_tools: bool, final_round: bool) -> Option<TurnEndReason> {
+        if self.end == RoundEnd::Clean && self.skipped_calls && self.tool_calls.is_empty() {
+            return Some(TurnEndReason::Interrupted);
+        }
+        turn::turn_end_after_round(
+            self.end,
+            !self.tool_calls.is_empty(),
+            offer_tools,
+            final_round,
+        )
+    }
 }
 
 /// Run the model ↔ tool rounds until the model answers in text, the round
@@ -183,25 +198,12 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         client,
         base,
         key,
-        model,
-        tools: mut offered_tools,
+        mut session,
         max_rounds,
-        mut messages,
-        replayed_traces,
         retry_delays,
     } = config;
-    // Where the history ends and this reply's own tool rounds begin.
-    let mut prefix_len = messages.len();
-    let mut traces_dropped = !replayed_traces;
-    // A vision model rejected an image itself (400): retried once with the
-    // text stand-ins instead of the image parts.
-    let mut images_dropped = false;
-    // The images of that request: flagged only once the stand-in retry
-    // gets past the 400 (otherwise the image was not the cause).
-    let mut pending_rejected: Option<Vec<(i64, String)>> = None;
-    // That request also carried browser screenshots (then the culprit is
-    // unknown and no attachment image is flagged).
-    let mut rejected_had_screenshots = false;
+    let profile = session.meter.profile.clone();
+    let mut completed_calls = 0;
     let mut reply: Option<i64> = None;
     let mut accumulated = String::new();
     let mut failed: Option<ErrorKind> = None;
@@ -209,85 +211,45 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
     // This reply's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<Value> = Vec::new();
 
-    'rounds: for round in 0..=max_rounds {
-        // The last round offers no tools: the model must answer in text.
+    for round in 0..=max_rounds {
         let final_round = round == max_rounds;
-        let mut offer_tools = !final_round && !offered_tools.is_empty();
+        if let Some(tracker) = host.tracker() {
+            session.begin_round(tracker);
+        }
+        host.before_round(&mut session);
         let mut retries_used = 0;
-        host.before_round(&mut messages);
-        // A 400 is retried (see `turn::retry_after_400`): first without the
-        // replayed traces (round 0), then without tools (a server without
-        // tool calling rejects `tools`; never offered again this reply).
-        let response = loop {
-            let no_tools: &[Value] = &[];
-            let tools_now = if offer_tools {
-                offered_tools.as_slice()
-            } else {
-                no_tools
-            };
-            let response = match post_completion(
-                &client,
-                &base,
-                &key,
-                &chat::request_body(&model, &messages, tools_now),
+        let result = session
+            .send(
+                round,
+                max_rounds,
+                |kept, traces| host.text_prefix(kept, traces),
+                |body| {
+                    let (client, base, key) = (&client, &base, &key);
+                    async move { post_completion(client, base, key, &body).await }
+                },
+                |response| {
+                    let after = match response {
+                        Ok(reply) if is_transient(reply.status().as_u16()) => retry_after(reply),
+                        Err(_) => None,
+                        _ => return None,
+                    };
+                    retry_wait(&retry_delays, &mut retries_used, after)
+                },
+                |event| {
+                    if !profile.is_empty() {
+                        crate::telemetry::record(Some(&profile), event);
+                    }
+                },
             )
-            .await
-            {
-                Ok(response) => response,
-                Err(err) => {
-                    if let Some(wait) = retry_wait(&retry_delays, &mut retries_used, None) {
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
-                    failed = Some(err);
-                    break 'rounds;
-                }
-            };
-            let status = response.status().as_u16();
-            if let Some(images) =
-                chat::rejection_to_persist(&mut pending_rejected, status, rejected_had_screenshots)
-            {
-                host.images_rejected(&images);
-            }
-            if status != 400 {
-                if !(200..300).contains(&status) {
-                    if is_transient(status) {
-                        let after = retry_after(&response);
-                        if let Some(wait) = retry_wait(&retry_delays, &mut retries_used, after) {
-                            tokio::time::sleep(wait).await;
-                            continue;
-                        }
-                    }
-                    failed = Some(chat::classify_chat_status(status));
-                    break 'rounds;
-                }
-                break response;
-            }
-            if !images_dropped && crate::attachments::has_media_parts(&messages) {
-                images_dropped = true;
-                // No more screenshots this reply: the model rejected images.
-                crate::browser::tools::drop_screenshot_tool(&mut offered_tools);
-                pending_rejected = Some(host.drop_images());
-                swap_prefix(&mut messages, &mut prefix_len, host.prefix(!traces_dropped));
-                // This reply's browser screenshots are images too.
-                rejected_had_screenshots = crate::browser::stub_screenshots(&mut messages) > 0;
-                continue;
-            }
-            match turn::retry_after_400(round, offer_tools, traces_dropped, replayed_traces) {
-                turn::Retry400::WithoutTraces => {}
-                turn::Retry400::WithoutTools => {
-                    offered_tools.clear();
-                    offer_tools = false;
-                }
-                turn::Retry400::GiveUp => {
-                    failed = Some(chat::classify_chat_status(status));
-                    break 'rounds;
-                }
-            }
-            // Both retries send the plain history on round 0.
-            if round == 0 && !traces_dropped {
-                traces_dropped = true;
-                swap_prefix(&mut messages, &mut prefix_len, host.prefix(false));
+            .await;
+        if let Some(images) = session.rejected.take() {
+            host.images_rejected(&images);
+        }
+        let (response, offer_tools) = match result {
+            Ok(reply) => reply,
+            Err(kind) => {
+                failed = Some(kind);
+                break;
             }
         };
         let reply_id = match reply {
@@ -312,12 +274,8 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                     break;
                 }
             };
-        if let Some(reason) = turn::turn_end_after_round(
-            round_out.end,
-            !round_out.tool_calls.is_empty(),
-            offer_tools,
-            final_round,
-        ) {
+        session.meter.finish(round_out.prompt_tokens);
+        if let Some(reason) = round_out.turn_end(offer_tools, final_round) {
             ended = Some(reason);
             break;
         }
@@ -326,44 +284,39 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         turn::uniquify_call_ids(&mut round_out.tool_calls, reply_id, round);
 
         // ---- run the requested tools, feed results back -------------------
-        let round_text = if round_out.text.is_empty() {
-            Value::Null
-        } else {
-            Value::String(round_out.text.clone())
-        };
-        let requested: Vec<Value> = round_out
-            .tool_calls
-            .iter()
-            .map(|call| {
-                serde_json::json!({
-                    "id": call.id,
-                    "type": "function",
-                    "function": { "name": call.name, "arguments": call.arguments },
-                })
-            })
-            .collect();
-        messages.push(serde_json::json!({
-            "role": "assistant",
-            "content": round_text,
-            "tool_calls": requested,
-        }));
+        session.messages.push(chat::live_tool_calls(
+            &round_out.text,
+            &round_out.tool_calls,
+        ));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
         // In-app browser screenshots, sent after the round's tool messages
         // as user image parts (a tool message cannot carry an image).
         let mut screenshots: Vec<String> = Vec::new();
         for call in &round_out.tool_calls {
-            let result = host.dispatch(call).await;
+            let result = host.dispatch(call, &session.budget).await;
+            completed_calls += 1;
             screenshots.extend(result.screenshot);
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": result.content,
-            }));
-            results.push(result.content);
+            if let Some(tracker) = host.tracker() {
+                results.push(session.push_result(call, result.content, tracker));
+            } else {
+                session.messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": result.content,
+                }));
+                results.push(result.content);
+            }
+        }
+        if round_out.skipped_calls {
+            crate::context::note_skipped_calls(&mut session.messages);
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
-        crate::browser::attach_screenshots(&mut messages, &screenshots, !images_dropped);
+        crate::browser::attach_screenshots(
+            &mut session.messages,
+            &screenshots,
+            !session.images_dropped,
+        );
         // The round is complete (every call has its result): the host keeps
         // it per round, so a stopped run keeps the rounds that finished;
         // only the newest rounds within the replay budget are kept, and an
@@ -373,50 +326,57 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         // Near the cap, tell the model how many steps are left so it wraps
         // up cleanly instead of stopping mid-action (live request only, not
         // stored in the trace).
-        turn::append_note(&mut messages, host.budget_note(round + 1, max_rounds));
+        turn::append_note(
+            &mut session.messages,
+            host.budget_note(round + 1, max_rounds),
+        );
     }
 
-    // A failure after tool work was done keeps the reply and lets the user
-    // continue (`interrupted`); a cut before anything arrived is a plain
-    // network failure (nothing to keep or continue).
-    let mut kept_error: Option<ErrorKind> = None;
-    if let Some(kind) = failed
-        && reply.is_some()
-        && turn::keeps_reply_on_error(kind, !trace.is_empty())
-    {
-        failed = None;
-        kept_error = Some(kind);
-        ended = Some(TurnEndReason::Interrupted);
-    }
-    if failed.is_none()
-        && let Some(kind) = turn::cut_outcome(ended, &accumulated, trace.is_empty())
-    {
-        failed = Some(kind);
-    }
-    let end = match (failed, reply) {
-        (Some(kind), reply) => End::Failed { reply, kind },
-        (None, Some(reply)) => End::Kept {
-            reply,
-            reason: ended.unwrap_or(TurnEndReason::Completed),
-            error: kept_error,
-        },
-        (None, None) => End::Failed {
-            reply: None,
-            kind: ErrorKind::Protocol,
-        },
+    let outcome = match failed {
+        Some(kind) => Err(kind),
+        None => Ok(ended.unwrap_or(TurnEndReason::Completed)),
     };
     host.finish(Outcome {
-        end,
+        end: End::classify(reply, &accumulated, completed_calls, outcome),
         text: accumulated,
     })
 }
 
-/// Replace the request prefix (system prompt and history) with `prefix`,
-/// keeping everything after it, and remember where the new one ends.
-fn swap_prefix(messages: &mut Vec<Value>, prefix_len: &mut usize, prefix: Vec<Value>) {
-    let new_len = prefix.len();
-    *messages = chat::rebase_messages(messages, *prefix_len, prefix);
-    *prefix_len = new_len;
+impl End {
+    /// Completed work can outlive an oversized round that left no replay trace.
+    pub(crate) fn classify(
+        reply: Option<i64>,
+        text: &str,
+        completed_calls: usize,
+        outcome: Result<TurnEndReason, ErrorKind>,
+    ) -> Self {
+        let Some(id) = reply else {
+            return Self::Failed {
+                reply,
+                kind: outcome.err().unwrap_or(ErrorKind::Protocol),
+            };
+        };
+        let (reason, error) = match outcome {
+            Err(kind) if turn::keeps_reply_on_error(kind, completed_calls > 0) => {
+                (TurnEndReason::Interrupted, Some(kind))
+            }
+            Err(kind) => return Self::Failed { reply, kind },
+            Ok(TurnEndReason::Interrupted) => {
+                (TurnEndReason::Interrupted, Some(ErrorKind::Protocol))
+            }
+            Ok(reason) => {
+                if let Some(kind) = turn::cut_outcome(Some(reason), text, completed_calls == 0) {
+                    return Self::Failed { reply, kind };
+                }
+                (reason, None)
+            }
+        };
+        Self::Kept {
+            reply: id,
+            reason,
+            error,
+        }
+    }
 }
 
 /// POST one chat-completions request; transport failures are classified,
@@ -499,7 +459,8 @@ where
         }
     }
     let finish_reason = parser.finish_reason().map(str::to_string);
-    let (tail, tool_calls) = parser.finish();
+    let prompt_tokens = parser.prompt_tokens;
+    let (tail, tool_calls, skipped_calls) = parser.finish();
     if !tail.is_empty() {
         push_delta(host, tail, &mut text, accumulated);
     }
@@ -507,7 +468,16 @@ where
     // not cover).
     host.flush(accumulated)?;
     let end = turn::round_end(finished, finish_reason.as_deref());
+    if end == RoundEnd::Clean
+        && skipped_calls
+        && tool_calls.is_empty()
+        && accumulated.trim().is_empty()
+    {
+        return Err(ErrorKind::Protocol);
+    }
     Ok(RoundOutput {
+        prompt_tokens,
+        skipped_calls,
         text,
         tool_calls,
         end,
