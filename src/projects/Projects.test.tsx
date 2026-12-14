@@ -98,6 +98,30 @@ it("persists projects by profile and realm, rejects blank or duplicate names and
   expect(readProjects("helmcode", "ana:org1")).toMatchObject([{ title: "Beta", links: [] }]);
 });
 
+it("rejects canonically equivalent project names and keeps distinct accents", () => {
+  setup();
+  create("Café");
+  click("All projects");
+  click("New project");
+  nameProject("Cafe\u0301");
+  expect(button("Create").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("already have a project");
+  nameProject("Cafe");
+  expect(button("Create").hasAttribute("disabled")).toBe(false);
+});
+
+it("folds case when renaming a project and excludes its own title", () => {
+  setup();
+  create("Straße");
+  click("All projects");
+  create("Beta");
+  click("Rename");
+  nameProject(" STRASSE ");
+  expect(button("Save").hasAttribute("disabled")).toBe(true);
+  nameProject("BETA");
+  expect(button("Save").hasAttribute("disabled")).toBe(false);
+});
+
 it("links and opens chats, videos and chat images without persisting paths or messages", async () => {
   const view = setup();
   create("Launch");

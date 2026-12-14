@@ -67,6 +67,7 @@ base64 = "0.23"
 icu_normalizer = "2"
 # Unicode case folding for literal searches in attached documents and tool outputs.
 unicase = "2.10"
+unicode-segmentation = "1"
 # Shared skills (S4): content hash of a bundle (share link + the offline
 # cache file name). Already in the tree transitively.
 sha2 = "0.11"

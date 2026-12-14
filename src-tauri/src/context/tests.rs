@@ -87,17 +87,11 @@ fn overflow_preserves_the_reader_id_of_an_older_preview() -> Result<(), &'static
     let id = output_id(&reply.messages[1])?.to_owned();
     reply.single(1, 10_000);
     let latest = reply.messages[2..].to_vec();
-    assert!(super::trim::mask_with_budget(
-        &mut reply.messages,
-        &mut reply.budget
-    ));
+    assert!(super::trim::mask(&mut reply.messages, &mut reply.budget));
     assert_eq!(output_id(&reply.messages[1])?, id);
     assert_eq!(reply.budget.store.get(&id).map(str::len), Some(20_000));
     assert_eq!(&reply.messages[2..], latest.as_slice());
-    assert!(!super::trim::mask_with_budget(
-        &mut reply.messages,
-        &mut reply.budget
-    ));
+    assert!(!super::trim::mask(&mut reply.messages, &mut reply.budget));
     Ok(())
 }
 
@@ -111,7 +105,7 @@ fn declined_calls_survive_skipped_call_notes_and_both_masks() {
     reply.next();
     let mut overflow = reply.messages.clone();
     overflow.push(chat::live_tool_calls("", &[call(1, "read_file")]));
-    assert!(super::trim::mask(&mut overflow));
+    assert!(super::trim::mask(&mut overflow, &mut TurnBudget::default()));
     assert!(text(&overflow[1]).contains("Do not retry"));
 
     for i in 1..=17 {
@@ -119,7 +113,7 @@ fn declined_calls_survive_skipped_call_notes_and_both_masks() {
     }
     assert_eq!(reply.tracker.masked_batches, 1);
     assert!(text(&reply.messages[1]).contains("Do not retry"));
-    super::trim::mask(&mut reply.messages);
+    super::trim::mask(&mut reply.messages, &mut TurnBudget::default());
     assert!(text(&reply.messages[1]).contains("Do not retry"));
 }
 

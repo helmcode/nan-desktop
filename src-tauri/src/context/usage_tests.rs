@@ -167,8 +167,8 @@ fn trim_keeps_system_tail_pairs_and_last_round() {
     live.extend(exchange("new"));
     let original = live.clone();
     assert!(crate::attachments::has_media_parts(&original));
-    assert!(trim::mask(&mut live));
-    assert!(!trim::mask(&mut live));
+    assert!(trim::mask(&mut live, &mut super::TurnBudget::default()));
+    assert!(!trim::mask(&mut live, &mut super::TurnBudget::default()));
     for i in [1, 2] {
         assert_ne!(live[i]["content"], original[i]["content"]);
         assert_eq!(live[i]["tool_call_id"], original[i]["tool_call_id"]);
@@ -208,7 +208,7 @@ fn mask_preserves_file_and_browser_declines_without_tool_text() {
     live.extend(ordinary);
     live.extend(exchange("latest"));
     let original = live.clone();
-    assert!(trim::mask(&mut live));
+    assert!(trim::mask(&mut live, &mut super::TurnBudget::default()));
     for i in [1, 2] {
         assert_eq!(live[i]["tool_call_id"], original[i]["tool_call_id"]);
         assert_eq!(
@@ -221,7 +221,7 @@ fn mask_preserves_file_and_browser_declines_without_tool_text() {
         "[Earlier tool result hidden to save context.]"
     );
     assert_eq!(live[6..], original[6..]);
-    assert!(!trim::mask(&mut live));
+    assert!(!trim::mask(&mut live, &mut super::TurnBudget::default()));
 }
 
 #[test]
@@ -236,7 +236,7 @@ fn mask_preserves_declines_with_only_the_app_budget_note() {
         let latest = exchange("latest");
         live.extend_from_slice(&latest);
 
-        assert!(trim::mask(&mut live));
+        assert!(trim::mask(&mut live, &mut super::TurnBudget::default()));
         assert_eq!(
             live[1]["content"],
             "[Earlier tool result hidden to save context.]"
@@ -246,7 +246,7 @@ fn mask_preserves_declines_with_only_the_app_budget_note() {
             "[The user declined this action. Do not retry it. Ask the user how to proceed.]"
         );
         assert_eq!(live[3..], latest);
-        assert!(!trim::mask(&mut live));
+        assert!(!trim::mask(&mut live, &mut super::TurnBudget::default()));
     }
 }
 
@@ -275,7 +275,7 @@ fn mask_distinguishes_declined_image_saves_from_generation_and_other_save_errors
         }
         live.extend(exchange("latest"));
 
-        assert!(trim::mask(&mut live));
+        assert!(trim::mask(&mut live, &mut super::TurnBudget::default()));
         assert_eq!(
             live[1]["content"],
             "[Earlier tool result hidden to save context.]"
@@ -285,7 +285,7 @@ fn mask_distinguishes_declined_image_saves_from_generation_and_other_save_errors
             "[The image was generated. The user declined the proposed copy. The image was not saved to the requested path. Do not retry the save.]",
             "outside={outside}, with_note={with_note}"
         );
-        assert!(!trim::mask(&mut live));
+        assert!(!trim::mask(&mut live, &mut super::TurnBudget::default()));
     }
 }
 
@@ -409,6 +409,49 @@ fn overflow_recovers_before_images_or_tools_and_counts_each_attempt() {
     assert_eq!(script.events[0].props["bucket"], "gt100");
     assert_ne!(script.events[2].props["bucket"], "gt100");
     assert_eq!(script.stages(), ["received", "recovered"]);
+}
+
+#[test]
+fn overflow_keeps_output_handles_and_declines_after_rebasing() -> Result<(), &'static str> {
+    let mut session = session(false);
+    let mut tracker = turn::TurnTracker::start("nan", "m", false);
+    let calls = ["read_file", "write_file"].map(|name| chat::ToolCall {
+        id: name.into(),
+        name: name.into(),
+        arguments: "{}".into(),
+    });
+    session.begin_round(&mut tracker);
+    session.messages.push(chat::live_tool_calls("", &calls));
+    let output = "x".repeat(20_000);
+    session.push_result(&calls[0], output.clone(), &mut tracker);
+    let declined = chat::outcome_for_model(Err(crate::tools::Rejection::new("declined", "no")));
+    session.push_result(&calls[1], declined, &mut tracker);
+    super::note_skipped_calls(&mut session.messages);
+    session.begin_round(&mut tracker);
+    let latest = exchange("latest");
+    session.messages.extend_from_slice(&latest);
+    session.begin_round(&mut tracker);
+
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 2, &[(400, OVER), (200, "")]),
+        Ok(true)
+    );
+    let live = &session.messages[session.messages.len() - 6..];
+    assert_eq!(&live[3..], latest);
+    assert!(
+        live[2]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Do not retry"))
+    );
+    let id = live[1]["content"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("[Hidden: "))
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or("missing output handle")?;
+    assert_eq!(session.budget.store.get(id), Some(output.as_str()));
+    assert_eq!(tracker.truncated_outputs, 1);
+    Ok(())
 }
 
 #[test]
@@ -686,7 +729,7 @@ fn replay_and_mask_savings_can_spare_the_oldest_turn() {
     let mut expected = history();
     let mut masked = exchange("old");
     masked.extend(exchange("new"));
-    trim::mask(&mut masked);
+    trim::mask(&mut masked, &mut super::TurnBudget::default());
     expected.extend(masked);
     let target = usage::request(&expected, &tools());
     session.meter.window = Some((target * 5).div_ceil(4));

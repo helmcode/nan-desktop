@@ -14,13 +14,13 @@ use crate::{
 /// One reply. Only the outgoing projection can change during retries.
 pub struct Session {
     pub meter: Meter,
+    pub budget: TurnBudget,
     pub messages: Vec<Value>,
     pub images_dropped: bool,
     pub rejected: Option<Vec<(i64, String)>>,
     tools: Vec<Value>,
     plain: Option<Vec<Value>>,
     prefix_len: usize,
-    pub budget: TurnBudget,
     skipped: usize,
     include_usage: bool,
     usage_accepted: bool,
@@ -60,6 +60,8 @@ impl Session {
         Self::new(meter, messages, plain, tools, include_usage)
     }
 
+    /// Only live results count toward the budget. A retry can move the
+    /// boundary between history and this reply before new results arrive.
     pub fn begin_round(&mut self, tracker: &mut turn::TurnTracker) {
         self.budget
             .begin_round(&mut self.messages[self.prefix_len..], tracker);
@@ -104,8 +106,7 @@ impl Session {
                 usage::request(&self.messages[start..], &[]),
             )
         });
-        let masked =
-            trim::mask_with_budget(&mut self.messages[self.prefix_len..], &mut self.budget);
+        let masked = trim::mask(&mut self.messages[self.prefix_len..], &mut self.budget);
         let changed = masked || self.plain.is_some();
         self.drop_traces();
         let to_free = budget.map(|(needed, before)| {

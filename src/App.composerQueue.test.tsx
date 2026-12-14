@@ -116,6 +116,70 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+describe("composer drafts", () => {
+  it("resumes an unsent chat from history without filling a new chat", async () => {
+    resetTauri({ ...handlers(), conversation_create: () => 9 });
+    renderApp();
+    await screen.findByText("hola");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    await type("Mis apuntes 島");
+    fireEvent.click(screen.getByRole("button", { name: "Informe" }));
+    await screen.findByText("hola");
+    expect(composer().value).toBe("");
+    fireEvent.click(newChat);
+    expect(composer().value).toBe("");
+    expect(invokedWith("conversation_create")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Mis apuntes 島/ }));
+    expect(composer().value).toBe("Mis apuntes 島");
+    await pressEnter();
+    expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 9, content: "Mis apuntes 島" });
+    expect(screen.queryByRole("button", { name: /Borrador.*Mis apuntes 島/ })).toBeNull();
+  });
+
+  it("starts each new chat empty and keeps the source conversation's draft", async () => {
+    resetTauri({ ...handlers(), conversation_create: () => 9 });
+    renderApp();
+    await screen.findByText("hola");
+    await type("Borrador 島");
+
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    expect(screen.queryByText("hola")).toBeNull();
+    expect(composer().value).toBe("");
+    await type("Sin enviar");
+    fireEvent.click(newChat);
+    expect(composer().value).toBe("");
+    await type("Otro mensaje");
+    await pressEnter();
+    expect(sent()).toEqual(["Otro mensaje"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Informe" }));
+    await screen.findByText("hola");
+    expect(composer().value).toBe("Borrador 島");
+  });
+
+  it("restores each draft when switching between existing conversations", async () => {
+    conversations.push({ id: 5, title: "Notas", updated_at: "", last_message: null });
+    otherRows = [row(60, "user", "apuntes", null, 5)];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("hola");
+    await type("Primer borrador");
+    fireEvent.click(screen.getByRole("button", { name: "Notas" }));
+    await screen.findByText("apuntes");
+    expect(composer().value).toBe("");
+    await type("Segundo borrador");
+    fireEvent.click(screen.getByRole("button", { name: "Informe" }));
+    await screen.findByText("hola");
+    expect(composer().value).toBe("Primer borrador");
+    fireEvent.click(screen.getByRole("button", { name: "Notas" }));
+    await screen.findByText("apuntes");
+    expect(composer().value).toBe("Segundo borrador");
+  });
+});
+
 describe("composer queue while a reply runs", () => {
   it("keeps the composer usable and queues instead of sending", async () => {
     await startStreaming();

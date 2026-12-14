@@ -12,7 +12,7 @@ const LIVE_BUDGET_TOKENS: usize = 50_000;
 const MASK_TARGET_TOKENS: usize = 25_000;
 pub(crate) const MAX_ROUND_CALLS: usize = 32;
 
-pub(super) fn skipped_note() -> String {
+pub(super) fn skipped_calls_note() -> String {
     format!(
         "\n\n[Note from the app: Calls beyond the limit of {MAX_ROUND_CALLS} were not run. Request only the remaining calls in smaller batches.]"
     )
@@ -24,7 +24,7 @@ pub(crate) fn note_skipped_calls(messages: &mut [Value]) {
         && last["role"] == "tool"
         && let Value::String(text) = &mut last["content"]
     {
-        text.push_str(&skipped_note());
+        text.push_str(&skipped_calls_note());
     }
 }
 
@@ -120,18 +120,6 @@ fn marker(entry: &Entry, id: Option<&str>, compact: bool) -> String {
 }
 
 impl TurnBudget {
-    /// An overflow trim replaces the live result. Keep any existing handle
-    /// and never store the replacement as if it were the original output.
-    pub(super) fn overflow_marker(&mut self, index: usize) -> Option<String> {
-        let i = self
-            .entries
-            .binary_search_by_key(&index, |e| e.index)
-            .ok()?;
-        let entry = &mut self.entries[i];
-        entry.shown = Shown::Compact;
-        entry.id.as_deref().map(|id| marker(entry, Some(id), true))
-    }
-
     pub(crate) fn dispatch_reader(&self, call: &ToolCall) -> Option<String> {
         (call.name == read_output::TOOL_NAME)
             .then(|| read_output::run(&self.store, &call.arguments))
@@ -236,6 +224,25 @@ impl TurnBudget {
         }
     }
 
+    /// Keep a stored output reachable when an overflow trims the live suffix.
+    /// An existing compact marker needs no further change.
+    pub(super) fn compact_result(&mut self, live: &mut [Value], index: usize) -> Option<bool> {
+        let i = self
+            .entries
+            .binary_search_by_key(&index, |e| e.index)
+            .ok()?;
+        if self.entries[i].shown == Shown::Compact {
+            return Some(false);
+        }
+        if self.hide(live, i, true).is_some() {
+            return Some(true);
+        }
+        // The caller supplies a stub for short results. Never store that
+        // stub as the original output during a later masking batch.
+        self.entries[i].shown = Shown::Compact;
+        None
+    }
+
     /// Replace older result `i` by its marker when that saves tokens, and
     /// return the tokens saved.
     fn hide(&mut self, live: &mut [Value], i: usize, compact: bool) -> Option<usize> {
@@ -252,12 +259,16 @@ impl TurnBudget {
         let text = message["content"].as_str()?;
         let old = tokens(text.chars().count());
         if entry.shown == Shown::Result {
-            // A generic output handle would hide the user's refusal.
-            if super::trim::is_declined(text) {
-                let marker = super::trim::COMPACT_DECLINED;
-                message["content"] = marker.into();
+            if super::trim::decline_marker(text).is_some() {
+                // Preserve the refusal within the compact marker's ten tokens.
+                let declined = super::trim::COMPACT_DECLINED;
+                let new = tokens(declined.chars().count());
+                if new >= old {
+                    return None;
+                }
+                message["content"] = declined.into();
                 entry.shown = Shown::Compact;
-                return Some(old - tokens(marker.len()));
+                return Some(old - new);
             }
             // Only reserve space for a result if its marker would save tokens.
             if tokens(marker(entry, Some(""), compact).chars().count() + ID_CHARS) >= old {
