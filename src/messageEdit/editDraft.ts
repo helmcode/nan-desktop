@@ -80,6 +80,7 @@ export function shownAsPending(draft: EditDraft): PendingAttachment[] {
       size: file.size,
       previewPath: file.path,
       status: "ready",
+      truncated: file.truncated,
     }),
   );
   return [...kept, ...draft.added];

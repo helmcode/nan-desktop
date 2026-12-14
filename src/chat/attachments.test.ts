@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
-const pdf = vi.hoisted(() => ({ destroy: vi.fn(async () => {}) }));
+const pdf = vi.hoisted(() => ({
+  destroy: vi.fn(async () => {}),
+  items: vi.fn((n: number) => [{ str: `Page ${n} line`, hasEOL: true }, { str: "end" }]),
+}));
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => ({
     promise: Promise.resolve({
       numPages: 2,
       getPage: async (n: number) => ({
-        getTextContent: async () => ({
-          items: [{ str: `Page ${n} line`, hasEOL: true }, { str: "end" }],
-        }),
+        getTextContent: async () => ({ items: pdf.items(n) }),
       }),
     }),
     destroy: pdf.destroy,
@@ -21,12 +22,13 @@ vi.mock("mammoth", () => {
   return { ...api, default: api };
 });
 
+import { wholePrefix } from "./textLimits";
 import * as XLSX from "xlsx";
 import {
   MAX_DOC_CHARS,
   stagedAsPending,
   attachmentPayload,
-  capForCore,
+  pendingAsMessageAttachments,
   withTimeout,
   clipboardImages,
   extractText,
@@ -36,6 +38,119 @@ import {
 } from "./attachments";
 
 describe("attachment helpers", () => {
+  async function extractFile(kind: "text" | "sheet", bytes: Uint8Array) {
+    const extracted = await extractText(kind, bytes);
+    const item = { id: "doc", name: "file", kind, size: bytes.length, previewPath: null, status: "ready", ...extracted } as const;
+    return { payload: attachmentPayload([item])[0], chip: pendingAsMessageAttachments([item])[0] };
+  }
+
+  it("preserves sub-limit emoji and their tail through JSON and chip sizing", async () => {
+    const source = "🌊".repeat(30_000) + "END";
+    const { payload, chip } = await extractFile("text", new TextEncoder().encode(source));
+    expect(JSON.stringify(payload)).not.toMatch(/\\u[dD][89a-fA-F][0-9a-fA-F]{2}/);
+    expect(payload.text).toBe(source);
+    expect(chip.truncated).toBe(false);
+  });
+
+  it("cuts at a whole grapheme within the scalar limit", () => {
+    for (const cluster of ["e\u0301", "👩‍💻", "🇪🇸", "👍🏽", "\r\n"]) {
+      expect(wholePrefix("🌊" + cluster + "x", [...cluster].length)).toBe("🌊");
+    }
+  });
+
+  function chipFlags(texts: string[]) {
+    const items = texts.map((text, i) => ({
+      id: String(i), name: "file", kind: "text", size: text.length, previewPath: null, status: "ready", text,
+    } as const));
+    return pendingAsMessageAttachments(items).map((file) => file.truncated);
+  }
+
+  it("leaves unused message capacity for the next document when a grapheme cannot fit", () => {
+    const texts = ["🌊".repeat(50_000), "a".repeat(50_000), "b".repeat(19_999) + "e\u0301", "x"];
+    expect(chipFlags(texts)).toEqual([false, false, true, false]);
+  });
+
+  it("discounts only whole whitespace graphemes from the message budget", () => {
+    const rest = ["b".repeat(50_000), "c".repeat(20_001)];
+    const prefix = "a".repeat(49_998);
+    expect(chipFlags([prefix + "  ", ...rest])).toEqual([false, false, false]);
+    expect(chipFlags([prefix + "\u0600 ", ...rest])).toEqual([false, false, true]);
+  });
+
+  it("keeps spaces joined to graphemes at PDF page boundaries", async () => {
+    pdf.items.mockReturnValueOnce([{ str: "  \u0301text\u0600  " }]);
+    const result = await extractText("pdf", new Uint8Array([1]));
+    expect(result.text).toBe(" \u0301text\u0600 \n\nPage 2 line\nend");
+  });
+
+  it("flags a cut even when the first omitted character is whitespace", async () => {
+    const prefix = "a".repeat(MAX_DOC_CHARS);
+    const { payload, chip } = await extractFile("text", new TextEncoder().encode(prefix + " END"));
+    expect(chip.truncated).toBe(true);
+    expect(payload.truncated).toBe(true);
+    expect(payload.text).toBe(prefix);
+  });
+
+  it("flags an omitted XLSX row without flagging an exact fit", async () => {
+    const rows = Array.from({ length: 5_000 }, () => ["item"]);
+    for (const overflow of [false, true]) {
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(overflow ? [...rows, ["END"]] : rows), "Data");
+      const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }));
+      const { payload, chip } = await extractFile("sheet", bytes);
+      expect(payload.text?.split("\n")).toHaveLength(5_000);
+      expect(payload.text).not.toContain("END");
+      expect(chip.truncated).toBe(overflow);
+      expect(payload.truncated ?? false).toBe(overflow);
+    }
+  });
+
+  it("keeps A5000 when the only cell in the omitted row is CV5001", async () => {
+    const rows = Array.from({ length: 5_000 }, () => ["item"]);
+    rows[4_999] = ["A5000"];
+    const sheet = XLSX.utils.aoa_to_sheet(rows);
+    XLSX.utils.sheet_add_aoa(sheet, [["END"]], { origin: "CV5001" });
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "Data");
+    const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }));
+    const { payload, chip } = await extractFile("sheet", bytes);
+    expect(chip.truncated).toBe(true);
+    expect(payload.truncated).toBe(true);
+    expect(payload.text?.endsWith("A5000")).toBe(true);
+    expect(payload.text).toBe(rows.flat().join("\n"));
+  });
+
+  it("detects sparse XLSX overflow without a worksheet dimension", async () => {
+    const rows = Array.from({ length: 5_000 }, () => ["item"]);
+    for (const overflow of [false, true]) {
+      const book = XLSX.utils.book_new();
+      const sheet = XLSX.utils.aoa_to_sheet(overflow ? [...rows, [], ["END"]] : rows);
+      XLSX.utils.book_append_sheet(book, sheet, "Data");
+      const zip = XLSX.CFB.read(new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" })), { type: "array" });
+      const file = XLSX.CFB.find(zip, "/xl/worksheets/sheet1.xml");
+      const xml = new TextDecoder().decode(file.content);
+      file.content = new TextEncoder().encode(xml.replace(/<dimension[^>]*\/>/, ""));
+      file.size = file.content.length;
+      const bytes = new Uint8Array(XLSX.CFB.write(zip, { type: "array", fileType: "zip" }));
+      const { payload, chip } = await extractFile("sheet", bytes);
+      expect(payload.text).toBe(rows.flat().join("\n"));
+      expect(chip.truncated).toBe(overflow);
+      expect(payload.truncated ?? false).toBe(overflow);
+    }
+  });
+
+  it("reports a row beyond a gap on a later worksheet", async () => {
+    const { sheetText } = await import("./extractCore");
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["start"]]), "First");
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["item"], [], [], ["END"]]), "Last");
+    const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }));
+    expect(sheetText(bytes, MAX_DOC_CHARS, 2)).toEqual({
+      text: "## Sheet: First\nstart\n\n## Sheet: Last\nitem",
+      truncated: true,
+    });
+  });
+
   it("formats sizes in plain units with the locale's decimal separator", () => {
     expect(formatSize(512, "es")).toBe("512 B");
     expect(formatSize(820 * 1024, "es")).toBe("820 KB");
@@ -43,31 +158,33 @@ describe("attachment helpers", () => {
     expect(formatSize(3.4 * 1024 * 1024, "en")).toBe("3.4 MB");
   });
 
-  it("hands the core at most one character past the cap", () => {
-    expect(capForCore("abc", 5)).toBe("abc");
-    expect(capForCore("abcdefgh", 5)).toBe("abcdef");
+  it("keeps up to the exact scalar cap", () => {
+    expect(wholePrefix("abc", 5)).toBe("abc");
+    expect(wholePrefix("abcdefgh", 5)).toBe("abcde");
   });
 
   it("extracts plain text, PDF pages, Word text and every sheet locally", async () => {
     const enc = new TextEncoder();
-    expect(await extractText("text", enc.encode("hola\u0000 mundo"))).toBe("hola mundo");
-    expect(await extractText("other", enc.encode("{\"a\":1}"))).toBe('{"a":1}');
-    expect(await extractText("pdf", new Uint8Array([1]))).toBe("Page 1 line\nend\n\nPage 2 line\nend");
+    expect((await extractText("text", enc.encode("hola\u0000 mundo"))).text).toBe("hola mundo");
+    expect((await extractText("other", enc.encode("{\"a\":1}"))).text).toBe('{"a":1}');
+    expect((await extractText("pdf", new Uint8Array([1]))).text).toBe("Page 1 line\nend\n\nPage 2 line\nend");
     expect(pdf.destroy).toHaveBeenCalled();
-    expect(await extractText("docx", new Uint8Array([1]))).toBe("Word body text");
-    expect(await extractText("image", new Uint8Array([1]))).toBe("");
+    expect((await extractText("docx", new Uint8Array([1]))).text).toBe("Word body text");
+    expect((await extractText("image", new Uint8Array([1]))).text).toBe("");
 
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["Mes", "Total"], ["Enero", 10]]), "Ventas");
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["x"]]), "Notas");
     const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
-    expect(await extractText("sheet", bytes)).toBe("## Sheet: Ventas\nMes,Total\nEnero,10\n\n## Sheet: Notas\nx");
-    expect(await extractText("sheet", enc.encode("a,b\n1,2"))).toBe("a,b\n1,2");
+    expect((await extractText("sheet", bytes)).text).toBe("## Sheet: Ventas\nMes,Total\nEnero,10\n\n## Sheet: Notas\nx");
+    expect((await extractText("sheet", enc.encode("a,b\n1,2"))).text).toBe("a,b\n1,2");
   });
 
   it("caps long documents for the core", async () => {
     const long = new TextEncoder().encode("z".repeat(MAX_DOC_CHARS * 2));
-    expect((await extractText("text", long)).length).toBe(MAX_DOC_CHARS + 1);
+    const result = await extractText("text", long);
+    expect(result.text).toHaveLength(MAX_DOC_CHARS);
+    expect(result.truncated).toBe(true);
   });
 
   it("finds pasted images and names them when the clipboard gives no name", async () => {
@@ -99,13 +216,13 @@ describe("attachment helpers", () => {
 
   it("decodes CSV and text as UTF-8 without a BOM, or Windows-1252, never mojibake", async () => {
     const utf8 = new TextEncoder().encode("Nombre;Ciudad\nJosé;Cádiz\n");
-    expect(await extractText("sheet", utf8)).toBe("Nombre,Ciudad\nJosé,Cádiz");
+    expect((await extractText("sheet", utf8)).text).toBe("Nombre,Ciudad\nJosé,Cádiz");
     // "José;Cádiz" in Windows-1252 (é = 0xE9, á = 0xE1).
     const cp1252 = new Uint8Array([0x4a, 0x6f, 0x73, 0xe9, 0x3b, 0x43, 0xe1, 0x64, 0x69, 0x7a]);
-    expect(await extractText("sheet", cp1252)).toBe("José,Cádiz");
-    expect(await extractText("text", cp1252)).toBe("José;Cádiz");
+    expect((await extractText("sheet", cp1252)).text).toBe("José,Cádiz");
+    expect((await extractText("text", cp1252)).text).toBe("José;Cádiz");
     const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("añadir")]);
-    expect(await extractText("text", bom)).toBe("añadir");
+    expect((await extractText("text", bom)).text).toBe("añadir");
   });
 
   it("reads only the first rows and columns of a huge sheet", async () => {
@@ -117,11 +234,11 @@ describe("attachment helpers", () => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), "Big");
     const bytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
-    const lines = sheetText(bytes, 1_000_000, 5, 3).split("\n");
+    const lines = sheetText(bytes, 1_000_000, 5, 3).text.split("\n");
     expect(lines).toEqual(["r0,1,2", "r1,1,2", "r2,1,2", "r3,1,2", "r4,1,2"]);
     // The same caps apply to CSV.
     const csv = new TextEncoder().encode(rows.map((r) => r.join(",")).join("\n"));
-    expect(sheetText(csv, 1_000_000, 2, 2).split("\n")).toEqual(["r0,1", "r1,1"]);
+    expect(sheetText(csv, 1_000_000, 2, 2).text.split("\n")).toEqual(["r0,1", "r1,1"]);
   });
 });
 

@@ -106,9 +106,10 @@ describe("rows around the edited message", () => {
 
 describe("chips", () => {
   it("shows the kept attachments, then the added files", () => {
-    const d = draft({ kept: [PHOTO], added: [added("n1", "reading")] });
+    const d = draft({ kept: [PHOTO, { ...NOTES, truncated: true }], added: [added("n1", "reading")] });
     expect(shownAsPending(d)).toEqual([
-      { id: "a1", kind: "image", name: "foto.png", size: 10, previewPath: "/p/a1.jpg", status: "ready" },
+      { id: "a1", kind: "image", name: "foto.png", size: 10, previewPath: "/p/a1.jpg", status: "ready", truncated: false },
+      { id: "d1", kind: "text", name: "notas.md", size: 5, previewPath: null, status: "ready", truncated: true },
       { id: "n1", kind: "text", name: "n1.md", size: 3, previewPath: null, status: "reading", text: "x" },
     ]);
   });

@@ -72,6 +72,21 @@ it("keeps recent projects first, supports several links, rejects duplicate names
   expect(readProjects("helmcode", "ana:orgA")?.map(p => p.links.length)).toEqual([1, 1]);
 });
 
+it("rejects equivalent Unicode names when creating a project from a chat", () => {
+  render(view("test", "orgA"));
+  fireEvent.click(trigger());
+  name("ＩＣＥ");
+  click("Create and add");
+  click("Manage projects, ＩＣＥ");
+  click("New project");
+  const submit = screen.getByRole("button", { name: "Create and add" });
+  name("ice");
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("already have a project");
+  name("ıce");
+  expect(submit.hasAttribute("disabled")).toBe(false);
+});
+
 it("fails visibly on storage errors and preserves unreadable data", () => {
   const ui = render(view("ana", "orgA"));
   vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw Error("full"); });
