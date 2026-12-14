@@ -24,7 +24,7 @@
 //!    response HEADER (the document cannot loosen it) plus a CSP `sandbox`
 //!    directive, and the same policy as a `<meta>` when the document has none
 //!    ([`preview_html`]). No network: `connect-src 'none'`, `default-src
-//!    'none'`, only inline code and `data:` assets.
+//!    'none'`, only inline code, `data:` assets and local media blobs.
 //!
 //! R22: a user's own `.html` / `.htm` file (any granted file the preview
 //! opens, not only a tool website) is ALSO rendered for real, through the
@@ -38,8 +38,8 @@
 //! above never depended on the marker. The marker only proves WHO wrote
 //! the bytes; the isolation (opaque origin, no Tauri bridge, no storage,
 //! no network, no popups, no forms, no top navigation) comes from the
-//! sandbox and the header policy, which apply to every token alike. What a
-//! hostile document can reach is its own bytes, which the user already has.
+//! sandbox and the header policy. Only sites and documents get the save
+//! helper. MCP App views use their own policy under the same sandbox.
 //!
 //! The handler never touches the disk: it only serves bytes the preview
 //! command already read through every grant check. Nothing here logs.
@@ -82,23 +82,43 @@ pub const MAX_VIDEOS: usize = 3;
 /// its hidden frame reports; the ring is the backstop.
 pub const MAX_PROBES: usize = 2;
 
-type Ring = Mutex<VecDeque<(String, Arc<Vec<u8>>)>>;
+/// How many MCP App views (a connector's `ui://` page) the registry keeps
+/// at once. Each carries its own policy, built from the domains its
+/// server declared; the renderer releases each one when its tab closes.
+pub const MAX_APPS: usize = 8;
 
-/// Bytes registered for the sandboxed preview, by random token. Two
-/// classes with their own rings: `sites` (tool websites, pinned by the
-/// `write_website` marker) and `documents` (a user's own HTML, ephemeral).
+/// A registered page: its token, its bytes and the policy it is served
+/// under ([`SITE_CSP`] for every class but the MCP App views).
+struct Entry {
+    token: String,
+    bytes: Arc<Vec<u8>>,
+    csp: Arc<str>,
+}
+
+type Ring = Mutex<VecDeque<Entry>>;
+
+/// Bytes registered for the sandboxed preview, by random token, one ring
+/// per class: `sites` (tool websites, pinned by the `write_website`
+/// marker), `documents` (a user's own HTML), `videos` (assembled video
+/// previews), `probes` (layout-check documents) and `apps` (MCP App views,
+/// each with its own policy). Every class but `sites` is ephemeral.
 #[derive(Default)]
 pub struct SiteRegistry {
     sites: Ring,
     documents: Ring,
     videos: Ring,
     probes: Ring,
+    apps: Ring,
 }
 
-fn push(ring: &Ring, bytes: Vec<u8>, max: usize) -> String {
+fn push(ring: &Ring, bytes: Vec<u8>, csp: Arc<str>, max: usize) -> String {
     let token = uuid::Uuid::new_v4().simple().to_string();
     if let Ok(mut entries) = ring.lock() {
-        entries.push_back((token.clone(), Arc::new(bytes)));
+        entries.push_back(Entry {
+            token: token.clone(),
+            bytes: Arc::new(bytes),
+            csp,
+        });
         while entries.len() > max {
             entries.pop_front();
         }
@@ -106,19 +126,23 @@ fn push(ring: &Ring, bytes: Vec<u8>, max: usize) -> String {
     token
 }
 
-fn find(ring: &Ring, token: &str) -> Option<Arc<Vec<u8>>> {
+fn find(ring: &Ring, token: &str) -> Option<(Arc<Vec<u8>>, Arc<str>)> {
     let entries = ring.lock().ok()?;
     entries
         .iter()
-        .find(|(known, _)| known == token)
-        .map(|(_, bytes)| bytes.clone())
+        .find(|entry| entry.token == token)
+        .map(|entry| (entry.bytes.clone(), entry.csp.clone()))
+}
+
+fn site_csp() -> Arc<str> {
+    Arc::from(SITE_CSP)
 }
 
 impl SiteRegistry {
     /// Register a site's (already gated) bytes; returns its fresh token.
     /// The oldest site is forgotten past [`MAX_SITES`].
     pub fn register(&self, bytes: Vec<u8>) -> String {
-        push(&self.sites, bytes, MAX_SITES)
+        push(&self.sites, bytes, site_csp(), MAX_SITES)
     }
 
     /// R22: register a user's own HTML document (already read through
@@ -126,19 +150,25 @@ impl SiteRegistry {
     /// The oldest document is forgotten past [`MAX_DOCUMENTS`]; tool sites
     /// are never touched.
     pub fn register_document(&self, bytes: Vec<u8>) -> String {
-        push(&self.documents, bytes, MAX_DOCUMENTS)
+        push(&self.documents, bytes, site_csp(), MAX_DOCUMENTS)
     }
 
     /// R-V1: register an assembled video preview (the core built it from
     /// a validated project) in its own ephemeral class; returns its token.
     pub fn register_video(&self, bytes: Vec<u8>) -> String {
-        push(&self.videos, bytes, MAX_VIDEOS)
+        push(&self.videos, bytes, site_csp(), MAX_VIDEOS)
     }
 
     /// R-V1 (round 25): register a layout-check document in its own
     /// ephemeral class; returns its token. Released like a video preview.
     pub fn register_probe(&self, bytes: Vec<u8>) -> String {
-        push(&self.probes, bytes, MAX_PROBES)
+        push(&self.probes, bytes, site_csp(), MAX_PROBES)
+    }
+
+    /// Register an MCP App view with the policy it is served under (the
+    /// header and the meta); returns its token. Released like a document.
+    pub fn register_app(&self, bytes: Vec<u8>, csp: String) -> String {
+        push(&self.apps, bytes, Arc::from(csp), MAX_APPS)
     }
 
     /// R22: forget a document token (its preview closed); R-V1: or a video
@@ -146,10 +176,10 @@ impl SiteRegistry {
     /// token is left alone. Returns whether something was dropped.
     pub fn release_document(&self, token: &str) -> bool {
         let mut dropped = false;
-        for ring in [&self.documents, &self.videos, &self.probes] {
+        for ring in [&self.documents, &self.videos, &self.probes, &self.apps] {
             if let Ok(mut entries) = ring.lock() {
                 let before = entries.len();
-                entries.retain(|(known, _)| known != token);
+                entries.retain(|entry| entry.token != token);
                 dropped |= entries.len() != before;
             }
         }
@@ -160,24 +190,31 @@ impl SiteRegistry {
         let Some(token) = url.strip_prefix(&site_url("")) else {
             return false;
         };
-        valid_token(token) && matches!(self.get(token), Some((_, true)))
+        valid_token(token) && matches!(self.page(token), Some((_, _, true)))
     }
 
-    // Only sites and HTML documents get the save helper.
-    fn get(&self, token: &str) -> Option<(Arc<Vec<u8>>, bool)> {
-        find(&self.sites, token)
-            .or_else(|| find(&self.documents, token))
-            .map(|bytes| (bytes, true))
-            .or_else(|| {
-                find(&self.videos, token)
-                    .or_else(|| find(&self.probes, token))
-                    .map(|bytes| (bytes, false))
-            })
+    // Only sites and HTML documents get the save helper and permission to save.
+    fn page(&self, token: &str) -> Option<(Arc<Vec<u8>>, Arc<str>, bool)> {
+        [
+            (&self.sites, true),
+            (&self.documents, true),
+            (&self.videos, false),
+            (&self.probes, false),
+            (&self.apps, false),
+        ]
+        .into_iter()
+        .find_map(|(ring, can_save)| find(ring, token).map(|(bytes, csp)| (bytes, csp, can_save)))
     }
 
-    /// Forget every site, document and video (a realm switch).
+    /// Forget every site, document, video, probe and view (a realm switch).
     pub fn clear(&self) {
-        for ring in [&self.sites, &self.documents, &self.videos, &self.probes] {
+        for ring in [
+            &self.sites,
+            &self.documents,
+            &self.videos,
+            &self.probes,
+            &self.apps,
+        ] {
             if let Ok(mut entries) = ring.lock() {
                 entries.clear();
             }
@@ -238,16 +275,16 @@ fn after_open_tag(html: &str, name: &str) -> Option<usize> {
     None
 }
 
-/// The document with [`SITE_CSP`] as a `<meta http-equiv>` at the very top
-/// of its head, ONLY when it declares none of its own (the response header
-/// enforces [`SITE_CSP`] regardless, and policies only ever tighten). The
-/// meta goes right after `<head>`, else after `<html>`, else after the
-/// doctype (the parser opens an implicit head there), else first.
-pub(crate) fn preview_html(html: &str, can_save: bool) -> String {
+/// The document with `csp` (the policy its token is served under) as a
+/// `<meta http-equiv>` at the very top of its head, ONLY when it declares
+/// none of its own (the response header enforces `csp` regardless, and
+/// policies only ever tighten). Insert the meta and optional save helper
+/// after `<head>`, else after `<html>`, else after the doctype, else first.
+pub(crate) fn preview_html(html: &str, csp: &str, can_save: bool) -> String {
     let meta = if has_csp_meta(html) {
         String::new()
     } else {
-        format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{SITE_CSP}\">")
+        format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">")
     };
     let helper = if can_save {
         concat!("<script>", include_str!("site_download.js"), "</script>")
@@ -285,11 +322,11 @@ pub fn respond(registry: &SiteRegistry, method: &str, path: &str) -> http::Respo
     if token.is_empty() || token.contains('/') {
         return not_found();
     }
-    let Some((bytes, can_save)) = registry.get(token) else {
+    let Some((bytes, csp, can_save)) = registry.page(token) else {
         return not_found();
     };
     let body = match std::str::from_utf8(&bytes) {
-        Ok(html) => preview_html(html, can_save).into_bytes(),
+        Ok(html) => preview_html(html, &csp, can_save).into_bytes(),
         Err(_) => bytes.to_vec(),
     };
     http::Response::builder()
@@ -297,7 +334,7 @@ pub fn respond(registry: &SiteRegistry, method: &str, path: &str) -> http::Respo
         .header("Content-Type", "text/html; charset=utf-8")
         .header(
             "Content-Security-Policy",
-            format!("{SITE_CSP}; sandbox allow-scripts"),
+            format!("{csp}; sandbox allow-scripts"),
         )
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
@@ -309,10 +346,6 @@ pub fn respond(registry: &SiteRegistry, method: &str, path: &str) -> http::Respo
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn with_csp_meta(html: &str) -> String {
-        preview_html(html, false)
-    }
 
     const SITE: &str = "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">\
 <title>Pan</title></head><body><h1>Pan</h1><script>document.title='x'</script></body></html>";
@@ -335,7 +368,7 @@ mod tests {
             assert!(!reg.allows_download(&site_url(&token)));
             assert_eq!(
                 body(&respond(&reg, "GET", &format!("/{token}"))),
-                with_csp_meta(SITE)
+                preview_html(SITE, SITE_CSP, false)
             );
         }
         reg.release_document(&doc);
@@ -363,7 +396,7 @@ mod tests {
 
     #[test]
     fn injects_the_meta_at_the_top_of_the_head_when_the_document_has_none() {
-        let out = with_csp_meta(SITE);
+        let out = preview_html(SITE, SITE_CSP, false);
         let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{SITE_CSP}\">");
         assert!(out.starts_with(&format!(
             "<!doctype html><html lang=\"es\"><head>{meta}<meta charset"
@@ -377,17 +410,24 @@ mod tests {
     fn places_the_meta_where_the_parser_opens_the_head_without_a_head_tag() {
         let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{SITE_CSP}\">");
         assert_eq!(
-            with_csp_meta("<HTML><body>hi</body></HTML>"),
+            preview_html("<HTML><body>hi</body></HTML>", SITE_CSP, false),
             format!("<HTML>{meta}<body>hi</body></HTML>")
         );
         assert_eq!(
-            with_csp_meta("<!DOCTYPE html><p>hi"),
+            preview_html("<!DOCTYPE html><p>hi", SITE_CSP, false),
             format!("<!DOCTYPE html>{meta}<p>hi")
         );
-        assert_eq!(with_csp_meta("<p>hi</p>"), format!("{meta}<p>hi</p>"));
+        assert_eq!(
+            preview_html("<p>hi</p>", SITE_CSP, false),
+            format!("{meta}<p>hi</p>")
+        );
         // <header> is not <head>; <html> follows the doctype.
         assert_eq!(
-            with_csp_meta("<!doctype html><html><body><header>x</header>"),
+            preview_html(
+                "<!doctype html><html><body><header>x</header>",
+                SITE_CSP,
+                false
+            ),
             format!("<!doctype html><html>{meta}<body><header>x</header>")
         );
     }
@@ -395,7 +435,7 @@ mod tests {
     #[test]
     fn keeps_the_documents_own_policy_untouched() {
         let own = "<html><head><META HTTP-EQUIV='Content-Security-Policy' content=\"default-src 'none'\"></head></html>";
-        assert_eq!(with_csp_meta(own), own);
+        assert_eq!(preview_html(own, SITE_CSP, false), own);
     }
 
     #[test]
@@ -416,6 +456,7 @@ mod tests {
         assert!(!csp.contains("allow-same-origin"));
         assert_eq!(headers["X-Content-Type-Options"], "nosniff");
         assert_eq!(headers["Cache-Control"], "no-store");
+        assert_eq!(body(&response), preview_html(SITE, SITE_CSP, true));
         assert!(body(&response).contains("site-download"));
         assert!(body(&response).ends_with(&SITE[SITE.find("<title>").unwrap()..]));
     }
@@ -494,6 +535,7 @@ mod tests {
         assert!(csp.contains("connect-src 'none'"), "no network");
         assert!(csp.contains("script-src 'unsafe-inline'"), "scripts run");
         assert!(!csp.contains("allow-same-origin"));
+        assert_eq!(body(&response), preview_html(SITE, SITE_CSP, true));
         assert!(body(&response).contains("site-download"));
         assert!(body(&response).ends_with(&SITE[SITE.find("<title>").unwrap()..]));
     }
@@ -510,6 +552,7 @@ mod tests {
         let registry = SiteRegistry::default();
         let token = registry.register_document(html.clone().into_bytes());
         let served = body(&respond(&registry, "GET", &format!("/{token}")));
+        assert_eq!(served, preview_html(&html, SITE_CSP, true));
         assert!(served.ends_with(&html[html.find("<style>").unwrap()..]));
         assert!(served.ends_with("<p id=\"end\">THE END</p></body></html>"));
     }
@@ -640,6 +683,51 @@ mod tests {
         registry.clear();
         assert_eq!(
             respond(&registry, "GET", &format!("/{}", probes[MAX_PROBES + 1])).status(),
+            404
+        );
+    }
+
+    #[test]
+    fn an_app_is_served_under_its_own_policy_released_and_bounded() {
+        let registry = SiteRegistry::default();
+        let site = registry.register(SITE.as_bytes().to_vec());
+        let policy = "default-src 'none'; connect-src https://api.example.com";
+        let app = registry.register_app(
+            b"<html><head></head><p>app</p></html>".to_vec(),
+            policy.into(),
+        );
+        let response = respond(&registry, "GET", &format!("/{app}"));
+        assert_eq!(response.status(), 200);
+        let csp = response.headers()["Content-Security-Policy"]
+            .to_str()
+            .unwrap();
+        assert_eq!(csp, format!("{policy}; sandbox allow-scripts"));
+        assert!(body(&response).contains(&format!("content=\"{policy}\"")));
+        assert!(!registry.allows_download(&site_url(&app)));
+        assert!(!body(&response).contains("site-download"));
+        // A site keeps the closed policy.
+        let response = respond(&registry, "GET", &format!("/{site}"));
+        let csp = response.headers()["Content-Security-Policy"]
+            .to_str()
+            .unwrap();
+        assert!(csp.starts_with(SITE_CSP));
+        assert!(registry.release_document(&app));
+        assert_eq!(respond(&registry, "GET", &format!("/{app}")).status(), 404);
+        let tokens: Vec<String> = (0..MAX_APPS + 1)
+            .map(|i| registry.register_app(format!("<p>{i}</p>").into_bytes(), policy.into()))
+            .collect();
+        assert_eq!(
+            respond(&registry, "GET", &format!("/{}", tokens[0])).status(),
+            404
+        );
+        assert_eq!(
+            respond(&registry, "GET", &format!("/{}", tokens[MAX_APPS])).status(),
+            200
+        );
+        assert_eq!(respond(&registry, "GET", &format!("/{site}")).status(), 200);
+        registry.clear();
+        assert_eq!(
+            respond(&registry, "GET", &format!("/{}", tokens[MAX_APPS])).status(),
             404
         );
     }

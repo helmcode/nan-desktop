@@ -1,6 +1,7 @@
 //! The outside-content guard: conversations whose current task fed web
-//! pages to the model. In Automatic, file changes and commands ask in such
-//! a conversation until the user's next message
+//! pages or connector results to the model. In Automatic, file changes,
+//! commands and connector tools that write ask in such a conversation
+//! until the user's next message
 //! ([`super::Context::guard`]). In memory only.
 
 use std::collections::HashSet;
@@ -13,7 +14,8 @@ pub struct BrowsingGuard {
 }
 
 impl BrowsingGuard {
-    /// A browser result was fed to the model in this conversation.
+    /// A web page or a connector result was fed to the model in this
+    /// conversation.
     pub fn mark(&self, conversation_id: i64) {
         if let Ok(mut browsed) = self.browsed.lock() {
             browsed.insert(conversation_id);
@@ -35,7 +37,7 @@ impl BrowsingGuard {
         }
     }
 
-    /// Did the current task of this conversation browse the web? No
+    /// Did the current task of this conversation read outside content? No
     /// conversation reads as "no"; a poisoned lock reads as "yes" (fail
     /// closed).
     pub fn active(&self, conversation_id: Option<i64>) -> bool {

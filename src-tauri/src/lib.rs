@@ -28,6 +28,8 @@ mod chat_store;
 // Older attachments of long conversations: references and read_attachment.
 mod compaction;
 mod conn_test;
+// MCP connectors (issue #99): Settings → Connectors and their sessions.
+mod connectors;
 mod context;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
@@ -68,10 +70,10 @@ mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
 mod realm;
-// Local skills (T14/S1): store, bundle validation and the context block.
+// Skills: local store, bundle validation, the context block, the team
+// library and the save_chat_as_skill tool.
 mod skills;
-// Shared skills (S4): org library API passthrough + offline team cache.
-mod skills_team;
+use skills::team as skills_team;
 // Subagents: the task tool, child runs, their store and live events.
 mod subagents;
 // Incremental SSE parser shared by the streaming chat surface.
@@ -205,6 +207,7 @@ fn profiles_load(app: AppHandle) -> Result<ProfileOverview, String> {
     let dir = profiles_dir(&app)?;
     let store = profile::load_or_seed(&dir)?;
     purge_legacy_credentials();
+    connectors::sync_in_background(&app);
     store_overview(&store)
 }
 
@@ -311,6 +314,7 @@ pub fn run() {
         .manage(memory::MemoryState::default())
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
+        .manage(connectors::apps::Results::default())
         .manage(browser::BrowserState::default())
         .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
@@ -363,6 +367,7 @@ pub fn run() {
             // Browser extension (F1): the local IPC server the native host
             // relay connects to. Background; never fails startup.
             native_host::init(app);
+            connectors::init(app.handle());
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
@@ -452,10 +457,15 @@ pub fn run() {
             memory::memory_set_mode,
             memory::memory_sync,
             skills::skills_list,
+            skills::skills_unreadable,
             skills::skills_create,
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
+            skills::import::skills_import,
+            skills::import::skills_add_files,
+            skills::import::skills_remove_file,
+            skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
             skills_team::skills_team_parse_draft,
             skills_team::skills_team_cache_load,
@@ -464,6 +474,8 @@ pub fn run() {
             skills_team::skills_team_cache_get,
             skills_team::skills_team_cache_clear,
             skills_team::skills_team_link,
+            skills_team::skills_team_use,
+            skills_team::skills_team_stop_using,
             artifacts::artifacts_request,
             artifacts::artifact_share,
             notifications::notify_unseen,
@@ -530,7 +542,17 @@ pub fn run() {
             native_host::extension_status,
             native_host::extension_store_url,
             // Browser extension UX (F5).
-            tools::tools_set_browser_backend
+            tools::tools_set_browser_backend,
+            // MCP connectors (issue #99).
+            connectors::commands::connectors_list,
+            connectors::commands::connectors_save,
+            connectors::commands::connectors_change,
+            connectors::commands::connectors_authorize,
+            connectors::commands::connectors_authorize_cancel,
+            connectors::history::connectors_call_history,
+            connectors::apps::connectors_app_open,
+            connectors::apps::connectors_app_call,
+            connectors::apps::connectors_app_open_link
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -331,13 +331,19 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         Ok(())
     }
 
-    async fn dispatch(&mut self, call: &ToolCall, budget: &TurnBudget) -> ToolResult {
+    async fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        budget: &TurnBudget,
+        _reply_id: i64,
+        _images_allowed: bool,
+    ) -> ToolResult {
         self.tool_calls += 1;
         let progress = self.progress(Phase::Tool, Some(call.name.clone()));
         self.io.update(progress);
         ToolResult {
             content: self.run_tool(call, budget).await,
-            screenshot: None,
+            image: None,
         }
     }
 

@@ -2,8 +2,9 @@
 // `skills_team_request` is answered by a per-test API route table (the
 // "fetch mock" of /api/auth/me and /api/skills), and the cache commands
 // mirror the Rust cache semantics (skills_team.rs): storing a list purges
-// every cached bundle no longer listed as approved, a bundle can only be
-// cached or read while listed as approved, clearing keeps the links.
+// every skill in use no longer listed as served, with its bundle and its
+// switch; a bundle is cached only for a skill in use ("Use" puts it in use)
+// and read only while served; clearing keeps the links.
 
 import type { Skill } from "../skills/skills";
 import type { CacheView, ShareLink, TeamMeta, TeamSkill } from "../skills/team";
@@ -104,6 +105,7 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
     cached: {} as Record<string, unknown>,
     bundles: {} as Record<string, TeamSkill>,
     links: {} as Record<string, ShareLink>,
+    adopted: [] as string[],
   };
   const requests: ApiRequest[] = [];
   const calls: string[] = [];
@@ -113,6 +115,7 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
     skills: state.skills.map((row) => ({ ...row })),
     cached: { ...state.cached },
     links: { ...state.links },
+    adopted: [...state.adopted],
   });
   // skills_team.rs `is_served`: approved, or an approved version still
   // served while a newer submission is pending again; never hidden.
@@ -144,8 +147,9 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
       calls.push("store_list");
       state.etag = (args?.etag as string | null) ?? null;
       state.skills = (args?.skills as TeamMeta[]).map((row) => ({ ...row }));
+      state.adopted = state.adopted.filter((id) => approved(id));
       for (const id of Object.keys(state.cached)) {
-        if (!approved(id)) {
+        if (!state.adopted.includes(id)) {
           delete state.cached[id];
           delete state.bundles[id];
         }
@@ -154,25 +158,23 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
     },
     skills_team_cache_put: (args: Args) => {
       calls.push("put");
-      const wire = args?.skill as TeamMeta & { files?: Array<{ path: string; content: string }> };
-      // Rust deserializes a WireSkill: no `files` is an argument error.
-      if (!Array.isArray(wire?.files)) throw "invalid args `skill` for command `skills_team_cache_put`: missing field `files`";
-      const listed = approved(wire.id);
-      if (!listed) throw { code: "not_found" };
-      const md = wire.files.find((f) => f.path === "SKILL.md")?.content ?? "";
-      const skill: TeamSkill = {
-        id: wire.id,
-        title: listed.title,
-        description: listed.description,
-        author_name: listed.author_name,
-        instructions: body(md),
-        references: wire.files
-          .filter((f) => f.path.startsWith("references/"))
-          .map((f) => ({ name: f.path.slice("references/".length), content: f.content })),
-      };
-      state.bundles[wire.id] = skill;
-      state.cached[wire.id] = listed.updated_at;
-      return skill;
+      return cache(args?.skill, "skills_team_cache_put", false);
+    },
+    skills_team_use: (args: Args) => {
+      calls.push("use");
+      const request = args?.request as { profile_id?: string; skill?: unknown } | undefined;
+      if (typeof request?.profile_id !== "string") throw "invalid args `request` for command `skills_team_use`: missing field `profile_id`";
+      cache(request.skill, "skills_team_use", true);
+      return view();
+    },
+    skills_team_stop_using: (args: Args) => {
+      calls.push("stop_using");
+      const request = args?.request as { profile_id?: string; id?: string } | undefined;
+      const id = String(request?.id);
+      state.adopted = state.adopted.filter((other) => other !== id);
+      delete state.cached[id];
+      delete state.bundles[id];
+      return view();
     },
     skills_team_cache_get: (args: Args) => {
       const id = String(args?.id);
@@ -185,6 +187,7 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
       state.skills = [];
       state.cached = {};
       state.bundles = {};
+      state.adopted = [];
       return undefined;
     },
     skills_team_link: (args: Args) => {
@@ -200,6 +203,33 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
       return localBundleOf(skill);
     },
   };
+
+  /** Validate a fetched bundle; cache it when the skill is (or is being
+   *  put) in use, as skills_team.rs `put` / `adopt` do. */
+  function cache(raw: unknown, command: string, adopt: boolean): TeamSkill {
+    const wire = raw as TeamMeta & { files?: Array<{ path: string; content: string }> };
+    // Rust deserializes a WireSkill: no `files` is an argument error.
+    if (!Array.isArray(wire?.files)) throw `invalid args \`skill\` for command \`${command}\`: missing field \`files\``;
+    const listed = approved(wire.id);
+    if (!listed) throw { code: "not_found" };
+    const md = wire.files.find((f) => f.path === "SKILL.md")?.content ?? "";
+    const skill: TeamSkill = {
+      id: wire.id,
+      title: listed.title,
+      description: listed.description,
+      author_name: listed.author_name,
+      instructions: body(md),
+      references: wire.files
+        .filter((f) => f.path.startsWith("references/"))
+        .map((f) => ({ name: f.path.slice("references/".length), content: f.content })),
+    };
+    if (adopt && !state.adopted.includes(wire.id)) state.adopted.push(wire.id);
+    if (state.adopted.includes(wire.id)) {
+      state.bundles[wire.id] = skill;
+      state.cached[wire.id] = listed.updated_at;
+    }
+    return skill;
+  }
 
   return { handlers, state, requests, calls };
 }

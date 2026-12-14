@@ -37,6 +37,7 @@ pub(crate) fn reconcile(
     let parents = crate::subagents::store::run_parents(tx, conversation)?;
     let mut intact_replies = HashMap::new();
     let mut intact_turn = false;
+    let mut keep_untracked_report = false;
     let mut discarded_runs = Vec::new();
     {
         let mut stmt = tx.prepare(
@@ -54,7 +55,7 @@ pub(crate) fn reconcile(
                         crate::subagents::child::result_run_id(&row.get::<_, String>("content")?);
                     let anchor = match run.and_then(|run| parents.get(&run)) {
                         Some(parent) => intact_replies.get(parent).copied(),
-                        None => intact_turn.then_some(gap),
+                        None => keep_untracked_report.then_some(gap),
                     };
                     let Some(parent_gap) = anchor else {
                         discarded_runs.extend(run);
@@ -73,11 +74,19 @@ pub(crate) fn reconcile(
                 intact_turn = unchanged && (prompt || (intact_turn && gap == index));
                 matched[index] = Some((id, unchanged));
                 gap = index + 1;
+                // Without a recorded parent, require an intact turn with a reply.
+                // A pull can supply the first reply after a local report.
+                keep_untracked_report = intact_turn
+                    && (!prompt
+                        || messages
+                            .get(gap)
+                            .is_some_and(|next| next.role == "assistant"));
                 if intact_turn && !prompt && !parents.is_empty() {
                     intact_replies.insert(id, gap);
                 }
             } else {
                 intact_turn = false;
+                keep_untracked_report = false;
                 removed.push(id);
             }
         }
@@ -116,6 +125,7 @@ pub(crate) fn reconcile(
              tool_trace = CASE WHEN ?7 THEN tool_trace END,
              attachments = CASE WHEN ?7 THEN attachments END,
              shares = CASE WHEN ?7 THEN shares END,
+             connector_calls = CASE WHEN ?7 THEN connector_calls END,
              synced_document = CASE WHEN ?7 THEN synced_document ELSE ?9 END
          WHERE id = ?10",
     )?;

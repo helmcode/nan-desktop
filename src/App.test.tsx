@@ -215,18 +215,22 @@ describe("chat shell", () => {
     expect(screen.queryByRole("button", { name: "Listen" })).toBeNull();
   });
 
-  it("offers file chips for files inside working folders only (S21)", async () => {
+  it("counts and previews only recorded files, even when the reply mentions other paths", async () => {
     resetTauri(
       chatHandlers([
         row(1, "user", "make a pdf"),
-        row(2, "assistant", "Saved to `/Users/ana/Proyecto/report.pdf`, not /etc/x.pdf"),
+        {
+          ...row(2, "assistant", "Read `/Users/ana/Proyecto/notes.pdf` and skipped /etc/x.pdf"),
+          artifacts: [{ path: "/Users/ana/Proyecto/report.pdf", kind: "file" }],
+        },
       ]),
     );
     renderApp("en");
-    const files = await screen.findByRole("button", { name: /^Files\s*\d/, expanded: false });
+    const files = await screen.findByRole("button", { name: /^Files\s*1$/, expanded: false });
     expect(screen.queryByRole("button", { name: "Open preview: report.pdf" })).toBeNull();
     fireEvent.click(files);
     expect(await screen.findByRole("button", { name: "Open preview: report.pdf" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open preview: notes.pdf" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open preview: x.pdf" })).toBeNull();
   });
 
@@ -377,6 +381,7 @@ describe("Settings as a surface (round 14, S2)", () => {
       "Memory",
       "Language",
       "Skills",
+      "Connectors",
     ]);
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
     expect(within(nav).getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");

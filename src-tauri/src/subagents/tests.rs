@@ -420,7 +420,7 @@ fn attachment_delegation_reads_only_the_parent_conversation()
             name: read_attachment::TOOL_NAME.into(),
             arguments: json!({"id":id, "conversation_id":other}).to_string(),
         };
-        let result = tauri::async_runtime::block_on(host.dispatch(&call, &budget));
+        let result = tauri::async_runtime::block_on(host.dispatch(&call, &budget, other, false));
         serde_json::from_str::<Value>(&result.content)
     };
     let page = read("parent")?;

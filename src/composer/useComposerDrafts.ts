@@ -28,11 +28,10 @@ export function useComposerDrafts() {
     return [{ key: item.key, title: titleFromFirstMessage(title) }];
   });
 
-  const currentKey = useRef(activeKey);
-  // Message loads can finish before React commits a draft selection.
+  // Message loads can finish before React commits the selection.
   const activeConvRef = useRef<number | null>(null);
+  const currentKey = useRef(activeKey);
   useLayoutEffect(() => {
-    // Selection and the first send can commit together.
     currentKey.current = activeKey;
     activeConvRef.current = draft.conversationId;
   }, [activeKey, draft.conversationId]);

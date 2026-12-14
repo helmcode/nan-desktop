@@ -76,13 +76,11 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
 }
 
 /// What a tool call returned to the model.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolResult {
     /// The tool message content.
     pub content: String,
-    /// A browser screenshot (image data URL), sent after the round's tool
-    /// messages as a user image part.
-    pub screenshot: Option<String>,
+    /// A browser or connector image, sent only in the live request.
+    pub image: Option<crate::browser::ToolImage>,
 }
 
 /// How a run ended.
@@ -138,11 +136,18 @@ pub trait Host: Send {
         None
     }
 
+    /// Notify the host when a retry omits tools, before the request is sent.
+    fn on_tools_skipped(&self) -> impl Fn() + Send + Sync + 'static {
+        || {}
+    }
+
     /// Run one tool call.
     fn dispatch(
         &mut self,
         call: &ToolCall,
         budget: &TurnBudget,
+        reply_id: i64,
+        images_allowed: bool,
     ) -> impl Future<Output = ToolResult> + Send;
 
     /// A tool round completed: `trace` is the reply's stored tool exchange
@@ -203,6 +208,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         retry_delays,
     } = config;
     let profile = session.meter.profile.clone();
+    let on_tools_skipped = host.on_tools_skipped();
     let mut completed_calls = 0;
     let mut reply: Option<i64> = None;
     let mut accumulated = String::new();
@@ -224,6 +230,9 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                 max_rounds,
                 |kept, traces| host.text_prefix(kept, traces),
                 |body| {
+                    if !final_round && body.get("tools").is_none() {
+                        on_tools_skipped();
+                    }
                     let (client, base, key) = (&client, &base, &key);
                     async move { post_completion(client, base, key, &body).await }
                 },
@@ -289,13 +298,14 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
             &round_out.tool_calls,
         ));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
-        // In-app browser screenshots, sent after the round's tool messages
-        // as user image parts (a tool message cannot carry an image).
-        let mut screenshots: Vec<String> = Vec::new();
+        // Tool messages cannot carry images. Send them after the round.
+        let mut images = Vec::new();
         for call in &round_out.tool_calls {
-            let result = host.dispatch(call, &session.budget).await;
+            let result = host
+                .dispatch(call, &session.budget, reply_id, !session.images_dropped)
+                .await;
             completed_calls += 1;
-            screenshots.extend(result.screenshot);
+            images.extend(result.image);
             if let Some(tracker) = host.tracker() {
                 results.push(session.push_result(call, result.content, tracker));
             } else {
@@ -312,11 +322,7 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
-        crate::browser::attach_screenshots(
-            &mut session.messages,
-            &screenshots,
-            !session.images_dropped,
-        );
+        crate::browser::attach_screenshots(&mut session.messages, &images, !session.images_dropped);
         // The round is complete (every call has its result): the host keeps
         // it per round, so a stopped run keeps the rounds that finished;
         // only the newest rounds within the replay budget are kept, and an

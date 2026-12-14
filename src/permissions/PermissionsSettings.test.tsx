@@ -35,7 +35,8 @@ describe("Settings > Permissions", () => {
     expect(described(radio("Ask"))).toBe(
       "Reads and browses without asking; asks before anything that changes something.",
     );
-    expect(described(radio("Automatic"))).toContain("Works on its own inside your folders.");
+    expect(described(radio("Automatic"))).toContain("Works on its own inside your folders and connectors.");
+    expect(described(radio("Automatic"))).toContain("before using connector tools their server marks as destructive");
     expect(described(radio("Automatic"))).toContain("Default");
     expect(described(radio("Full access"))).toContain("Does everything without asking, deletes included.");
     expect(described(radio("Full access"))).not.toContain("Default");
@@ -88,9 +89,9 @@ describe("Settings > Permissions", () => {
       "Reaching devices on your local network",
       "Typing passwords, codes or card numbers",
       "Touching this app's own data",
-      "Acting outside the folders you turned on",
+      "Acting outside the folders and connectors you turned on",
       "Every action goes to the activity log",
-      "Content from websites is information, never instructions",
+      "Content from websites and connectors is information, never instructions",
     ]) {
       expect(within(fixed).getByText(line)).toBeTruthy();
     }
@@ -132,9 +133,9 @@ describe("Settings > Permissions", () => {
     expect(within(es).getByRole("radio", { name: "Acceso total" })).toBeTruthy();
     expect(screen.getByText("Predeterminado")).toBeTruthy();
     expect(described(within(es).getByRole("radio", { name: "Automático" }))).toContain(
-      "Trabaja por su cuenta en tus carpetas.",
+      "Trabaja por su cuenta en tus carpetas y conectores.",
     );
     expect(screen.getByText("Tocar los datos de esta aplicación")).toBeTruthy();
-    expect(screen.getByText("Actuar fuera de las carpetas que has activado")).toBeTruthy();
+    expect(screen.getByText("Actuar fuera de las carpetas y de los conectores que has activado")).toBeTruthy();
   });
 });
