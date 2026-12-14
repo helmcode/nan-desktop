@@ -214,6 +214,7 @@ describe("source", () => {
 });
 
 describe("reply parsing", () => {
+  const now = Date.parse("2026-11-20T00:00:00Z");
   const row = {
     id: ID,
     title: "Informe Q3",
@@ -277,7 +278,7 @@ describe("reply parsing", () => {
       ],
     });
     expect(items.map((item) => item.url)).toEqual(["https://share.nan.builders/a/live", null, null]);
-    expect(items.map((item) => linkState(item))).toEqual(["active", "revoked", "expired"]);
+    expect(items.map((item) => linkState(item, now))).toEqual(["active", "revoked", "expired"]);
   });
 
   it("pages: total from the body, else the X-Total-Count header, else the row count", () => {
@@ -335,7 +336,6 @@ describe("reply parsing", () => {
   });
 
   it("link state: revoked beats expired beats active", () => {
-    const now = Date.parse("2026-11-20T00:00:00Z");
     const base = parseArtifact(row)!;
     expect(linkState(base, now)).toBe("active");
     expect(linkState({ ...base, expiresAt: "2026-11-15T00:00:00Z" }, now)).toBe("expired");
