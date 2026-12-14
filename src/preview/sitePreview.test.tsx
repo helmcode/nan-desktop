@@ -302,17 +302,18 @@ describe("SitePreview", () => {
 
 // The policy the frame runs under is set by the core (a response header and,
 // when the document has none, an injected <meta>); keep its contract honest
-// from here: nothing remote, only inline code and data: assets.
+// from here: nothing remote, only inline code, data: assets and local media blobs.
 describe("the site policy (core source and app config)", () => {
   const core = readFileSync("src-tauri/src/site_preview.rs", "utf8").replace(/\r\n/g, "\n");
   const policy = /pub const SITE_CSP: &str = "([\s\S]*?)";/.exec(core)?.[1]?.replace(/\\\n/g, "") ?? "";
 
-  it("blocks every network load and allows only inline code and data: assets", () => {
+  it("blocks every network load and allows local media blobs", () => {
     for (const directive of [
       "default-src 'none'",
       "script-src 'unsafe-inline' data:",
       "style-src 'unsafe-inline' data:",
       "img-src data:",
+      "media-src data: blob:",
       "connect-src 'none'",
       "frame-src 'none'",
       "form-action 'none'",
@@ -323,8 +324,11 @@ describe("the site policy (core source and app config)", () => {
   });
 
   it("is sent as a header with a sandbox directive, and injected as a meta only when absent", () => {
-    expect(core).toContain('"Content-Security-Policy"');
-    expect(core).toContain("allow-scripts");
+    expect(core).toContain("fn site_csp() -> Arc<str> {\n    Arc::from(SITE_CSP)\n}");
+    for (const ring of ["sites", "documents", "videos", "probes"]) {
+      expect(core).toContain(`push(&self.${ring}, bytes, site_csp(), MAX_`);
+    }
+    expect(core).toContain('"Content-Security-Policy",\n            format!("{csp}; sandbox allow-scripts")');
     expect(core).not.toContain("allow-scripts allow-downloads");
     expect(core).toMatch(/fn preview_html[\s\S]*?if has_csp_meta\(html\) \{\s*String::new\(\)/);
   });

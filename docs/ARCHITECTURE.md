@@ -212,9 +212,39 @@ so a routed image task does not continue blind on the text-only model.
 
 **Sync.** `chat_store::export_messages` uploads `attachments::sync_content`
 (text + `[Attached file: <name>]` / `[Image: <name>]`, never the
-description). `write_remote_conversation` matches a local row
-with attachments by role, timestamp and text prefix, and keeps its local
-text and attachments.
+description). Every row has a persistent UUID, unique within the
+conversation. Local edits replace the SQLite row while retaining the UUID.
+A pull updates matching UUIDs in place so links to local row IDs survive.
+It orders text rows by their position in the snapshot. Local images
+follow the nearest preceding message that survives the pull. A local
+child report stays with its turn only if the prompt and replies through
+the report still match in order.
+NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
+`uuid`. For omitted IDs the desktop reuses local UUIDs along the unchanged
+prefix (role, normalized creation time and projected text) and generates
+fresh IDs for unmatched turns. Explicit UUIDs take priority.
+`write_remote_conversation` restores device-local data only for the same
+UUID, role, normalized creation time and projected text, including
+attachment placeholders. A later edit can replace a same-named file.
+Changing a message revision increments its local `sync_revision`.
+A draft captures that value when opened. The edit transaction checks
+it before removing any rows. Attachment updates reserve the SQLite write
+before reading the attachment list so they cannot restore a removed file.
+
+The desktop limits encoded history responses to 64 MiB for NaN and
+512 MiB for Enterprise. It checks the declared length and each chunk
+before decoding individual conversations. An oversized download leaves
+the local history intact and the migration pending. A mode change that
+merges new data refreshes the sidebar and the open chat.
+
+Uploads and deletions start under the same lock that publishes a mode
+change. Switching to Local cancels prepared writes before dispatch and
+keeps pending deletions for a later sync. In-flight writes can finish.
+Acknowledgements are limited to 4 KiB. Both profiles require
+`accepted` to equal the batch size. NaN also requires `skipped` and
+`evicted`. Enterprise may omit both. Either counter, when present, must
+be zero. A partial acknowledgement keeps the batch pending and the UI
+still receives changes from the pull.
 
 **Older attachments** (`src-tauri/src/compaction/`). Each conversation
 stores a boundary message id (`attachment_trim`). In user messages before
@@ -453,11 +483,19 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   `conversations(id, title, profile_id, created_at, updated_at, remote_id,
   synced_at)`, `messages(id, conversation_id, role, content, model,
   media_path, created_at, status, sources, artifacts, parent_message_id,
-  end_reason, tool_trace, attachments, shares)` and `memory_tombstones`
+  end_reason, tool_trace, attachments, shares, uuid, uuid_snapshot,
+  sync_position, sync_revision)` and
+  `memory_tombstones`
   (`status`: `complete` default, `in_progress` while streaming — T4b;
   `sources`: JSON citation list from web search; `remote_id`/`synced_at`/
-  tombstones: memory sync). The
-  user message is stored before streaming starts; the assistant reply is
+  tombstones: memory sync). `uuid` identifies a message within its
+  conversation. Transcript reads and edits use `COALESCE(sync_position, id)`.
+  Each pull assigns consecutive positions, so new local rows append in ID
+  order. `uuid_snapshot` is a temporary, device-local sync watermark
+  for recovering legacy message UUIDs. A matching pull retires the
+  attempted snapshot. A successful upload clears older markers when it
+  advances the sync watermark. The markers never leave the device.
+  The user message is stored before streaming starts; the assistant reply is
   stored as an in-progress row whose content is overwritten per network
   chunk and finalized on done/stop (see T4b below). Commands:
   `conversation_list(profile_id)` (most recent first, last-message
@@ -930,16 +968,16 @@ result goes back to the model**.
 ### Permission level (`src-tauri/src/permissions/`)
 
 One global setting per account decides when the assistant asks, for files,
-commands, sharing and the browser. Security description: SECURITY.md,
-"Permission level".
+commands, sharing, the browser and connectors. Security description:
+SECURITY.md, "Permission level".
 
 | File | Role |
 |---|---|
 | `level.rs` | `PermissionLevel`: `ask`, `automatic` (default), `full`. Strict `parse` for IPC; an unknown stored value deserializes as `Ask` |
-| `risk.rs` | `Risk`: `Read`, `FileChange`, `MoveOrDelete`, `RunCommand`, `Share`, `BrowserSite`, `BrowserDevtools`, `BrowserSendOrPublish`, `BrowserDelete`, `AlwaysAsk`. `from_kind` maps a `ToolAction` kind (unknown kinds are `AlwaysAsk`); `for_browser` maps a browser step (sign-in, payment, and any step on a local-network or always-ask page, are `AlwaysAsk`) |
+| `risk.rs` | `Risk`: `Read`, `FileChange`, `MoveOrDelete`, `RunCommand`, `Share`, `BrowserSite`, `BrowserDevtools`, `BrowserSendOrPublish`, `BrowserDelete`, `ConnectorRead`, `ConnectorWrite`, `ConnectorDestructive`, `AlwaysAsk`. `from_kind` maps a `ToolAction` kind (unknown kinds are `AlwaysAsk`); `for_browser` maps a browser step (sign-in, payment, and any step on a local-network or always-ask page, are `AlwaysAsk`); `for_connector` maps a connector tool's annotations (destructive wins over read-only) |
 | `decide.rs` | `decide(level, risk, Context { guard, allowed_in_chat })`: the pure decision table, tested cell by cell; returns `Run(Level / AllowedInChat)` or `Ask(Level / Guard)` and the audit detail |
-| `chat_allow.rs` | `ChatAllows`: "Allow in this chat", keyed by conversation, risk and resource (grant id, or page origin in the browser); offered by the core when it registers a card, committed under one lock only while the epoch (account) and conversation are unchanged; in memory only |
-| `guard.rs` | `BrowsingGuard`: conversations whose current task fed browser results to the model; in memory only, a poisoned lock reads as "browsed" |
+| `chat_allow.rs` | `ChatAllows`: "Allow in this chat", keyed by conversation, risk and resource (grant id, page origin in the browser, or connector, server host and tool for a connector tool); offered by the core when it registers a card, committed under one lock only while the epoch (account) and conversation are unchanged; in memory only |
+| `guard.rs` | `BrowsingGuard`: conversations whose current task fed web pages or connector results to the model; in memory only, a poisoned lock reads as "browsed" |
 | `state.rs` | `PermissionsState` (guard + allows) held by `ToolsState`; cleared on a realm switch, per conversation on delete |
 | `store.rs` | `current_level` (an unreadable store reads as `Ask`), `save_level` (audits first), `migrate_level` (the one-shot migration) |
 | `audit.rs` | The audit lines of level changes and "Allow in this chat" |
@@ -950,18 +988,22 @@ changes, commands and console/network capture ask at Ask and run at
 Automatic and Full; moves, deletes, shares and sending, publishing or
 deleting on a website ask at Ask and Automatic and run at Full;
 `AlwaysAsk` (sign-in, payment, local network, the always-ask site list,
-unknown kinds) asks at every level. "Allow in this chat" lets
-`FileChange`, `RunCommand` and `BrowserSendOrPublish` run at any level
-(it is never offered for `MoveOrDelete`, `BrowserDelete`, `Share` or
-`AlwaysAsk`). The guard only matters in Automatic, only for `FileChange`
-and `RunCommand`, and only when no chat allow covers the action: it turns
+unknown kinds) asks at every level. A connector call follows its class:
+`ConnectorRead` like a read, `ConnectorWrite` like a file change,
+`ConnectorDestructive` like a move or delete. "Allow in this chat" lets
+`FileChange`, `RunCommand`, `BrowserSendOrPublish` and `ConnectorWrite`
+run at any level (it is never offered for `MoveOrDelete`,
+`BrowserDelete`, `Share`, `ConnectorDestructive` or `AlwaysAsk`). The
+guard only matters in Automatic, only for `FileChange`, `RunCommand` and
+`ConnectorWrite`, and only when no chat allow covers the action: it turns
 the run into `Ask(Guard)`.
 
 **Guard lifetime.** The browser tool runner marks the conversation
 (`permissions.browsed.mark`) before a browser action runs, so a failed call
-counts too. `chat_send` clears it once a real user message (not a
-"Continue") has been persisted. A deleted conversation and a realm switch
-clear it as well.
+counts too, and a connector call marks it when a result comes back, a
+server error included. `chat_send` clears it once a real user message (not
+a "Continue") has been persisted. A deleted conversation and a realm
+switch clear it as well.
 
 **Storage and migration.** `GrantsStore::permission_level` with the marker
 `permission_level_promoted` in `tools.json`. `grants::parse_store` calls

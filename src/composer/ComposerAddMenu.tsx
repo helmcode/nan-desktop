@@ -1,7 +1,8 @@
 // The composer's "+" button. It opens a menu with "Upload image or file",
-// "View skills" (a submenu that connects or disconnects each skill), "Save as skill" (when the chat has something to save) and
-// "Create an image". While the image mode is on, a chip next to
-// the button shows it and turns it off with one click. Arrow keys move
+// "View skills" (connect or disconnect skills), "Save as skill" (when the
+// chat has something to save), "Create an image" and, when available,
+// "Connectors". While the image mode is on, a chip next to the button
+// shows it and turns it off with one click. Arrow keys move
 // through the menu; Escape or a click outside closes it.
 
 import { useCallback, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -10,6 +11,8 @@ import { useT } from "../i18n";
 import { IconBolt, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
 import { SkillsSubmenu, type SkillsMenu } from "../skills/SkillsSubmenu";
+import { AddConnectorFromMenu, ConnectorsSubmenu } from "../connectors/ConnectorsSubmenu";
+import type { ConnectorView } from "../connectors/types";
 import "./composer.css";
 
 export function ComposerAddMenu({
@@ -20,6 +23,7 @@ export function ComposerAddMenu({
   onUpload,
   onSaveSkill,
   onToggleImage,
+  onManageConnectors,
 }: {
   /** The composer sends to the image generator. */
   imageMode: boolean;
@@ -33,10 +37,14 @@ export function ComposerAddMenu({
   /** Saves the chat as a skill; absent while the chat has nothing to save. */
   onSaveSkill?: () => void;
   onToggleImage: () => void;
+  /** Opens Settings → Connectors; absent: the menu has no Connectors entry. */
+  onManageConnectors?: () => void;
 }) {
   const t = useT();
   const s = t.composerAdd;
   const [open, setOpen] = useState(false);
+  // The connector dialog opened from the menu: adding one, or authorizing `connector`.
+  const [connectorDialog, setConnectorDialog] = useState<{ connector?: ConnectorView } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
@@ -135,7 +143,17 @@ export function ComposerAddMenu({
             <IconImage size={18} />
             <span>{s.createImage}</span>
           </button>
+          {onManageConnectors && (
+            <ConnectorsSubmenu
+              onAdd={choose(() => setConnectorDialog({}))}
+              onAuthorize={(connector) => choose(() => setConnectorDialog({ connector }))()}
+              onManage={choose(onManageConnectors)}
+            />
+          )}
         </div>
+      )}
+      {connectorDialog && (
+        <AddConnectorFromMenu connector={connectorDialog.connector} onClose={() => setConnectorDialog(null)} />
       )}
       {imageMode && (
         <button

@@ -21,7 +21,7 @@ pub const AUDIT_FILE: &str = "tools-audit.log";
 pub struct AuditEntry {
     /// RFC 3339 UTC timestamp.
     pub ts: String,
-    /// propose | approve | deny | execute | grant_add | grant_revoke | settings
+    /// propose | decide | approve | deny | execute | grant_add | grant_revoke | settings
     pub event: String,
     /// Action kind, or "grant" / "run_command" for settings events.
     pub action: String,

@@ -13,7 +13,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AttachmentKind, BrowserBackend, GrantView } from "./types";
+import type { AttachmentKind, BrowserBackend, GrantView, MemoryMode, MemorySettingsView } from "./types";
+
+export function changeMemoryMode(profileId: string, mode: MemoryMode) {
+  return invoke<MemorySettingsView & { changed: boolean }>("memory_set_mode", { profileId, mode });
+}
 
 // ---------------------------------------------------------------------------
 // Inline approvals (S14) - src-tauri/src/tools/approvals.rs

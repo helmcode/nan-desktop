@@ -47,6 +47,13 @@ export const IconBolt = (p: IconProps) => (
   </Icon>
 );
 
+/** Connectors: a plug, "another service plugged into the app". */
+export const IconPlug = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4" />
+  </Icon>
+);
+
 export const IconDownload = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 4v11" />

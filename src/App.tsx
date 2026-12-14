@@ -99,6 +99,7 @@ import {
   IconWarning,
   IconX,
   IconShare,
+  IconPlug,
 } from "./icons";
 import { Markdown } from "./Markdown";
 import { targetKey, type PreviewTarget } from "./preview/kind";
@@ -118,6 +119,11 @@ import { useImageEdit } from "./imageEdit/useImageEdit";
 import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
 import { SkillsView, type SkillFormDraft } from "./skills/SkillsView";
+import { ConnectorsSettings } from "./connectors/ConnectorsSettings";
+import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
+import { useConnectorCalls } from "./connectors/useConnectorCalls";
+import { McpAppPanel } from "./connectors/apps/McpAppPanel";
+import { useMcpApps } from "./connectors/apps/useMcpApps";
 import { fetchAccess, shareSourceFor, type ArtifactsAccess, type ShareSource } from "./artifacts/artifacts";
 import { SharedLinkCards } from "./artifacts/SharedLinkCards";
 import { ShareArtifactDialog } from "./artifacts/ShareArtifactDialog";
@@ -196,7 +202,7 @@ import { NotifyHost } from "./notify/NotifyHost";
 import type { NotifyView } from "./notify/safety";
 import { useNotifyUnseen } from "./notify/useNotifyUnseen";
 import { ExtensionMissingCards } from "./browserExtension/ExtensionMissingCards";
-import { cardsAt as extensionCardsAt } from "./browserExtension/extensionMissing";
+import { cardsAt } from "./browserExtension/extensionMissing";
 import { useExtensionMissing } from "./browserExtension/useExtensionMissing";
 import { FeedbackModal } from "./feedback/FeedbackModal";
 import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
@@ -292,6 +298,7 @@ const SETTINGS_SECTIONS: readonly SettingsPane[] = [
   "memory",
   "language",
   "skills",
+  "connectors",
   "links",
 ];
 
@@ -312,6 +319,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
       return t.settings.language.title;
     case "skills":
       return t.skills.title;
+    case "connectors":
+      return t.connectors.title;
     case "links":
       return t.artifacts.links.title;
   }
@@ -334,6 +343,8 @@ function SettingsSectionIcon({ section }: { section: SettingsPane }) {
       return <IconGlobe size={16} />;
     case "skills":
       return <IconBolt size={16} />;
+    case "connectors":
+      return <IconPlug size={16} />;
     case "links":
       return <IconShare size={16} />;
   }
@@ -852,7 +863,7 @@ function ChatShell({
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
   const [activities, setActivities] = useState<Map<number, TurnActivity>>(() => new Map());
   const {
-    activeConvId, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
+    activeConvId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
     composerText, videoText, videoAsk, setComposer, setPlainComposer, clearVideoDraft, insertVideo, appendDictation,
   } = useComposerDrafts();
   const [chatSearch, setChatSearch] = useState("");
@@ -1106,13 +1117,6 @@ function ChatShell({
   useEffect(() => {
     activeProfileRef.current = overview.active_profile;
   }, [overview.active_profile]);
-  const activeConvRef = useRef<number | null>(activeConvId);
-  // Synced in the commit (layout effect), not after it: at boot the open
-  // conversation and its messages paint together, and a click on a file
-  // chip before passive effects ran keyed the preview to "new chat".
-  useLayoutEffect(() => {
-    activeConvRef.current = activeConvId;
-  }, [activeConvId]);
   // Round 25: videos whose turn ended while their conversation was off
   // screen are checked again (as they are now) when it comes back.
   useEffect(() => {
@@ -1184,14 +1188,19 @@ function ChatShell({
     }
   }, []);
 
+  const messageLoad = useRef(0);
   const loadMessages = useCallback(async (conversationId: number): Promise<void> => {
+    if (activeConvRef.current !== conversationId) return;
+    const request = ++messageLoad.current;
+    const isCurrent = () => activeConvRef.current === conversationId && request === messageLoad.current;
     try {
       const rows = await invoke<ChatMessageRow[]>("messages_list", { conversationId });
+      if (!isCurrent()) return;
       // A conversation still streaming (the user switched away and back)
       // shows its live draft, not the core's in-progress copy of it.
       setMessages(rowsForDisplay(rows, streamingIdsRef.current.has(conversationId)));
     } catch {
-      setMessages([]);
+      if (isCurrent()) setMessages([]);
     }
   }, []);
 
@@ -1273,6 +1282,12 @@ function ChatShell({
     settleSkillTurn(conversationId, rows);
   }, [settleSkillTurn]);
 
+  const refreshMemory = useCallback(async (): Promise<void> => {
+    await refreshConversations();
+    const current = activeConvRef.current;
+    if (current !== null) await loadMessages(current);
+  }, [refreshConversations, loadMessages]);
+
   // Account memory: reconcile with the account in the background. Silent
   // by design: any failure keeps the local copy; nothing is ever shown.
   const syncMemory = useCallback(async (): Promise<void> => {
@@ -1280,15 +1295,11 @@ function ChatShell({
     if (!profileId) return;
     try {
       const changed = await invoke<boolean>("memory_sync", { profileId });
-      if (changed) {
-        await refreshConversations();
-        const current = activeConvRef.current;
-        if (current !== null) void loadMessages(current);
-      }
+      if (changed) await refreshMemory();
     } catch {
       // Silent: memory sync never interrupts the user.
     }
-  }, [refreshConversations, loadMessages]);
+  }, [refreshMemory]);
 
   // Boot: conversations, most recent conversation open, then sync.
   useEffect(() => {
@@ -1778,7 +1789,6 @@ function ChatShell({
         return; // keep the list untouched on failure
       }
       if (activeConvRef.current === conversationId) {
-        activeConvRef.current = null;
         selectDraft(null);
         setMessages([]);
       }
@@ -1984,7 +1994,6 @@ function ChatShell({
     const created = await invoke<number>("conversation_create", { profileId });
     adoptDraft(created, activeKey);
     if (!isCurrentDraft()) return created;
-    activeConvRef.current = created;
     // Carry a preview opened on the blank chat over to the new row.
     setPreviews((prev) => {
       const pending = prev.get(NEW_CHAT_KEY);
@@ -2227,7 +2236,7 @@ function ChatShell({
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
-        ...(edit ? { edit: { messageId: edit.messageId, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
+        ...(edit ? { edit: { messageId: edit.messageId, revision: edit.revision, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
       });
       if (videoContext && !videoOverride) clearVideoDraft();
       // An edit follows a stopped or failed turn: the held queue goes out
@@ -2401,10 +2410,13 @@ function ChatShell({
     setView("settings");
   }, []);
   const openFolderSettings = useCallback((): void => openSettings("folders"), [openSettings]);
-  // The Chrome extension cannot act: a card in the chat (browserExtension/).
-  const extensionMissing = useExtensionMissing((id) =>
-    activeConvRef.current === id ? messageCountRef.current : null,
-  );
+  // Chat cards from core events: the Chrome extension cannot act
+  // (browserExtension/), and connector tool calls (connectors/).
+  const anchorFor = (id: number): number | null => (activeConvRef.current === id ? messageCountRef.current : null);
+  const extensionMissing = useExtensionMissing(anchorFor);
+  const connectorCalls = useConnectorCalls(anchorFor, activeConvId);
+  const mcpApps = useMcpApps(connectorCalls.state.cards, activeConvId, setComposer, closePreview);
+  const appsShown = mcpApps.shown && !preview?.open;
 
   // Centralized notifications: NaN only. In Helmcode nothing below mounts
   // and no notify command is ever called.
@@ -2908,12 +2920,21 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
-  const extensionCardsFor = (slot: number): ReactNode => (
-    <ExtensionMissingCards
-      cards={extensionCardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
-      onOpenSettings={() => openSettings("browser")}
-      onDismiss={extensionMissing.dismiss}
-    />
+  const chatCardsFor = (slot: number): ReactNode => (
+    <>
+      <ConnectorCallCards
+        calls={connectorCalls}
+        conversationId={activeConvId}
+        slot={slot}
+        messages={messages}
+        onOpenApp={mcpApps.open}
+      />
+      <ExtensionMissingCards
+        cards={cardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
+        onOpenSettings={() => openSettings("browser")}
+        onDismiss={extensionMissing.dismiss}
+      />
+    </>
   );
   const workspaceError = grantErrorLabel(t, workspace.error);
 
@@ -3323,6 +3344,8 @@ function ChatShell({
               onNotice={artifactsNotice}
               onSignIn={onSignOut}
             />
+          ) : settingsSection === "connectors" ? (
+            <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
             <SkillsView
               skills={skills}
@@ -3351,6 +3374,7 @@ function ChatShell({
           ) : (
             <Settings
               profile={activeProfile}
+              onMemoryChanged={refreshMemory}
               onReport={openFeedback}
               workspace={workspace}
               permission={permission}
@@ -3384,7 +3408,7 @@ function ChatShell({
         >
         <div
           ref={previewWidth.areaRef}
-          className={`chat-area${preview?.open ? " with-preview" : ""}`}
+          className={`chat-area${preview?.open || appsShown ? " with-preview" : ""}`}
           style={previewWidth.areaStyle}
         >
           <section className="chat-main">
@@ -3450,7 +3474,7 @@ function ChatShell({
                   onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
                 />
-                {messages.length > 0 && extensionCardsFor(0)}
+                {messages.length > 0 && chatCardsFor(0)}
                 {messages.map((m, index) => (
                   <Fragment key={m.id}>
                     <ErrorBoundary
@@ -3468,7 +3492,7 @@ function ChatShell({
                       onRespond={respondApproval}
                       onAllowInChat={allowApprovalInChat}
                     />
-                    {index + 1 < messages.length && extensionCardsFor(index + 1)}
+                    {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
                 ))}
                 <ApprovalCards
@@ -3476,7 +3500,7 @@ function ChatShell({
                   onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
                 />
-                {extensionCardsFor(messages.length)}
+                {chatCardsFor(messages.length)}
                 {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}
                 {streamingActive && visibleDraft !== undefined && (
                   <article className="msg msg-assistant streaming" aria-live="polite">
@@ -3780,6 +3804,7 @@ function ChatShell({
                           : undefined
                       }
                       onToggleImage={toggleImageMode}
+                      onManageConnectors={() => openSettings("connectors")}
                     />
                   )}
                   <FolderPicker
@@ -3895,8 +3920,9 @@ function ChatShell({
                 />
               </Suspense>
             )}
+            {appsShown && <McpAppPanel apps={mcpApps} />}
           </ErrorBoundary>
-          {preview?.open && <PreviewDivider width={previewWidth} />}
+          {(preview?.open || appsShown) && <PreviewDivider width={previewWidth} />}
         </div>
         </ErrorBoundary>
       )}
