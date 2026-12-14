@@ -1,6 +1,7 @@
-// Catalog logos come from Simple Icons (CC0) in each brand's color, except
-// Slack, Canva and vidIQ from Wikimedia Commons. Regional entries share a
-// logo. Services without a logo display their initial.
+// Catalog logos come from Simple Icons (CC0), except Slack, Canva and vidIQ
+// from Wikimedia Commons. Simple Icons use brand colors except for Mailchimp,
+// which uses black for contrast on white. Regional entries share a logo.
+// Services without a logo display their initial.
 
 import airtable from "./logos/airtable.svg";
 import asana from "./logos/asana.svg";
@@ -18,6 +19,7 @@ import googleAnalytics from "./logos/googleanalytics.svg";
 import hubspot from "./logos/hubspot.svg";
 import intercom from "./logos/intercom.svg";
 import linear from "./logos/linear.svg";
+import mailchimp from "./logos/mailchimp.svg";
 import metaAds from "./logos/metaads.svg";
 import notion from "./logos/notion.svg";
 import posthog from "./logos/posthog.svg";
@@ -28,6 +30,7 @@ import stripe from "./logos/stripe.svg";
 import supabase from "./logos/supabase.svg";
 import vercel from "./logos/vercel.svg";
 import vidiq from "./logos/vidiq.svg";
+import zoom from "./logos/zoom.svg";
 import type { CatalogKey } from "./catalog";
 
 export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
@@ -48,6 +51,7 @@ export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
   intercom,
   intercom_eu: intercom,
   linear,
+  mailchimp,
   meta_ads: metaAds,
   notion,
   posthog,
@@ -59,4 +63,5 @@ export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
   supabase,
   vercel,
   vidiq,
+  zoom,
 };

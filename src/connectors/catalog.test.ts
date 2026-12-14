@@ -15,6 +15,17 @@ describe("the connector catalog", () => {
     }
   });
 
+  it("requires an OAuth client for Zoom and registers automatically for Mailchimp", () => {
+    expect(catalogEntryFor("https://mcp.zoom.us/mcp/zoom/streamable")).toMatchObject({
+      key: "zoom",
+      setup: "own_client",
+    });
+    expect(catalogEntryFor("https://mcp.mailchimp.com/mcp")).toMatchObject({
+      key: "mailchimp",
+      setup: "automatic",
+    });
+  });
+
   it("describes every entry in both languages", () => {
     for (const entry of CATALOG) {
       expect(en.connectors.catalog.about[entry.key].trim()).toBeTruthy();

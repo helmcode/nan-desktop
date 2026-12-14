@@ -11,6 +11,7 @@ export type CatalogKey =
   | "sheets"
   | "docs"
   | "slack"
+  | "zoom"
   | "canva"
   | "notion"
   | "atlassian"
@@ -35,7 +36,8 @@ export type CatalogKey =
   | "intercom_eu"
   | "google_analytics"
   | "meta_ads"
-  | "brevo";
+  | "brevo"
+  | "mailchimp";
 
 export interface CatalogEntry {
   key: CatalogKey;
@@ -92,6 +94,13 @@ export const CATALOG: readonly CatalogEntry[] = [
     setup: "automatic",
   },
   { key: "brevo", name: "Brevo", publisher: "Brevo", url: "https://mcp.brevo.com/v1/brevo/mcp", setup: "automatic" },
+  {
+    key: "mailchimp",
+    name: "Mailchimp",
+    publisher: "Mailchimp",
+    url: "https://mcp.mailchimp.com/mcp",
+    setup: "automatic",
+  },
   { key: "meta_ads", name: "Meta Ads", publisher: "Meta", url: "https://mcp.facebook.com/ads", setup: "automatic" },
   { key: "vidiq", name: "vidIQ", publisher: "vidIQ", url: "https://mcp.vidiq.com/mcp", setup: "automatic" },
   { key: "github", name: "GitHub", publisher: "GitHub", url: "https://api.githubcopilot.com/mcp/", setup: "own_client" },
@@ -140,6 +149,13 @@ export const CATALOG: readonly CatalogEntry[] = [
     setup: "own_client",
   },
   { key: "slack", name: "Slack", publisher: "Slack", url: "https://mcp.slack.com/mcp", setup: "own_client" },
+  {
+    key: "zoom",
+    name: "Zoom",
+    publisher: "Zoom",
+    url: "https://mcp.zoom.us/mcp/zoom/streamable",
+    setup: "own_client",
+  },
   { key: "asana", name: "Asana", publisher: "Asana", url: "https://mcp.asana.com/v2/mcp", setup: "own_client" },
   { key: "hubspot", name: "HubSpot", publisher: "HubSpot", url: "https://mcp.hubspot.com", setup: "own_client" },
   { key: "canva", name: "Canva", publisher: "Canva", url: "https://api.canva.com/connect/v1/mcp", setup: "own_client" },
