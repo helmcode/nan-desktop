@@ -3,7 +3,7 @@
 // in place. Resolved: a single line with the outcome.
 // The card is an affordance only; the core mediates every decision.
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { ApprovalCardState } from "../chat/approvals";
 import type { ShareAsk } from "../core";
 import { isOpen } from "../chat/approvals";
@@ -88,6 +88,7 @@ function ShareDetails({ share }: { share: ShareAsk }) {
       <span className="approval-detail approval-share-who">{who}</span>
       {share.notify && <span className="approval-detail">{t.shareTool.notify}</span>}
       <span className="approval-detail">{t.shareTool.expires(share.expires_days)}</span>
+      <span className="approval-detail">{t.artifacts.snapshotBefore}</span>
       {risk && (
         <span className="approval-detail approval-share-risk" role="note">
           {risk} {t.shareTool.allowIsAck}
@@ -108,6 +109,8 @@ export function ApprovalCard({
   onAllowInChat: (id: string) => void;
 }) {
   const t = useT();
+  const durationId = useId();
+  const chatScopeId = useId();
   const summary = card.share
     ? t.shareTool.ask
     : (t.approval.actions[card.action] ?? t.approval.actions.unknown);
@@ -148,6 +151,11 @@ export function ApprovalCard({
   }
 
   const sending = card.status === "sending";
+  // A site grant is remembered for the chat. Other approvals are one-off
+  // unless the core explicitly offers a scoped "Allow in this chat".
+  const site = card.action === "browser_site" || card.action === "browser_local_site";
+  const scope = card.action === "run_command" ? t.approval.chatCommands
+    : card.action === "browser_irreversible" ? t.approval.chatPosts : t.approval.chatFiles;
   return (
     <div
       className={`approval-card${danger ? " danger" : ""}${card.share ? " approval-card-share" : ""}`}
@@ -186,6 +194,10 @@ export function ApprovalCard({
             <pre>{card.diffPreview}</pre>
           </details>
         )}
+        <span className="approval-duration" id={durationId}>
+          {site ? t.approval.siteDuration : t.approval.once}
+        </span>
+        {card.allowInChat && <span className="approval-duration" id={chatScopeId}>{scope}</span>}
         {card.failed && (
           <span className="approval-error" role="alert">
             {card.chatNotOffered ? t.approval.chatNotOffered : t.approval.failed}
@@ -203,13 +215,14 @@ export function ApprovalCard({
               {t.approval.deny}
             </button>
             {card.allowInChat && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAllowInChat(card.id)}>
+              <button type="button" className="btn btn-secondary btn-sm" aria-describedby={chatScopeId} onClick={() => onAllowInChat(card.id)}>
                 {t.approval.allowInChat}
               </button>
             )}
             <button
               type="button"
               className={`btn btn-sm ${danger ? "btn-warn-solid" : "btn-primary"}`}
+              aria-describedby={durationId}
               onClick={() => onRespond(card.id, true)}
             >
               {t.approval.allow}

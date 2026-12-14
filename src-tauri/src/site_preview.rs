@@ -23,8 +23,8 @@
 //!    (`http://nan-site.localhost/<token>` on Windows) with [`SITE_CSP`] as a
 //!    response HEADER (the document cannot loosen it) plus a CSP `sandbox`
 //!    directive, and the same policy as a `<meta>` when the document has none
-//!    ([`with_csp_meta`]). No network: `connect-src 'none'`, `default-src
-//!    'none'`, only inline code and `data:` assets.
+//!    ([`preview_html`]). No network: `connect-src 'none'`, `default-src
+//!    'none'`, only inline code, `data:` assets and local media blobs.
 //!
 //! R22: a user's own `.html` / `.htm` file (any granted file the preview
 //! opens, not only a tool website) is ALSO rendered for real, through the
@@ -38,8 +38,8 @@
 //! above never depended on the marker. The marker only proves WHO wrote
 //! the bytes; the isolation (opaque origin, no Tauri bridge, no storage,
 //! no network, no popups, no forms, no top navigation) comes from the
-//! sandbox and the header policy, which apply to every token alike. What a
-//! hostile document can reach is its own bytes, which the user already has.
+//! sandbox and the header policy. Only sites and documents get the save
+//! helper. MCP App views use their own policy under the same sandbox.
 //!
 //! The handler never touches the disk: it only serves bytes the preview
 //! command already read through every grant check. Nothing here logs.
@@ -53,9 +53,9 @@ use tauri::http;
 pub const SCHEME: &str = "nan-site";
 
 /// The policy every previewed site runs under: nothing loads from
-/// anywhere, inline code and `data:` assets only.
+/// anywhere, inline code, `data:` assets and local media blobs.
 pub const SITE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' data:; \
-style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; \
+style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data: blob:; \
 connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
 /// How many sites the registry keeps (the preview shows one at a time; a
@@ -186,17 +186,24 @@ impl SiteRegistry {
         dropped
     }
 
-    /// The bytes of a token and the policy they are served under.
-    fn page(&self, token: &str) -> Option<(Arc<Vec<u8>>, Arc<str>)> {
+    pub(crate) fn allows_download(&self, url: &str) -> bool {
+        let Some(token) = url.strip_prefix(&site_url("")) else {
+            return false;
+        };
+        valid_token(token) && matches!(self.page(token), Some((_, _, true)))
+    }
+
+    // Only sites and HTML documents get the save helper and permission to save.
+    fn page(&self, token: &str) -> Option<(Arc<Vec<u8>>, Arc<str>, bool)> {
         [
-            &self.sites,
-            &self.documents,
-            &self.videos,
-            &self.probes,
-            &self.apps,
+            (&self.sites, true),
+            (&self.documents, true),
+            (&self.videos, false),
+            (&self.probes, false),
+            (&self.apps, false),
         ]
         .into_iter()
-        .find_map(|ring| find(ring, token))
+        .find_map(|(ring, can_save)| find(ring, token).map(|(bytes, csp)| (bytes, csp, can_save)))
     }
 
     /// Forget every site, document, video, probe and view (a realm switch).
@@ -271,21 +278,27 @@ fn after_open_tag(html: &str, name: &str) -> Option<usize> {
 /// The document with `csp` (the policy its token is served under) as a
 /// `<meta http-equiv>` at the very top of its head, ONLY when it declares
 /// none of its own (the response header enforces `csp` regardless, and
-/// policies only ever tighten). The
-/// meta goes right after `<head>`, else after `<html>`, else after the
-/// doctype (the parser opens an implicit head there), else first.
-pub fn with_csp_meta(html: &str, csp: &str) -> String {
-    if has_csp_meta(html) {
-        return html.to_string();
-    }
-    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">");
+/// policies only ever tighten). Insert the meta and optional save helper
+/// after `<head>`, else after `<html>`, else after the doctype, else first.
+pub(crate) fn preview_html(html: &str, csp: &str, can_save: bool) -> String {
+    let meta = if has_csp_meta(html) {
+        String::new()
+    } else {
+        format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">")
+    };
+    let helper = if can_save {
+        concat!("<script>", include_str!("site_download.js"), "</script>")
+    } else {
+        ""
+    };
     let at = after_open_tag(html, "head")
         .or_else(|| after_open_tag(html, "html"))
         .or_else(|| after_open_tag(html, "!doctype"))
         .unwrap_or(0);
-    let mut out = String::with_capacity(html.len() + meta.len());
+    let mut out = String::with_capacity(html.len() + meta.len() + helper.len());
     out.push_str(&html[..at]);
     out.push_str(&meta);
+    out.push_str(helper);
     out.push_str(&html[at..]);
     out
 }
@@ -309,11 +322,11 @@ pub fn respond(registry: &SiteRegistry, method: &str, path: &str) -> http::Respo
     if token.is_empty() || token.contains('/') {
         return not_found();
     }
-    let Some((bytes, csp)) = registry.page(token) else {
+    let Some((bytes, csp, can_save)) = registry.page(token) else {
         return not_found();
     };
     let body = match std::str::from_utf8(&bytes) {
-        Ok(html) => with_csp_meta(html, &csp).into_bytes(),
+        Ok(html) => preview_html(html, &csp, can_save).into_bytes(),
         Err(_) => bytes.to_vec(),
     };
     http::Response::builder()
@@ -342,7 +355,30 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_blocks_every_network_load_and_allows_only_inline_and_data() {
+    fn only_a_current_site_or_document_can_request_a_save() {
+        let reg = SiteRegistry::default();
+        let data = || SITE.as_bytes().to_vec();
+        let site = reg.register(data());
+        let doc = reg.register_document(data());
+        assert!(reg.allows_download(&site_url(&site)));
+        assert!(reg.allows_download(&site_url(&doc)));
+        assert!(!reg.allows_download(&format!("https://example.test/{site}")));
+        assert!(!reg.allows_download(&format!("{}?x", site_url(&site))));
+        for token in [reg.register_video(data()), reg.register_probe(data())] {
+            assert!(!reg.allows_download(&site_url(&token)));
+            assert_eq!(
+                body(&respond(&reg, "GET", &format!("/{token}"))),
+                preview_html(SITE, SITE_CSP, false)
+            );
+        }
+        reg.release_document(&doc);
+        assert!(!reg.allows_download(&site_url(&doc)));
+        reg.clear();
+        assert!(!reg.allows_download(&site_url(&site)));
+    }
+
+    #[test]
+    fn the_policy_allows_only_local_assets() {
         for directive in [
             "default-src 'none'",
             "script-src 'unsafe-inline' data:",
@@ -360,7 +396,7 @@ mod tests {
 
     #[test]
     fn injects_the_meta_at_the_top_of_the_head_when_the_document_has_none() {
-        let out = with_csp_meta(SITE, SITE_CSP);
+        let out = preview_html(SITE, SITE_CSP, false);
         let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{SITE_CSP}\">");
         assert!(out.starts_with(&format!(
             "<!doctype html><html lang=\"es\"><head>{meta}<meta charset"
@@ -374,20 +410,24 @@ mod tests {
     fn places_the_meta_where_the_parser_opens_the_head_without_a_head_tag() {
         let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{SITE_CSP}\">");
         assert_eq!(
-            with_csp_meta("<HTML><body>hi</body></HTML>", SITE_CSP),
+            preview_html("<HTML><body>hi</body></HTML>", SITE_CSP, false),
             format!("<HTML>{meta}<body>hi</body></HTML>")
         );
         assert_eq!(
-            with_csp_meta("<!DOCTYPE html><p>hi", SITE_CSP),
+            preview_html("<!DOCTYPE html><p>hi", SITE_CSP, false),
             format!("<!DOCTYPE html>{meta}<p>hi")
         );
         assert_eq!(
-            with_csp_meta("<p>hi</p>", SITE_CSP),
+            preview_html("<p>hi</p>", SITE_CSP, false),
             format!("{meta}<p>hi</p>")
         );
         // <header> is not <head>; <html> follows the doctype.
         assert_eq!(
-            with_csp_meta("<!doctype html><html><body><header>x</header>", SITE_CSP),
+            preview_html(
+                "<!doctype html><html><body><header>x</header>",
+                SITE_CSP,
+                false
+            ),
             format!("<!doctype html><html>{meta}<body><header>x</header>")
         );
     }
@@ -395,7 +435,7 @@ mod tests {
     #[test]
     fn keeps_the_documents_own_policy_untouched() {
         let own = "<html><head><META HTTP-EQUIV='Content-Security-Policy' content=\"default-src 'none'\"></head></html>";
-        assert_eq!(with_csp_meta(own, SITE_CSP), own);
+        assert_eq!(preview_html(own, SITE_CSP, false), own);
     }
 
     #[test]
@@ -408,6 +448,7 @@ mod tests {
         assert_eq!(headers["Content-Type"], "text/html; charset=utf-8");
         let csp = headers["Content-Security-Policy"].to_str().expect("csp");
         assert!(csp.starts_with(SITE_CSP));
+        assert!(csp.contains("media-src data: blob:;"));
         assert!(
             csp.ends_with("; sandbox allow-scripts"),
             "opaque origin even top level"
@@ -415,7 +456,9 @@ mod tests {
         assert!(!csp.contains("allow-same-origin"));
         assert_eq!(headers["X-Content-Type-Options"], "nosniff");
         assert_eq!(headers["Cache-Control"], "no-store");
-        assert_eq!(body(&response), with_csp_meta(SITE, SITE_CSP));
+        assert_eq!(body(&response), preview_html(SITE, SITE_CSP, true));
+        assert!(body(&response).contains("site-download"));
+        assert!(body(&response).ends_with(&SITE[SITE.find("<title>").unwrap()..]));
     }
 
     #[test]
@@ -425,7 +468,7 @@ mod tests {
             "<head><meta http-equiv=\"content-security-policy\" content=\"connect-src *\"></head>";
         let token = registry.register(own.as_bytes().to_vec());
         let response = respond(&registry, "GET", &format!("/{token}"));
-        assert_eq!(body(&response), own, "meta untouched");
+        assert!(body(&response).ends_with(&own[6..]), "meta untouched");
         let csp = response.headers()["Content-Security-Policy"]
             .to_str()
             .expect("csp");
@@ -492,7 +535,9 @@ mod tests {
         assert!(csp.contains("connect-src 'none'"), "no network");
         assert!(csp.contains("script-src 'unsafe-inline'"), "scripts run");
         assert!(!csp.contains("allow-same-origin"));
-        assert_eq!(body(&response), with_csp_meta(SITE, SITE_CSP));
+        assert_eq!(body(&response), preview_html(SITE, SITE_CSP, true));
+        assert!(body(&response).contains("site-download"));
+        assert!(body(&response).ends_with(&SITE[SITE.find("<title>").unwrap()..]));
     }
 
     #[test]
@@ -507,7 +552,8 @@ mod tests {
         let registry = SiteRegistry::default();
         let token = registry.register_document(html.clone().into_bytes());
         let served = body(&respond(&registry, "GET", &format!("/{token}")));
-        assert_eq!(served, with_csp_meta(&html, SITE_CSP));
+        assert_eq!(served, preview_html(&html, SITE_CSP, true));
+        assert!(served.ends_with(&html[html.find("<style>").unwrap()..]));
         assert!(served.ends_with("<p id=\"end\">THE END</p></body></html>"));
     }
 
@@ -657,6 +703,8 @@ mod tests {
             .unwrap();
         assert_eq!(csp, format!("{policy}; sandbox allow-scripts"));
         assert!(body(&response).contains(&format!("content=\"{policy}\"")));
+        assert!(!registry.allows_download(&site_url(&app)));
+        assert!(!body(&response).contains("site-download"));
         // A site keeps the closed policy.
         let response = respond(&registry, "GET", &format!("/{site}"));
         let csp = response.headers()["Content-Security-Policy"]

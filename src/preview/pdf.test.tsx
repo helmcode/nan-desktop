@@ -19,7 +19,7 @@ const pdf = vi.hoisted(() => ({
 // The REAL pdfjs-dist 6 shape (R20-A): the document proxy has NO
 // `destroy()`; only the loading task does. A mock with `doc.destroy` hid
 // the TypeError the old cleanup threw on every unmount of a loaded PDF.
-vi.mock("pdfjs-dist", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => {
     pdf.opened += 1;
@@ -33,7 +33,7 @@ vi.mock("pdfjs-dist", () => ({
     };
   },
 }));
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 
 import { I18nProvider } from "../i18n";

@@ -169,6 +169,17 @@ export function finalDeliverable(
   if (new Set(usable.map((a) => a.path)).size === 1) return last(usable);
   // 2. The last deliverable a tool declared this turn.
   const deliverable = last(declared.filter((d) => d.role === "deliverable" && d.path.length > 0));
+  // A build command labels HTML as a byproduct. For a website with
+  // separate head/body sources, prefer the assembled HTML over fragments
+  // or other assets created along the way. A tool-selected page wins.
+  const website = /\b(artifacts?|artefactos?|html|websites?|web|p[aá]gina|landing)\b/i.test(request);
+  if (website && !/\.html?$/i.test(deliverable?.path ?? "")) {
+    const html = usable.filter((a) => /\.html?$/i.test(a.path) && !isScratchFile(a.path));
+    const pages = html.filter((a) => !/(?:^|[-_.])(head|body|partial|fragment)\.html?$/i.test(baseName(a.path)));
+    if (pages.length < html.length) {
+      return last(pages.filter((a) => mentionsFile(content, a.path))) ?? last(pages);
+    }
+  }
   if (deliverable) {
     const produced = last(usable.filter((a) => a.path === deliverable.path));
     return produced ?? { path: deliverable.path, kind: deliverable.kind === "image" ? "image" : "file" };

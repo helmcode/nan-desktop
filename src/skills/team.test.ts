@@ -481,6 +481,7 @@ describe("derived state", () => {
     expect(shareStateFor(skill, withRow("approved"))).toMatchObject({ kind: "approved", edited: false });
     expect(shareStateFor(skill, withRow("rejected", "Too vague"))).toEqual({
       kind: "rejected",
+      live: false,
       edited: false,
       reason: "Too vague",
       audience: "org",
@@ -680,6 +681,7 @@ describe("share with people: the row fields", () => {
     expect(teamLibrary(v).map((m) => m.id)).toEqual(["sk"]);
     expect(shareStateFor(local(), v)).toEqual({
       kind: "approved",
+      live: true,
       edited: false,
       reason: null,
       audience: "people",
@@ -852,6 +854,49 @@ describe("bug fix: editing your own team skill", () => {
     expect(result.view.links[created.id]?.remote_id).toBe("sk_brand");
   });
 
+  it("recovers the author's pending revision without replacing the approved cache", async () => {
+    const pending = { ...row, status: "pending", approved_sha256: "old" };
+    const created = local({ instructions: "New text", references: [{ name: "notes.md", content: "Updated" }] });
+    const core = fakeTeamCore(api([{ status: 200, body: { skills: [pending] } }], (req) => {
+      if (req.path.endsWith("?version=approved")) return { status: 200, body: wireSkill(pending, "Old text") };
+      if (!req.path.endsWith("?version=pending")) return null;
+      const body = wireSkill(pending, "New text");
+      body.bundle!.files[1].content = "Updated";
+      return { status: 200, body: { ...body, version: "pending" } };
+    }), () => [created]);
+    const parse = vi.fn(() => created);
+    const create = vi.fn(() => created);
+    resetTauri({ ...core.handlers, skills_team_parse_draft: parse, skills_create: create });
+    const { view } = await syncTeam(P);
+    const result = await ownTeamSkillForEdit(P, pending, [], view);
+    expect(result.ok).toBe(true);
+    expect(parse).toHaveBeenCalledWith(expect.objectContaining({
+      skill: expect.objectContaining({ files: [
+        expect.objectContaining({ content: expect.stringContaining("New text") }),
+        { path: "references/notes.md", content: "Updated" },
+      ] }),
+    }));
+    expect(create).toHaveBeenCalledWith({ input: expect.objectContaining({
+      instructions: "New text", references: created.references,
+    }) });
+    expect(core.state.bundles[row.id].instructions).toBe("Old text");
+    expect(core.state.links[created.id].remote_id).toBe(row.id);
+  });
+
+  it.each([
+    [{ status: 404 }, "stale"],
+    [{ status: 200, body: wireSkill(row) }, "invalid"],
+    [{ fail: "offline" }, "offline"],
+  ] as const)("never edits an old copy if the pending revision is unavailable (%s)", async (reply, problem) => {
+    const core = fakeTeamCore(() => reply);
+    const create = vi.fn();
+    resetTauri({ ...core.handlers, skills_create: create });
+    const result = await ownTeamSkillForEdit(P, { ...row, status: "pending" }, [], EMPTY_VIEW);
+    expect(result).toEqual({ ok: false, problem });
+    expect(core.requests[0].path).toBe("/api/skills/sk_brand?version=pending");
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("a bundle that cannot load reports the problem and creates nothing", async () => {
     const core = fakeTeamCore(() => ({ status: 429 }));
     let creates = 0;
@@ -888,6 +933,11 @@ describe("review fixes", () => {
     expect(publishedRow(parsed, { id: "sk" }, previous, null)).toMatchObject({
       audience: "people",
       recipients: [{ user_id: "u9", name: "Old" }],
+    });
+    // During org review the approved audience is still the previous people.
+    expect(publishedRow(meta("sk", { status: "pending", audience: "people", pending_audience: "org" }),
+      { id: "sk", audience: "people" }, previous, { audience: "org" })).toMatchObject({
+      audience: "people", recipients: previous.recipients,
     });
     // A reply that says it wins.
     expect(

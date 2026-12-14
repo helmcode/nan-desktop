@@ -257,7 +257,7 @@ impl ChatTools {
             connecting: offer.connecting,
             audit_dir: offer.audit_dir,
             store_dir: Some(store_dir.to_path_buf()),
-            vision: crate::chat::chat_models_config().is_vision(model),
+            vision: crate::models::catalog().is_vision(model),
             ..Self::default()
         }
     }

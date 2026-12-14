@@ -7,7 +7,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { videoGet, type VideoAskContext, type VideoProject } from "./api";
 import { ExportPanel } from "./ExportPanel";
-import { lintProject } from "./lint";
+import { lintProject, type LintProblem } from "./lint";
+import { FixVideoButton, sceneErrors } from "./repairs";
 
 /// The id the side panel's "Export" button controls.
 export const PREVIEW_EXPORT_ID = "preview-video-export";
@@ -29,7 +30,7 @@ export default function PreviewExport({
 }) {
   const t = useT();
   const [project, setProject] = useState<VideoProject | null | "failed">(null);
-  const [blocked, setBlocked] = useState<boolean | null>(null);
+  const [problems, setProblems] = useState<LintProblem[] | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
   const loaded = project !== null && project !== "failed";
   // Opened from the header: bring the section into view and put the
@@ -47,10 +48,10 @@ export default function PreviewExport({
         .then((next) => {
           if (!alive()) return;
           setProject(next);
-          setBlocked(null);
+          setProblems(null);
           lintProject(next)
-            .then((found) => alive() && setBlocked(found.some((p) => p.severity === "error")))
-            .catch(() => alive() && setBlocked(false));
+            .then((found) => alive() && setProblems(found))
+            .catch(() => alive() && setProblems([]));
         })
         .catch(() => alive() && setProject("failed"));
     },
@@ -84,14 +85,31 @@ export default function PreviewExport({
         <p className="preview-note">{t.video.editorFailed}</p>
       </div>
     );
+  const errors = problems?.filter((p) => p.severity === "error") ?? [];
+  const affected = project.meta.scenes.flatMap((scene, index) =>
+    sceneErrors(errors, scene.id).length > 0 ? [scene.title || t.video.sceneUntitled(index + 1)] : [],
+  );
   return (
     <div id={PREVIEW_EXPORT_ID} ref={box}>
-      {blocked && (
-        <p className="video-warn" role="status">
-          {t.video.previewCheckFailed}
-        </p>
+      {problems && errors.length > 0 && (
+        <div className="video-check" role="status">
+          <p className="video-warn">
+            {affected.length === 1
+              ? t.video.previewCheckScene(affected[0])
+              : onFixLayout ? t.video.checkProblems(errors.length) : t.video.previewCheckFailed}
+          </p>
+          {affected.length > 1 && <p className="video-hint">{affected.join(", ")}</p>}
+          {onFixLayout && <FixVideoButton project={project} problems={problems} onFix={onFixLayout} />}
+        </div>
       )}
-      <ExportPanel profileId={profileId} project={project} blocked={blocked !== false} onExported={onExported} onSignIn={onSignIn} onFixLayout={onFixLayout} />
+      <ExportPanel
+        profileId={profileId}
+        project={project}
+        blocked={problems === null || errors.length > 0}
+        onExported={onExported}
+        onSignIn={onSignIn}
+        onFixLayout={onFixLayout}
+      />
     </div>
   );
 }
