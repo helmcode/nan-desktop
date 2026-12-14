@@ -3,12 +3,13 @@ use crate::{browser, chat, turn};
 use serde_json::Value;
 
 const STUB: &str = "[Earlier tool result hidden to save context.]";
+pub(super) const COMPACT_DECLINED: &str = "[User declined. Do not retry.]";
 const DECLINED: &str =
     "[The user declined this action. Do not retry it. Ask the user how to proceed.]";
 const SAVE_DECLINED: &str = "[The image was generated. The user declined the proposed copy. \
     The image was not saved to the requested path. Do not retry the save.]";
 
-/// Only an exact suffix from `turn::apply_budget_note` belongs outside the JSON.
+/// The step reminder follows any skipped-call notice. Strip only exact app notes.
 fn without_budget_note(content: &str) -> &str {
     let Some((result, suffix)) = content.rsplit_once("\n\n") else {
         return content;
@@ -67,7 +68,7 @@ pub fn mask(live: &mut [Value], budget: &mut TurnBudget) -> bool {
         }
         let result = &mut older[index];
         result["content"] = match result["content"].as_str() {
-            Some(STUB | DECLINED | SAVE_DECLINED) => continue,
+            Some(STUB | DECLINED | COMPACT_DECLINED | SAVE_DECLINED) => continue,
             Some(content) => decline_marker(content).unwrap_or(STUB),
             None => STUB,
         }

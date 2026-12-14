@@ -86,6 +86,7 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
+use crate::compaction::{self, read_attachment};
 use crate::context::{MAX_ROUND_CALLS, request::Session, usage};
 use crate::profile;
 use crate::skills;
@@ -1440,8 +1441,6 @@ async fn run_chat_stream(
         } else {
             None
         };
-    let traced_history = request_history(&rows, true, image_url);
-    let plain_history = request_history(&rows, false, image_url);
 
     // ---- tools offered this reply ------------------------------------------
     // Web search is always offered (provider-invisible, silent when the
@@ -1470,11 +1469,21 @@ async fn run_chat_stream(
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
     }
+    read_attachment::offer(&rows, &mut offered_tools);
+    // Past the trim threshold, older documents travel as references.
+    let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
+    // The loader is borrowed only inside this block, so the reply stays Send.
+    let rows = {
+        let loader = image_url;
+        compaction::boundary::project(&conn, conversation_id, rows, meter.window, |rows| {
+            let messages = compose(request_history(rows, true, loader));
+            meter.measure(&request_body(&model, &messages, &offered_tools))
+        })
+    };
+    let traced_history = request_history(&rows, true, image_url);
+    let plain_history = request_history(&rows, false, image_url);
     let mut session = Session::for_route(
-        &dir,
-        &profile_id,
-        conversation_id,
-        &model,
+        meter,
         compose(traced_history),
         compose(plain_history),
         offered_tools,
@@ -1584,45 +1593,47 @@ async fn run_chat_stream(
         let mut screenshots: Vec<String> = Vec::new();
         for call in &round_out.tool_calls {
             let tool_started = std::time::Instant::now();
-            let (content, produced, declared) =
-                if crate::browser::tools::is_browser_tool(&call.name) {
-                    let _ = window.emit(
-                        "chat://activity",
-                        ActivityPayload {
-                            conversation_id,
-                            activity: Some(activity_for_tool(&call.name)),
-                        },
-                    );
-                    let run = crate::browser::run_model_tool(
-                        &app,
-                        &profile_id,
+            let _ = window.emit(
+                "chat://activity",
+                ActivityPayload {
+                    conversation_id,
+                    activity: Some(activity_for_tool(&call.name)),
+                },
+            );
+            let (content, produced, declared) = if call.name == read_attachment::TOOL_NAME {
+                let content = read_attachment::run(&conn, conversation_id, &call.arguments);
+                (content, Vec::new(), Vec::new())
+            } else if crate::browser::tools::is_browser_tool(&call.name) {
+                let run = crate::browser::run_model_tool(
+                    &app,
+                    &profile_id,
+                    conversation_id,
+                    crate::browser::tools::Offer::new(&model, browser_backend),
+                    &browser_title,
+                    &call.name,
+                    &call.arguments,
+                )
+                .await;
+                screenshots.extend(run.image);
+                (run.content, Vec::new(), Vec::new())
+            } else {
+                run_tool_call(
+                    ToolCallContext {
+                        app: &app,
+                        window: &window,
+                        app_data: &dir,
+                        profile_id: &profile_id,
                         conversation_id,
-                        crate::browser::tools::Offer::new(&model, browser_backend),
-                        &browser_title,
-                        &call.name,
-                        &call.arguments,
-                    )
-                    .await;
-                    screenshots.extend(run.image);
-                    (run.content, Vec::new(), Vec::new())
-                } else {
-                    run_tool_call(
-                        ToolCallContext {
-                            app: &app,
-                            window: &window,
-                            app_data: &dir,
-                            profile_id: &profile_id,
-                            conversation_id,
-                        },
-                        call,
-                        &mut sources,
-                        share_tool,
-                        &mut shares,
-                        &session.budget,
-                        &artifacts,
-                    )
-                    .await
-                };
+                    },
+                    call,
+                    &mut sources,
+                    share_tool,
+                    &mut shares,
+                    &session.budget,
+                    &artifacts,
+                )
+                .await
+            };
             tracker.tool_calls += 1;
             // Metadata only: registry name, outcome class, duration. Capped
             // per turn (the rest is counted in `turn_end.tool_calls`).
@@ -1714,13 +1725,16 @@ async fn run_chat_stream(
 /// The request history of a turn ([`turn::history_messages`]), preceded by
 /// the untrusted-content note when any message has attachments (attached
 /// content is data, never instructions).
-fn request_history(
+pub(crate) fn request_history(
     rows: &[chat_store::ChatMessageRow],
     replay_traces: bool,
     image_url: Option<crate::attachments::ImageLoader<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut history = turn::history_messages(rows, replay_traces, image_url);
-    if rows.iter().any(|row| !row.attachments.is_empty()) {
+    if rows
+        .iter()
+        .any(|row| !row.attachments.is_empty() || compaction::attachments::has_reference(row))
+    {
         history.insert(
             0,
             serde_json::json!({ "role": "system", "content": crate::attachments::UNTRUSTED_NOTE }),
@@ -2155,6 +2169,7 @@ pub fn image_declaration<E>(result: &Result<std::path::PathBuf, E>) -> Vec<tools
 pub fn activity_for_tool(name: &str) -> &'static str {
     match name {
         web_search::TOOL_NAME => "searching",
+        read_attachment::TOOL_NAME => "reading_attachment",
         images::TOOL_NAME => "generating_image",
         name if crate::browser::tools::is_browser_tool(name) => "browsing",
         _ => "working",
@@ -2192,14 +2207,6 @@ async fn run_tool_call(
     Vec<chat_store::Artifact>,
     Vec<tools::DeclaredOutput>,
 ) {
-    let activity = activity_for_tool(&call.name);
-    let _ = window.emit(
-        "chat://activity",
-        ActivityPayload {
-            conversation_id,
-            activity: Some(activity),
-        },
-    );
     if let Some(content) = budget.dispatch_reader(call) {
         return (content, Vec::new(), Vec::new());
     }
@@ -2716,6 +2723,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,
+            synced_document: false,
             attachments: vec![AttachmentRecord {
                 id: "i".into(),
                 kind: AttachmentKind::Image,

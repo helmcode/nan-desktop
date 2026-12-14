@@ -1015,6 +1015,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: trace.map(|t| serde_json::Value::Array(t).to_string()),
+            synced_document: false,
             attachments: vec![],
         }
     }
