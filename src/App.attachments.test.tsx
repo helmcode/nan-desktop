@@ -106,6 +106,23 @@ describe("composer attachments", () => {
     expect(screen.getByRole("img", { name: "gato.png" })).toBeTruthy();
   });
 
+  it("shows a document cut in the tray and sends the warning with the message", async () => {
+    const text = "a".repeat(50_000);
+    resetTauri(handlers({ attachment_read: () => new TextEncoder().encode(text + " END").buffer }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await screen.findByText("notas.md");
+    await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
+    expect(screen.queryByText("Solo se ha usado el principio")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({
+      attachments: [{ id: "img-1" }, { id: "doc-1", text, truncated: true }],
+    });
+    expect(screen.getByText("Solo se ha usado el principio")).toBeTruthy();
+  });
+
   it("removing a chip discards the staged file and a plain-text message carries no attachments", async () => {
     resetTauri(handlers());
     renderApp();

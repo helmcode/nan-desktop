@@ -150,13 +150,13 @@ export function useComposerAttachments({
 
   const readDocument = useCallback(async (id: string, kind: PendingAttachment["kind"], name: string) => {
     try {
-      const text = await withTimeout(
+      const extracted = await withTimeout(
         readAttachment(id).then((bytes) => extractText(kind, bytes)),
         EXTRACTION_TIMEOUT_MS,
       );
       const key = keyOf(id);
-      updateEverywhere((tray) => tray.map((item) => (item.id === id ? { ...item, status: "ready", text } : item)));
-      if (text.trim().length === 0) setProblem({ reason: "no_text", name }, key);
+      updateEverywhere((tray) => tray.map((item) => (item.id === id ? { ...item, status: "ready", ...extracted } : item)));
+      if (extracted.text.trim().length === 0) setProblem({ reason: "no_text", name }, key);
     } catch {
       const key = keyOf(id);
       updateEverywhere((tray) => tray.filter((item) => item.id !== id));
