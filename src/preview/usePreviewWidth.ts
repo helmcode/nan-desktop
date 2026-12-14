@@ -25,6 +25,7 @@ export type PreviewWidth = {
   areaStyle: CSSProperties;
   ratio: number;
   divider: {
+    ref: (node: HTMLElement | null) => void;
     onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
     onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
     onPointerUp: () => void;
@@ -73,6 +74,11 @@ export function usePreviewWidth(): PreviewWidth {
     commit(live.current);
   }, [commit]);
 
+  // Closing the pane can detach the divider before it receives pointerup.
+  const dividerRef = useCallback((node: HTMLElement | null) => {
+    if (!node) endDrag();
+  }, [endDrag]);
+
   const onKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLElement>) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -95,6 +101,14 @@ export function usePreviewWidth(): PreviewWidth {
     areaRef,
     areaStyle,
     ratio,
-    divider: { onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerCancel: endDrag, onKeyDown, onDoubleClick },
+    divider: {
+      ref: dividerRef,
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: endDrag,
+      onPointerCancel: endDrag,
+      onKeyDown,
+      onDoubleClick,
+    },
   };
 }

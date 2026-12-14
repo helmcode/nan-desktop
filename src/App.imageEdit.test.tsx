@@ -1278,6 +1278,21 @@ describe("images lent by the composer's tray (review round 2)", () => {
     expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
   });
 
+  it("keeps a draft's image when returning from another chat's image editor", async () => {
+    resetTauri(handlers(attachHandlers));
+    renderApp();
+    await screen.findByText("a red fox");
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    chooseFromAddMenu("Upload image or file");
+    await screen.findByText("beach.jpg");
+    fireEvent.click(screen.getByRole("button", { name: "Fox" }));
+    await editFromChat();
+
+    fireEvent.click(screen.getByRole("button", { name: /Draft.*beach.jpg/ }));
+    expect(queryPanel()).toBeNull();
+    expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+  });
+
   it("no tray note or chip flickers while the base is still loading", async () => {
     let ready: (value: { path: string; name: string }) => void = () => {};
     resetTauri(

@@ -28,8 +28,8 @@
 //! computer-wide; see `tools::approve_proposal`) — and the results are fed
 //! back until the model answers in text (at most [`MAX_TOOL_ROUNDS`]
 //! rounds; the model is told when few remain and a capped turn ends as
-//! `tool_cap`). A 400 is
-//! retried per `turn::retry_after_400` (round 0: without the replayed tool
+//! `tool_cap`). Context overflow gets one trimmed retry before image
+//! fallback and `turn::retry_after_400` (round 0: without the replayed tool
 //! traces first, then without tools; later rounds: without tools). A
 //! failure after a completed tool round keeps the reply as `interrupted`.
 //! Web sources are
@@ -86,6 +86,8 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
+use crate::compaction::{self, read_attachment};
+use crate::context::{MAX_ROUND_CALLS, request::Session, usage};
 use crate::profile;
 use crate::skills;
 use crate::sse::{flush_sse_buffer, parse_sse_buffer};
@@ -190,10 +192,6 @@ pub fn extract_delta(data: &str) -> DeltaOutcome {
 /// capped turn ends as `tool_cap`, which the UI offers to continue.
 pub const MAX_TOOL_ROUNDS: usize = 60;
 
-/// Longest tool output fed back to the model (chars). Keeps one big file
-/// read from flooding the context window.
-pub const MAX_TOOL_RESULT_CHARS: usize = 60_000;
-
 /// One complete tool call requested by the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCall {
@@ -208,6 +206,7 @@ pub struct ToolCall {
 #[derive(Debug, Default)]
 pub struct ToolCallAccumulator {
     calls: Vec<ToolCall>,
+    overflow: bool,
 }
 
 impl ToolCallAccumulator {
@@ -233,7 +232,8 @@ impl ToolCallAccumulator {
                 .and_then(|i| usize::try_from(i).ok())
                 .unwrap_or(position);
             // A bounded index: a hostile stream cannot make us allocate.
-            if index >= 32 {
+            if index >= MAX_ROUND_CALLS {
+                self.overflow = true;
                 continue;
             }
             if self.calls.len() <= index {
@@ -277,14 +277,16 @@ impl ToolCallAccumulator {
 /// model (S16). When both exist, the markup is the same calls leaked as
 /// text, so it is not executed twice.
 pub fn merge_tool_calls(
-    native: Vec<ToolCall>,
+    mut native: Vec<ToolCall>,
     fallback: Vec<tool_markup::MarkupCall>,
 ) -> Vec<ToolCall> {
     if !native.is_empty() {
+        native.truncate(MAX_ROUND_CALLS);
         return native;
     }
     fallback
         .into_iter()
+        .take(MAX_ROUND_CALLS)
         .enumerate()
         .map(|(i, call)| ToolCall {
             id: format!("markup_call_{i}"),
@@ -302,6 +304,7 @@ pub struct RoundParser {
     calls: ToolCallAccumulator,
     markup: MarkupFilter,
     finish_reason: Option<String>,
+    prompt_tokens: Option<u64>,
 }
 
 /// The `choices[0].finish_reason` of one streaming payload, when set
@@ -326,6 +329,9 @@ impl RoundParser {
     /// Absorb one SSE data payload; returns the text that may be shown now
     /// (possibly empty).
     pub fn absorb(&mut self, data: &str) -> String {
+        if let Some(tokens) = usage::prompt_tokens(data) {
+            self.prompt_tokens = Some(tokens);
+        }
         if let Some(reason) = extract_finish_reason(data) {
             self.finish_reason = Some(reason);
         }
@@ -336,10 +342,13 @@ impl RoundParser {
         }
     }
 
-    /// End of the round: trailing visible text and the complete tool calls.
-    pub fn finish(self) -> (String, Vec<ToolCall>) {
+    /// Trailing visible text, calls to dispatch and whether the limit skipped calls.
+    pub fn finish(self) -> (String, Vec<ToolCall>, bool) {
         let (tail, fallback) = self.markup.finish();
-        (tail, merge_tool_calls(self.calls.finish(), fallback))
+        let native_overflow = self.calls.overflow;
+        let native = self.calls.finish();
+        let overflow = native_overflow || (native.is_empty() && fallback.len() > MAX_ROUND_CALLS);
+        (tail, merge_tool_calls(native, fallback), overflow)
     }
 }
 
@@ -404,12 +413,12 @@ fn file_tool_definitions(run_command: bool) -> Vec<serde_json::Value> {
     defs
 }
 
-/// Every tool offered to the model for one reply: web search, image
-/// generation and "save this chat as a skill" (round 15) always, file tools
-/// only when the user set up a workspace.
+/// Common tools, including the reply-local output reader. File tools
+/// require a workspace.
 pub fn tool_definitions(workspace: Option<&tools::Workspace>) -> Vec<serde_json::Value> {
     let mut defs = vec![
         web_search::tool_definition(),
+        crate::context::read_output::tool_definition(),
         images::tool_definition(),
         tools::save_skill::tool_definition(),
         tools::website::tool_definition(),
@@ -610,33 +619,22 @@ pub fn action_from_call(name: &str, arguments: &str) -> Result<tools::ToolAction
         .map_err(|rejection| rejection.message)
 }
 
-/// `text` cut to `max` characters, with `suffix` after a cut.
-pub(crate) fn cap_chars(text: &str, max: usize, suffix: &str) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut capped: String = text.chars().take(max).collect();
-    capped.push_str(suffix);
-    capped
-}
-
 /// The tool-message content fed back to the model for a file action.
 pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -> String {
     match result {
         Ok(outcome) => {
             let mut value = serde_json::json!({ "ok": true, "summary": outcome.summary });
-            let cap = |text: &str| cap_chars(text, MAX_TOOL_RESULT_CHARS, "\n… (truncated)");
             if let Some(content) = outcome.content {
-                value["content"] = cap(&content).into();
+                value["content"] = content.into();
             }
             if let Some(entries) = outcome.entries {
                 value["entries"] = entries.into();
             }
             if let Some(stdout) = outcome.stdout {
-                value["stdout"] = cap(&stdout).into();
+                value["stdout"] = stdout.into();
             }
             if let Some(stderr) = outcome.stderr {
-                value["stderr"] = cap(&stderr).into();
+                value["stderr"] = stderr.into();
             }
             if let Some(code) = outcome.exit_code {
                 value["exit_code"] = code.into();
@@ -663,6 +661,25 @@ pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -
         })
         .to_string(),
     }
+}
+
+/// The live assistant message preserves the round text and full arguments.
+pub(crate) fn live_tool_calls(text: &str, calls: &[ToolCall]) -> serde_json::Value {
+    let requested: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            serde_json::json!({
+                "id": call.id,
+                "type": "function",
+                "function": { "name": call.name, "arguments": call.arguments },
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "role": "assistant",
+        "content": (!text.is_empty()).then_some(text),
+        "tool_calls": requested,
+    })
 }
 
 /// The chat-completions request body for one round.
@@ -1419,9 +1436,6 @@ async fn run_chat_stream(
         } else {
             None
         };
-    let traced_history = request_history(&rows, true, image_url);
-    let mut plain_history = request_history(&rows, false, image_url);
-    let replayed_traces = traced_history.len() != plain_history.len();
 
     // ---- tools offered this reply ------------------------------------------
     // Web search is always offered (provider-invisible, silent when the
@@ -1455,9 +1469,6 @@ async fn run_chat_stream(
         }
         messages
     };
-    let mut messages = compose(traced_history);
-    // Where the history ends and this reply's own tool rounds begin.
-    let mut prefix_len = messages.len();
     let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model, browser_backend);
     if share_tool {
         offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
@@ -1465,16 +1476,25 @@ async fn run_chat_stream(
     if reply_skills.offers_tool() {
         offered_tools.push(skills::load_tool::tool_definition(&reply_skills.keys()));
     }
-    let mut traces_dropped = !replayed_traces;
-    // A vision model rejected an image itself (400): retried once with the
-    // text stand-ins instead of the image parts.
-    let mut images_dropped = false;
-    // The images of that request: flagged only once the stand-in retry
-    // gets past the 400 (otherwise the image was not the cause).
-    let mut pending_rejected: Option<Vec<(i64, String)>> = None;
-    // That request also carried browser screenshots (then the culprit is
-    // unknown and no attachment image is flagged).
-    let mut rejected_had_screenshots = false;
+    read_attachment::offer(&rows, &mut offered_tools);
+    // Past the trim threshold, older documents travel as references.
+    let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
+    // The loader is borrowed only inside this block, so the reply stays Send.
+    let rows = {
+        let loader = image_url;
+        compaction::boundary::project(&conn, conversation_id, rows, meter.window, |rows| {
+            let messages = compose(request_history(rows, true, loader));
+            meter.measure(&request_body(&model, &messages, &offered_tools))
+        })
+    };
+    let traced_history = request_history(&rows, true, image_url);
+    let plain_history = request_history(&rows, false, image_url);
+    let mut session = Session::for_route(
+        meter,
+        compose(traced_history),
+        compose(plain_history),
+        offered_tools,
+    );
 
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
@@ -1497,93 +1517,35 @@ async fn run_chat_stream(
     // This reply's shares: the links created (cards under the reply) and
     // the approval-fatigue state (stops after a "no" or 3 questions).
     let mut shares = tools::share_artifact::ShareTurn::default();
-    let mut failed: Option<ErrorKind> = None;
-    let mut ended: Option<TurnEndReason> = None;
+    let mut outcome = Ok(TurnEndReason::Completed);
     // This turn's tool exchange (device-local, replayed by later turns).
     let mut trace: Vec<serde_json::Value> = Vec::new();
 
-    'rounds: for round in 0..=MAX_TOOL_ROUNDS {
+    for round in 0..=MAX_TOOL_ROUNDS {
+        session.begin_round(&mut tracker);
         // The last round offers no tools: the model must answer in text.
         let final_round = round == MAX_TOOL_ROUNDS;
-        let mut offer_tools = !final_round && !offered_tools.is_empty();
         tracker.rounds += 1;
-        // A 400 is retried (see `turn::retry_after_400`): first without the
-        // replayed traces (round 0), then without tools (a server without
-        // tool calling rejects `tools`; never offered again this reply).
-        let response = loop {
-            let no_tools: &[serde_json::Value] = &[];
-            let tools_now = if offer_tools {
-                offered_tools.as_slice()
-            } else {
-                no_tools
-            };
-            let response = match post_completion(
-                &client,
-                &base,
-                &key,
-                &request_body(&model, &messages, tools_now),
+        let result = session
+            .send(
+                round,
+                &rows,
+                |kept, replay| compose(request_history(kept, replay, None)),
+                |body| {
+                    let (client, base, key) = (&client, &base, &key);
+                    async move { post_completion(client, base, key, &body).await }
+                },
+                |event| crate::telemetry::record(Some(&profile_id), event),
             )
-            .await
-            {
-                Ok(response) => response,
-                Err(err) => {
-                    failed = Some(err);
-                    break 'rounds;
-                }
-            };
-            let status = response.status().as_u16();
-            if let Some(images) =
-                rejection_to_persist(&mut pending_rejected, status, rejected_had_screenshots)
-            {
-                // Remembered: later turns send these images as stand-ins
-                // instead of failing and retrying every time.
-                let _ = chat_store::mark_images_vision_rejected(&conn, &images);
-            }
-            if status != 400 {
-                if !(200..300).contains(&status) {
-                    failed = Some(classify_chat_status(status));
-                    break 'rounds;
-                }
-                break response;
-            }
-            if !images_dropped && crate::attachments::has_media_parts(&messages) {
-                images_dropped = true;
-                // No more screenshots this reply: the model rejected images.
-                crate::browser::tools::drop_screenshot_tool(&mut offered_tools);
-                pending_rejected = Some(turn::real_image_ids(&rows));
-                plain_history = request_history(&rows, false, None);
-                let history = if traces_dropped {
-                    plain_history.clone()
-                } else {
-                    request_history(&rows, true, None)
-                };
-                let prefix = compose(history);
-                let new_len = prefix.len();
-                messages = rebase_messages(&messages, prefix_len, prefix);
-                prefix_len = new_len;
-                // This reply's browser screenshots are images too.
-                rejected_had_screenshots = crate::browser::stub_screenshots(&mut messages) > 0;
-                continue;
-            }
-            match turn::retry_after_400(round, offer_tools, traces_dropped, replayed_traces) {
-                turn::Retry400::WithoutTraces => {
-                    traces_dropped = true;
-                    messages = compose(plain_history.clone());
-                    prefix_len = messages.len();
-                }
-                turn::Retry400::WithoutTools => {
-                    offered_tools.clear();
-                    offer_tools = false;
-                    if round == 0 && !traces_dropped {
-                        traces_dropped = true;
-                        messages = compose(plain_history.clone());
-                        prefix_len = messages.len();
-                    }
-                }
-                turn::Retry400::GiveUp => {
-                    failed = Some(classify_chat_status(status));
-                    break 'rounds;
-                }
+            .await;
+        if let Some(images) = session.rejected.take() {
+            let _ = chat_store::mark_images_vision_rejected(&conn, &images);
+        }
+        let (response, offer_tools) = match result {
+            Ok(reply) => reply,
+            Err(err) => {
+                outcome = Err(err);
+                break;
             }
         };
         let row = match row_id {
@@ -1596,7 +1558,7 @@ async fn run_chat_stream(
                         id
                     }
                     Err(_) => {
-                        failed = Some(ErrorKind::Protocol);
+                        outcome = Err(ErrorKind::Protocol);
                         break;
                     }
                 }
@@ -1610,22 +1572,18 @@ async fn run_chat_stream(
             row,
             response,
             &mut accumulated,
+            &mut session.meter,
         )
         .await
         {
             Ok(round_out) => round_out,
             Err(kind) => {
-                failed = Some(kind);
+                outcome = Err(kind);
                 break;
             }
         };
-        if let Some(reason) = turn::turn_end_after_round(
-            round_out.end,
-            !round_out.tool_calls.is_empty(),
-            offer_tools,
-            final_round,
-        ) {
-            ended = Some(reason);
+        if let Some(reason) = round_out.turn_end(offer_tools, final_round) {
+            outcome = Ok(reason);
             break;
         }
         // Ids the app synthesized must not repeat across rounds or turns
@@ -1633,70 +1591,57 @@ async fn run_chat_stream(
         turn::uniquify_call_ids(&mut round_out.tool_calls, row, round);
 
         // ---- run the requested tools, feed results back -------------------
-        let round_text = if round_out.text.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::Value::String(round_out.text.clone())
-        };
-        let requested: Vec<serde_json::Value> = round_out
-            .tool_calls
-            .iter()
-            .map(|call| {
-                serde_json::json!({
-                    "id": call.id,
-                    "type": "function",
-                    "function": { "name": call.name, "arguments": call.arguments },
-                })
-            })
-            .collect();
-        messages.push(serde_json::json!({
-            "role": "assistant",
-            "content": round_text,
-            "tool_calls": requested,
-        }));
+        session
+            .messages
+            .push(live_tool_calls(&round_out.text, &round_out.tool_calls));
         let mut results: Vec<String> = Vec::with_capacity(round_out.tool_calls.len());
         // In-app browser screenshots, sent after the round's tool messages
         // as user image parts (a tool message cannot carry an image).
         let mut screenshots: Vec<String> = Vec::new();
         for call in &round_out.tool_calls {
             let tool_started = std::time::Instant::now();
-            let (content, produced, declared) =
-                if crate::browser::tools::is_browser_tool(&call.name) {
-                    let _ = window.emit(
-                        "chat://activity",
-                        ActivityPayload {
-                            conversation_id,
-                            activity: Some(activity_for_tool(&call.name)),
-                        },
-                    );
-                    let run = crate::browser::run_model_tool(
-                        &app,
-                        &profile_id,
+            let _ = window.emit(
+                "chat://activity",
+                ActivityPayload {
+                    conversation_id,
+                    activity: Some(activity_for_tool(&call.name)),
+                },
+            );
+            let (content, produced, declared) = if call.name == read_attachment::TOOL_NAME {
+                let content = read_attachment::run(&conn, conversation_id, &call.arguments);
+                (content, Vec::new(), Vec::new())
+            } else if crate::browser::tools::is_browser_tool(&call.name) {
+                let run = crate::browser::run_model_tool(
+                    &app,
+                    &profile_id,
+                    conversation_id,
+                    crate::browser::tools::Offer::new(&model, browser_backend),
+                    &browser_title,
+                    &call.name,
+                    &call.arguments,
+                )
+                .await;
+                screenshots.extend(run.image);
+                (run.content, Vec::new(), Vec::new())
+            } else {
+                run_tool_call(
+                    ToolCallContext {
+                        app: &app,
+                        window: &window,
+                        app_data: &dir,
+                        profile_id: &profile_id,
                         conversation_id,
-                        crate::browser::tools::Offer::new(&model, browser_backend),
-                        &browser_title,
-                        &call.name,
-                        &call.arguments,
-                    )
-                    .await;
-                    screenshots.extend(run.image);
-                    (run.content, Vec::new(), Vec::new())
-                } else {
-                    run_tool_call(
-                        &app,
-                        &window,
-                        &dir,
-                        &profile_id,
-                        conversation_id,
-                        call,
-                        &mut sources,
-                        share_tool,
-                        &mut shares,
-                        &reply_skills,
-                        &artifacts,
-                    )
-                    .await
-                };
+                        reply_skills: &reply_skills,
+                    },
+                    call,
+                    &mut sources,
+                    share_tool,
+                    &mut shares,
+                    &session.budget,
+                    &artifacts,
+                )
+                .await
+            };
             tracker.tool_calls += 1;
             // Metadata only: registry name, outcome class, duration. Capped
             // per turn (the rest is counted in `turn_end.tool_calls`).
@@ -1723,16 +1668,18 @@ async fn run_chat_stream(
             for output in declared {
                 let _ = window.emit(OUTPUT_EVENT, OutputPayload::new(conversation_id, output));
             }
-            messages.push(serde_json::json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": content,
-            }));
-            results.push(content);
+            results.push(session.push_result(call, content, &mut tracker));
+        }
+        if round_out.skipped_calls {
+            crate::context::note_skipped_calls(&mut session.messages);
         }
         // Live request only (not in the stored trace: images stay out of
         // the device-local replay).
-        crate::browser::attach_screenshots(&mut messages, &screenshots, !images_dropped);
+        crate::browser::attach_screenshots(
+            &mut session.messages,
+            &screenshots,
+            !session.images_dropped,
+        );
         // The round is complete (every call has its result): keep it for
         // the next turns. Written per round so a stopped turn keeps the
         // rounds that finished; only the newest rounds within the replay
@@ -1744,7 +1691,7 @@ async fn run_chat_stream(
         // Near the cap, tell the model how many steps are left so it wraps
         // up cleanly instead of stopping mid-action (live request only, not
         // stored in the trace).
-        turn::apply_budget_note(&mut messages, round + 1, MAX_TOOL_ROUNDS);
+        turn::apply_budget_note(&mut session.messages, round + 1, MAX_TOOL_ROUNDS);
         let _ = window.emit(
             "chat://activity",
             ActivityPayload {
@@ -1754,58 +1701,29 @@ async fn run_chat_stream(
         );
     }
 
-    // A failure after tool work was done keeps the reply and lets the user
-    // continue (`interrupted`); a cut before anything arrived is a plain
-    // network failure (nothing to keep or continue).
-    let mut kept_error: Option<ErrorKind> = None;
-    if let Some(kind) = failed
-        && row_id.is_some()
-        && turn::keeps_reply_on_error(kind, !trace.is_empty())
-    {
-        failed = None;
-        kept_error = Some(kind);
-        ended = Some(TurnEndReason::Interrupted);
-    }
-    if failed.is_none()
-        && let Some(kind) = turn::cut_outcome(ended, &accumulated, trace.is_empty())
-    {
-        failed = Some(kind);
-    }
-
-    // ---- persist + notify --------------------------------------------------
-    match (failed, row_id) {
-        (Some(kind), row) => {
-            // A failed stream drops the partial text by design (unchanged
-            // from T4): remove the in-progress row, then report the error.
-            if let Some(row) = row {
-                let _ = chat_store::delete_message(&conn, row);
-            }
+    match crate::context::finish_turn(
+        &conn,
+        conversation_id,
+        row_id,
+        &accumulated,
+        &sources,
+        tracker.tool_calls,
+        outcome,
+    ) {
+        Err(kind) => {
             emit_error(kind);
             tracker.finish(TurnEndReason::Error, Some(kind));
         }
-        (None, Some(row)) => {
-            let reason = ended.unwrap_or(TurnEndReason::Completed);
-            match persist_turn_end(&conn, conversation_id, row, &accumulated, &sources, reason) {
-                Ok(()) => {
-                    let _ = window.emit(
-                        "chat://done",
-                        DonePayload {
-                            conversation_id,
-                            reason,
-                            error_kind: kept_error,
-                        },
-                    );
-                    tracker.finish(reason, kept_error);
-                }
-                Err(_) => {
-                    emit_error(ErrorKind::Protocol);
-                    tracker.finish(TurnEndReason::Error, Some(ErrorKind::Protocol));
-                }
-            }
-        }
-        (None, None) => {
-            emit_error(ErrorKind::Protocol);
-            tracker.finish(TurnEndReason::Error, Some(ErrorKind::Protocol));
+        Ok((reason, error_kind)) => {
+            let _ = window.emit(
+                "chat://done",
+                DonePayload {
+                    conversation_id,
+                    reason,
+                    error_kind,
+                },
+            );
+            tracker.finish(reason, error_kind);
         }
     }
     commands.disarm();
@@ -1815,13 +1733,16 @@ async fn run_chat_stream(
 /// The request history of a turn ([`turn::history_messages`]), preceded by
 /// the untrusted-content note when any message has attachments (attached
 /// content is data, never instructions).
-fn request_history(
+pub(crate) fn request_history(
     rows: &[chat_store::ChatMessageRow],
     replay_traces: bool,
     image_url: Option<crate::attachments::ImageLoader<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut history = turn::history_messages(rows, replay_traces, image_url);
-    if rows.iter().any(|row| !row.attachments.is_empty()) {
+    if rows
+        .iter()
+        .any(|row| !row.attachments.is_empty() || compaction::attachments::has_reference(row))
+    {
         history.insert(
             0,
             serde_json::json!({ "role": "system", "content": crate::attachments::UNTRUSTED_NOTE }),
@@ -2015,12 +1936,28 @@ async fn post_completion(
 }
 
 /// What one streamed round produced.
-struct RoundOutput {
+pub(crate) struct RoundOutput {
+    prompt_tokens: Option<u64>,
     /// This round's text only (sent back with its tool calls).
     text: String,
     tool_calls: Vec<ToolCall>,
+    skipped_calls: bool,
     /// How the stream ended (clean, truncated by length, or cut).
     end: RoundEnd,
+}
+
+impl RoundOutput {
+    pub(crate) fn turn_end(&self, offer_tools: bool, final_round: bool) -> Option<TurnEndReason> {
+        if self.end == RoundEnd::Clean && self.skipped_calls && self.tool_calls.is_empty() {
+            return Some(TurnEndReason::Interrupted);
+        }
+        turn::turn_end_after_round(
+            self.end,
+            !self.tool_calls.is_empty(),
+            offer_tools,
+            final_round,
+        )
+    }
 }
 
 /// Stream one SSE reply into `row`, forwarding text deltas as
@@ -2032,8 +1969,10 @@ async fn stream_round(
     row: i64,
     response: reqwest::Response,
     accumulated: &mut String,
+    meter: &mut usage::Meter,
 ) -> Result<RoundOutput, ErrorKind> {
-    consume_round(response.bytes_stream(), dir, row, accumulated, |delta| {
+    let stream = response.bytes_stream();
+    consume_measured(meter, stream, dir, row, accumulated, |delta| {
         let _ = window.emit(
             "chat://delta",
             DeltaPayload {
@@ -2045,6 +1984,24 @@ async fn stream_round(
     .await
 }
 
+/// [`consume_round`], keeping its reported prompt size for the next estimate.
+pub(crate) async fn consume_measured<S, B, E>(
+    meter: &mut usage::Meter,
+    stream: S,
+    dir: &std::path::Path,
+    row: i64,
+    accumulated: &mut String,
+    emit: impl FnMut(String),
+) -> Result<RoundOutput, ErrorKind>
+where
+    S: futures_util::Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    let out = consume_round(stream, dir, row, accumulated, emit).await?;
+    meter.finish(out.prompt_tokens);
+    Ok(out)
+}
+
 /// Consume one SSE byte stream: emit and persist text deltas into `row`
 /// (T4b: flushed per network chunk), collect tool calls and how the stream
 /// ended. A transport failure mid-body is a cut, not an error: the text
@@ -2052,7 +2009,7 @@ async fn stream_round(
 /// received means). Opens its own store connection: a `&Connection` (not
 /// `Sync`) must not live across awaits of a spawned task. Generic over the
 /// byte stream so it is testable without a network.
-async fn consume_round<S, B, E>(
+pub(crate) async fn consume_round<S, B, E>(
     stream: S,
     dir: &std::path::Path,
     row: i64,
@@ -2124,8 +2081,9 @@ where
             }
         }
     }
+    let prompt_tokens = parser.prompt_tokens;
     let finish_reason = parser.finish_reason().map(str::to_string);
-    let (tail, tool_calls) = parser.finish();
+    let (tail, tool_calls, skipped_calls) = parser.finish();
     if !tail.is_empty() {
         push_delta(tail, &mut text, &mut *accumulated);
     }
@@ -2133,9 +2091,19 @@ where
     // flush did not cover).
     chat_store::update_message_content(&conn, row, accumulated).map_err(|_| ErrorKind::Protocol)?;
     let end = turn::round_end(finished, finish_reason.as_deref());
+    // Text from any round makes a skipped-only reply continuable.
+    if end == RoundEnd::Clean
+        && skipped_calls
+        && tool_calls.is_empty()
+        && accumulated.trim().is_empty()
+    {
+        return Err(ErrorKind::Protocol);
+    }
     Ok(RoundOutput {
+        prompt_tokens,
         text,
         tool_calls,
+        skipped_calls,
         end,
     })
 }
@@ -2209,42 +2177,49 @@ pub fn image_declaration<E>(result: &Result<std::path::PathBuf, E>) -> Vec<tools
 pub fn activity_for_tool(name: &str) -> &'static str {
     match name {
         web_search::TOOL_NAME => "searching",
+        read_attachment::TOOL_NAME => "reading_attachment",
         images::TOOL_NAME => "generating_image",
         name if crate::browser::tools::is_browser_tool(name) => "browsing",
         _ => "working",
     }
 }
 
+struct ToolCallContext<'a> {
+    app: &'a AppHandle,
+    window: &'a Window,
+    app_data: &'a std::path::Path,
+    profile_id: &'a str,
+    conversation_id: i64,
+    reply_skills: &'a std::sync::Arc<skills::session::ReplySkills>,
+}
+
 /// Run one model tool call and return the tool-message content, the
 /// files/images it produced and the roles the tool declared for them. Web search degrades silently; image
 /// generation reports failures to the model; file actions go through the
 /// core's per-action approval (`tools::run_model_action`).
-#[allow(clippy::too_many_arguments)]
 async fn run_tool_call(
-    app: &AppHandle,
-    window: &Window,
-    app_data: &std::path::Path,
-    profile_id: &str,
-    conversation_id: i64,
+    ToolCallContext {
+        app,
+        window,
+        app_data,
+        profile_id,
+        conversation_id,
+        reply_skills,
+    }: ToolCallContext<'_>,
     call: &ToolCall,
     sources: &mut Vec<WebSource>,
     share_tool: bool,
     shares: &mut tools::share_artifact::ShareTurn,
-    reply_skills: &std::sync::Arc<skills::session::ReplySkills>,
+    budget: &crate::context::TurnBudget,
     turn_outputs: &[chat_store::Artifact],
 ) -> (
     String,
     Vec<chat_store::Artifact>,
     Vec<tools::DeclaredOutput>,
 ) {
-    let activity = activity_for_tool(&call.name);
-    let _ = window.emit(
-        "chat://activity",
-        ActivityPayload {
-            conversation_id,
-            activity: Some(activity),
-        },
-    );
+    if let Some(content) = budget.dispatch_reader(call) {
+        return (content, Vec::new(), Vec::new());
+    }
     if call.name == web_search::TOOL_NAME {
         let results = match web_search::parse_query(&call.arguments) {
             Some(query) => web_search::search(profile_id, &query).await,
@@ -2409,7 +2384,7 @@ async fn run_tool_call(
     }
 }
 
-fn invalid_call(message: &str) -> String {
+pub(crate) fn invalid_call(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": "invalid_call", "message": message }).to_string()
 }
 
@@ -2771,6 +2746,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: None,
+            synced_document: false,
             attachments: vec![AttachmentRecord {
                 id: "i".into(),
                 kind: AttachmentKind::Image,
@@ -3030,6 +3006,7 @@ mod tests {
             names(tool_definitions(None)),
             vec![
                 "web_search",
+                "read_tool_output",
                 "generate_image",
                 "save_chat_as_skill",
                 "write_website",
@@ -3051,6 +3028,7 @@ mod tests {
             names(tool_definitions(Some(&ws))),
             vec![
                 "web_search",
+                "read_tool_output",
                 "generate_image",
                 "save_chat_as_skill",
                 "write_website",
@@ -3172,7 +3150,7 @@ mod tests {
             let piece = std::str::from_utf8(piece).expect("ascii sample");
             shown.push_str(&parser.absorb(&content_chunk(piece)));
         }
-        let (tail, calls) = parser.finish();
+        let (tail, calls, _) = parser.finish();
         shown.push_str(&tail);
         assert_eq!(shown, "Actualizo el informe. ");
         assert!(!shown.contains("DSML"));
@@ -3197,7 +3175,7 @@ mod tests {
         let shown = parser.absorb(&content_chunk(
             "<|DSML|calls><|DSML|invoke name=\"read_file\"><|DSML|parameter name=\"path\" string=\"true\">/a</|DSML|parameter></|DSML|invoke></|DSML|calls>",
         ));
-        let (tail, calls) = parser.finish();
+        let (tail, calls, _) = parser.finish();
         assert!(shown.is_empty() && tail.is_empty(), "markup hidden anyway");
         assert_eq!(calls.len(), 1, "not executed twice");
         assert_eq!(calls[0].id, "call_x");
@@ -3499,25 +3477,22 @@ mod tests {
     }
 
     #[test]
-    fn tool_outcomes_are_capped_and_declines_say_do_not_retry() {
-        let big = "x".repeat(MAX_TOOL_RESULT_CHARS + 10);
+    fn tool_outcomes_keep_the_tail_and_declines_say_do_not_retry() -> Result<(), serde_json::Error>
+    {
+        let big = "x".repeat(tools::MAX_OUTPUT_BYTES);
         let text = outcome_for_model(Ok(tools::ToolOutcome {
             action: "read_file".into(),
             summary: "read".into(),
-            content: Some(big),
+            content: Some(big.clone()),
             ..Default::default()
         }));
-        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
-        assert!(
-            value["content"]
-                .as_str()
-                .expect("content")
-                .ends_with("(truncated)")
-        );
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        assert_eq!(value["content"], big);
         let declined = outcome_for_model(Err(tools::Rejection::new("declined", "no")));
         assert!(declined.contains("Do not retry"));
         let rejected = outcome_for_model(Err(tools::Rejection::new("escape", "outside")));
         assert!(rejected.contains("\"error\":\"escape\""));
+        Ok(())
     }
 
     // ---- Round 3: act-don't-narrate, produced files, images ----------------
@@ -3928,6 +3903,36 @@ mod tests {
 
     fn sse(data: &str) -> Result<Vec<u8>, &'static str> {
         Ok(format!("data: {data}\n\n").into_bytes())
+    }
+
+    #[test]
+    fn final_usage_is_metadata_with_or_without_done() -> Result<(), ErrorKind> {
+        let (dir, _conn, _conv, row) = turn_db();
+        let usage = r#"{"choices":[],"usage":{"prompt_tokens":72}}"#;
+        for (tail, expected) in [
+            (vec![sse(usage), sse("[DONE]")], Some(72)),
+            (vec![Ok(format!("data: {usage}").into_bytes())], Some(72)),
+            (vec![sse("[DONE]")], None),
+        ] {
+            let mut chunks = vec![
+                sse(&content_chunk("ok")),
+                sse(r#"{"choices":[{"finish_reason":"stop"}],"usage":null}"#),
+            ];
+            chunks.extend(tail);
+            let mut emitted = String::new();
+            let out = tauri::async_runtime::block_on(consume_round(
+                futures_util::stream::iter(chunks),
+                dir.path(),
+                row,
+                &mut String::new(),
+                |delta| emitted.push_str(&delta),
+            ))?;
+            assert_eq!(out.prompt_tokens, expected);
+            assert_eq!(out.end, RoundEnd::Clean);
+            assert_eq!(emitted, "ok");
+            assert_eq!(out.text, "ok");
+        }
+        Ok(())
     }
 
     #[test]

@@ -51,9 +51,9 @@ pub enum TurnEndReason {
     /// The user pressed Stop (or a new send / realm switch replaced the
     /// stream).
     UserStop,
-    /// A failure AFTER tool work was done (a later request was rejected or
-    /// failed, e.g. the context grew too long): the text and the tool trace
-    /// are kept and the user can continue. Never resumed automatically.
+    /// A failure after tool work or a reply with text but no runnable calls
+    /// because all indices exceeded the limit. The user can continue with
+    /// the received text and any completed tool rounds.
     Interrupted,
     /// A classified failure (`chat://error`) before any tool work; the reply
     /// is not kept.
@@ -213,9 +213,9 @@ pub fn retry_after_400(
 pub fn cut_outcome(
     ended: Option<TurnEndReason>,
     accumulated: &str,
-    trace_empty: bool,
+    no_completed_calls: bool,
 ) -> Option<ErrorKind> {
-    (ended == Some(TurnEndReason::StreamCut) && accumulated.trim().is_empty() && trace_empty)
+    (ended == Some(TurnEndReason::StreamCut) && accumulated.trim().is_empty() && no_completed_calls)
         .then_some(ErrorKind::Network)
 }
 
@@ -247,9 +247,7 @@ pub fn uniquify_call_ids(calls: &mut [ToolCall], row: i64, round: usize) {
 // Tool trace (device-local) and its replay
 // ---------------------------------------------------------------------------
 
-/// Longest tool result kept in a trace (chars). The live turn sends up to
-/// `MAX_TOOL_RESULT_CHARS`; the replay only needs enough to remember what
-/// happened.
+/// Longest tool result kept in a trace (chars), independent of live previews.
 pub const TRACE_RESULT_CHARS: usize = 4_000;
 /// Longest tool-call `arguments` kept verbatim in a trace (chars). Longer
 /// ones (a `write_file` body) are compacted while staying valid JSON.
@@ -272,8 +270,8 @@ pub const REPLAY_BUDGET_BYTES: usize = 32_000;
 /// it the round is left out.
 const MIN_SHRUNK_ROUND_BYTES: usize = 1_000;
 
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().nth(max).is_none() {
         return text.to_string();
     }
     let mut out: String = text.chars().take(max).collect();
@@ -332,7 +330,7 @@ pub fn trace_round(calls: &[ToolCall], results: &[String]) -> Vec<serde_json::Va
         round.push(serde_json::json!({
             "role": "tool",
             "tool_call_id": call.id,
-            "content": format!("{TRACE_RESULT_MARKER}{}", truncate_chars(result, TRACE_RESULT_CHARS)),
+            "content": format!("{TRACE_RESULT_MARKER}{}", crate::context::trace::truncate(result, TRACE_RESULT_CHARS)),
         }));
     }
     round
@@ -383,10 +381,10 @@ pub fn shrink_round(round: &[serde_json::Value], budget: usize) -> Option<Vec<se
     // character cost more than a byte, so shrink until it fits.
     let mut per_result = (budget - fixed) / results;
     while per_result >= 64 {
-        let mut shrunk = round.to_vec();
+        let mut shrunk = crate::context::trace::project_round(round, Some(per_result));
         for message in shrunk.iter_mut().filter(|m| m["role"] == "tool") {
-            let text = message["content"].as_str().unwrap_or_default().to_string();
-            message["content"] = serde_json::Value::String(truncate_chars(&text, per_result));
+            let text = message["content"].as_str().unwrap_or_default();
+            message["content"] = crate::context::trace::truncate(text, per_result).into();
         }
         if json_len(&shrunk) <= budget {
             return Some(shrunk);
@@ -405,15 +403,16 @@ pub fn tail_rounds(trace: &[serde_json::Value], budget: usize) -> (Vec<serde_jso
     let mut kept: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut used = 0;
     for round in split_rounds(trace).into_iter().rev() {
-        let size = json_len(round);
+        let round = crate::context::trace::project_round(round, None);
+        let size = json_len(&round);
         if used + size <= budget {
             used += size;
-            kept.push(round.to_vec());
+            kept.push(round);
             continue;
         }
         let room = budget - used;
         if room >= MIN_SHRUNK_ROUND_BYTES
-            && let Some(shrunk) = shrink_round(round, room)
+            && let Some(shrunk) = shrink_round(&round, room)
         {
             used += json_len(&shrunk);
             kept.push(shrunk);
@@ -557,6 +556,8 @@ pub struct TurnSummary {
     pub rounds: usize,
     /// Tool calls run.
     pub tool_calls: usize,
+    pub truncated_outputs: usize,
+    pub masked_batches: usize,
     pub duration_ms: u64,
     pub model: String,
     /// The turn was a "Continuar" continuation of an unfinished one.
@@ -574,6 +575,8 @@ pub struct TurnTracker {
     continued: bool,
     pub rounds: usize,
     pub tool_calls: usize,
+    pub truncated_outputs: usize,
+    pub masked_batches: usize,
     finished: bool,
 }
 
@@ -586,6 +589,8 @@ impl TurnTracker {
             continued,
             rounds: 0,
             tool_calls: 0,
+            truncated_outputs: 0,
+            masked_batches: 0,
             finished: false,
         }
     }
@@ -597,6 +602,8 @@ impl TurnTracker {
             error_kind,
             rounds: self.rounds,
             tool_calls: self.tool_calls,
+            truncated_outputs: self.truncated_outputs,
+            masked_batches: self.masked_batches,
             duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             model: self.model.clone(),
             continued: self.continued,
@@ -1008,6 +1015,7 @@ mod tests {
             parent_message_id: None,
             end_reason: None,
             tool_trace: trace.map(|t| serde_json::Value::Array(t).to_string()),
+            synced_document: false,
             attachments: vec![],
         }
     }
@@ -1263,10 +1271,14 @@ mod tests {
         let mut tracker = TurnTracker::start("nan", "deepseek-v4-flash", true);
         tracker.rounds = 3;
         tracker.tool_calls = 5;
+        assert_eq!((tracker.truncated_outputs, tracker.masked_batches), (0, 0));
+        tracker.truncated_outputs = 4;
+        tracker.masked_batches = 2;
         let summary = tracker.finish(TurnEndReason::ToolCap, None);
         assert_eq!(summary.reason, TurnEndReason::ToolCap);
         assert_eq!(summary.rounds, 3);
         assert_eq!(summary.tool_calls, 5);
+        assert_eq!((summary.truncated_outputs, summary.masked_batches), (4, 2));
         assert_eq!(summary.model, "deepseek-v4-flash");
         assert!(summary.continued);
         assert_eq!(take_reported(), vec![summary], "reported exactly once");
@@ -1277,11 +1289,15 @@ mod tests {
         take_reported();
         let mut tracker = TurnTracker::start("nan", "m", false);
         tracker.rounds = 1;
+        tracker.truncated_outputs = 3;
+        tracker.masked_batches = 1;
         drop(tracker);
         let reported = take_reported();
         assert_eq!(reported.len(), 1);
         assert_eq!(reported[0].reason, TurnEndReason::UserStop);
         assert_eq!(reported[0].rounds, 1);
+        assert_eq!(reported[0].truncated_outputs, 3);
+        assert_eq!(reported[0].masked_batches, 1);
         assert_eq!(reported[0].error_kind, None);
     }
 

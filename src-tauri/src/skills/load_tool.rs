@@ -28,7 +28,7 @@ pub const GONE: &str = "load_skill: this skill is no longer available.";
 pub const NOT_IN_INDEX: &str = "load_skill: that file is not in the skill's resource list.";
 pub const BINARY: &str = "load_skill: that file is binary; only text files can be read.";
 /// The longest file text a result carries, in characters.
-pub const MAX_FILE_CHARS: usize = crate::chat::MAX_TOOL_RESULT_CHARS;
+pub const MAX_FILE_CHARS: usize = 60_000;
 pub const TRUNCATED: &str =
     "load_skill: the file is longer than the result limit; only its start is shown above.";
 pub const ALREADY_LOADED: &str = "load_skill: this skill is already loaded in this conversation. \
@@ -114,9 +114,8 @@ fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String,
 /// The result for the file `path` of `skill`: its block, cut to
 /// [`MAX_FILE_CHARS`] characters with [`TRUNCATED`] after it when longer.
 fn file_result(skill: &ActiveSkill, path: &str, text: &str) -> String {
-    let start = crate::chat::cap_chars(text, MAX_FILE_CHARS, "");
-    if start.len() < text.len() {
-        format!("{}\n{TRUNCATED}", skill.file_block(path, &start))
+    if let Some((end, _)) = text.char_indices().nth(MAX_FILE_CHARS) {
+        format!("{}\n{TRUNCATED}", skill.file_block(path, &text[..end]))
     } else {
         skill.file_block(path, text)
     }
