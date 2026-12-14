@@ -165,6 +165,18 @@ export function MessageAttachments({
 export function attachProblemText(t: Strings, problem: AttachProblem): string {
   const errors = t.attachments.errors;
   const name = problem.name;
+  // Path and file-size checks can run before the core opens the archive.
+  if (/\.zip$/i.test(name)) {
+    switch (problem.reason) {
+      case "too_large":
+        return errors.zip_compressed_too_large(name);
+      case "not_allowed":
+        return errors.zip_protected(name);
+      case "unsupported":
+      case "unreadable":
+        return errors.zip_unreadable(name);
+    }
+  }
   switch (problem.reason) {
     case "too_many":
       return errors.too_many;
@@ -176,6 +188,11 @@ export function attachProblemText(t: Strings, problem: AttachProblem): string {
     case "not_allowed":
     case "read_failed":
     case "no_text":
+    case "zip_encrypted":
+    case "zip_empty":
+    case "zip_too_many_entries":
+    case "zip_expanded_too_large":
+    case "zip_unsafe_path":
       return name ? errors[problem.reason](name) : errors.generic;
     default:
       return errors.generic;

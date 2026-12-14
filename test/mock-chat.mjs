@@ -44,7 +44,7 @@ const BASE = `http://${HOST}:${PORT}`;
 const MOCK_KEY = "sk-test-1234567890abcdef";
 
 // 6 chat + 6 non-chat models — keep in sync with the Rust test fixture
-// (`full_catalog` in src-tauri/src/chat.rs) and test/t4-check.mjs.
+// (`mock_served` in src-tauri/src/models/tests.rs) and test/t4-check.mjs.
 const CHAT_MODELS = [
   "deepseek-v4-flash",
   "glm5.3-flash",
@@ -58,6 +58,24 @@ const TEXT_ONLY_MODELS = ["glm5.3"];
 const TEXT_ONLY_400 = (model) =>
   `The model '${model}' does not support image, audio, video or file input: it is a text-only model. ` +
   "Remove those parts from the conversation (earlier turns included), or use a model that accepts them.";
+
+/// What the server says about each model, as on the real `/v1/models`.
+function modelData(id) {
+  if (!CHAT_MODELS.includes(id)) {
+    const mode = { "qwen-image-2.1": "image_generation", "flux-2-klein": "image_generation" }[id];
+    return mode ? { mode } : {};
+  }
+  return {
+    display_name: id,
+    mode: "chat",
+    context_window: 131072,
+    max_output_tokens: 32768,
+    supports_vision: !TEXT_ONLY_MODELS.includes(id),
+    supports_function_calling: true,
+    supports_tool_choice: true,
+    supports_reasoning: false,
+  };
+}
 
 /// Non-text content parts across all messages of a request body.
 function mediaParts(body) {
@@ -268,6 +286,7 @@ const server = createServer(async (req, res) => {
         object: "model",
         created: 1730000000,
         owned_by: "mock",
+        ...modelData(id),
       })),
     });
     return;

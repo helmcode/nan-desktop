@@ -113,6 +113,64 @@ describe("R-V1: videos in the shell", () => {
     expect(screen.queryByText("Sobre el vídeo «Promo»")).toBeNull();
   });
 
+  it("asks for changes across the entire video without sending a scene or playhead", async () => {
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
+    fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pedir cambios en todo el vídeo" }));
+    const box = (await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement;
+    expect(box.value).toBe("En todo el vídeo, ");
+    expect(invokedWith("chat_send")).toHaveLength(0);
+    fireEvent.change(box, { target: { value: `${box.value}usa tonos cálidos` } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({ content: "En todo el vídeo, usa tonos cálidos" });
+    expect(invokedWith("chat_send")[0].videoContext).toEqual({ project_id: PROJECT_ID, title: "Promo" });
+  });
+
+  it.each(["draft", "error", "done"])("keeps a video request separate from an image edit (%s)", async state => {
+    resetTauri({
+      ...HANDLERS,
+      messages_list: () => [{ ...row(1, "assistant", "Gato"), media_path: "/data/images/cat.png" }],
+      image_edit_stage: () => ({ path: "/data/images/cat.png", name: "cat.png" }),
+      image_edit_drop_target: () => undefined,
+      edit_images: () => undefined,
+    });
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Opciones de imagen: Gato" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Editar" }));
+    const instruction = await screen.findByLabelText("¿Qué quieres cambiar?");
+    fireEvent.change(instruction, { target: { value: "Fondo verde" } });
+    if (state !== "draft") {
+      fireEvent.keyDown(instruction, { key: "Enter" });
+      await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    }
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByLabelText("Vista previa");
+    fireEvent.click(await within(pane).findByText("Editar vídeo"));
+    fireEvent.click(await screen.findByText("Pedir cambios en todo el vídeo"));
+    if (state !== "draft") {
+      await act(async () => emit("images://" + state, {
+        conversation_id: 7, kind: "server", media_path: "/data/images/edited.png",
+      }));
+    }
+    const box = (await screen.findByLabelText("Mensaje")) as HTMLTextAreaElement;
+    expect(box.value).toBe("En todo el vídeo, ");
+    fireEvent.click(screen.getByRole("button", { name: "Opciones de imagen: Gato" }));
+    expect(screen.queryByRole("menuitem", { name: "Editar" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.change(box, { target: { value: box.value + "azul" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({
+      content: "En todo el vídeo, azul", videoContext: { project_id: PROJECT_ID },
+    });
+    expect(invokedWith("edit_images")).toHaveLength(state === "draft" ? 0 : 1);
+    if (state === "draft") expect(await screen.findByDisplayValue("Fondo verde")).toBeTruthy();
+  });
+
   it("never overwrites what the user was typing", async () => {
     render(
       <I18nProvider initial="es">
@@ -163,31 +221,74 @@ describe("R-V1: videos in the shell", () => {
     expect(screen.queryByText("Sobre el vídeo «Promo»")).toBeNull();
   });
 
+  it("can repair a blocked export directly in the chat preview, naming the affected scene", async () => {
+    lintResult.problems = [{ file: "compositions/intro.html", severity: "error", code: "missing_root", message: "x" }];
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
+    fireEvent.click(await within(pane).findByRole("button", { name: "Exportar" }));
+    expect(await within(pane).findByText("Revisa la escena «Inicio» antes de exportar.")).toBeTruthy();
+    fireEvent.click(within(pane).getByRole("button", { name: "Pedir al asistente que lo arregle" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0].videoContext).toEqual({ project_id: PROJECT_ID, title: "Promo", problems: ["missing_root"] });
+  });
+
+  it("retains the whole-video context while waiting for the current reply", async () => {
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    const box = screen.getByLabelText("Mensaje");
+    fireEvent.change(box, { target: { value: "primera" } });
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByLabelText("Vista previa");
+    fireEvent.click(await within(pane).findByText("Editar vídeo"));
+    fireEvent.click(await screen.findByText("Pedir cambios en todo el vídeo"));
+    const again = (await screen.findByLabelText("Mensaje")) as HTMLTextAreaElement;
+    const text = `${again.value}usa tonos cálidos`;
+    fireEvent.change(again, { target: { value: text } });
+    fireEvent.keyDown(again, { key: "Enter" });
+    expect(within(await screen.findByLabelText("Mensajes en cola")).getByText(text)).toBeTruthy();
+    expect(invokedWith("chat_send")).toHaveLength(1);
+    await act(async () => emit("chat://done", { conversation_id: 7, reason: "stop" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(2));
+    expect(invokedWith("chat_send")[1].videoContext).toEqual({ project_id: PROJECT_ID, title: "Promo" });
+  });
+
   it("queues the fix request while a reply runs, and sends it after, with its context", async () => {
     lintResult.problems = [{ file: "compositions/intro.html", severity: "error", code: "missing_root", message: "x" }];
+    // Keep the real editor, queue and send path. A single scene is enough
+    // for the lint action. Wait for IPC and the actual controls directly,
+    // avoiding repeated accessible-name walks across the entire editor.
+    const fixture = project();
+    fixture.meta.scenes = fixture.meta.scenes.slice(0, 1);
+    fixture.meta.variables = [];
+    resetTauri({ ...HANDLERS, video_get: () => fixture });
     render(
       <I18nProvider initial="es">
         <App />
       </I18nProvider>,
     );
-    const box = await openedComposer();
+    await screen.findByText("hazme un vídeo");
+    const box = screen.getByLabelText("Mensaje");
     fireEvent.change(box, { target: { value: "primera" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
-    await screen.findByRole("button", { name: "Detener" });
+    expect(invokedWith("chat_send")).toHaveLength(1);
     fireEvent.change(box, { target: { value: "Mi borrador" } });
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
-    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
-    fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Pedir al asistente que lo arregle" }));
-    // Queued like any message sent meanwhile; the draft stays.
-    const queue = await screen.findByRole("region", { name: "Mensajes en cola" });
+    const pane = await screen.findByLabelText("Vista previa");
+    await act(async () => {
+      fireEvent.click(await within(pane).findByText("Editar vídeo"));
+    });
+    fireEvent.click(await screen.findByText("Pedir al asistente que lo arregle"));
+    const queue = await screen.findByLabelText("Mensajes en cola");
     expect(within(queue).getByText("Arregla los problemas que ha encontrado la revisión automática de este vídeo.")).toBeTruthy();
-    expect(((await screen.findByRole("textbox", { name: "Mensaje" })) as HTMLTextAreaElement).value).toBe("Mi borrador");
-    expect(invokedWith("chat_send").length).toBe(1);
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("Mi borrador");
+    expect(invokedWith("chat_send")).toHaveLength(1);
     await act(async () => emit("chat://done", { conversation_id: 7, reason: "stop" }));
-    await waitFor(() => expect(invokedWith("chat_send").length).toBe(2));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(2));
     const sent = invokedWith("chat_send")[1]!;
     expect(sent.content).toBe("Arregla los problemas que ha encontrado la revisión automática de este vídeo.");
     expect(sent.videoContext).toEqual({ project_id: PROJECT_ID, title: "Promo", problems: ["missing_root"] });
@@ -289,8 +390,10 @@ describe("R-V1: videos in the shell", () => {
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
     const pane = await screen.findByRole("complementary", { name: "Vista previa" });
     fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
+    // The initial format selection runs before the quota arrives.
+    await screen.findByText(/Te quedan 120 min de exportación/);
     fireEvent.click(await screen.findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(screen.getByRole("button", { name: "Exportar 2 MP4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Exportar 2 MP4" }));
     // The own format goes at once; only the other one is checked.
     await waitFor(() => expect(invokedWith("video_export_start").map((a) => a!.aspect)).toEqual(["16:9"]));
     expect(layout.calls).toEqual([["nan", PROJECT_ID, ["9:16"], expect.anything()]]);
@@ -332,8 +435,10 @@ describe("R-V1: videos in the shell", () => {
     fireEvent.click(await within(pane).findByRole("button", { name: "Exportar" }));
     if (lastChangedIn !== 7)
       await act(async () => emit("video://changed", { conversation_id: lastChangedIn, project_id: PROJECT_ID, title: "Promo" }));
+    // The initial format selection runs before the quota arrives.
+    await within(pane).findByText(/Te quedan 120 min de exportación/);
     fireEvent.click(await within(pane).findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(within(pane).getByRole("button", { name: "Exportar 2 MP4" }));
+    fireEvent.click(await within(pane).findByRole("button", { name: "Exportar 2 MP4" }));
     await within(pane).findByText(/El formato vertical \(9:16\) necesita ajustes/);
     return pane;
   }

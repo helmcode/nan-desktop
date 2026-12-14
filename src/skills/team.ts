@@ -572,9 +572,9 @@ export function planNextSync(problem: TeamProblem | null, failures: number): Tea
 /** The bundle version the sync serves: only what an admin approved. */
 export const APPROVED_VERSION = "approved";
 
-/** `GET /api/skills/{id}?version=approved`: the one bundle request. */
-export function bundlePath(id: string): string {
-  return `${SKILLS_PATH}/${encodeURIComponent(id)}?version=${APPROVED_VERSION}`;
+/** Sync always uses the approved version. Only Edit requests a draft. */
+export function bundlePath(id: string, version: "approved" | "pending" = APPROVED_VERSION): string {
+  return `${SKILLS_PATH}/${encodeURIComponent(id)}?version=${version}`;
 }
 
 /** What `skills_team_cache_put` receives: the row plus its bundle files. */
@@ -591,15 +591,15 @@ function isWireFile(value: unknown): value is { path: string; content: string } 
  * `{skill, version, sha256, bundle: {files: [{path, content}]}}`. The
  * metadata (`skill`) never carries the files; the bundle only comes with an
  * explicit `?version=`, and `version`/`sha256`/`bundle` are null otherwise.
- * Anything but an approved bundle with its hash is `null` (never cached).
+ * Anything but the requested version with its hash is `null`.
  * The hash is part of the contract (a reply without it is refused) but the
  * caller has no use for its value, so only the skill is returned.
  */
-export function parseBundleResponse(body: unknown): WireSkill | null {
+export function parseBundleResponse(body: unknown, version: "approved" | "pending" = APPROVED_VERSION): WireSkill | null {
   if (!body || typeof body !== "object") return null;
   const reply = body as Record<string, unknown>;
   const meta = asMeta(reply.skill);
-  if (!meta || reply.version !== APPROVED_VERSION) return null;
+  if (!meta || reply.version !== version) return null;
   if (typeof reply.sha256 !== "string" || !reply.sha256) return null;
   const bundle = reply.bundle;
   if (!bundle || typeof bundle !== "object") return null;
@@ -608,30 +608,43 @@ export function parseBundleResponse(body: unknown): WireSkill | null {
   return { ...meta, files: files.map(({ path, content }) => ({ path, content })) };
 }
 
-/** Fetch one approved bundle. */
-async function fetchWire(profileId: string, id: string): Promise<{ wire: WireSkill } | { problem: TeamProblem }> {
+/** Fetch the requested bundle without changing the team cache. */
+async function fetchWire(
+  profileId: string,
+  id: string,
+  version: "approved" | "pending" = APPROVED_VERSION,
+): Promise<{ wire: WireSkill } | { problem: TeamProblem }> {
   let res: TeamResponse;
   try {
-    res = await request(profileId, "GET", bundlePath(id));
+    res = await request(profileId, "GET", bundlePath(id, version));
   } catch (err) {
     return { problem: problemForError(err) };
   }
+  if (version === "pending" && res.status === 404) return { problem: "stale" };
   const problem = problemForStatus(res.status);
   if (problem) return { problem };
   // A reply without the bundle is a contract problem, never a silent skip:
   // the row stays "Preparing" and the banner says the library failed.
-  const wire = parseBundleResponse(res.body);
+  const wire = parseBundleResponse(res.body, version);
   if (!wire || wire.id !== id) return { problem: "invalid" };
   return { wire };
 }
 
-/** Fetch one approved bundle and hand it to the core, which validates it
- *  and caches it only when the skill is in use. */
-async function fetchBundle(profileId: string, id: string): Promise<{ skill: TeamSkill } | { problem: TeamProblem }> {
-  const fetched = await fetchWire(profileId, id);
+/** The core caches approved bundles only for skills in use. Drafts go straight to the editor. */
+async function fetchBundle(
+  profileId: string,
+  id: string,
+  version: "approved" | "pending" = APPROVED_VERSION,
+): Promise<{ skill: TeamSkill } | { problem: TeamProblem }> {
+  const fetched = await fetchWire(profileId, id, version);
   if ("problem" in fetched) return fetched;
+  const { wire } = fetched;
   try {
-    return { skill: await cachePut(profileId, fetched.wire) };
+    if (version === "pending") {
+      if (!wire.mine) return { problem: "invalid" };
+      return { skill: await invoke<TeamSkill>("skills_team_parse_draft", { skill: wire }) };
+    }
+    return { skill: await cachePut(profileId, wire) };
   } catch (err) {
     return { problem: problemForError(err) };
   }
@@ -810,14 +823,17 @@ export function publishedRow(
   target: ShareTarget | null,
 ): TeamMeta {
   const row: TeamMeta = { ...meta, mine: true };
-  if (!("audience" in raw)) row.audience = target?.audience ?? previous?.audience ?? "org";
+  if (!("audience" in raw)) {
+    row.audience = row.pending_audience === "org" && previous?.audience === "people"
+      ? "people" : target?.audience ?? previous?.audience ?? "org";
+  }
   if (!("recipients" in raw)) {
     if (target?.audience === "people") {
       row.recipients = shareTargetFields(target).recipients?.map((id) => ({
         user_id: id,
         name: namesByLowerId(target.names)[id] ?? previous?.recipients?.find((r) => r.user_id === id)?.name ?? "",
       }));
-    } else if (!target) {
+    } else if (row.audience === "people") {
       row.recipients = previous?.recipients ?? [];
     }
   }
@@ -827,7 +843,7 @@ export function publishedRow(
 /**
  * Bug fix (own team skills): "Edit" on a team skill the caller authored.
  * The local copy linked to the row when there is one; otherwise the
- * approved bundle becomes a new local skill LINKED to the row (its slug as
+ * latest submission becomes a new local skill LINKED to the row (its slug as
  * `remote_name`), so the author can change the text and the attached files
  * and "Share again" updates the SAME row (PUT) instead of a POST that the
  * library refuses as `name_taken`. Duplicate stays an unlinked copy.
@@ -845,7 +861,11 @@ export async function ownTeamSkillForEdit(
     const skill = skills.find((candidate) => candidate.id === linked[0]) as Skill;
     return { ok: true, skill, view, created: false };
   }
-  const loaded = await loadTeamSkill(profileId, meta.id);
+  // A rejected revision is also stored under ?version=pending. If that
+  // revision cannot be fetched, avoid silently editing an older version.
+  const loaded = meta.mine && (meta.status === "pending" || meta.status === "rejected")
+    ? await fetchBundle(profileId, meta.id, "pending")
+    : await loadTeamSkill(profileId, meta.id);
   if ("problem" in loaded) return { ok: false, problem: loaded.problem };
   let created: Skill;
   try {
@@ -904,6 +924,8 @@ export type ShareState =
   | { kind: "local" }
   | {
       kind: "pending" | "approved" | "rejected" | "hidden";
+      /** There is a version available to this audience, even during review. */
+      live: boolean;
       edited: boolean;
       reason: string | null;
       /** Who the row reaches; "org" for a server without audiences. */
@@ -923,6 +945,7 @@ export function shareStateFor(skill: Skill, view: CacheView): ShareState {
   const kind = row.status === "approved" || row.status === "rejected" || row.status === "hidden" ? row.status : "pending";
   return {
     kind,
+    live: isServed(row),
     edited: skill.updated_at > link.local_updated_at,
     reason: row.reject_reason ?? null,
     audience: row.audience === "people" ? "people" : "org",

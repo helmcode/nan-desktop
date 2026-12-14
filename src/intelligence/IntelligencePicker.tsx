@@ -18,7 +18,7 @@ import {
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconChevronDown } from "../icons";
-import { fractionOf, levelsFor, nearestIndex, pointerFraction, rankModels } from "./intelligence";
+import { fractionOf, levelsFor, nearestIndex, pointerFraction } from "./intelligence";
 import { useOutsideClose } from "./useOutsideClose";
 import "./intelligence.css";
 
@@ -27,7 +27,7 @@ export function IntelligencePicker({
   value,
   onChange,
 }: {
-  /** The chat models the server offers, in any order. */
+  /** The chat models the server offers, fastest first (see `rankModels`). */
   models: readonly string[];
   /** The selected model id. */
   value: string;
@@ -42,7 +42,7 @@ export function IntelligencePicker({
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelId = useId();
 
-  const ranked = rankModels(models.length > 0 ? models : [value]);
+  const ranked = models.length > 0 ? models : [value];
   const count = ranked.length;
   const levels = levelsFor(count);
   const index = Math.max(0, ranked.indexOf(value));

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.26 - 2026-12-13 - Gallery and project shortcuts
+
+### Added
+- Find generated documents, websites, pictures and video projects in Gallery. Filter by type or search for the result or conversation.
+- Organize a conversation or its results directly in a project. Recent chats show their project names.
+- Request changes to an entire video or one scene, and start repairs from export checks.
+
+### Changed
+- Keep the conversation visible when a website opens. Expand the page when needed without reloading it.
+- Save images directly from the editor, see their actual dimensions and follow generation progress.
+- Check link recipients and expiration, review screenshots before sending feedback and see which reusable tasks teammates can use.
+- Distinguish attaching a copy from giving folder access and keep advanced file options out of the way.
+
+### Fixed
+- Preserve the selected video when a change request waits for a reply in progress.
+
+## 0.2.25 - 2026-12-13 - Projects, website downloads and chat improvements
+
+### Added
+- Organize chats, images, videos and related projects on this device. Search recent chats by title and edit sent messages.
+- Attach ZIP files up to 20 MiB. The app explains when an archive is encrypted, empty or too large.
+- Get in-app notifications and send feedback from Desktop.
+
+### Changed
+- Websites open across the window. Switch back to a side-by-side view without reloading the page. Save embedded downloads through the system dialog using a new file name.
+- Resize the preview pane and choose one permission level for working with files and the browser. The model picker uses the service catalog.
+
+### Fixed
+- Scroll up while the assistant writes without losing your place. Return to the latest message when ready.
+- Recover the description after an image request fails. Shared skills now show updated recipients and preserve pending edits.
+- Improve PDF compatibility, playback of embedded videos, and handling of compiled websites and Windows commands.
+
 ## 0.2.24 - 2026-12-01 - Editar imagenes desde el chat y compartir skills con personas concretas
 
 ### Changed

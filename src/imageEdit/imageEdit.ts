@@ -65,7 +65,9 @@ export interface EditImage {
   path: string;
   /// Alt text / tooltip (the prompt, the instruction or the file name).
   label: string;
-  /// The chat message holding this image; null for staged files.
+  /// Staged copies of local files are not eligible for native Save as.
+  localCopy?: boolean;
+  /// The chat message holding this image, if any.
   messageId: number | null;
 }
 
@@ -152,5 +154,5 @@ export interface StageOutcome {
 }
 
 export function stagedImage(staged: StagedEditSource): EditImage {
-  return { path: staged.path, label: staged.name, messageId: null };
+  return { path: staged.path, label: staged.name, messageId: null, localCopy: true };
 }

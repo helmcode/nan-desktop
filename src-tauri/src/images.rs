@@ -28,7 +28,7 @@
 //! Error kinds are [`ImageErrorKind`] (the edit surface's kinds): 400
 //! `invalid_request`, 401 `unauthorized`, 403 `tier_restricted` (the plan
 //! does not include images), 404 `not_available` (the route is not mounted
-//! for this account), 429 `rate_limited` (the tenant's monthly image quota,
+//! for this account), 429 with Retry-After `busy`, other 429 `rate_limited` (the monthly quota,
 //! so the UI renders a quota message), anything else `server`. `decode` is a
 //! `b64_json` payload that fails to base64-decode (or decodes to zero bytes).
 //!
@@ -975,7 +975,7 @@ async fn run_image_generation(
 /// session + the compiled-in platform base (Rust core only, S4), then
 /// `POST {base}/v1/desktop/images/generations`. Shared by the composer's
 /// image mode and the chat's `generate_image` tool. No session in the vault
-/// is `missing_key`; a 429 is the tenant's monthly image quota
+/// is `missing_key`; a 429 without Retry-After is the monthly image quota
 /// (`rate_limited`).
 pub async fn request_image(
     profile_id: &str,
@@ -1026,7 +1026,17 @@ async fn generate_at(
         .map_err(|_| ImageErrorKind::Network)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        return Err(crate::image_edit::classify_edit_status(status));
+        return Err(match status {
+            429 if response
+                .headers()
+                .contains_key(reqwest::header::RETRY_AFTER) =>
+            {
+                ImageErrorKind::Busy
+            }
+            503 => ImageErrorKind::ServiceUnavailable,
+            504 | 524 => ImageErrorKind::TimedOut,
+            _ => crate::image_edit::classify_edit_status(status),
+        });
     }
     let body = response.text().await.map_err(|_| ImageErrorKind::Network)?;
     match parse_reply(&body, allow_loopback_http)? {
@@ -1996,7 +2006,18 @@ mod tests {
             )),
             Ok(tiny_png())
         );
-        // The platform contract, like the edit route: 429 is the monthly
+        let busy = Loopback::start(|_, _| {
+            http_response(
+                "429 Too Many Requests",
+                &[("Retry-After", "1".into())],
+                b"{}",
+            )
+        });
+        assert_eq!(
+            block_on(generate_at(&busy.origin, E2E_KEY, "p", "512x512", false)),
+            Err(ImageErrorKind::Busy)
+        );
+        // A 429 with no retry hint is the monthly
         // quota, 403 the plan, 404 a route that is not mounted (NOT
         // silently ok), 400 a refused request.
         for (status, kind) in [
@@ -2006,6 +2027,11 @@ mod tests {
             ("404 Not Found", ImageErrorKind::NotAvailable),
             ("400 Bad Request", ImageErrorKind::InvalidRequest),
             ("502 Bad Gateway", ImageErrorKind::Server),
+            (
+                "503 Service Unavailable",
+                ImageErrorKind::ServiceUnavailable,
+            ),
+            ("504 Gateway Timeout", ImageErrorKind::TimedOut),
         ] {
             let tenant = Loopback::start(move |_, _| http_response(status, &[], b"{}"));
             assert_eq!(

@@ -40,6 +40,8 @@ mod links;
 mod memory;
 // Editing a sent user message: replaces it and removes every later message.
 mod message_edit;
+// The chat-model catalog: allowlist, capabilities and limits of each model.
+mod models;
 // Centralized notifications (NaN only): in-app channel + local images.
 mod notifications;
 // Native host transport to the browser extension (F1): framing, protocol,
@@ -55,6 +57,7 @@ mod artifact_link;
 mod process;
 mod profile;
 // R20-D: sandboxed preview of the websites write_website built.
+mod site_download;
 mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
@@ -359,6 +362,8 @@ pub fn run() {
                 .title("Helmcode Desktop")
                 .inner_size(1180.0, 780.0)
                 .min_inner_size(820.0, 560.0)
+                // Website downloads always require the native save dialog.
+                .on_download(|_, _| false)
                 .on_navigation(|url| links::navigation_allowed(url.as_str()));
             // macOS: no native title; the page runs to the top edge with the
             // traffic lights centred in its 52px header (src/titlebar).
@@ -416,12 +421,14 @@ pub fn run() {
             device_flow::device_logout,
             chat::chat_send,
             chat::chat_stop,
-            chat::models_list,
+            models::models_list,
+            models::models_catalog,
             chat::conversation_list,
             chat::conversation_create,
             chat::conversation_delete,
             chat::conversation_rename,
             chat::messages_list,
+            chat::gallery_list,
             message_edit::message_edit_check,
             attachments::attachments_pick,
             attachments::attachments_stage_bytes,
@@ -443,6 +450,7 @@ pub fn run() {
             skills::import::skills_remove_file,
             skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
+            skills_team::skills_team_parse_draft,
             skills_team::skills_team_cache_load,
             skills_team::skills_team_cache_store_list,
             skills_team::skills_team_cache_put,
@@ -482,6 +490,7 @@ pub fn run() {
             permissions::commands::permissions_set_level,
             permissions::commands::permissions_allow_in_chat,
             preview::preview_read_file,
+            site_download::site_download_save,
             preview::preview_release_site,
             preview::preview_reveal_location,
             preview::web_preview_fetch,
