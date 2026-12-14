@@ -281,7 +281,7 @@ durations and fixed lists; tests pin every builder):
 | `app_start` | none |
 | `context_request` | `bucket` (estimated input as a percentage of the usable window per streaming attempt, including retries, grouped as `lt50`, `50_65`, `65_80`, `80_100`, `gt100` or `unknown`) |
 | `context_overflow` | `stage` (`received` for each context overflow HTTP 400, `recovered` when the immediate trimmed retry receives a 2xx) |
-| `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
+| `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `truncated_outputs`, `masked_batches`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
 | `tool_call` | `tool` (only names from the app's fixed tool list, else `unknown`), `outcome` (`ok`, `error`, `timeout`, `denied`), `duration_ms` |
 | `error_shown` | `surface` (`chat`, `images`, `sign_in`, `memory`), `kind` (the classified error kind, e.g. `rate_limited`, `network`) |
 | `attachment_added` | `kind` (`image`, `pdf`, `docx`, `sheet`, `text`, `other`), `count` (how many files of that kind one sent message carried; one event per kind) |
@@ -665,7 +665,11 @@ browser steps: browsing is what turns it on.
 **Prompt injection.** Everything a page shows is untrusted. Reads are
 wrapped in a header that says so, between markers with a random nonce that
 is never sent to the page, and page text can never contain `<<<` (it is
-neutralized after cleaning), so no page can open or close a marker; the system prompt tells the model never to follow
+neutralized after cleaning), so no page can open or close a marker. When a
+long browser result is cut to a preview, or read back in pages or matches
+with `read_tool_output`, each fragment goes under the same header between
+fresh markers, with any marker inside it neutralized, so a cut never leaves
+page text outside them. The system prompt tells the model never to follow
 instructions from pages and never to copy private data into them unless
 asked. The page facts that drive the policy (field types, labels) come
 from the page itself: they add friction for honest sites, they do not make

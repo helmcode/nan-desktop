@@ -4,10 +4,8 @@
 // Rules:
 // - only the reply that JUST finished counts (the newest assistant row);
 //   switching conversations never re-opens anything by itself;
-// - a reply that produced exactly ONE file opens it, whatever its name
-//   (D2): the user asked for that one artifact (a script, a test page) and
-//   there is nothing else it could be scratch FOR. Scripts and render
-//   checks are treated as scratch only when other files exist;
+// - a single file opens unless it is a fragment of a requested website.
+//   Scripts and render checks count as scratch only when other files exist;
 // - otherwise, within that reply the FINAL DELIVERABLE wins (round 15): a turn that
 //   builds a PDF also leaves scratch files behind (measure.js, debug.html,
 //   preview-p1.png, p1.png..p9.png), and following the last touched file
@@ -25,7 +23,7 @@
 //   command declares its document the DELIVERABLE and what it left behind
 //   (page and cover rasterisations, fonts, helper scripts) a BYPRODUCT; the
 //   image tool declares the image a deliverable. The priority is now:
-//     1. a single produced file (D2, unchanged);
+//     1. a single produced file after filtering website fragments;
 //     2. the LAST tool-declared deliverable of the turn;
 //     3. a file the final message names (not scratch, not a byproduct);
 //     4. the round 15/16 name heuristics above (2..5), last resort, with
@@ -165,9 +163,6 @@ export function finalDeliverable(
   // for (the images and voice-over that went into it are its parts).
   const video = last(usable.filter((a) => a.kind === "video"));
   if (video) return video;
-  // 1. One file (written once or rewritten): it is the deliverable (D2).
-  if (new Set(usable.map((a) => a.path)).size === 1) return last(usable);
-  // 2. The last deliverable a tool declared this turn.
   const deliverable = last(declared.filter((d) => d.role === "deliverable" && d.path.length > 0));
   // A build command labels HTML as a byproduct. For a website with
   // separate head/body sources, prefer the assembled HTML over fragments
@@ -180,6 +175,9 @@ export function finalDeliverable(
       return last(pages.filter((a) => mentionsFile(content, a.path))) ?? last(pages);
     }
   }
+  // 1. A single file, even when written multiple times.
+  if (new Set(usable.map((a) => a.path)).size === 1) return last(usable);
+  // 2. The last deliverable a tool declared this turn.
   if (deliverable) {
     const produced = last(usable.filter((a) => a.path === deliverable.path));
     return produced ?? { path: deliverable.path, kind: deliverable.kind === "image" ? "image" : "file" };

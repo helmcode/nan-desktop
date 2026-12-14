@@ -161,6 +161,7 @@ export interface StageResult {
 export interface AttachmentInput {
   id: string;
   text?: string;
+  truncated?: boolean;
 }
 
 /// Files dropped on the window, staged by the core.
@@ -186,8 +187,28 @@ export function discardAttachment(id: string): Promise<void> {
   return invoke("attachment_discard", { id });
 }
 
-export function onAttachmentsDropped(handler: (result: StageResult) => void): Promise<UnlistenFn> {
-  return listen<StageResult>(ATTACHMENTS_DROPPED_EVENT, (event) => handler(event.payload));
+export const setAcceptingAttachments = (accepting: boolean) =>
+  invoke<void>("attachments_set_accepting", { accepting });
+export const setInternalAttachmentDrag = (active: boolean) =>
+  invoke<void>("attachments_internal_drag", { active });
+
+export function onAttachmentDrag(enter: () => void, end: () => void): Promise<UnlistenFn>[] {
+  return [
+    listen<{ paths?: string[] }>("tauri://drag-enter", ({ payload }) => {
+      if (payload?.paths?.length) enter();
+    }),
+    listen("tauri://drag-leave", end),
+    listen("tauri://drag-drop", end),
+  ];
+}
+
+export function onAttachmentDropStarted(handler: (id: string) => void): Promise<UnlistenFn> {
+  return listen<string>("attachments://drop-started", (event) => handler(event.payload));
+}
+
+type DropResult = StageResult & { drop_id: string };
+export function onAttachmentsDropped(handler: (result: DropResult) => void): Promise<UnlistenFn> {
+  return listen<DropResult>(ATTACHMENTS_DROPPED_EVENT, (event) => handler(event.payload));
 }
 
 export function sendChat(args: ChatSendArgs): Promise<void> {

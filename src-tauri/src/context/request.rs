@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 use super::{
-    overflow, trim,
+    TurnBudget, overflow, trim,
     usage::{self, Meter},
 };
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
 /// One reply. Only the outgoing projection can change during retries.
 pub struct Session {
     pub meter: Meter,
+    pub budget: TurnBudget,
     pub messages: Vec<Value>,
     pub images_dropped: bool,
     pub rejected: Option<Vec<(i64, String)>>,
@@ -36,6 +37,7 @@ impl Session {
     ) -> Self {
         Self {
             meter,
+            budget: TurnBudget::default(),
             prefix_len: messages.len(),
             plain: (plain.len() != messages.len()).then_some(plain),
             messages,
@@ -61,6 +63,23 @@ impl Session {
         let meter = Meter::new(dir, profile, conversation, model);
         let include_usage = usage::supported(profile, model);
         Self::new(meter, messages, plain, tools, include_usage)
+    }
+
+    /// Only live results count toward the budget. A retry can move the
+    /// boundary between history and this reply before new results arrive.
+    pub fn begin_round(&mut self, tracker: &mut turn::TurnTracker) {
+        self.budget
+            .begin_round(&mut self.messages[self.prefix_len..], tracker);
+    }
+
+    pub fn push_result(
+        &mut self,
+        call: &chat::ToolCall,
+        content: String,
+        tracker: &mut turn::TurnTracker,
+    ) -> String {
+        self.budget
+            .push(&mut self.messages, self.prefix_len, call, content, tracker)
     }
 
     fn replace_prefix(&mut self, prefix: Vec<Value>) {
@@ -92,7 +111,7 @@ impl Session {
                 usage::request(&self.messages[start..], &[]),
             )
         });
-        let masked = trim::mask(&mut self.messages[self.prefix_len..]);
+        let masked = trim::mask(&mut self.messages[self.prefix_len..], &mut self.budget);
         let changed = masked || self.plain.is_some();
         self.drop_traces();
         let to_free = budget.map(|(needed, before)| {

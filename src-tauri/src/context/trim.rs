@@ -1,4 +1,4 @@
-use super::usage;
+use super::{TurnBudget, budget, usage};
 use crate::{browser, chat, turn};
 use serde_json::Value;
 
@@ -23,27 +23,32 @@ fn without_budget_note(content: &str) -> &str {
     }
 }
 
-fn result_marker(content: &str) -> &'static str {
-    let Ok(result) = serde_json::from_str::<Value>(without_budget_note(content)) else {
-        return STUB;
-    };
+pub(super) fn decline_marker(content: &str) -> Option<&'static str> {
+    if !content.contains("declined") {
+        return None;
+    }
+    let content = without_budget_note(content);
+    let raw = content
+        .strip_suffix(&budget::skipped_calls_note())
+        .unwrap_or(content);
+    let result = serde_json::from_str::<Value>(raw).ok()?;
     if result["timed_out"] == true {
-        return STUB;
+        return None;
     }
     if result["ok"] == false && result["error"] == "declined" {
-        return DECLINED;
+        return Some(DECLINED);
     }
     let save = &result["save"];
     if result["ok"] == true && save["saved"] == false && save["error"] == "declined" {
-        return SAVE_DECLINED;
+        return Some(SAVE_DECLINED);
     }
-    STUB
+    None
 }
 
 /// Only the live suffix is passed here. A round can have many results
 /// and a trailing user-role browser screenshot. Results and screenshots
 /// before the last tool-call block become stubs.
-pub fn mask(live: &mut [Value]) -> bool {
+pub fn mask(live: &mut [Value], budget: &mut TurnBudget) -> bool {
     let Some(last) = live
         .iter()
         .rposition(|m| m["role"] == "assistant" && m["tool_calls"].is_array())
@@ -52,13 +57,18 @@ pub fn mask(live: &mut [Value]) -> bool {
     };
     let older = &mut live[..last];
     let mut changed = browser::stub_screenshots(older) > 0;
-    for result in older {
-        if result["role"] != "tool" {
+    for index in 0..older.len() {
+        if older[index]["role"] != "tool" {
             continue;
         }
+        if let Some(compacted) = budget.compact_result(older, index) {
+            changed |= compacted;
+            continue;
+        }
+        let result = &mut older[index];
         result["content"] = match result["content"].as_str() {
             Some(STUB | DECLINED | SAVE_DECLINED) => continue,
-            Some(content) => result_marker(content),
+            Some(content) => decline_marker(content).unwrap_or(STUB),
             None => STUB,
         }
         .into();

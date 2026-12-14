@@ -119,6 +119,7 @@ export const es: Strings = {
     conversations: "Conversaciones",
     history: "Historial",
     newChat: "Nueva conversación",
+    draft: "Borrador",
     recents: "Recientes",
     collapse: "Plegar panel lateral",
     expand: "Desplegar panel lateral",
