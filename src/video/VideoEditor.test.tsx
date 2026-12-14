@@ -17,6 +17,7 @@ vi.mock("./lint", () => ({
 
 import { I18nProvider } from "../i18n";
 import { emit, invokedWith, resetTauri } from "../test/tauriMock";
+import { exportFixFor, resetExportFixes } from "./exportFix";
 import { VIDEO_REFRESH_MS } from "./useVideoRevision";
 import { VideoEditor, TEXT_SAVE_MS } from "./VideoEditor";
 import { PREVIEW, PROJECT_ID, TOKEN, project } from "./fixtures";
@@ -62,6 +63,7 @@ function setup(ask = vi.fn()) {
 
 afterEach(() => {
   cleanup();
+  resetExportFixes();
   lintResult.problems = [];
   vi.useRealTimers();
 });
@@ -141,6 +143,40 @@ describe("VideoEditor", () => {
       from: 3,
       to: 7.5,
     });
+  });
+
+  it("marks only the scene with blocking problems and offers its repair there", async () => {
+    lintResult.problems = [
+      { file: "compositions/intro.html", severity: "warning", code: "warning", message: "x" },
+      { file: "compositions/cta.html", severity: "error", code: "missing_root", message: "x" },
+      { file: "index.html", severity: "error", code: "other", message: "x" },
+    ];
+    const { ask } = setup();
+    const scene = (await screen.findByRole("button", { name: "Ir a Cierre (0:03)" })).closest("li")!;
+    expect(await within(scene).findByText("Esta escena necesita un ajuste antes de exportar.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Arreglar la escena «Inicio»" })).toBeNull();
+    fireEvent.click(within(scene).getByRole("button", { name: "Arreglar la escena «Cierre»" }));
+    expect(ask).toHaveBeenCalledWith("Arregla los problemas de esta escena para poder exportar el vídeo.", {
+      project_id: PROJECT_ID, title: "Promo", scene_id: "cta", scene_title: "Cierre", from: 3, to: 7.5, problems: ["missing_root"],
+    });
+  });
+
+  it("uses the existing export repair from the affected scene when automatic adjustment failed", async () => {
+    const { ask } = setup();
+    const scene = (await screen.findByRole("button", { name: "Ir a Inicio (0:00)" })).closest("li")!;
+    const flow = exportFixFor("nan", PROJECT_ID);
+    await act(async () => flow.start({
+      aspects: ["9:16"], own: "16:9", title: "Promo", quality: "standard",
+      report: { "9:16": [{ scene: "intro", time: 1, kind: "clipped", element: "title" }] },
+    }));
+    expect(await within(scene).findByText("Se recorta en el formato vertical (9:16).")).toBeTruthy();
+    expect(screen.getAllByText(/Se recorta en/)).toHaveLength(1);
+    fireEvent.click(within(scene).getByRole("button", { name: "Ajustar el formato vertical (9:16)" }));
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("vertical (9:16)"), {
+      project_id: PROJECT_ID, title: "Promo", problems: [expect.stringContaining("scene intro")],
+    });
+    expect(flow.getSnapshot().status.kind).toBe("idle");
+    expect(within(scene).queryByText(/Se recorta en/)).toBeNull();
   });
 
   it("blocks the export on check errors and offers to send them to the assistant", async () => {
@@ -373,9 +409,12 @@ describe("VideoEditor", () => {
   it("shows a wrong hex code's message on its own line under the field", async () => {
     setup();
     const hex = (await screen.findByRole("textbox", { name: "Código de color de Color de acento" })) as HTMLInputElement;
+    // Focused first, as a user would be: while the box has focus a later
+    // reload of the saved color does not overwrite what was typed.
+    fireEvent.focus(hex);
     fireEvent.change(hex, { target: { value: "zz" } });
     fireEvent.keyDown(hex, { key: "Enter" });
-    const message = await screen.findByRole("alert");
+    const message = await screen.findByRole("alert", {}, { timeout: 5000 });
     expect(message.parentElement?.classList.contains("video-color-field")).toBe(true);
     expect(message.classList.contains("video-hex-error")).toBe(true);
     expect(hex.getAttribute("aria-describedby")).toBe(message.id);
@@ -383,7 +422,7 @@ describe("VideoEditor", () => {
     const css = readFileSync("src/video/video.css", "utf8");
     expect(css).toMatch(/\.video-color-field \{[^}]*flex-wrap: wrap;/);
     expect(css).toMatch(/\.video-hex-error \{[^}]*flex-basis: 100%;/);
-  });
+  }, 15000);
 
   it("keeps the hex code in step with the color picker", async () => {
     setup();

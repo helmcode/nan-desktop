@@ -78,7 +78,7 @@
 //! Release builds ignore the variable entirely (S12).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -99,9 +99,9 @@ use crate::{images, tools, web_search};
 /// long stream must not be killed mid-generation.
 pub const CONNECT_TIMEOUT_SECS: u64 = 10;
 
-/// Default chat model (first in the filtered list; see `filter_chat_models`).
-/// Must equal the `headliner` in `src-tauri/chat-models.json` (pinned by a
-/// unit test) and `DEFAULT_MODEL` in `src/App.tsx`.
+/// Default chat model. Must equal the `headliner` in
+/// `src-tauri/chat-models.json` (pinned by a unit test) and `DEFAULT_MODEL`
+/// in `src/App.tsx`.
 pub const DEFAULT_MODEL: &str = "deepseek-v4-flash";
 
 // ---------------------------------------------------------------------------
@@ -453,9 +453,13 @@ pub const ASSISTANT_RULES: &str = "How you work:\n\
 describing what you are about to do. Never end a reply promising future work \
 (\"now I will…\", \"next I'll…\"): do it in this reply, or say plainly what is \
 left and why.\n\
-- Prefer one command that does the whole job (for example \
-`mkdir -p /abs/folder && cd /abs/folder && …`) over many small steps.\n\
-- Only report actions whose tool result succeeded; if one failed, say so.\n\
+- Prefer a single, verifiable operation over many small steps. Use the user's \
+operating system and shell.\n\
+- Explain results in the user's language. Only report actions whose tool result \
+succeeded. If something failed, explain what remains in plain language. Avoid \
+shell diagnostics and implementation details unless asked.\n\
+- Focus on the requested deliverables. Skip temporary files, intermediate fragments \
+and scripts unless the user requested those files.\n\
 - To create an image, call generate_image: it appears in the chat by itself. \
 To also save it as a file, pass save_path: it only works inside the user's \
 working folders; for any other place, ask the user to add that folder first.";
@@ -537,6 +541,10 @@ fn append_system(
 
 /// System message describing the workspace (only sent when one exists).
 pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
+    workspace_prompt_for(workspace, cfg!(windows))
+}
+
+fn workspace_prompt_for(workspace: &tools::Workspace, windows: bool) -> String {
     let folders = workspace
         .roots
         .iter()
@@ -557,6 +565,11 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
     } else {
         "You may only work inside these folders.".to_string()
     };
+    let shell = if workspace.run_command && windows {
+        "\nWindows: run_command uses cmd.exe, not PowerShell. For PowerShell scripts with $variables, pipes or quotes, write a .ps1 file using write_file and invoke powershell.exe -NoProfile -File with its quoted absolute path. Avoid nested inline shell commands. If scripting is unavailable, use an available local interpreter with a script file. Do not retry the same quoting pattern."
+    } else {
+        ""
+    };
     let commands = if workspace.run_command {
         "\nYou can also run shell commands in a workspace folder with run_command \
          (its cwd may be a new folder: it is created first). \
@@ -573,7 +586,7 @@ pub fn workspace_prompt(workspace: &tools::Workspace) -> String {
          Workspace folders:\n{folders}\n\
          Always use absolute paths. Depending on the folder's settings an action runs \
          directly or is shown to the user for approval first; if they decline, do not \
-         retry, ask them how to proceed.{commands}\n{}",
+         retry, ask them how to proceed.{commands}{shell}\n{}",
         tools::show_files::GUIDANCE
     )
 }
@@ -653,8 +666,8 @@ pub fn outcome_for_model(result: Result<tools::ToolOutcome, tools::Rejection>) -
 
 /// The chat-completions request body for one round.
 ///
-/// A model that does not accept images (anything outside `vision` in
-/// `chat-models.json`) never receives a non-text content part, whatever
+/// A model that does not accept images (`vision` in [`crate::models`])
+/// never receives a non-text content part, whatever
 /// path built `messages` (history, tool-trace replay, retries): they are
 /// replaced by text here, the last step before the wire (the platform
 /// answers such a request with a 400 "text-only model").
@@ -664,7 +677,7 @@ pub fn request_body(
     tools: &[serde_json::Value],
 ) -> serde_json::Value {
     let cleaned;
-    let messages = if !chat_models_config().is_vision(model)
+    let messages = if !crate::models::catalog().is_vision(model)
         && crate::attachments::has_media_parts(messages)
     {
         cleaned = crate::attachments::text_only_messages(messages);
@@ -702,150 +715,6 @@ pub fn classify_chat_status(status: u16) -> ErrorKind {
 /// network failure; the chat spec has no separate timeout kind).
 pub fn classify_transport(_is_timeout: bool) -> ErrorKind {
     ErrorKind::Network
-}
-
-/// The editable chat-model allowlist (`src-tauri/chat-models.json`), embedded
-/// at compile time. Edit that file — not this code — to change the picker.
-const CHAT_MODELS_JSON: &str = include_str!("../chat-models.json");
-
-/// Compile-time-safe fallback used when the embedded JSON is malformed.
-/// Mirrors the shipped `chat-models.json`.
-const FALLBACK_CHAT_MODELS: [&str; 3] = ["deepseek-v4-flash", "glm5.3", "glm5.3-flash"];
-
-/// Compile-time-safe fallback of the models that accept images.
-const FALLBACK_VISION_MODELS: [&str; 2] = ["deepseek-v4-flash", "glm5.3-flash"];
-/// Compile-time-safe fallback of the vision fallback model.
-const FALLBACK_VISION_FALLBACK: &str = "glm5.3-flash";
-
-/// Parsed chat-model allowlist: the picker order, headliner first, plus
-/// which models accept images.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatModelsConfig {
-    pub headliner: String,
-    /// Allowlisted ids in display order; `models[0] == headliner`, no dupes.
-    pub models: Vec<String>,
-    /// Ids that accept image content parts (`"vision"`). Every other model
-    /// is text-only: it never receives an image part.
-    pub vision: Vec<String>,
-    /// Where a turn with images goes when the selected model is text-only
-    /// (`"vision_fallback"`, must be one of `vision`); `None` = no routing.
-    pub vision_fallback: Option<String>,
-}
-
-impl ChatModelsConfig {
-    fn fallback() -> Self {
-        Self {
-            headliner: DEFAULT_MODEL.to_string(),
-            models: FALLBACK_CHAT_MODELS.iter().map(|s| s.to_string()).collect(),
-            vision: FALLBACK_VISION_MODELS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            vision_fallback: Some(FALLBACK_VISION_FALLBACK.to_string()),
-        }
-    }
-
-    /// Whether `model` accepts image content parts (exact id match).
-    pub fn is_vision(&self, model: &str) -> bool {
-        self.vision.iter().any(|id| id == model)
-    }
-}
-
-/// Parse a `chat-models.json` body. Returns `None` when it is malformed
-/// (invalid JSON, missing/empty `headliner`, `models` not a list of strings).
-/// The headliner is guaranteed first even when listed mid-file or omitted
-/// from `models`; duplicates and blank ids are dropped.
-pub fn parse_chat_models_config(json: &str) -> Option<ChatModelsConfig> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let headliner = value.get("headliner")?.as_str()?.trim().to_string();
-    if headliner.is_empty() {
-        return None;
-    }
-    let listed = value.get("models")?.as_array()?;
-    let mut models = vec![headliner.clone()];
-    for entry in listed {
-        let id = entry.as_str()?.trim();
-        if !id.is_empty() && !models.iter().any(|m| m == id) {
-            models.push(id.to_string());
-        }
-    }
-    // Optional: a missing list means no model accepts images; a present
-    // but malformed one is a broken file (fallback), never a silent guess.
-    let vision = match value.get("vision") {
-        None => Vec::new(),
-        Some(list) => {
-            let mut ids: Vec<String> = Vec::new();
-            for entry in list.as_array()? {
-                let id = entry.as_str()?.trim();
-                if !id.is_empty() && !ids.iter().any(|known| known == id) {
-                    ids.push(id.to_string());
-                }
-            }
-            ids
-        }
-    };
-    let vision_fallback = match value.get("vision_fallback") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(id) => {
-            let id = id.as_str()?.trim();
-            // Must be a known model that accepts images.
-            if !vision.iter().any(|v| v == id) || !models.iter().any(|m| m == id) {
-                return None;
-            }
-            Some(id.to_string())
-        }
-    };
-    Some(ChatModelsConfig {
-        headliner,
-        models,
-        vision,
-        vision_fallback,
-    })
-}
-
-/// Resolve a config body, falling back to [`FALLBACK_CHAT_MODELS`] instead of
-/// panicking when it is malformed.
-fn chat_models_config_or_fallback(json: &str) -> ChatModelsConfig {
-    parse_chat_models_config(json).unwrap_or_else(ChatModelsConfig::fallback)
-}
-
-/// The embedded allowlist, parsed once.
-pub fn chat_models_config() -> &'static ChatModelsConfig {
-    static CONFIG: OnceLock<ChatModelsConfig> = OnceLock::new();
-    CONFIG.get_or_init(|| chat_models_config_or_fallback(CHAT_MODELS_JSON))
-}
-
-/// Keep only the ids of a raw `/v1/models` list that are in `config`'s
-/// allowlist (exact match), ordered as the allowlist lists them (headliner
-/// first). Ids the server does not serve are omitted; no match yields an
-/// empty list (never an error). Pure and unit-tested.
-fn filter_with_config(ids: &[String], config: &ChatModelsConfig) -> Vec<String> {
-    config
-        .models
-        .iter()
-        .filter(|allowed| ids.iter().any(|id| id == *allowed))
-        .cloned()
-        .collect()
-}
-
-/// Filter a raw `/v1/models` id list down to the editable allowlist in
-/// `chat-models.json` (see [`filter_with_config`]).
-pub fn filter_chat_models(ids: Vec<String>) -> Vec<String> {
-    filter_with_config(&ids, chat_models_config())
-}
-
-/// Parse the JSON body of a `GET /v1/models` response into raw ids.
-pub fn parse_model_ids(body: &str) -> Result<Vec<String>, ErrorKind> {
-    let value: serde_json::Value = serde_json::from_str(body).map_err(|_| ErrorKind::Protocol)?;
-    let data = value
-        .get("data")
-        .and_then(|d| d.as_array())
-        .ok_or(ErrorKind::Protocol)?;
-    Ok(data
-        .iter()
-        .filter_map(|model| model.get("id").and_then(|id| id.as_str()))
-        .map(str::to_string)
-        .collect())
 }
 
 /// Maximum chars of the auto-title (first user message, truncated).
@@ -1209,7 +1078,7 @@ pub fn chat_send(
     // Attachments are validated and consumed before anything is stored: a
     // refusal (`attachments:<kind>`) leaves the composer as it was.
     let app_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
-    let records = if attachments.is_empty() {
+    let mut records = if attachments.is_empty() {
         Vec::new()
     } else {
         crate::attachments::commit(
@@ -1218,6 +1087,13 @@ pub fn chat_send(
         )
         .map_err(|err| format!("attachments:{}", err.as_str()))?
     };
+    let archives = crate::attachments::prepare_archives(
+        &app.state::<crate::attachments::AttachmentsState>(),
+        &app.state::<tools::ToolsState>(),
+        conversation_id,
+        &mut records,
+    )
+    .map_err(|err| format!("attachments:{}", err.as_str()))?;
     let added = crate::attachments::counts_by_kind(&records);
     // An edit keeps some of the original's attachments, ahead of the new ones.
     let records = match &edit {
@@ -1251,6 +1127,14 @@ pub fn chat_send(
         chat_store::insert_user_message(&conn, conversation_id, &content, &records)
             .map_err(|err| err.to_string())?
     };
+    archives.keep();
+    if records
+        .iter()
+        .any(|record| record.kind == crate::attachments::AttachmentKind::Zip)
+        && let Ok(mut chats) = app.state::<tools::ToolsState>().archive_chats.lock()
+    {
+        chats.insert(conversation_id);
+    }
     // Stored: only now are the staged files consumed (a failure above leaves
     // them re-sendable).
     app.state::<crate::attachments::AttachmentsState>()
@@ -1270,9 +1154,9 @@ pub fn chat_send(
         let last = chat_store::last_assistant_model(&conn, conversation_id)
             .ok()
             .flatten();
-        crate::attachments::route_continuation(&model, last.as_deref(), chat_models_config())
+        crate::attachments::route_continuation(&model, last.as_deref(), &crate::models::catalog())
     } else {
-        crate::attachments::route_model(&model, has_images, chat_models_config())
+        crate::attachments::route_model(&model, has_images, &crate::models::catalog())
     };
     if routed != model {
         crate::telemetry::record(
@@ -1280,7 +1164,7 @@ pub fn chat_send(
             crate::telemetry::vision_routed(&model, &routed),
         );
     }
-    let selected_sees_images = chat_models_config().is_vision(&model);
+    let selected_sees_images = crate::models::catalog().is_vision(&model);
     let model = routed;
     // Descriptions are only needed as text stand-ins for a text-only model:
     // described now when the selection is text-only (its next turn needs
@@ -1488,7 +1372,7 @@ async fn run_chat_stream(
     // A text-only model sees earlier images as their description: request
     // the missing ones now (once per image and app session), then give the
     // descriptions being written a moment (bounded) to arrive.
-    if !chat_models_config().is_vision(&model) {
+    if !crate::models::catalog().is_vision(&model) {
         let missing: Vec<_> = crate::attachments::undescribed_images(
             &rows,
             crate::attachments::is_describing,
@@ -1512,7 +1396,7 @@ async fn run_chat_stream(
             ));
         }
     }
-    if !chat_models_config().is_vision(&model)
+    if !crate::models::catalog().is_vision(&model)
         && crate::attachments::pending_descriptions(&rows, crate::attachments::is_describing)
     {
         crate::attachments::wait_until(
@@ -1533,7 +1417,7 @@ async fn run_chat_stream(
             .and_then(|root| crate::attachments::image_data_url(root, record))
     };
     let image_url: Option<crate::attachments::ImageLoader<'_>> =
-        if chat_models_config().is_vision(&model) {
+        if crate::models::catalog().is_vision(&model) {
             Some(&load_image)
         } else {
             None
@@ -1991,7 +1875,7 @@ async fn describe_images(
     profile_id: String,
     images: Vec<(i64, crate::attachments::AttachmentRecord)>,
 ) {
-    let config = chat_models_config();
+    let config = crate::models::catalog();
     let Some(model) = config.vision_fallback.clone() else {
         return;
     };
@@ -2424,11 +2308,20 @@ async fn run_tool_call(
         );
     }
     if call.name == tools::website::TOOL_NAME {
-        // R20-D: validated here (self-contained, 8 MiB), then written to
-        // the session folder through the core's write rules (asking as the
-        // permission level says) and declared the turn's deliverable.
+        // Write inline HTML to the session folder or select a verified build
+        // output in place. Both declare the validated page as the deliverable.
         let mut outcome = match tools::website::parse_draft(&call.arguments) {
-            Ok(draft) => tools::write_model_website(app, profile_id, conversation_id, &draft).await,
+            Ok(tools::website::Input::Inline(draft)) => {
+                tools::write_model_website(app, profile_id, conversation_id, &draft).await
+            }
+            Ok(tools::website::Input::Compiled(path)) => tools::website::compiled(
+                app_data,
+                &app.state::<tools::ToolsState>(),
+                profile_id,
+                conversation_id,
+                &path,
+                writes,
+            ),
             Err(message) => Err(tools::Rejection::new("invalid", message)),
         };
         if let Ok(result) = &mut outcome {
@@ -2616,6 +2509,17 @@ pub fn conversation_rename(
     rename_conversation(&conn, conversation_id, &title)
 }
 
+/// List result references in the signed-in profile without loading chat text.
+#[tauri::command]
+pub fn gallery_list(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<Vec<chat_store::GalleryRow>, String> {
+    let dir = crate::realm::dir_for(&app, &profile_id)?;
+    let conn = chat_store::open_db(&dir)?;
+    chat_store::gallery_list(&conn, &profile_id).map_err(|err| err.to_string())
+}
+
 /// Load a conversation's transcript (ascending id order).
 #[tauri::command]
 pub fn messages_list(app: AppHandle, conversation_id: i64) -> Result<Vec<ChatMessageRow>, String> {
@@ -2629,40 +2533,6 @@ pub fn messages_list(app: AppHandle, conversation_id: i64) -> Result<Vec<ChatMes
         row.content = tool_markup::sanitize_for_ui(&row.content);
     }
     Ok(rows)
-}
-
-/// Chat-capable models for the active profile: `GET {inference_base}/models`
-/// with the vault-stored Bearer, filtered and sorted by [`filter_chat_models`].
-/// The renderer receives model ids only — never the key, never a URL (S4).
-#[tauri::command]
-pub async fn models_list(app: AppHandle) -> Result<Vec<String>, ErrorKind> {
-    let dir = app.path().app_data_dir().map_err(|_| ErrorKind::Protocol)?;
-    let store = profile::load_or_seed(&dir).map_err(|_| ErrorKind::Protocol)?;
-    let Some(active) = store.active_profile.clone() else {
-        return Err(ErrorKind::MissingKey);
-    };
-    let key = read_profile_key(&active)?;
-    let base = inference_base(&active).ok_or(ErrorKind::Protocol)?;
-
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .build()
-        .map_err(|_| ErrorKind::Protocol)?;
-    let response = client
-        .get(format!("{base}/models"))
-        .bearer_auth(&key)
-        .send()
-        .await
-        .map_err(|err| classify_transport(err.is_timeout()))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(classify_chat_status(status));
-    }
-    let body = response
-        .text()
-        .await
-        .map_err(|err| classify_transport(err.is_timeout()))?;
-    Ok(filter_chat_models(parse_model_ids(&body)?))
 }
 
 #[cfg(test)]
@@ -2886,60 +2756,6 @@ mod tests {
         }
     }
 
-    // ---- filter_chat_models -------------------------------------------------
-
-    /// The exact raw catalog `test/mock-chat.mjs` serves (6 chat + 6 non-chat;
-    /// only 2 of them are in the `chat-models.json` allowlist).
-    /// Keep in sync with the mock — the integration check asserts the wire
-    /// payload matches this fixture.
-    fn full_catalog() -> Vec<String> {
-        [
-            "deepseek-v4-flash",
-            "glm5.3-flash",
-            "mimo-v2.6-flash",
-            "qwen3.8-flash",
-            "gemma4",
-            "qwen3.6",
-            "kokoro",
-            "whisper",
-            "qwen3-embedding",
-            "rerank",
-            "qwen-image-2.1",
-            "flux-2-klein",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
-    }
-
-    fn strings(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|s| s.to_string()).collect()
-    }
-
-    /// The full prod-like catalog: the 3 allowlisted chat models plus extra
-    /// chat and non-chat ids that must never reach the picker.
-    fn prod_catalog() -> Vec<String> {
-        let mut ids = full_catalog();
-        ids.insert(3, "glm5.3".to_string());
-        ids
-    }
-
-    #[test]
-    fn embedded_chat_models_json_parses_without_fallback() {
-        let parsed = parse_chat_models_config(CHAT_MODELS_JSON)
-            .expect("src-tauri/chat-models.json must be valid");
-        assert_eq!(parsed.headliner, "deepseek-v4-flash");
-        assert_eq!(
-            parsed.models,
-            vec!["deepseek-v4-flash", "glm5.3", "glm5.3-flash"]
-        );
-        assert_eq!(parsed.vision, vec!["deepseek-v4-flash", "glm5.3-flash"]);
-        assert_eq!(parsed.vision_fallback.as_deref(), Some("glm5.3-flash"));
-        assert!(!parsed.is_vision("glm5.3"), "glm5.3 is text-only");
-        assert!(parsed.is_vision("deepseek-v4-flash") && parsed.is_vision("glm5.3-flash"));
-        assert_eq!(chat_models_config(), &parsed);
-    }
-
     #[test]
     fn an_image_rejected_by_a_vision_model_is_retried_as_its_stand_in() {
         use crate::attachments::{AttachmentKind, AttachmentRecord};
@@ -3058,151 +2874,6 @@ mod tests {
         assert_eq!(
             request_body("deepseek-v4-flash", &messages, &[])["messages"],
             vision["messages"]
-        );
-    }
-
-    #[test]
-    fn vision_keys_are_optional_but_validated() {
-        let none = parse_chat_models_config(r#"{"headliner":"a","models":["a"]}"#).unwrap();
-        assert!(none.vision.is_empty() && none.vision_fallback.is_none());
-        assert!(!none.is_vision("a"));
-        let ok = parse_chat_models_config(
-            r#"{"headliner":"a","models":["a","b"],"vision":["b","b"],"vision_fallback":"b"}"#,
-        )
-        .unwrap();
-        assert_eq!(ok.vision, vec!["b"]);
-        assert_eq!(ok.vision_fallback.as_deref(), Some("b"));
-        for bad in [
-            r#"{"headliner":"a","models":["a"],"vision":"a"}"#,
-            r#"{"headliner":"a","models":["a"],"vision":[1]}"#,
-            // The fallback must accept images and be a listed model.
-            r#"{"headliner":"a","models":["a","b"],"vision":["a"],"vision_fallback":"b"}"#,
-            r#"{"headliner":"a","models":["a"],"vision":["z"],"vision_fallback":"z"}"#,
-            r#"{"headliner":"a","models":["a"],"vision":["a"],"vision_fallback":3}"#,
-        ] {
-            assert_eq!(parse_chat_models_config(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn picker_shows_exactly_the_three_allowlisted_models_in_file_order() {
-        let mut ids = prod_catalog();
-        ids.reverse(); // server order must not matter
-        assert_eq!(
-            filter_chat_models(ids),
-            vec!["deepseek-v4-flash", "glm5.3", "glm5.3-flash"]
-        );
-    }
-
-    #[test]
-    fn extra_ids_are_dropped_including_case_variants() {
-        let ids = strings(&[
-            "mimo-v2.6-flash",
-            "qwen3.8-flash",
-            "qwen3-embedding",
-            "flux-2-klein",
-            "DeepSeek-V4-Flash",
-            "GLM5.3",
-            "glm5.3-flash",
-        ]);
-        // Exact match only: case variants are not the allowlisted ids.
-        assert_eq!(filter_chat_models(ids), vec!["glm5.3-flash"]);
-    }
-
-    #[test]
-    fn mock_catalog_without_glm53_yields_the_served_subset() {
-        assert_eq!(
-            filter_chat_models(full_catalog()),
-            vec!["deepseek-v4-flash", "glm5.3-flash"]
-        );
-    }
-
-    #[test]
-    fn no_match_or_empty_list_yields_empty_vec() {
-        assert!(filter_chat_models(strings(&["zeta-model", "alpha-model"])).is_empty());
-        assert!(filter_chat_models(Vec::new()).is_empty());
-    }
-
-    #[test]
-    fn order_follows_the_file_not_the_server() {
-        let config =
-            parse_chat_models_config(r#"{"headliner":"a","models":["a","c","b"]}"#).unwrap();
-        assert_eq!(
-            filter_with_config(&strings(&["b", "x", "c", "a"]), &config),
-            vec!["a", "c", "b"]
-        );
-    }
-
-    #[test]
-    fn headliner_is_first_even_when_listed_mid_file_or_omitted() {
-        let mid = parse_chat_models_config(r#"{"headliner":"b","models":["a","b","c"]}"#).unwrap();
-        assert_eq!(mid.models, vec!["b", "a", "c"]);
-        assert_eq!(
-            filter_with_config(&strings(&["c", "b", "a"]), &mid),
-            vec!["b", "a", "c"]
-        );
-        let omitted =
-            parse_chat_models_config(r#"{"headliner":"h","models":["a","a",""]}"#).unwrap();
-        assert_eq!(omitted.models, vec!["h", "a"]);
-    }
-
-    #[test]
-    fn malformed_json_falls_back_to_the_default_three() {
-        for bad in [
-            "",
-            "not json",
-            "{",
-            "[]",
-            r#"{"models":["a"]}"#,
-            r#"{"headliner":"","models":["a"]}"#,
-            r#"{"headliner":"a"}"#,
-            r#"{"headliner":"a","models":"a"}"#,
-            r#"{"headliner":"a","models":["a",1]}"#,
-        ] {
-            assert_eq!(parse_chat_models_config(bad), None, "{bad:?}");
-            let config = chat_models_config_or_fallback(bad);
-            assert_eq!(config.headliner, DEFAULT_MODEL);
-            assert_eq!(
-                config.models,
-                vec!["deepseek-v4-flash", "glm5.3", "glm5.3-flash"]
-            );
-        }
-    }
-
-    #[test]
-    fn fallback_mirrors_the_shipped_json() {
-        assert_eq!(
-            chat_models_config_or_fallback("broken"),
-            parse_chat_models_config(CHAT_MODELS_JSON).unwrap()
-        );
-    }
-
-    // ---- parse_model_ids ------------------------------------------------------
-
-    #[test]
-    fn parses_openai_models_list_body() {
-        let body = r#"{"object":"list","data":[
-            {"id":"deepseek-v4-flash","object":"model","owned_by":"nan"},
-            {"id":"kokoro","object":"model","owned_by":"nan"},
-            {"id":42}
-        ]}"#;
-        let ids = parse_model_ids(body).expect("parse");
-        assert_eq!(
-            ids,
-            vec!["deepseek-v4-flash".to_string(), "kokoro".to_string()]
-        );
-    }
-
-    #[test]
-    fn malformed_models_body_is_protocol_error() {
-        assert_eq!(
-            parse_model_ids("<html>nope</html>"),
-            Err(ErrorKind::Protocol)
-        );
-        assert_eq!(parse_model_ids(r#"{"data":42}"#), Err(ErrorKind::Protocol));
-        assert_eq!(
-            parse_model_ids(r#"{"objects":[]}"#),
-            Err(ErrorKind::Protocol)
         );
     }
 
@@ -3927,12 +3598,40 @@ mod tests {
     }
 
     #[test]
+    fn windows_shell_guidance_is_in_every_command_enabled_turn() {
+        let scope = tools::Workspace {
+            roots: vec![],
+            computer_wide: false,
+            run_command: true,
+            scratch: None,
+        };
+        let prompt = workspace_prompt_for(&scope, true);
+        assert!(prompt.contains("cmd.exe"));
+        assert!(prompt.contains("PowerShell"));
+        assert!(prompt.contains(".ps1"));
+        assert!(prompt.contains("$"));
+        assert!(!workspace_prompt_for(&scope, false).contains("cmd.exe"));
+        assert!(
+            !workspace_prompt_for(
+                &tools::Workspace {
+                    run_command: false,
+                    ..scope
+                },
+                true
+            )
+            .contains("cmd.exe")
+        );
+    }
+
+    #[test]
     fn system_prompt_always_carries_the_working_rules() {
         let bare = system_prompt(None);
         assert!(bare.contains("Act, don't announce"));
         assert!(bare.contains("Never end a reply promising future work"));
-        assert!(!bare.contains("each on its own line"));
-        assert!(bare.contains("mkdir -p /abs/folder && cd /abs/folder"));
+        assert!(!bare.contains("on its own line"));
+        assert!(bare.contains("Skip temporary files"));
+        assert!(bare.contains("user's language"));
+        assert!(!bare.contains("mkdir -p /abs/folder"));
         assert!(bare.contains("generate_image"));
         // Round 15 (F4): the distill-the-chat rule rides on every reply.
         assert!(bare.contains(tools::save_skill::GUIDANCE));
@@ -4403,8 +4102,6 @@ mod tests {
     #[test]
     fn default_model_is_the_headliner() {
         assert_eq!(DEFAULT_MODEL, "deepseek-v4-flash");
-        assert_eq!(chat_models_config().headliner, DEFAULT_MODEL);
-        let filtered = filter_chat_models(full_catalog());
-        assert_eq!(filtered[0], DEFAULT_MODEL);
+        assert_eq!(crate::models::embedded().headliner, DEFAULT_MODEL);
     }
 }

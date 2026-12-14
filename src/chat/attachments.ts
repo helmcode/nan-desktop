@@ -11,6 +11,7 @@
 
 import type { StagedAttachment } from "../core";
 import type { AttachmentKind, MessageAttachment } from "../types";
+import { loadPdfJs } from "../pdf/pdfjs";
 
 /// Most files per message (mirrors `MAX_FILES_PER_MESSAGE` in the core).
 export const MAX_ATTACHMENTS = 10;
@@ -57,7 +58,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /// The `chat_send` payload of composer chips: staged ids, plus the
 /// extracted text of documents.
 export function attachmentPayload(items: readonly PendingAttachment[]): { id: string; text?: string }[] {
-  return items.map((item) => (item.kind === "image" ? { id: item.id } : { id: item.id, text: item.text ?? "" }));
+  return items.map((item) => (item.kind === "image" || item.kind === "zip" ? { id: item.id } : { id: item.id, text: item.text ?? "" }));
 }
 
 /// A file the core just staged, as a chip: images are ready, documents
@@ -69,7 +70,7 @@ export function stagedAsPending(staged: StagedAttachment): PendingAttachment {
     name: staged.name,
     size: staged.size,
     previewPath: staged.preview_path,
-    status: staged.kind === "image" ? "ready" : "reading",
+    status: staged.kind === "image" || staged.kind === "zip" ? "ready" : "reading",
   };
 }
 
@@ -128,9 +129,7 @@ interface PdfTaskLike {
 }
 
 async function pdfText(bytes: Uint8Array, max: number): Promise<string> {
-  const pdfjs = await import("pdfjs-dist");
-  const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  const pdfjs = await loadPdfJs();
   const task = pdfjs.getDocument({ data: bytes.slice() }) as unknown as PdfTaskLike;
   try {
     const doc = await task.promise;
@@ -190,6 +189,7 @@ export async function extractText(
     case "sheet":
       text = await inWorker(kind, bytes, max, timeoutMs);
       break;
+    case "zip":
     case "image":
       return "";
     default:

@@ -1,0 +1,18 @@
+.gallery { min-width: 0; overflow: auto; padding: clamp(20px, 4vw, 56px); }
+.gallery header, .gallery-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: 1.4rem; }
+.gallery h1 { margin: 0 auto 0 0; }
+.gallery input { width: min(100%, 22rem); padding: .65rem .85rem; background: var(--surface); color: inherit; border: 1px solid var(--border-strong); border-radius: var(--radius); }
+.gallery-filters button[aria-pressed=true] { border-color: var(--accent-text); background: var(--accent-soft); }
+.gallery-results { padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 1.8rem 1.2rem; list-style: none; }
+.gallery-results li { min-width: 0; }
+.gallery-open { display: grid; width: 100%; gap: .25rem; grid-template-columns: minmax(0, 1fr); text-align: left; background: transparent; padding: 0; color: inherit; border: 0; cursor: pointer; margin-bottom: .6rem; }
+.gallery-open > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gallery-open span { color: var(--text-2); font-size: .9rem; }
+.gallery-thumbnail { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--surface-2); position: relative; border-radius: var(--radius); margin-bottom: .45rem; border: 1px solid var(--border); }
+.gallery-open:hover .gallery-thumbnail { border-color: var(--accent-text); }
+.gallery-thumbnail img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.gallery-thumbnail small { position: absolute; bottom: .7rem; left: .85rem; text-transform: uppercase; font-weight: 600; letter-spacing: .06em; }
+.gallery-thumbnail[data-type=pdf] { color: var(--error); background: var(--error-soft); }
+.gallery-thumbnail[data-type=sheet] { color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
+.gallery-thumbnail[data-type=video] { color: var(--accent-text); background: var(--accent-soft); }
+.gallery-thumbnail[data-type=html] { color: var(--warn); background: var(--warn-soft); }

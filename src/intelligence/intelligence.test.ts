@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { INTELLIGENCE_ORDER, fractionOf, levelsFor, nearestIndex, pointerFraction, rankModels } from "./intelligence";
+import type { ModelInfo } from "../models/types";
+import { fractionOf, levelsFor, nearestIndex, pointerFraction, rankModels } from "./intelligence";
+
+const CATALOG: Pick<ModelInfo, "id" | "intelligence">[] = [
+  { id: "deepseek-v4-flash", intelligence: 2 },
+  { id: "glm5.3", intelligence: 3 },
+  { id: "glm5.3-flash", intelligence: 1 },
+];
 
 describe("rankModels", () => {
-  it("orders the known models from fastest to smartest", () => {
-    expect(INTELLIGENCE_ORDER).toEqual(["glm5.3-flash", "deepseek-v4-flash", "glm5.3"]);
-    expect(rankModels(["deepseek-v4-flash", "glm5.3", "glm5.3-flash"])).toEqual([
+  it("orders the models from fastest to smartest by the catalog's intelligence", () => {
+    expect(rankModels(["deepseek-v4-flash", "glm5.3", "glm5.3-flash"], CATALOG)).toEqual([
       "glm5.3-flash",
       "deepseek-v4-flash",
       "glm5.3",
@@ -12,16 +18,26 @@ describe("rankModels", () => {
   });
 
   it("keeps only the models the server offers", () => {
-    expect(rankModels(["glm5.3", "deepseek-v4-flash"])).toEqual(["deepseek-v4-flash", "glm5.3"]);
+    expect(rankModels(["glm5.3", "deepseek-v4-flash"], CATALOG)).toEqual(["deepseek-v4-flash", "glm5.3"]);
   });
 
-  it("puts models it does not know after the ranked ones, in their given order", () => {
-    expect(rankModels(["zeta", "glm5.3", "alpha", "glm5.3-flash"])).toEqual(["glm5.3-flash", "glm5.3", "zeta", "alpha"]);
+  it("puts models without a rank after the ranked ones, in their given order", () => {
+    const catalog = [...CATALOG, { id: "alpha", intelligence: null }];
+    expect(rankModels(["zeta", "glm5.3", "alpha", "glm5.3-flash"], catalog)).toEqual([
+      "glm5.3-flash",
+      "glm5.3",
+      "zeta",
+      "alpha",
+    ]);
+  });
+
+  it("keeps the given order without a catalog", () => {
+    expect(rankModels(["glm5.3", "glm5.3-flash"], [])).toEqual(["glm5.3", "glm5.3-flash"]);
   });
 
   it("does not change its input", () => {
     const list = ["glm5.3", "glm5.3-flash"];
-    rankModels(list);
+    rankModels(list, CATALOG);
     expect(list).toEqual(["glm5.3", "glm5.3-flash"]);
   });
 });
