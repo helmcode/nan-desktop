@@ -110,8 +110,7 @@ impl Session {
                 usage::request(&self.messages[start..], &[]),
             )
         });
-        let masked =
-            trim::mask_with_budget(&mut self.messages[self.prefix_len..], &mut self.budget);
+        let masked = trim::mask(&mut self.messages[self.prefix_len..], &mut self.budget);
         let changed = masked || self.replayed_traces;
         self.drop_traces(rebuild);
         let to_free = budget.map(|(needed, before)| {

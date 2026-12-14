@@ -8,7 +8,7 @@ import { IconArrowLeft, IconFolder, IconPlus, IconX } from "../icons";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
 import type { ChatMessageRow, ConversationView } from "../types";
 import { videoList } from "../video/api";
-import { kinds, type Kind, type Project } from "./store";
+import { hasProjectTitle, kinds, type Kind, type Project } from "./store";
 import { useProjectStrings } from "./strings";
 import "./projects.css";
 
@@ -128,7 +128,7 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
   };
   const update = (item: Project) => persist(projects.map(p => p.id === item.id ? item : p));
   const title = name.trim();
-  const duplicate = projects.some(p => p.id !== id && p.title.toLowerCase() === title.toLowerCase());
+  const duplicate = hasProjectTitle(projects, title, id);
   const items: Record<Kind, Item[]> = {
     project: projects.filter(p => p.id !== id),
     chat: chats.map(c => ({ id: String(c.id), title: c.title || t.sidebar.newChat })),

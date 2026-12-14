@@ -183,6 +183,7 @@ import { IntelligencePicker } from "./intelligence/IntelligencePicker";
 import { useChatModels } from "./models/useChatModels";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
+import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
 import { RecentsSection } from "./sidebar/RecentsSection";
@@ -826,9 +827,6 @@ function ChatShell({
   const [view, setView] = useState<"chat" | "settings" | "videos" | "projects" | "gallery">("chat");
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
-  // R-V1: the video context attached to the next message (shown as a chip
-  // above the composer, sent hidden to the model, cleared once sent).
-  const [videoAsk, setVideoAsk] = useState<VideoAskContext | null>(null);
   // Titles of the user's videos, for the chips under the replies.
   const [videoTitles, setVideoTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
   const viewRef = useRef(view);
@@ -842,22 +840,14 @@ function ChatShell({
   const [askComputerWide, setAskComputerWide] = useState(false);
 
   const [conversations, setConversations] = useState<ConversationView[]>([]);
-  const [activeConvId, setSelectedId] = useState<number | null>(null);
-  const activeConvRef = useRef<number | null>(null);
-  const setActiveConvId = useCallback((id: number | null) => {
-    // Message loads can finish before React commits the selection.
-    activeConvRef.current = id;
-    setSelectedId(id);
-  }, []);
   const [messages, setMessages] = useState<ChatMessageRow[]>([]);
   const [drafts, setDrafts] = useState<Map<number, string>>(() => new Map());
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
   const [activities, setActivities] = useState<Map<number, TurnActivity>>(() => new Map());
-  const [composerText, setPlainComposer] = useState("");
-  // Keep the editor mounted while writing about a video. Its draft and
-  // annotations must survive, even when the image finishes in the meantime.
-  const [videoText, setVideoText] = useState("");
-  const setComposer = videoAsk ? setVideoText : setPlainComposer;
+  const {
+    activeConvId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
+    composerText, videoText, videoAsk, setComposer, setPlainComposer, clearVideoDraft, insertVideo, appendDictation,
+  } = useComposerDrafts();
   const [chatSearch, setChatSearch] = useState("");
   const visibleChats = conversations.filter(c =>
     (c.title || t.sidebar.newChat).toLocaleLowerCase().includes(chatSearch.trim().toLocaleLowerCase()));
@@ -1038,9 +1028,9 @@ function ChatShell({
   const lentFromTrayRef = useRef<Map<string, { item: PendingAttachment; preexisting: boolean }>>(new Map());
   // The tray's image chips when the edit mode opened (the only ones that
   // can go back to it).
-  const trayAtEditOpenRef = useRef<Set<string>>(new Set());
+  const trayAtEditOpenRef = useRef({ key: activeKey, ids: new Set<string>() });
   const attachDiscardRef = useRef<(id: string) => void>(() => undefined);
-  const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: number) => void>(
+  const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: string) => void>(
     () => undefined,
   );
   // The ref is updated synchronously so the image event handlers always know
@@ -1139,17 +1129,16 @@ function ChatShell({
   // They stay usable while a reply runs: they then go with the queued
   // message.
   // Attaching leaves image mode: files go with a chat message.
-  // Per conversation (like the queue): switching chats keeps each one's
-  // pending files apart; the blank chat uses NEW_CHAT_KEY.
   const attach = useComposerAttachments({
     enabled: view === "chat",
-    conversationKey: activeConvId ?? NEW_CHAT_KEY,
+    draftKey: activeKey,
     pastedImageName: t.attachments.pastedImage,
     onAdded: () => {
       const key = activeConvRef.current ?? NEW_CHAT_KEY;
       setImageModes((prev) => (prev.has(key) ? withoutKey(prev, key) : prev));
     },
   });
+  const unsavedDrafts = listUnsavedDrafts(attach.firstFileName);
   // Why the core refused a queued message's files (read by the flush).
   const queueRefusalRef = useRef<string | null>(null);
   // Conversations deleted in this session (a flush in flight must not
@@ -1308,12 +1297,12 @@ function ChatShell({
   useEffect(() => {
     void refreshConversations().then((list) => {
       if (list.length > 0) {
-        setActiveConvId(list[0].id);
+        adoptDraft(list[0].id);
         void loadMessages(list[0].id);
       }
       void syncMemory();
     });
-  }, [refreshConversations, loadMessages, setActiveConvId, syncMemory]);
+  }, [refreshConversations, loadMessages, syncMemory, adoptDraft]);
 
   // Local skills: listed once; every save/delete updates the list in place.
   useEffect(() => {
@@ -1659,13 +1648,13 @@ function ChatShell({
   const selectConversation = useCallback(
     (conversationId: number): void => {
       setView("chat");
-      setActiveConvId(conversationId);
+      selectDraft(conversationId);
       setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
       setInlineError("");
       setSessionExpired(false);
       void loadMessages(conversationId);
     },
-    [loadMessages, setActiveConvId],
+    [loadMessages, selectDraft],
   );
 
   const toggleSpeak = useCallback(
@@ -1715,8 +1704,8 @@ function ChatShell({
           mime: blob.type,
         });
         if (text.trim().length > 0) {
-          setComposer((prev) => (prev.trim().length > 0 ? `${prev} ${text}` : text));
-          composerRef.current?.focus();
+          appendDictation(text);
+          if (isCurrentDraft()) composerRef.current?.focus();
         } else {
           setSttHint(t.chat.sttNotUnderstood);
         }
@@ -1726,7 +1715,7 @@ function ChatShell({
         setSttBusy(false);
       }
     },
-    [t],
+    [t, appendDictation, isCurrentDraft],
   );
 
   const toggleRecording = useCallback(async (): Promise<void> => {
@@ -1761,9 +1750,9 @@ function ChatShell({
     }
   }, [recording, finishRecording, t]);
 
-  const newChat = useCallback((): void => {
+  const openUnsavedChat = useCallback((key: string | null): void => {
     setView("chat");
-    setActiveConvId(null);
+    selectDraft(key);
     setMessages([]);
     setInlineError("");
     setSessionExpired(false);
@@ -1780,7 +1769,7 @@ function ChatShell({
     });
     setImageModes((prev) => withoutKey(prev, NEW_CHAT_KEY));
     composerRef.current?.focus();
-  }, [setActiveConvId]);
+  }, [selectDraft]);
 
   const newChatBtnRef = useRef<HTMLButtonElement | null>(null);
   const sidebar = useSidebarPrefs();
@@ -1792,15 +1781,16 @@ function ChatShell({
         return; // keep the list untouched on failure
       }
       if (activeConvRef.current === conversationId) {
-        setActiveConvId(null);
+        selectDraft(null);
         setMessages([]);
       }
       dispatchApproval({ type: "clearConversation", conversationId });
       // Its queued and pending files are discarded with it; a send in
       // flight for it never brings its queue back.
       deletedConvsRef.current.add(conversationId);
+      const draftKey = discardDraft(conversationId);
       clearImageFailure(conversationId);
-      attach.discardFor(conversationId);
+      if (draftKey) attach.discardFor(draftKey);
       for (const item of queueOf(queuesRef.current, conversationId).items) {
         for (const file of item.attachments ?? []) void discardAttachment(file.id).catch(() => {});
         if (item.exportFix) exportFixDropped(item.exportFix, "deleted");
@@ -1825,7 +1815,7 @@ function ChatShell({
       newChatBtnRef.current?.focus();
       void syncMemory();
     },
-    [refreshConversations, setActiveConvId, syncMemory],
+    [refreshConversations, syncMemory, discardDraft, selectDraft],
   );
 
   // Deletion is permanent: the chat a confirmation dialog is asking about.
@@ -1994,7 +1984,8 @@ function ChatShell({
     if (!profileId) return null;
     if (activeConvRef.current !== null) return activeConvRef.current;
     const created = await invoke<number>("conversation_create", { profileId });
-    setActiveConvId(created);
+    adoptDraft(created, activeKey);
+    if (!isCurrentDraft()) return created;
     // Carry a preview opened on the blank chat over to the new row.
     setPreviews((prev) => {
       const pending = prev.get(NEW_CHAT_KEY);
@@ -2015,7 +2006,7 @@ function ChatShell({
     // ...and the skill turned on there.
     setActiveSkills((prev) => adoptActiveSkill(prev, NEW_CHAT_KEY, created));
     return created;
-  }, [setActiveConvId]);
+  }, [adoptDraft, activeKey, isCurrentDraft]);
 
   // Image edits happen in the chat: "Edit" on any chat image (or the
   // composer's "Edit images") opens the edit mode above the composer; the
@@ -2041,7 +2032,7 @@ function ChatShell({
     ),
     onDone: useCallback((instruction: string): void => {
       setPlainComposer((current) => (current.trim() === instruction ? "" : current));
-    }, []),
+    }, [setPlainComposer]),
     annotationSuffix: t.imageEdit.annotationSuffix,
     // Attached images the edit mode took from the composer's tray. Only the
     // ones that were in the tray when the edit mode opened, and only when
@@ -2049,7 +2040,7 @@ function ChatShell({
     // next message). Images pasted or dropped while editing, and images an
     // edit used, belong to the edit and are dropped.
     onRelease: useCallback(
-      (images: { path: string }[], conversationId: number | null, used: boolean): void => {
+      (images: { path: string }[], _conversationId: number | null, used: boolean): void => {
         const back: PendingAttachment[] = [];
         for (const image of images) {
           const lent = lentFromTrayRef.current.get(image.path);
@@ -2061,7 +2052,7 @@ function ChatShell({
           // sweep removes it.)
           else if (!used) attachDiscardRef.current(lent.item.id);
         }
-        if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
+        if (back.length > 0) attachRestoreRef.current(back, undefined, trayAtEditOpenRef.current.key);
       },
       [],
     ),
@@ -2093,9 +2084,10 @@ function ChatShell({
   // taken first in the commit that opens the edit mode.
   const editOpen = imageEdit.editing;
   useEffect(() => {
-    trayAtEditOpenRef.current = editOpen
-      ? new Set(attachItemsRef.current.filter((item) => item.kind === "image").map((item) => item.id))
-      : new Set();
+    if (editOpen) {
+      const images = attachItemsRef.current.filter((item) => item.kind === "image");
+      trayAtEditOpenRef.current = { key: activeKey, ids: new Set(images.map((item) => item.id)) };
+    }
   }, [editOpen]);
   const addEditImages = imageEdit.addImages;
   const editingImage = imageEdit.editing && !videoAsk;
@@ -2110,18 +2102,18 @@ function ChatShell({
       (item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0,
     );
   useEffect(() => {
-    if (editRoom <= 0) return;
+    if (editRoom <= 0 || trayAtEditOpenRef.current.key !== activeKey) return;
     const taken = takeTrayImages(editRoom);
     if (taken.length === 0) return;
     for (const item of taken) {
       if (item.previewPath) {
-        lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.has(item.id) });
+        lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.ids.has(item.id) });
       }
     }
     addEditImages(
       taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
     );
-  }, [editRoom, attach.items, takeTrayImages, addEditImages]);
+  }, [editRoom, activeKey, attach.items, takeTrayImages, addEditImages]);
   const startEdit = useCallback(
     (messageId: number | null, path: string, label: string): void => {
       setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
@@ -2194,7 +2186,7 @@ function ChatShell({
       if (conversationId === null) return false;
       const id = conversationId;
       // Optimistic user bubble; the core persists the real row first.
-      setMessages((prev) => [
+      if (activeConvRef.current === id) setMessages((prev) => [
         ...(edit ? rowsBefore(prev, edit.messageId) : prev),
         {
           id: -Date.now(),
@@ -2238,7 +2230,7 @@ function ChatShell({
         ...(videoContext ? { videoContext } : {}),
         ...(edit ? { edit: { messageId: edit.messageId, revision: edit.revision, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
       });
-      if (videoContext && !videoOverride) setVideoAsk(null);
+      if (videoContext && !videoOverride) clearVideoDraft();
       // An edit follows a stopped or failed turn: the held queue goes out
       // after the new reply, and typing goes on in the composer.
       if (edit) {
@@ -2281,7 +2273,7 @@ function ChatShell({
       // Explicit key: a new chat was created (and the screen may have
       // changed) while the send ran.
       if (takenAttachments.length > 0) {
-        attach.restore(takenAttachments, refusal ?? undefined, conversationId ?? NEW_CHAT_KEY);
+        attach.restore(takenAttachments, refusal ?? undefined, activeKey);
       }
       if (withFiles) {
         // The core refused the files before storing anything: the text
@@ -2330,11 +2322,11 @@ function ChatShell({
           return next;
         });
       }
-      setInlineError("send");
+      if (isCurrentDraft()) setInlineError("send");
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk]);
+  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
 
   const messageEdit = useMessageEdit({
     conversationId: activeConvId,
@@ -2378,7 +2370,7 @@ function ChatShell({
       else setInlineError(`image:${String(err)}`);
       void refreshConversations();
     }
-  }, [composer, imageGeneratingActive, imageFailure, ensureConversation, imageSize, refreshConversations, restoreImagePrompt, clearImageFailure]);
+  }, [composer, imageGeneratingActive, imageFailure, ensureConversation, imageSize, refreshConversations, restoreImagePrompt, clearImageFailure, setComposer]);
 
   // Keep the reader in control even when several deltas arrive in one frame.
   const following = useRef(true);
@@ -2472,12 +2464,8 @@ function ChatShell({
   // The composer keeps what the user was writing: the request is added on
   // a new line. The technical details ride along hidden (see videoAsk).
   const composeVideo = useCallback((text: string, context: VideoAskContext, prepend = false): void => {
-    const preserveImage = !videoAsk && (imageEdit.editing || imageMode);
-    const previous = preserveImage ? "" : composer;
-    setVideoText(!previous.trim() ? text : prepend ? `${text}\n${previous}` : `${previous.trimEnd()}\n${text}`);
-    if (!videoAsk && !preserveImage) setPlainComposer("");
-    setVideoAsk(context);
-  }, [videoAsk, imageEdit.editing, imageMode, composer]);
+    insertVideo(text, context, imageEdit.editing || imageMode, prepend);
+  }, [imageEdit.editing, imageMode, insertVideo]);
   const askAssistantAboutVideo = useCallback((text: string, context: VideoAskContext): void => {
     composeVideo(text, context);
     focusChatOnReturn.current = true;
@@ -2506,10 +2494,10 @@ function ChatShell({
         return;
       }
       void send(text, false, undefined, context, true).then((sent) => {
-        if (!sent) askAssistantAboutVideo(text, context);
+        if (!sent) composeVideo(text, context);
       });
     },
-    [send, askAssistantAboutVideo, streamingIds],
+    [send, composeVideo, streamingIds],
   );
 
   // Export on demand (video/exportFix.ts): a format the user exports that
@@ -2638,7 +2626,7 @@ function ChatShell({
     // The tray's files leave with the queued message.
     const files = attach.takeAll();
     setQueues((prev) => enqueue(prev, id, composer, seq, files, { videoContext: videoAsk ?? undefined }));
-    setVideoAsk(null);
+    clearVideoDraft();
     setComposer("");
   };
   const submit = (): void => {
@@ -2684,7 +2672,7 @@ function ChatShell({
       setView("chat");
       composerRef.current?.focus();
     },
-    [],
+    [setComposer],
   );
 
   const deactivateSkill = useCallback((): void => {
@@ -3077,7 +3065,7 @@ function ChatShell({
                 type="button"
                 className="sidebar-link sidebar-link-new"
                 title={sidebar.collapsed ? t.sidebar.newChat : undefined}
-                onClick={newChat}
+                onClick={() => openUnsavedChat(null)}
               >
                 <IconPlus size={16} />
                 <span className="sidebar-label">{t.sidebar.newChat}</span>
@@ -3135,6 +3123,14 @@ function ChatShell({
         ) : sidebar.collapsed ? null : (
           <nav className="conv-list" aria-label={t.sidebar.history}>
             <RecentsSection open={sidebar.recentsOpen} onToggle={sidebar.toggleRecents}>
+            {unsavedDrafts.map(({ key, title }) => (
+              <div key={key} className="conv-item">
+                <button type="button" className="conv-main" onClick={() => openUnsavedChat(key)}>
+                  <IconPencil size={13} />
+                  <span className="conv-title">{t.sidebar.draft}{title && ` · ${title}`}</span>
+                </button>
+              </div>
+            ))}
             {(conversations.length > 1 || chatSearch) && (
               <input type="search" className="chat-search" aria-label={t.sidebar.find}
                 placeholder={t.sidebar.find} value={chatSearch}
@@ -3148,7 +3144,7 @@ function ChatShell({
                 }} />
             )}
             {!!conversations.length && !visibleChats.length && <p className="conv-empty" role="status">{t.sidebar.noMatches}</p>}
-            {conversations.length === 0 && <p className="conv-empty">{t.sidebar.empty}</p>}
+            {!conversations.length && !unsavedDrafts.length && <p className="conv-empty">{t.sidebar.empty}</p>}
             {renameError && (
               <p className="inline-error conv-error" role="alert">
                 {t.sidebar.renameFailed}
@@ -3358,8 +3354,8 @@ function ChatShell({
           ) : (
             <Settings
               profile={activeProfile}
-              onReport={openFeedback}
               onMemoryChanged={refreshMemory}
+              onReport={openFeedback}
               workspace={workspace}
               permission={permission}
               voice={voice}
@@ -3661,7 +3657,7 @@ function ChatShell({
                       title={t.video.contextRemove}
                       onClick={() => {
                         if (!imageEdit.editing && !imageModes.has(previewKey)) setPlainComposer(videoText);
-                        setVideoAsk(null);
+                        clearVideoDraft();
                       }}
                     >
                       <IconX size={12} />
