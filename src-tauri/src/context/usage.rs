@@ -86,6 +86,18 @@ pub struct Meter {
 }
 
 impl Meter {
+    /// A standalone task has no conversation history to calibrate across runs.
+    pub(crate) fn standalone(model: String) -> Self {
+        Self {
+            scope: 0,
+            profile: String::new(),
+            window: useful_window(&models::catalog(), &model),
+            model,
+            last: None,
+            pending: None,
+        }
+    }
+
     pub fn new(dir: &Path, profile: &str, conversation: i64, model: &str) -> Self {
         let scope = fingerprint((dir, profile, conversation, model));
         let last = SAMPLES.lock().ok().and_then(|cache| {
@@ -133,7 +145,9 @@ impl Meter {
         };
         sample.actual = actual;
         self.last = Some(sample);
-        if let Ok(mut cache) = SAMPLES.lock() {
+        if !self.profile.is_empty()
+            && let Ok(mut cache) = SAMPLES.lock()
+        {
             cache.retain(|(key, _)| *key != self.scope);
             if cache.len() >= CAPACITY {
                 cache.pop_front();

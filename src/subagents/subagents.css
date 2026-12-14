@@ -1,0 +1,55 @@
+/* Subagent activity: one quiet line per working child run, in the chat flow. */
+
+.subagent-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.subagent-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-3);
+}
+
+.subagent-step {
+  color: var(--text-2);
+}
+
+.subagent-pulse {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background-color: var(--accent-text);
+  animation: subagent-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes subagent-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subagent-pulse {
+    animation: none;
+  }
+}
+
+.subagent-stop {
+  margin-left: 0.25rem;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.subagent-stop:hover,
+.subagent-stop:focus-visible {
+  text-decoration: underline;
+}

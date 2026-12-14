@@ -101,7 +101,10 @@ fn declined_calls_survive_skipped_call_notes_and_both_masks() {
     let declined = chat::outcome_for_model(Err(crate::tools::Rejection::new("declined", "no")));
     reply.append(&[call(0, "write_file")], &[declined]);
     super::note_skipped_calls(&mut reply.messages);
-    assert!(turn::apply_budget_note(&mut reply.messages, 58, 60));
+    assert!(turn::append_note(
+        &mut reply.messages,
+        turn::budget_note(58, 60)
+    ));
     reply.next();
     let mut overflow = reply.messages.clone();
     overflow.push(chat::live_tool_calls("", &[call(1, "read_file")]));
@@ -765,7 +768,10 @@ fn twenty_reads_keep_the_raw_replay_and_the_step_note_separate() -> Result<(), &
         actual = turn::trace_after_round(&actual, turn::trace_round(&calls, &prefixes));
         assert_eq!(actual, expected);
         if i == 19 {
-            assert!(turn::apply_budget_note(&mut reply.messages, 60, 60));
+            assert!(turn::append_note(
+                &mut reply.messages,
+                turn::budget_note(60, 60)
+            ));
         }
         reply.next();
     }
@@ -796,7 +802,10 @@ fn guarded_pages_can_be_masked_without_recursing_or_storing_step_notes() -> Resu
         format!("{}{}", turn::TRACE_RESULT_MARKER, "z".repeat(16_000))
     );
     reply.append(&[call(0, "read_tool_output")], std::slice::from_ref(&page));
-    assert!(turn::apply_budget_note(&mut reply.messages, 58, 60));
+    assert!(turn::append_note(
+        &mut reply.messages,
+        turn::budget_note(58, 60)
+    ));
     reply.next();
     assert_eq!(reply.tracker.truncated_outputs, 0);
     for i in 1..=15 {
@@ -864,7 +873,6 @@ fn check_fence<'a>(text: &'a str, old_nonce: &str) -> Result<&'a str, &'static s
 fn replay(kept: Vec<Value>) -> Vec<Value> {
     let row = crate::chat_store::ChatMessageRow {
         id: 1,
-        sync_revision: 0,
         conversation_id: 1,
         role: "assistant".into(),
         content: "Done".into(),
@@ -879,6 +887,7 @@ fn replay(kept: Vec<Value>) -> Vec<Value> {
         end_reason: None,
         tool_trace: Some(Value::Array(kept).to_string()),
         attachments: vec![],
+        sync_revision: 0,
         synced_document: false,
     };
     turn::history_messages(&[row], true, None)
@@ -1178,12 +1187,11 @@ fn out_of_range_only_round_reports_protocol_error() -> Result<(), Box<dyn std::e
     ]}, "finish_reason":"tool_calls"}]});
     let chunks = [Ok::<_, ()>(format!("data: {delta}\n\ndata: [DONE]\n\n"))];
     let mut accumulated = String::new();
-    let outcome = tauri::async_runtime::block_on(chat::consume_round(
+    let outcome = tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
         futures_util::stream::iter(chunks),
         dir.path(),
         row,
         &mut accumulated,
-        |_| {},
     ));
     assert!(accumulated.is_empty());
     assert!(matches!(outcome, Err(chat::ErrorKind::Protocol)));
@@ -1311,12 +1319,11 @@ fn check_skipped_turn(
         chunks.push(Err(()));
     }
     let mut accumulated = String::new();
-    let result = tauri::async_runtime::block_on(chat::consume_round(
+    let result = tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
         futures_util::stream::iter(chunks),
         dir.path(),
         row,
         &mut accumulated,
-        |_| {},
     ));
     let outcome = match result {
         Ok(round) => Ok(round
@@ -1324,7 +1331,13 @@ fn check_skipped_turn(
             .ok_or("unexpected tool dispatch")?),
         Err(kind) => Err(kind),
     };
-    let saved = super::finish_turn(&conn, conv, Some(row), &accumulated, &[], 0, outcome);
+    let saved = super::finish_turn(
+        &conn,
+        conv,
+        &accumulated,
+        &[],
+        crate::agent_loop::End::classify(Some(row), &accumulated, 0, outcome),
+    );
     let rows = chat_store::list_messages(&conn, conv)?;
     assert_eq!(rows.len(), 1, "received text must survive finalization");
     assert_eq!(rows[0].content, "Visible text");
@@ -1367,12 +1380,11 @@ fn check_oversized_first_round(
         let event = json!({"choices":[{"delta":delta, "finish_reason":finish}]});
         let end = if done { "data: [DONE]\n\n" } else { "" };
         let chunks = [Ok::<_, ()>(format!("data: {event}\n\n{end}"))];
-        tauri::async_runtime::block_on(chat::consume_round(
+        tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
             futures_util::stream::iter(chunks),
             dir.path(),
             row,
             &mut accumulated,
-            |_| {},
         ))
     };
 
@@ -1417,11 +1429,9 @@ fn check_oversized_first_round(
     let saved = super::finish_turn(
         &conn,
         conv,
-        Some(row),
         &accumulated,
         &[],
-        results.len(),
-        outcome,
+        crate::agent_loop::End::classify(Some(row), &accumulated, results.len(), outcome),
     );
     let rows = chat_store::list_messages(&conn, conv)?;
     assert_eq!(rows.len(), 1, "completed work must survive an empty trace");
