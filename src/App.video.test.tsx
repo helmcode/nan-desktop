@@ -10,6 +10,8 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 vi.mock("@hyperframes/player", () => ({}));
+const flags = vi.hoisted(() => ({ VOICE_UI: false }));
+vi.mock("./flags", () => flags);
 const lintResult = vi.hoisted(() => ({ problems: [] as unknown[] }));
 vi.mock("./video/lint", () => ({
   lintProject: async () => lintResult.problems,
@@ -68,6 +70,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  flags.VOICE_UI = false;
   lintResult.problems = [];
   layout.report = {};
   layout.calls = [];
@@ -75,7 +79,130 @@ afterEach(() => {
   resetExportFixes();
 });
 
+function deferDictation() {
+  flags.VOICE_UI = true;
+  let resolve!: (value: { text: string }) => void;
+  const pending = new Promise<{ text: string }>(done => { resolve = done; });
+  vi.stubGlobal("navigator", {
+    mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+  });
+  vi.stubGlobal("MediaRecorder", class {
+    static isTypeSupported() { return true; }
+    mimeType = "audio/webm";
+    ondataavailable?: (event: { data: Blob }) => void;
+    onstop?: () => void;
+    start() { this.ondataavailable?.({ data: new Blob(["audio"]) }); }
+    stop() { this.onstop?.(); }
+  });
+  return {
+    stt_transcribe: () => pending,
+    async record() {
+      fireEvent.click(screen.getByRole("button", { name: "Dictar por voz" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Terminar el dictado" }));
+      await waitFor(() => expect(invokedWith("stt_transcribe")).toHaveLength(1));
+    },
+    finish: () => act(async () => { resolve({ text: "más luz" }); }),
+  };
+}
+
 describe("R-V1: videos in the shell", () => {
+  it("returns a late video failure to the latest draft in the requesting chat", async () => {
+    let rejectSend!: (error: Error) => void;
+    resetTauri({
+      ...HANDLERS,
+      conversation_list: () => [{ id: 7, title: "Vídeo" }, { id: 8, title: "Notas" }],
+      messages_list: args => args?.conversationId === 7 ? [row(1, "user", "hazme un vídeo")] : [],
+      chat_send: () => new Promise((_, reject) => { rejectSend = reject; }),
+    });
+    lintResult.problems = [{ file: "compositions/intro.html", severity: "error", code: "missing_root", message: "x" }];
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    fireEvent.change(screen.getByLabelText("Mensaje"), { target: { value: "Borrador" } });
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByLabelText("Vista previa");
+    fireEvent.click(await within(pane).findByText("Editar vídeo"));
+    fireEvent.click(await screen.findByText("Pedir al asistente que lo arregle"));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    const request = invokedWith("chat_send")[0]?.content;
+    fireEvent.change(screen.getByLabelText("Mensaje"), { target: { value: "Edición reciente" } });
+    fireEvent.click(screen.getByRole("button", { name: "Notas" }));
+    fireEvent.change(screen.getByLabelText("Mensaje"), { target: { value: "Otro chat" } });
+    await act(async () => rejectSend(new Error("network")));
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("Otro chat");
+    expect(screen.queryByText("Sobre el vídeo «Promo»")).toBeNull();
+    expect(screen.queryByText("No se ha podido enviar el mensaje. Vuelve a intentarlo.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Vídeo" }));
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe(`Edición reciente\n${request}`);
+    expect(screen.getByText("Sobre el vídeo «Promo»")).toBeTruthy();
+  });
+
+  it("appends delayed dictation to the video draft where recording started", async () => {
+    const speech = deferDictation();
+    resetTauri({ ...HANDLERS, stt_transcribe: speech.stt_transcribe });
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByLabelText("Vista previa");
+    fireEvent.click(await within(pane).findByText("Editar vídeo"));
+    fireEvent.click(await screen.findByText("Pedir cambios en todo el vídeo"));
+    await screen.findByDisplayValue("En todo el vídeo,");
+    await speech.record();
+    fireEvent.click(screen.getByRole("button", { name: "Nueva conversación" }));
+    await speech.finish();
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Vídeo" }));
+    expect(await screen.findByDisplayValue("En todo el vídeo, más luz")).toBeTruthy();
+  });
+
+  it("keeps delayed dictation with the first conversation ID after a new chat opens", async () => {
+    const speech = deferDictation();
+    const chats = [{ id: 7, title: "Vídeo" }];
+    resetTauri({
+      ...HANDLERS, stt_transcribe: speech.stt_transcribe,
+      conversation_list: () => [...chats],
+      conversation_create: () => { chats.push({ id: 8, title: "Inicio" }); return 8; },
+    });
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    await speech.record();
+    const box = screen.getByLabelText("Mensaje");
+    fireEvent.change(box, { target: { value: "Inicio" } });
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    expect(invokedWith("chat_send")[0]?.conversationId).toBe(8);
+    fireEvent.click(newChat);
+    await speech.finish();
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: /^Inicio/ }));
+    expect(await screen.findByDisplayValue("más luz")).toBeTruthy();
+  });
+
+  it("drops delayed dictation when its chat is deleted and its ID is reused", async () => {
+    const speech = deferDictation();
+    const chats = [{ id: 7, title: "Vídeo" }];
+    resetTauri({
+      ...HANDLERS, stt_transcribe: speech.stt_transcribe,
+      conversation_list: () => [...chats],
+      conversation_delete: () => { chats.pop(); },
+      conversation_create: () => { chats.push({ id: 7, title: "Inicio" }); return 7; },
+    });
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    await speech.record();
+    fireEvent.click(screen.getByRole("button", { name: "Opciones de «Vídeo»" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Eliminar la conversación «Vídeo»" }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Eliminar" }));
+    });
+    const box = screen.getByLabelText("Mensaje");
+    fireEvent.change(box, { target: { value: "Inicio" } });
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    expect(invokedWith("conversation_create")).toHaveLength(1);
+    await speech.finish();
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("opens the video the assistant made, then the editor, then asks for a scene change", async () => {
     render(
       <I18nProvider initial="es">
@@ -111,6 +238,23 @@ describe("R-V1: videos in the shell", () => {
       at: 0,
     });
     expect(screen.queryByText("Sobre el vídeo «Promo»")).toBeNull();
+  });
+
+  it("keeps inserted video text and context in the source chat when starting a new chat", async () => {
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    await screen.findByText("hazme un vídeo");
+    await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
+    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
+    fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pedir cambios en todo el vídeo" }));
+    await screen.findByDisplayValue("En todo el vídeo,");
+
+    fireEvent.click(screen.getByRole("button", { name: "Nueva conversación" }));
+    expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText("Sobre el vídeo «Promo»")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Vídeo" }));
+    expect(await screen.findByDisplayValue("En todo el vídeo,")).toBeTruthy();
+    expect(screen.getByText("Sobre el vídeo «Promo»")).toBeTruthy();
   });
 
   it("asks for changes across the entire video without sending a scene or playhead", async () => {

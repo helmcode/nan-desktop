@@ -3,19 +3,19 @@
 // event), pasted images, and the chips' lifecycle (document text
 // extraction, removal, hand-off to `chat_send`).
 //
-// The tray is PER CONVERSATION (like the composer queue): files attached in
-// one chat stay with it when the user switches to another and back. A new,
-// not yet created chat uses the caller's NEW_CHAT key.
+// Each draft keeps its own tray across chat switches and its first send.
 
-import { listen } from "@tauri-apps/api/event";
 import type { ClipboardEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import {
   discardAttachment,
+  onAttachmentDrag,
+  onAttachmentDropStarted,
   onAttachmentsDropped,
   pickAttachments,
   readAttachment,
+  setAcceptingAttachments,
+  setInternalAttachmentDrag,
   stageAttachmentBytes,
   type AttachmentInput,
   type StageResult,
@@ -43,14 +43,10 @@ export interface AttachProblem {
   name: string;
 }
 
-/// Tauri's native drag events (the HTML5 drop gives no paths in Tauri).
-const DRAG_ENTER = "tauri://drag-enter";
-const DRAG_LEAVE = "tauri://drag-leave";
-const DRAG_DROP = "tauri://drag-drop";
-
 export interface ComposerAttachments {
   /// The chips of the conversation on screen.
   items: PendingAttachment[];
+  firstFileName: (key: string) => string | undefined;
   problem: AttachProblem | null;
   /// A file is being dragged over the window.
   dragging: boolean;
@@ -73,29 +69,28 @@ export interface ComposerAttachments {
   /// their files (the image edit mode uses them as references); documents
   /// stay.
   takeImages: (max: number) => PendingAttachment[];
-  /// Put files back on conversation `key` (explicit: the conversation may
-  /// have been created, and the screen changed, while the send ran).
-  restore: (items: PendingAttachment[], reason: string | undefined, key: number) => void;
+  /// Put files back on the originating draft even after a chat switch.
+  restore: (items: PendingAttachment[], reason: string | undefined, key: string) => void;
   /// Put files back (Edit on a queued message), capped at MAX_ATTACHMENTS:
   /// the extra ones are discarded with the "too many" notice.
   append: (items: readonly PendingAttachment[]) => void;
   /// Discard every pending file of a conversation (it was deleted).
-  discardFor: (conversationKey: number) => void;
+  discardFor: (draftKey: string) => void;
   dismissProblem: () => void;
 }
 
-type Trays = ReadonlyMap<number, PendingAttachment[]>;
+type Trays = ReadonlyMap<string, PendingAttachment[]>;
 
 export function useComposerAttachments({
   enabled,
-  conversationKey,
+  draftKey,
   pastedImageName,
   onAdded,
 }: {
   /// The chat composer is on screen: drops elsewhere are discarded.
   enabled: boolean;
-  /// The conversation on screen (or the caller's key for a new chat).
-  conversationKey: number;
+  /// The stable key of the draft on screen.
+  draftKey: string;
   /// Base name of a pasted image without a file name.
   pastedImageName: string;
   /// Something was attached (the composer leaves image mode).
@@ -104,24 +99,24 @@ export function useComposerAttachments({
   const [trays, setTrays] = useState<Trays>(() => new Map());
   // The last notice and the conversation it is about: shown only there (a
   // late extraction notice from chat A never shows up in chat B).
-  const [notice, setNotice] = useState<{ key: number; problem: AttachProblem } | null>(null);
+  const [notice, setNotice] = useState<{ key: string; problem: AttachProblem } | null>(null);
   const [dragging, setDragging] = useState(false);
   const traysRef = useRef(trays);
-  const keyRef = useRef(conversationKey);
-  keyRef.current = conversationKey;
+  const keyRef = useRef(draftKey);
+  keyRef.current = draftKey;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const onAddedRef = useRef(onAdded);
   onAddedRef.current = onAdded;
   const internalDragRef = useRef(false);
 
-  const items = trays.get(conversationKey) ?? [];
+  const items = trays.get(draftKey) ?? [];
   const current = (): PendingAttachment[] => traysRef.current.get(keyRef.current) ?? [];
   const commit = (next: Trays): void => {
     traysRef.current = next;
     setTrays(next);
   };
-  const withTray = (key: number, tray: PendingAttachment[]): Trays => {
+  const withTray = (key: string, tray: PendingAttachment[]): Trays => {
     const next = new Map(traysRef.current);
     if (tray.length === 0) next.delete(key);
     else next.set(key, tray);
@@ -129,7 +124,7 @@ export function useComposerAttachments({
   };
   /// Apply `fn` to the item with `id`, whatever conversation holds it.
   const updateEverywhere = (fn: (tray: PendingAttachment[]) => PendingAttachment[]): void => {
-    const next = new Map<number, PendingAttachment[]>();
+    const next = new Map<string, PendingAttachment[]>();
     for (const [key, tray] of traysRef.current) {
       const updated = fn(tray);
       if (updated.length > 0) next.set(key, updated);
@@ -143,20 +138,20 @@ export function useComposerAttachments({
     setNotice(problem ? { key, problem } : null);
   };
   /// The conversation whose tray holds the item `id`.
-  const keyOf = (id: string): number => {
+  const keyOf = (id: string): string => {
     for (const [key, tray] of traysRef.current) if (tray.some((item) => item.id === id)) return key;
     return keyRef.current;
   };
 
   const readDocument = useCallback(async (id: string, kind: PendingAttachment["kind"], name: string) => {
     try {
-      const text = await withTimeout(
+      const extracted = await withTimeout(
         readAttachment(id).then((bytes) => extractText(kind, bytes)),
         EXTRACTION_TIMEOUT_MS,
       );
       const key = keyOf(id);
-      updateEverywhere((tray) => tray.map((item) => (item.id === id ? { ...item, status: "ready", text } : item)));
-      if (text.trim().length === 0) setProblem({ reason: "no_text", name }, key);
+      updateEverywhere((tray) => tray.map((item) => (item.id === id ? { ...item, status: "ready", ...extracted } : item)));
+      if (extracted.text.trim().length === 0) setProblem({ reason: "no_text", name }, key);
     } catch {
       const key = keyOf(id);
       updateEverywhere((tray) => tray.filter((item) => item.id !== id));
@@ -166,21 +161,20 @@ export function useComposerAttachments({
   }, []);
 
   const add = useCallback(
-    (result: StageResult) => {
-      const key = keyRef.current;
+    (result: StageResult, key: string) => {
       const tray = traysRef.current.get(key) ?? [];
       const room = MAX_ATTACHMENTS - tray.length;
       const accepted = result.staged.slice(0, Math.max(room, 0));
       const overflow = result.staged.slice(accepted.length);
       for (const extra of overflow) void discardAttachment(extra.id).catch(() => {});
       const first = result.rejected[0];
-      if (overflow.length > 0) setProblem({ reason: "too_many", name: overflow[0].name });
-      else if (first) setProblem({ reason: first.reason, name: first.name });
-      else if (accepted.length > 0) setProblem(null);
+      if (overflow.length > 0) setProblem({ reason: "too_many", name: overflow[0].name }, key);
+      else if (first) setProblem({ reason: first.reason, name: first.name }, key);
+      else if (accepted.length > 0 && key === keyRef.current) setProblem(null);
       if (accepted.length === 0) return;
       const fresh = accepted.map(stagedAsPending);
       commit(withTray(key, [...tray, ...fresh]));
-      onAddedRef.current?.();
+      if (key === keyRef.current) onAddedRef.current?.();
       for (const item of fresh) {
         if (item.status === "reading") void readDocument(item.id, item.kind, item.name);
       }
@@ -192,13 +186,13 @@ export function useComposerAttachments({
   // never while a drag that started inside the page is running (WebKitGTK
   // can report an in-page drag of a file link as a file drop).
   useEffect(() => {
-    void invoke("attachments_set_accepting", { accepting: enabled }).catch(() => {});
+    void setAcceptingAttachments(enabled).catch(() => {});
   }, [enabled]);
   const setInternalDrag = useCallback((active: boolean) => {
     if (internalDragRef.current === active) return;
     internalDragRef.current = active;
     if (active) setDragging(false);
-    void invoke("attachments_internal_drag", { active }).catch(() => {});
+    void setInternalAttachmentDrag(active).catch(() => {});
   }, []);
   useEffect(() => {
     const start = () => setInternalDrag(true);
@@ -210,36 +204,36 @@ export function useComposerAttachments({
       window.removeEventListener("dragstart", start);
       window.removeEventListener("dragend", end);
       window.removeEventListener("drop", end);
-      void invoke("attachments_set_accepting", { accepting: false }).catch(() => {});
+      void setAcceptingAttachments(false).catch(() => {});
     };
   }, [setInternalDrag]);
 
-  // Drops: the core stages them from the native event and announces them.
+  // Match each staged result to the draft visible when the core accepted the drop.
   useEffect(() => {
+    const dropDrafts = new Map<string, string>();
     const unlisten: Array<Promise<() => void>> = [
+      onAttachmentDropStarted((id) => {
+        if (enabledRef.current) dropDrafts.set(id, keyRef.current);
+      }),
       onAttachmentsDropped((result) => {
         setDragging(false);
-        if (enabledRef.current) {
-          add(result);
+        const key = dropDrafts.get(result.drop_id);
+        dropDrafts.delete(result.drop_id);
+        if (key !== undefined) {
+          add(result, key);
         } else {
           for (const staged of result.staged) void discardAttachment(staged.id).catch(() => {});
         }
       }),
-      listen<{ paths?: string[] }>(DRAG_ENTER, (event) => {
-        // No drop hint for a drag that started inside the page.
-        if (enabledRef.current && !internalDragRef.current && (event.payload?.paths?.length ?? 0) > 0) {
-          setDragging(true);
-        }
-      }),
-      // A native leave or drop ends any drag, including an in-page one.
-      listen(DRAG_LEAVE, () => {
-        setDragging(false);
-        setInternalDrag(false);
-      }),
-      listen(DRAG_DROP, () => {
-        setDragging(false);
-        setInternalDrag(false);
-      }),
+      ...onAttachmentDrag(
+        () => {
+          if (enabledRef.current && !internalDragRef.current) setDragging(true);
+        },
+        () => {
+          setDragging(false);
+          setInternalDrag(false);
+        },
+      ),
     ];
     return () => {
       for (const promise of unlisten) void promise.then((fn) => fn()).catch(() => {});
@@ -251,10 +245,11 @@ export function useComposerAttachments({
       setProblem({ reason: "too_many", name: "" });
       return;
     }
+    const key = keyRef.current;
     try {
-      add(await pickAttachments());
+      add(await pickAttachments(), key);
     } catch {
-      setProblem({ reason: "protocol", name: "" });
+      setProblem({ reason: "protocol", name: "" }, key);
     }
   }, [add]);
 
@@ -263,6 +258,7 @@ export function useComposerAttachments({
       const files = clipboardImages(event.clipboardData);
       if (files.length === 0) return; // plain text paste: untouched
       event.preventDefault();
+      const key = keyRef.current;
       void (async () => {
         const result: StageResult = { staged: [], rejected: [] };
         for (const file of files) {
@@ -273,7 +269,7 @@ export function useComposerAttachments({
             result.rejected.push({ name, reason: String(err) });
           }
         }
-        add(result);
+        add(result, key);
       })();
     },
     [add, pastedImageName],
@@ -332,7 +328,7 @@ export function useComposerAttachments({
     return taken;
   }, []);
 
-  const restore = useCallback((previous: PendingAttachment[], reason: string | undefined, key: number) => {
+  const restore = useCallback((previous: PendingAttachment[], reason: string | undefined, key: string) => {
     commit(withTray(key, [...(traysRef.current.get(key) ?? []), ...previous]));
     if (reason) setProblem({ reason, name: "" }, key);
   }, []);
@@ -348,7 +344,7 @@ export function useComposerAttachments({
     [],
   );
 
-  const discardFor = useCallback((key: number) => {
+  const discardFor = useCallback((key: string) => {
     const tray = traysRef.current.get(key) ?? [];
     for (const file of tray) void discardAttachment(file.id).catch(() => {});
     if (tray.length > 0) commit(withTray(key, []));
@@ -356,7 +352,8 @@ export function useComposerAttachments({
 
   return {
     items,
-    problem: notice && notice.key === conversationKey ? notice.problem : null,
+    firstFileName: (key) => trays.get(key)?.[0]?.name,
+    problem: notice && notice.key === draftKey ? notice.problem : null,
     dragging,
     reading: items.some((item) => item.status === "reading"),
     pick,
