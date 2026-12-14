@@ -228,7 +228,6 @@ describe("reply parsing", () => {
     view_count: 3,
     url: "https://share.helmcode.com/a/tok",
   };
-  const now = Date.parse("2026-11-20T00:00:00Z");
 
   it("parses the design's artifact shape", () => {
     expect(parseArtifact(row)).toEqual({
