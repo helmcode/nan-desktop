@@ -223,7 +223,7 @@ describe("chat shell", () => {
       ]),
     );
     renderApp("en");
-    const files = await screen.findByRole("button", { name: /^Files/, expanded: false });
+    const files = await screen.findByRole("button", { name: /^Files\s*\d/, expanded: false });
     expect(screen.queryByRole("button", { name: "Open preview: report.pdf" })).toBeNull();
     fireEvent.click(files);
     expect(await screen.findByRole("button", { name: "Open preview: report.pdf" })).toBeTruthy();
@@ -497,6 +497,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await screen.findByText("hi");
     await openSettings("Working folders");
 
+    fireEvent.click(screen.getByText("Advanced options"));
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -515,6 +516,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await screen.findByText("hi");
     await openSettings("Working folders");
 
+    fireEvent.click(screen.getByText("Advanced options"));
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();

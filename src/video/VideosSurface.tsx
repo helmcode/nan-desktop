@@ -2,10 +2,11 @@
 // gallery of examples to start from) and the editor. Lazy-loaded by the
 // app shell; the side panel opens the editor here with "Edit video".
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
+import { ProjectButton } from "../projects/ProjectButton";
 import { releaseSitePreview } from "../core";
-import { IconArrowLeft, IconFilm, IconPlus, IconTrash } from "../icons";
+import { IconArrowLeft, IconFilm, IconPlus, IconSparkles, IconTrash } from "../icons";
 import {
   ASPECTS,
   formatDuration,
@@ -110,19 +111,37 @@ function TemplateCard({ template, onOpen }: { template: VideoTemplate; onOpen: (
 
 function TemplateDetail({
   template,
-  creating,
-  failed,
+  profileId,
   onBack,
   onUse,
 }: {
   template: VideoTemplate;
-  creating: boolean;
-  failed: boolean;
+  profileId: string;
   onBack: () => void;
-  onUse: (aspect: Aspect) => void;
+  onUse: (id: string, action: "edit" | "ask") => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [aspect, setAspect] = useState<Aspect>(template.aspect);
+  const [creating, setCreating] = useState<"edit" | "ask" | null>(null);
+  const [failed, setFailed] = useState(false);
+  // A copy may finish after the user left this template. Don't redirect
+  // them or put a video in a different chat in that case.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const create = async (action: "edit" | "ask") => {
+    setCreating(action);
+    setFailed(false);
+    try {
+      const id = await videoCreateFromTemplate(profileId, template.id, aspect, locale);
+      if (alive.current) onUse(id, action);
+    } catch {
+      setFailed(true);
+      setCreating(null);
+    }
+  };
   return (
     <div className="video-template-detail">
       <button type="button" className="btn btn-ghost btn-sm" onClick={onBack}>
@@ -150,6 +169,7 @@ function TemplateDetail({
                 key={a}
                 type="button"
                 role="radio"
+                disabled={creating !== null}
                 aria-checked={aspect === a}
                 tabIndex={aspect === a ? 0 : -1}
                 className={`video-seg${aspect === a ? " active" : ""}`}
@@ -162,11 +182,15 @@ function TemplateDetail({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={creating}
+            disabled={creating !== null}
             aria-label={t.video.useTemplateLabel(template.title)}
-            onClick={() => onUse(aspect)}
+            onClick={() => void create("edit")}
           >
-            {creating ? t.video.creating : t.video.useTemplate}
+            {creating === "edit" ? t.video.creating : t.video.useTemplate}
+          </button>
+          <button type="button" className="btn btn-secondary" disabled={creating !== null} onClick={() => void create("ask")}>
+            <IconSparkles size={15} />
+            {creating === "ask" ? t.video.creating : t.video.askTemplate}
           </button>
           {failed && (
             <p className="inline-error" role="alert">
@@ -217,8 +241,6 @@ export function VideosSurface({
   const [projects, setProjects] = useState<VideoSummary[] | null | "failed">(null);
   const [templates, setTemplates] = useState<VideoTemplate[] | null | "failed">(null);
   const [detail, setDetail] = useState<VideoTemplate | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [createFailed, setCreateFailed] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<VideoSummary | null>(null);
   const [liveProject, setLiveProject] = useState<string | null>(null);
@@ -241,18 +263,6 @@ export function VideosSurface({
       .then(setTemplates)
       .catch(() => setTemplates("failed"));
   }, [locale]);
-
-  const startFromTemplate = (template: VideoTemplate, aspect: Aspect) => {
-    setCreating(true);
-    setCreateFailed(false);
-    videoCreateFromTemplate(profileId, template.id, aspect, locale)
-      .then((id) => {
-        setDetail(null);
-        onOpenProject(id);
-      })
-      .catch(() => setCreateFailed(true))
-      .finally(() => setCreating(false));
-  };
 
   const remove = (project: VideoSummary) => {
     setConfirmDelete(null);
@@ -384,15 +394,18 @@ export function VideosSurface({
                         <span className="video-card-desc">{t.video.updated(relativeDate(project.updated_ms, locale))}</span>
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      className="icon-btn video-card-delete"
-                      aria-label={t.video.deleteLabel(project.title)}
-                      title={t.video.delete}
-                      onClick={() => setConfirmDelete(project)}
-                    >
-                      <IconTrash size={15} />
-                    </button>
+                    <div className="video-card-actions">
+                      <ProjectButton kind="video" id={project.id} iconOnly />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={t.video.deleteLabel(project.title)}
+                        title={t.video.delete}
+                        onClick={() => setConfirmDelete(project)}
+                      >
+                        <IconTrash size={15} />
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -403,10 +416,14 @@ export function VideosSurface({
             {detail ? (
               <TemplateDetail
                 template={detail}
-                creating={creating}
-                failed={createFailed}
+                key={profileId}
+                profileId={profileId}
                 onBack={() => setDetail(null)}
-                onUse={(aspect) => startFromTemplate(detail, aspect)}
+                onUse={(id, action) => {
+                  setDetail(null);
+                  if (action === "ask") onAskAssistant(t.video.askWholeText, { project_id: id, title: detail.title });
+                  else onOpenProject(id);
+                }}
               />
             ) : (
               <>
@@ -423,10 +440,7 @@ export function VideosSurface({
                       <TemplateCard
                         key={template.id}
                         template={template}
-                        onOpen={() => {
-                          setCreateFailed(false);
-                          setDetail(template);
-                        }}
+                        onOpen={() => setDetail(template)}
                       />
                     ))}
                   </ul>
