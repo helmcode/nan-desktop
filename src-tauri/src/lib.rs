@@ -24,6 +24,7 @@ mod browser;
 mod chat;
 mod chat_store;
 mod conn_test;
+mod context;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;
