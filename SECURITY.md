@@ -279,6 +279,8 @@ durations and fixed lists; tests pin every builder):
 | Event | Props |
 |---|---|
 | `app_start` | none |
+| `context_request` | `bucket` (estimated input as a percentage of the usable window per streaming attempt, including retries, grouped as `lt50`, `50_65`, `65_80`, `80_100`, `gt100` or `unknown`) |
+| `context_overflow` | `stage` (`received` for each context overflow HTTP 400, `recovered` when the immediate trimmed retry receives a 2xx) |
 | `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `truncated_outputs`, `masked_batches`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
 | `tool_call` | `tool` (only names from the app's fixed tool list, else `unknown`), `outcome` (`ok`, `error`, `timeout`, `denied`), `duration_ms` |
 | `error_shown` | `surface` (`chat`, `images`, `sign_in`, `memory`), `kind` (the classified error kind, e.g. `rate_limited`, `network`) |

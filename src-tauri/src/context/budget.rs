@@ -12,15 +12,19 @@ const LIVE_BUDGET_TOKENS: usize = 50_000;
 const MASK_TARGET_TOKENS: usize = 25_000;
 pub(crate) const MAX_ROUND_CALLS: usize = 32;
 
+pub(super) fn skipped_calls_note() -> String {
+    format!(
+        "\n\n[Note from the app: Calls beyond the limit of {MAX_ROUND_CALLS} were not run. Request only the remaining calls in smaller batches.]"
+    )
+}
+
 /// Keep the recovery instruction outside tool data and the stored trace.
 pub(crate) fn note_skipped_calls(messages: &mut [Value]) {
     if let Some(last) = messages.last_mut()
         && last["role"] == "tool"
         && let Value::String(text) = &mut last["content"]
     {
-        text.push_str(&format!(
-            "\n\n[Note from the app: Calls beyond the limit of {MAX_ROUND_CALLS} were not run. Request only the remaining calls in smaller batches.]"
-        ));
+        text.push_str(&skipped_calls_note());
     }
 }
 
@@ -219,6 +223,25 @@ impl TurnBudget {
         }
     }
 
+    /// Keep a stored output reachable when an overflow trims the live suffix.
+    /// An existing compact marker needs no further change.
+    pub(super) fn compact_result(&mut self, live: &mut [Value], index: usize) -> Option<bool> {
+        let i = self
+            .entries
+            .binary_search_by_key(&index, |e| e.index)
+            .ok()?;
+        if self.entries[i].shown == Shown::Compact {
+            return Some(false);
+        }
+        if self.hide(live, i, true).is_some() {
+            return Some(true);
+        }
+        // The caller supplies a stub for short results. Never store that
+        // stub as the original output during a later masking batch.
+        self.entries[i].shown = Shown::Compact;
+        None
+    }
+
     /// Replace older result `i` by its marker when that saves tokens, and
     /// return the tokens saved.
     fn hide(&mut self, live: &mut [Value], i: usize, compact: bool) -> Option<usize> {
@@ -235,6 +258,17 @@ impl TurnBudget {
         let text = message["content"].as_str()?;
         let old = tokens(text.chars().count());
         if entry.shown == Shown::Result {
+            if super::trim::decline_marker(text).is_some() {
+                // Preserve the refusal within the compact marker's ten tokens.
+                let declined = "[User declined. Do not retry.]";
+                let new = tokens(declined.chars().count());
+                if new >= old {
+                    return None;
+                }
+                message["content"] = declined.into();
+                entry.shown = Shown::Compact;
+                return Some(old - new);
+            }
             // Only reserve space for a result if its marker would save tokens.
             if tokens(marker(entry, Some(""), compact).chars().count() + ID_CHARS) >= old {
                 return None;

@@ -314,6 +314,24 @@ fn spec(name: &'static str, props: Value) -> EventSpec {
     EventSpec { name, props }
 }
 
+pub fn context_request(tokens: u64, window: Option<u64>) -> EventSpec {
+    let used = u128::from(tokens) * 100;
+    let bucket = match window.filter(|&n| n > 0).map(u128::from) {
+        None => "unknown",
+        Some(w) if used < 50 * w => "lt50",
+        Some(w) if used < 65 * w => "50_65",
+        Some(w) if used < 80 * w => "65_80",
+        Some(w) if used <= 100 * w => "80_100",
+        Some(_) => "gt100",
+    };
+    spec("context_request", json!({"bucket":bucket}))
+}
+
+pub fn context_overflow(recovered: bool) -> EventSpec {
+    let stage = if recovered { "recovered" } else { "received" };
+    spec("context_overflow", json!({"stage":stage}))
+}
+
 /// `app_start {}`.
 pub fn app_start() -> EventSpec {
     spec("app_start", Value::Object(Map::new()))
@@ -496,6 +514,8 @@ pub fn crash_renderer(name: &str) -> EventSpec {
 pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "app_start" => &[],
+        "context_request" => &["bucket"],
+        "context_overflow" => &["stage"],
         "turn_end" => &[
             "reason",
             "error_kind",
@@ -1586,6 +1606,12 @@ mod tests {
         ] {
             out.push(attachment_added(kind, 3));
         }
+        for n in [49, 50, 65, 80, 101] {
+            out.push(context_request(n, Some(100)));
+        }
+        out.push(context_request(1, None));
+        out.push(context_overflow(false));
+        out.push(context_overflow(true));
         out.push(vision_routed("glm5.3", "glm5.3-flash"));
         out.push(vision_routed("made-up", "glm5.3-flash"));
         out.push(update_install("0.2.19", "0.2.20"));
@@ -1600,6 +1626,11 @@ mod tests {
     fn allowed(name: &str, key: &str, value: &Value) -> bool {
         let s = value.as_str();
         match (name, key) {
+            ("context_request", "bucket") => matches!(
+                s,
+                Some("lt50" | "50_65" | "65_80" | "80_100" | "gt100" | "unknown")
+            ),
+            ("context_overflow", "stage") => matches!(s, Some("received" | "recovered")),
             ("turn_end", "reason") => matches!(
                 s,
                 Some(
@@ -1670,6 +1701,29 @@ mod tests {
     }
 
     #[test]
+    fn context_events_only_carry_ranges_and_outcomes() {
+        for (n, want) in [
+            (499, "lt50"),
+            (500, "50_65"),
+            (649, "50_65"),
+            (650, "65_80"),
+            (799, "65_80"),
+            (800, "80_100"),
+            (1000, "80_100"),
+            (1001, "gt100"),
+        ] {
+            assert_eq!(context_request(n, Some(1000)).props["bucket"], want);
+        }
+        assert_eq!(context_request(9, None).props["bucket"], "unknown");
+        assert_eq!(
+            context_request(u64::MAX, Some(u64::MAX)).props["bucket"],
+            "80_100"
+        );
+        assert_eq!(context_overflow(false).props["stage"], "received");
+        assert_eq!(context_overflow(true).props["stage"], "recovered");
+    }
+
+    #[test]
     fn every_event_matches_the_contract_catalogue_and_validation() {
         let events = every_event();
         let names: HashSet<&str> = events.iter().map(|e| e.name).collect();
@@ -1677,6 +1731,8 @@ mod tests {
             names,
             HashSet::from([
                 "app_start",
+                "context_request",
+                "context_overflow",
                 "turn_end",
                 "tool_call",
                 "error_shown",
