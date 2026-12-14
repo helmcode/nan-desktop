@@ -10,6 +10,7 @@ import { UpdateAction } from "./components/UpdateAction";
 import { VOICES, folderName, grantErrorLabel, profileTitle } from "./copy";
 import {
   EXTENSION_STATUS_POLL_MS,
+  changeMemoryMode,
   getExtensionStatus,
   isDeclined,
   normalizeBrowserBackend,
@@ -44,6 +45,7 @@ export function Settings({
   permission,
   voice,
   onVoiceChange,
+  onMemoryChanged,
   onAskComputerWide,
   onBack,
   onSignOut,
@@ -57,6 +59,7 @@ export function Settings({
   permission: PermissionLevelState;
   voice: string;
   onVoiceChange: (voice: string) => void;
+  onMemoryChanged?: () => void;
   onAskComputerWide: () => void;
   onBack: () => void;
   onSignOut: () => void;
@@ -189,12 +192,9 @@ export function Settings({
     const previous = memoryMode;
     setMemoryMode(mode);
     try {
-      // The core migrates once, silently; nothing to configure.
-      const view = await invoke<MemorySettingsView>("memory_set_mode", {
-        profileId: profile.id,
-        mode,
-      });
+      const view = await changeMemoryMode(profile.id, mode);
       setMemoryMode(view.mode);
+      if (view.changed) onMemoryChanged?.();
     } catch {
       setMemoryMode(previous);
     } finally {

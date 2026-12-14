@@ -40,6 +40,7 @@ export interface ConversationView {
 
 export interface ChatMessageRow {
   id: number;
+  sync_revision?: number;
   conversation_id: number;
   role: string;
   content: string;

@@ -15,7 +15,7 @@ use crate::chat_store::{self, ChatMessageRow};
 #[cfg(test)]
 mod tests;
 
-/// The edited message is not a user message of this conversation.
+/// The original user message or its revision is no longer available.
 pub const NOT_FOUND: &str = "msgedit:not_found";
 /// A reply or an image generation is running in the conversation.
 pub const BUSY: &str = "msgedit:busy";
@@ -42,6 +42,8 @@ pub fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
 #[serde(rename_all = "camelCase")]
 pub struct EditInput {
     pub message_id: i64,
+    #[serde(default)]
+    pub revision: i64,
     #[serde(default)]
     pub keep_attachments: Vec<String>,
 }
@@ -89,6 +91,9 @@ pub fn prepare(
     added: Vec<AttachmentRecord>,
 ) -> Result<Vec<AttachmentRecord>, String> {
     let (original, _) = split_at(conn, conversation_id, edit.message_id)?;
+    if original.sync_revision != edit.revision {
+        return Err(NOT_FOUND.to_string());
+    }
     let kept = kept_records(original.attachments, &edit.keep_attachments).map_err(attach_error)?;
     let records = merge(kept, added).map_err(attach_error)?;
     if content.trim().is_empty() && records.is_empty() {
@@ -164,45 +169,45 @@ fn merge(
 const KEEP_MEDIA: &str = "INSERT INTO message_edit_kept_media (conversation_id, refs)
      SELECT conversation_id, COALESCE(media_path, '') || char(10) || COALESCE(artifacts, '')
      FROM messages
-     WHERE conversation_id = ?1 AND id > ?2
+     WHERE conversation_id = ?1 AND COALESCE(sync_position, id) > ?2
        AND (media_path IS NOT NULL OR artifacts IS NOT NULL)";
 
 /// Replace `message_id` with the edited user message and remove every
 /// later message of the conversation, in one transaction that also keeps
 /// the removed replies' image and file references and bumps the
 /// conversation's `updated_at` (memory sync uploads it). The target is
-/// checked inside the transaction: [`NOT_FOUND`] when it is no longer a
-/// user message of the conversation. Returns the new row's id; on any other
+/// checked inside the transaction. A missing or revised user message
+/// yields [`NOT_FOUND`]. Returns the new row's id; on any other
 /// failure nothing changes and the error is [`SAVE_FAILED`].
 pub fn replace_from(
     conn: &Connection,
     conversation_id: i64,
     message_id: i64,
+    revision: i64,
     content: &str,
     records: &[AttachmentRecord],
 ) -> Result<i64, String> {
     let save_failed = |_: rusqlite::Error| SAVE_FAILED.to_string();
     let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .map_err(save_failed)?;
-    let role: Option<String> = tx
+    let target: Option<(String, i64)> = tx
         .query_row(
-            "SELECT role FROM messages WHERE id = ?1 AND conversation_id = ?2",
-            rusqlite::params![message_id, conversation_id],
-            |row| row.get(0),
+            "SELECT uuid, COALESCE(sync_position, id) FROM messages
+             WHERE id = ?1 AND conversation_id = ?2 AND role = 'user' AND sync_revision = ?3",
+            rusqlite::params![message_id, conversation_id, revision],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(save_failed)?;
-    if role.as_deref() != Some("user") {
-        return Err(NOT_FOUND.to_string());
-    }
-    tx.execute(KEEP_MEDIA, rusqlite::params![conversation_id, message_id])
+    let (uuid, position) = target.ok_or_else(|| NOT_FOUND.to_string())?;
+    tx.execute(KEEP_MEDIA, rusqlite::params![conversation_id, position])
         .map_err(save_failed)?;
     tx.execute(
-        "DELETE FROM messages WHERE conversation_id = ?1 AND id >= ?2",
-        rusqlite::params![conversation_id, message_id],
+        "DELETE FROM messages WHERE conversation_id = ?1 AND COALESCE(sync_position, id) >= ?2",
+        rusqlite::params![conversation_id, position],
     )
     .map_err(save_failed)?;
-    let row = chat_store::insert_user_message(&tx, conversation_id, content, records)
+    let row = chat_store::insert_user_row(&tx, conversation_id, content, records, Some(&uuid))
         .map_err(save_failed)?;
     chat_store::touch_conversation(&tx, conversation_id).map_err(save_failed)?;
     tx.commit().map_err(save_failed)?;

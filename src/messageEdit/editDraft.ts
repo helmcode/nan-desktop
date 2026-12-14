@@ -8,6 +8,7 @@ import { EDIT_BUSY, EDIT_NOT_FOUND, EDIT_SAVE_FAILED } from "./api";
 
 export interface EditDraft {
   messageId: number;
+  revision: number;
   conversationId: number;
   /// The stored text, to tell whether anything changed.
   original: string;
@@ -19,8 +20,8 @@ export interface EditDraft {
   added: PendingAttachment[];
 }
 
-/// Why an edit did not go out. `gone`: the message is no longer in the
-/// conversation (another device rewrote it). `unsure`: the send failed
+/// Why an edit did not go out. `gone`: another device removed or revised
+/// the original message. `unsure`: the send failed
 /// and whether the edit was saved could not be read. `skill`: the selected skill was deleted.
 export type EditProblem =
   | { kind: "attach"; reason: string; name: string }
@@ -40,6 +41,7 @@ export function startDraft(row: ChatMessageRow, conversationId: number): EditDra
   const attachments = row.attachments ?? [];
   return {
     messageId: row.id,
+    revision: row.sync_revision ?? 0,
     conversationId,
     original: row.content,
     text: row.content,
