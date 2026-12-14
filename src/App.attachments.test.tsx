@@ -144,12 +144,14 @@ describe("composer attachments", () => {
     await screen.findByText("¿Qué tal?");
     act(() => emit("tauri://drag-enter", { paths: ["/x/a.png"], position: { x: 1, y: 1 } }));
     await screen.findByText("Suelta los archivos aquí para adjuntarlos");
-    act(() =>
+    act(() => {
+      emit("attachments://drop-started", "drop");
       emit("attachments://dropped", {
+        drop_id: "drop",
         staged: [{ id: "img-2", kind: "image", name: "foto.jpg", size: 10, preview_path: IMAGE_PATH }],
         rejected: [{ name: "programa.exe", reason: "unsupported" }],
-      }),
-    );
+      });
+    });
     await screen.findByText("foto.jpg");
     expect(screen.queryByText("Suelta los archivos aquí para adjuntarlos")).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain(
@@ -172,7 +174,10 @@ describe("composer attachments", () => {
       resetTauri(handlers());
       render(<I18nProvider initial={locale}><App /></I18nProvider>);
       await screen.findByText("¿Qué tal?");
-      act(() => emit("attachments://dropped", { staged: [], rejected: [{ name: "kit.ZIP", reason }] }));
+      act(() => {
+        emit("attachments://drop-started", "zip");
+        emit("attachments://dropped", { drop_id: "zip", staged: [], rejected: [{ name: "kit.ZIP", reason }] });
+      });
       const message = (await screen.findByRole("alert")).textContent;
       expect(message).toContain("kit.ZIP");
       expect(message).toContain(locale === "es" ? es : en);
@@ -396,6 +401,91 @@ describe("composer attachments", () => {
     expect(screen.getByText("a.png")).toBeTruthy();
   });
 
+  it("keeps an unsent draft's files out of a second chat and restores them on return", async () => {
+    resetTauri(handlers({ conversation_create: () => 9 }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    const composer = screen.getByRole("textbox", { name: "Mensaje" });
+    fireEvent.click(newChat);
+    fireEvent.change(composer, { target: { value: "Primer mensaje" } });
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await screen.findByText("notas.md");
+    await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
+
+    fireEvent.click(newChat);
+    expect.soft(screen.queryByRole("list", { name: "Archivos adjuntos a este mensaje" })).toBeNull();
+    fireEvent.change(composer, { target: { value: "Segundo mensaje" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 9, content: "Segundo mensaje" });
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("attachments");
+
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Primer mensaje/ }));
+    expect(screen.getByDisplayValue("Primer mensaje")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Quitar notas.md" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Quitar gato.png" })).toBeTruthy();
+  });
+
+  it("keeps a file-only draft accessible when a picker finishes after switching drafts", async () => {
+    let finishPick: (result: StageResult) => void = () => {};
+    resetTauri(handlers({ attachments_pick: () => new Promise<StageResult>((resolve) => (finishPick = resolve)) }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await waitFor(() => expect(invokedWith("attachments_pick")).toHaveLength(1));
+    fireEvent.click(newChat);
+    await act(async () => finishPick({ staged: [PICKED.staged[0]], rejected: [] }));
+    expect(screen.queryByText("gato.png")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*gato.png/ }));
+    expect(screen.getByRole("button", { name: "Quitar gato.png" })).toBeTruthy();
+  });
+
+  it("keeps delayed native drops with their drafts when staging finishes out of order", async () => {
+    resetTauri(handlers({ conversation_create: () => 9 }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    const composer = screen.getByRole("textbox", { name: "Mensaje" });
+    fireEvent.click(newChat);
+    fireEvent.change(composer, { target: { value: "Primer borrador" } });
+    act(() => emit("attachments://drop-started", "first"));
+    fireEvent.click(newChat);
+    fireEvent.change(composer, { target: { value: "Otro borrador" } });
+    act(() => emit("attachments://drop-started", "second"));
+
+    fireEvent.click(newChat);
+    act(() => {
+      emit("attachments://dropped", {
+        drop_id: "second", staged: [{ ...PICKED.staged[0], id: "img-2", name: "otro.png" }], rejected: [],
+      });
+      emit("attachments://dropped", { drop_id: "first", staged: [PICKED.staged[0]], rejected: [] });
+    });
+    expect.soft(screen.queryByRole("list", { name: "Archivos adjuntos a este mensaje" })).toBeNull();
+    fireEvent.change(composer, { target: { value: "Solo texto" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("attachments");
+
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Primer borrador/ }));
+    expect(screen.getByRole("button", { name: "Quitar gato.png" })).toBeTruthy();
+    expect(screen.queryByText("otro.png")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Otro borrador/ }));
+    expect(screen.getByRole("button", { name: "Quitar otro.png" })).toBeTruthy();
+    expect(screen.queryByText("gato.png")).toBeNull();
+  });
+
+  it("discards a native drop with no matching draft", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    act(() => emit("attachments://dropped", { drop_id: "unknown", staged: [PICKED.staged[0]], rejected: [] }));
+    expect(screen.queryByText("gato.png")).toBeNull();
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "img-1" }]);
+  });
+
   it("each conversation keeps its own pending files", async () => {
     resetTauri(
       handlers({
@@ -462,9 +552,13 @@ describe("composer attachments", () => {
     await screen.findByText("Estos archivos ocupan demasiado juntos. Quita alguno y vuelve a intentarlo.");
     expect(screen.getByText("gato.png")).toBeTruthy();
     expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 11 });
+    expect(screen.getByDisplayValue("mira")).toBeTruthy();
     // The blank chat has its own, empty tray.
     fireEvent.click(screen.getByRole("button", { name: "Nueva conversación" }));
     await waitFor(() => expect(screen.queryByText("gato.png")).toBeNull());
+    expect(screen.queryByDisplayValue("mira")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Nueva" }));
+    expect(await screen.findByDisplayValue("mira")).toBeTruthy();
   });
 
   it("a late extraction notice stays with its own conversation", async () => {
