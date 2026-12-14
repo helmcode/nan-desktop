@@ -164,7 +164,7 @@ import {
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
 import { ProjectProvider, ProjectButton, ProjectChatTitle } from "./projects/ProjectButton";
-import { TurnIndicator, useTurnStarts } from "./chat/TurnIndicator";
+import { TurnIndicator, useTurnStarts, type ChatActivity, type TurnActivity } from "./chat/TurnIndicator";
 import { AUTO_RETRY_DELAY_MS, isContinuable, shouldAutoRetry, UnfinishedTurn } from "./chat/UnfinishedTurn";
 import {
   dropQueue,
@@ -254,15 +254,6 @@ interface ChatIdPayload {
 interface ChatError {
   conversation_id: number;
   kind: string;
-}
-// What the assistant is doing between text deltas.
-interface ChatActivity {
-  conversation_id: number;
-  activity: "searching" | "browsing" | "working" | "generating_image" | "reading_attachment" | null;
-}
-interface TurnActivity {
-  activity: ChatActivity["activity"];
-  attachmentLookup: boolean;
 }
 interface TtsError {
   kind: string;

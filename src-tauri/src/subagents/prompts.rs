@@ -22,7 +22,7 @@ When NOT to use this tool: to read one specific known file, use read_file; to lo
 fn catalog_line(agent: Agent) -> &'static str {
     match agent {
         Agent::Explore => {
-            "Read-only researcher for the codebase and the web. Use it to search broadly, read many files, or investigate a question whose findings would be too verbose to keep in this conversation. It cannot edit files or run commands."
+            "Read-only researcher for the codebase and the web. Use it to search broadly, read many files, or investigate a question whose findings would be too verbose to keep in this conversation. For large attachments, pass the id and question and request page, sheet or section citations for every fact. It cannot edit files or run commands."
         }
         Agent::General => {
             "General-purpose worker with the same file and command access as this conversation, inside its granted folders. Use it for self-contained multi-step work that returns a single summary: implement a scoped change, fix something and run its checks, or process data."
@@ -117,7 +117,12 @@ fn working_directory(workspace: Option<&Workspace>) -> String {
 }
 
 /// The child's system prompt. `today` is `YYYY-MM-DD`.
-pub fn system_prompt(agent: Agent, workspace: Option<&Workspace>, today: &str) -> String {
+pub fn system_prompt(
+    agent: Agent,
+    workspace: Option<&Workspace>,
+    today: &str,
+    tools: &[Value],
+) -> String {
     let mut parts = vec![
         role(agent).to_string(),
         format!(
@@ -132,6 +137,11 @@ pub fn system_prompt(agent: Agent, workspace: Option<&Workspace>, today: &str) -
             capability(agent)
         ),
     ];
+    if tools.iter().any(|tool| {
+        super::agents::definition_name(tool) == crate::compaction::read_attachment::TOOL_NAME
+    }) {
+        parts.push(crate::attachments::UNTRUSTED_NOTE.to_string());
+    }
     if agent == Agent::Verifier {
         parts.push(VERIFIER_NOTE.to_string());
     }

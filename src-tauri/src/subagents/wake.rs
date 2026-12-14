@@ -217,7 +217,7 @@ impl WakeIo for AppWake<'_> {
             .window();
         let dir = self.ticket.dir.clone();
         let conn = chat_store::open_db(&dir)?;
-        let inputs = turn_inputs(&conn, conversation_id, &super::offered_models())?;
+        let inputs = turn_inputs(&conn, conversation_id, &super::offered_model_ids())?;
         let app = self.app.clone();
         let turn = async move {
             // First, so the renderer marks the turn before any of its events.

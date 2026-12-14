@@ -24,7 +24,7 @@
 //!   preview pane already ships (pdf.js, mammoth, SheetJS). The extracted
 //!   text, capped here ([`MAX_DOC_CHARS`] per file, [`MAX_TOTAL_DOC_CHARS`]
 //!   per message, with an explicit truncation note to the model), is what is
-//!   persisted with the user message, so history replays it verbatim. The
+//!   persisted with the user message, for inline delivery or on-demand reads. The
 //!   staged copy is deleted when the message is sent.
 //!
 //! Persistence: the user row keeps the typed text in `content` and the
@@ -86,7 +86,7 @@ pub const MAX_DESCRIPTION_CHARS: usize = 400;
 /// Staged entries kept in memory at once (unsent composer attachments).
 pub const MAX_STAGED: usize = 64;
 
-/// Told to the model inside a document block that was cut.
+/// Warns the model when only part of the document text is available.
 pub const TRUNCATED_NOTE: &str =
     "[truncated: the rest of this file was not included because it is too long]";
 
@@ -784,6 +784,14 @@ fn register(
 /// (see `turn::history_messages`).
 pub type ImageLoader<'a> = &'a dyn Fn(&AttachmentRecord) -> Option<String>;
 
+/// Source pages and their character offsets in the extracted PDF text.
+/// A capped document can have fewer starts than source pages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfPages {
+    pub count: usize,
+    pub starts: Vec<usize>,
+}
+
 /// One attachment of a sent user message, as stored (device-local JSON in
 /// `messages.attachments`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -798,6 +806,8 @@ pub struct AttachmentRecord {
     /// The extracted text of a document (already capped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_pages: Option<PdfPages>,
     /// The extracted text was cut at the cap.
     #[serde(default)]
     pub truncated: bool,
@@ -871,6 +881,8 @@ pub struct AttachmentInput {
     pub id: String,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub pdf_pages: Option<PdfPages>,
     /// The extractor omitted part of the document before sending its text.
     #[serde(default)]
     pub truncated: bool,
@@ -941,6 +953,7 @@ pub fn commit(
             text: None,
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         if entry.kind.is_image() {
@@ -955,7 +968,20 @@ pub fn commit(
             let limit = MAX_DOC_CHARS.min(doc_budget);
             let (mut text, cut) = cap_text(&raw, limit);
             text.truncate(trim_document_end(&text).len());
-            doc_budget -= text.chars().count();
+            let length = text.chars().count();
+            doc_budget -= length;
+            if entry.kind == AttachmentKind::Pdf
+                && let Some(pages) = &input.pdf_pages
+                && pages.starts.first() == Some(&0)
+                && pages.starts.len() <= pages.count
+                && pages.starts.windows(2).all(|pair| pair[0] < pair[1])
+            {
+                let kept = pages.starts.partition_point(|&start| start < length);
+                record.pdf_pages = Some(PdfPages {
+                    count: pages.count,
+                    starts: pages.starts[..kept].to_vec(),
+                });
+            }
             record.truncated = cut || (entry.kind != AttachmentKind::Zip && input.truncated);
             record.text = Some(text);
         }
@@ -1172,7 +1198,7 @@ pub fn user_content(
                 None => blocks.push(image_stand_in(record)),
             }
         } else {
-            blocks.push(document_block(record));
+            blocks.push(crate::compaction::attachments::history_document(record));
         }
     }
     let joined = blocks.join("\n\n");
@@ -1731,6 +1757,7 @@ mod tests {
             text: None,
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         }
     }
@@ -1928,6 +1955,7 @@ mod tests {
         let mut records = commit(
             &state,
             &[AttachmentInput {
+                pdf_pages: None,
                 truncated: false,
                 id: id.clone(),
                 text: Some("ignored".into()),
@@ -2028,6 +2056,7 @@ mod tests {
         let state = AttachmentsState::default();
         let prefix = format!("{}\u{600} ", "a".repeat(MAX_DOC_CHARS - 2));
         let input = AttachmentInput {
+            pdf_pages: None,
             id: staged(&state, &app, "text.txt", b"x"),
             text: Some(format!("{prefix}x")),
             truncated: false,
@@ -2073,6 +2102,44 @@ mod tests {
     }
 
     #[test]
+    fn attachment_delegation_preserves_pdf_tail_at_shared_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{chat_store, compaction::read_attachment};
+        use serde_json::{Value, json};
+
+        let (_tmp, app) = app();
+        let state = AttachmentsState::default();
+        let id = staged(&state, &app, "book.pdf", b"%PDF-1.7");
+        let page = "é".repeat(4540);
+        let text = [page.as_str(); 11].join("\n\n");
+        let inputs = serde_json::from_value::<Vec<AttachmentInput>>(json!([
+            {"id": staged(&state, &app, "a.txt", b"a"), "text": "a".repeat(50_000)},
+            {"id": staged(&state, &app, "b.txt", b"b"), "text": "b".repeat(20_040)},
+            {"id": id, "text": text, "pdf_pages": {
+                "count": 11, "starts": (0..11).map(|p| p * 4542).collect::<Vec<_>>()
+            }}
+        ]))?;
+        let records = commit(&state, &inputs).map_err(|error| error.as_str())?;
+        assert!(!records[2].truncated);
+        assert_eq!(records[2].text.as_ref(), Some(&text));
+        let conn = chat_store::open_db(&app)?;
+        let conv = chat_store::insert_conversation(&conn, "nan", "test")?;
+        chat_store::insert_user_message(&conn, conv, "Read", &records)?;
+        for parent in [true, false] {
+            let args = json!({"id": id, "offset": 45_420}).to_string();
+            let result: Value = serde_json::from_str(&read_attachment::run_with_delegation(
+                &conn, conv, &args, parent,
+            ))?;
+            let body = result["content"].as_str().ok_or("missing last page")?;
+            assert!(body.contains("Page 11 of 11"));
+            assert!(body.contains(&page));
+            assert_eq!(result["total_chars"], 49_960);
+            assert!(result["next_offset"].is_null());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn commit_moves_images_caps_text_and_consumes_the_staged_entries() {
         let (_tmp, app) = app();
         let state = AttachmentsState::default();
@@ -2084,11 +2151,13 @@ mod tests {
             &state,
             &[
                 AttachmentInput {
+                    pdf_pages: None,
                     truncated: false,
                     id: img.clone(),
                     text: Some("ignored".into()),
                 },
                 AttachmentInput {
+                    pdf_pages: None,
                     truncated: false,
                     id: doc.clone(),
                     text: Some(long),
@@ -2115,6 +2184,7 @@ mod tests {
             commit(
                 &state,
                 &[AttachmentInput {
+                    pdf_pages: None,
                     truncated: false,
                     id: img.clone(),
                     text: None
@@ -2132,6 +2202,7 @@ mod tests {
             commit(
                 &state,
                 &[AttachmentInput {
+                    pdf_pages: None,
                     truncated: false,
                     id: img,
                     text: None
@@ -2147,6 +2218,7 @@ mod tests {
         let state = AttachmentsState::default();
         let many: Vec<AttachmentInput> = (0..11)
             .map(|i| AttachmentInput {
+                pdf_pages: None,
                 truncated: false,
                 id: format!("x{i}"),
                 text: None,
@@ -2157,6 +2229,7 @@ mod tests {
             commit(
                 &state,
                 &[AttachmentInput {
+                    pdf_pages: None,
                     truncated: false,
                     id: "nope".into(),
                     text: None
@@ -2170,11 +2243,13 @@ mod tests {
                 &state,
                 &[
                     AttachmentInput {
+                        pdf_pages: None,
                         truncated: false,
                         id: a.clone(),
                         text: None
                     },
                     AttachmentInput {
+                        pdf_pages: None,
                         truncated: false,
                         id: a.clone(),
                         text: None
@@ -2192,6 +2267,7 @@ mod tests {
         let inputs: Vec<AttachmentInput> = ids
             .iter()
             .map(|id| AttachmentInput {
+                pdf_pages: None,
                 truncated: false,
                 id: id.clone(),
                 text: Some("z".repeat(MAX_DOC_CHARS)),
@@ -2230,6 +2306,7 @@ mod tests {
         let inputs: Vec<AttachmentInput> = ids
             .iter()
             .map(|id| AttachmentInput {
+                pdf_pages: None,
                 truncated: false,
                 id: id.clone(),
                 text: None,

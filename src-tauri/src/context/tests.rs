@@ -116,7 +116,7 @@ fn declined_calls_survive_skipped_call_notes_and_both_masks() {
     }
     assert_eq!(reply.tracker.masked_batches, 1);
     assert!(text(&reply.messages[1]).contains("Do not retry"));
-    super::trim::mask(&mut reply.messages, &mut TurnBudget::default());
+    super::trim::mask(&mut reply.messages, &mut reply.budget);
     assert!(text(&reply.messages[1]).contains("Do not retry"));
 }
 
@@ -659,6 +659,7 @@ fn attachment_pages_share_the_reply_budget_and_remain_readable()
             text: Some("x".repeat(50_000)),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         chat_store::insert_user_message(&conn, conversation, "Read this", &[record])?;

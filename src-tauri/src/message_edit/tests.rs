@@ -20,6 +20,7 @@ fn record(id: &str, kind: AttachmentKind, size: u64, text: Option<&str>) -> Atta
         text: text.map(str::to_string),
         truncated: false,
         description: None,
+        pdf_pages: None,
         vision_rejected: false,
     }
 }

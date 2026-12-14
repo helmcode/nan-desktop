@@ -128,7 +128,7 @@ fn workspace(run_command: bool) -> Workspace {
 }
 
 fn child_tool_names(workspace: Option<&Workspace>, agent: Agent) -> Vec<String> {
-    agents::child_tools(&crate::chat::tool_definitions(workspace), agent)
+    agents::child_tools(workspace, agent, false)
         .iter()
         .map(|d| agents::definition_name(d).to_string())
         .collect()
@@ -168,14 +168,15 @@ fn each_agent_gets_its_allowlist_within_the_parents_gating() {
 #[test]
 fn the_system_prompt_carries_the_rules_role_and_environment() {
     let ws = workspace(true);
-    let verifier = prompts::system_prompt(Agent::Verifier, Some(&ws), "2026-12-07");
+    let verifier = prompts::system_prompt(Agent::Verifier, Some(&ws), "2026-12-07", &[]);
     assert!(verifier.starts_with("You are verifier"));
     assert!(verifier.contains("<rules>\n1. You are a subagent."));
     assert!(verifier.contains("CONFIRMED or REFUTED"));
     assert!(verifier.contains("Working directory: /work/project"));
     assert!(verifier.contains("Today's date: 2026-12-07"));
-    let explore = prompts::system_prompt(Agent::Explore, None, "2026-12-07");
+    let explore = prompts::system_prompt(Agent::Explore, None, "2026-12-07", &[]);
     assert!(!explore.contains("CONFIRMED or REFUTED"));
+    assert!(!explore.contains(crate::attachments::UNTRUSTED_NOTE));
     assert!(
         explore.contains("Working directory: none (no folder is shared with this conversation)")
     );
@@ -196,9 +197,18 @@ struct Log {
 struct FakeIo {
     log: Arc<Mutex<Log>>,
     reply: Result<ToolOutcome, Rejection>,
+    documents: Option<(rusqlite::Connection, RunScope)>,
 }
 
 impl ChildIo for FakeIo {
+    fn read_attachment(&self, arguments: &str) -> String {
+        self.documents
+            .as_ref()
+            .map_or_else(String::new, |(conn, scope)| {
+                scope.read_attachment(conn, arguments)
+            })
+    }
+
     async fn action(&mut self, action: ToolAction) -> Result<ToolOutcome, Rejection> {
         if let Ok(mut log) = self.log.lock() {
             log.actions.push(action);
@@ -284,6 +294,7 @@ fn run_child_retrying(
     let io = FakeIo {
         log: Arc::clone(&log),
         reply,
+        documents: None,
     };
     let host = ChildHost::new(io, 5, PROMPT, &config);
     let settlement = tauri::async_runtime::block_on(crate::agent_loop::run(config, host));
@@ -302,6 +313,127 @@ fn read_ok() -> Result<ToolOutcome, Rejection> {
 
 fn last_message(request: &Value) -> Value {
     messages(request).last().cloned().unwrap_or_default()
+}
+
+#[test]
+fn attachment_delegation_keeps_system_warning_when_preview_hides_note()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::attachments::{AttachmentRecord, UNTRUSTED_NOTE};
+    use crate::compaction::read_attachment;
+
+    let db = db()?;
+    let record: AttachmentRecord = serde_json::from_value(json!({
+        "id":"quoted", "name":"quoted.txt", "kind":"text", "size":8000,
+        "text": "\"".repeat(8000)
+    }))?;
+    chat_store::insert_user_message(&db.conn, db.conversation_id, "Read", &[record])?;
+    let tools = agents::child_tools(None, Agent::Explore, true);
+    let system = prompts::system_prompt(Agent::Explore, None, "2026-12-07", &tools);
+    let mut messages = child::first_messages(&system, PROMPT);
+    let call = chat::ToolCall {
+        id: "read".into(),
+        name: read_attachment::TOOL_NAME.into(),
+        arguments: json!({"id":"quoted"}).to_string(),
+    };
+    assert!(
+        tools
+            .iter()
+            .any(|tool| agents::definition_name(tool) == call.name)
+    );
+    let mut tracker = crate::turn::TurnTracker::for_subagent("m");
+    crate::context::TurnBudget::default().push(
+        &mut messages,
+        2,
+        &call,
+        read_attachment::run_with_delegation(&db.conn, db.conversation_id, &call.arguments, false),
+        &mut tracker,
+    );
+    assert_eq!(tracker.truncated_outputs, 1);
+    let preview = messages[2]["content"].as_str().ok_or("missing preview")?;
+    assert!(preview.contains("<attached_file") && !preview.contains(UNTRUSTED_NOTE));
+    assert_eq!(messages[0]["role"], "system");
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains(UNTRUSTED_NOTE))
+    );
+    Ok(())
+}
+
+#[test]
+fn attachment_delegation_reads_only_the_parent_conversation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::agent_loop::Host;
+    use crate::attachments::{AttachmentKind, AttachmentRecord};
+    use crate::compaction::read_attachment;
+    use crate::context::TurnBudget;
+
+    let db = db()?;
+    let other = chat_store::insert_conversation(&db.conn, "nan", "Other")?;
+    for (conversation, id) in [(db.conversation_id, "parent"), (other, "private")] {
+        let record = AttachmentRecord {
+            id: id.into(),
+            kind: AttachmentKind::Text,
+            name: format!("{id}.txt"),
+            size: 50_000,
+            path: None,
+            text: Some(format!("{id} evidence {}", "x".repeat(49_900))),
+            truncated: false,
+            description: None,
+            pdf_pages: None,
+            vision_rejected: false,
+        };
+        chat_store::insert_user_message(&db.conn, conversation, "Read", &[record])?;
+    }
+    let rows = chat_store::list_messages(&db.conn, db.conversation_id)?;
+    let parent = Parent {
+        has_documents: read_attachment::offer(&rows, &mut Vec::new()),
+        dir: db.path,
+        profile_id: "nan".into(),
+        conversation_id: db.conversation_id,
+        model: "glm5.3".into(),
+        message_id: None,
+    };
+    let tools = agents::child_tools(None, Agent::Explore, parent.has_documents);
+    let names: Vec<_> = tools.iter().map(agents::definition_name).collect();
+    assert!(names.contains(&read_attachment::TOOL_NAME));
+    assert!(names.contains(&crate::context::read_output::TOOL_NAME));
+    assert!(!names.contains(&TOOL_NAME));
+    let config = child::config(
+        reqwest::Client::builder().build()?,
+        String::new(),
+        String::new(),
+        parent.model.clone(),
+        tools,
+        child::first_messages("SYSTEM", PROMPT),
+    );
+    let io = FakeIo {
+        log: Arc::default(),
+        reply: read_ok(),
+        documents: Some((db.conn, RunScope::new(&parent, other))),
+    };
+    let mut host = ChildHost::new(io, other, PROMPT, &config);
+    let budget = TurnBudget::default();
+    let mut read = |id| {
+        let call = chat::ToolCall {
+            id: "call".into(),
+            name: read_attachment::TOOL_NAME.into(),
+            arguments: json!({"id":id, "conversation_id":other}).to_string(),
+        };
+        let result = tauri::async_runtime::block_on(host.dispatch(&call, &budget, other, false));
+        serde_json::from_str::<Value>(&result.content)
+    };
+    let page = read("parent")?;
+    assert!(
+        page["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("parent evidence"))
+    );
+    assert_eq!(page["next_offset"], 8000);
+    assert!(page.get("attachment_delegation").is_none());
+    assert_eq!(read("private")?["error"], "not_found");
+    assert!(host.tracker().is_some());
+    Ok(())
 }
 
 #[test]
@@ -528,6 +660,7 @@ fn a_childs_action_is_proposed_in_the_parent_conversation() -> Result<(), String
     grants.add_grant("g1".into(), "nan", canonical.clone(), "t".into())?;
     crate::tools::grants::save(data.path(), &grants)?;
     let parent = Parent {
+        has_documents: false,
         dir: PathBuf::new(),
         profile_id: "nan".into(),
         conversation_id: 42,

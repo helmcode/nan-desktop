@@ -54,8 +54,7 @@ impl Host for Fake {
 
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind> {
         if let Some((conn, id)) = &self.storage {
-            crate::chat_store::update_message_content(conn, *id, text)
-                .map_err(|_| ErrorKind::Protocol)?;
+            chat::flush_reply(conn, Some(*id), text)?;
         }
         self.flushes.push(text.to_string());
         Ok(())
@@ -975,4 +974,28 @@ where
         ..Fake::default()
     };
     consume_round(stream, accumulated, &mut host).await
+}
+
+#[test]
+fn child_file_results_stay_bounded_while_chat_can_page_the_full_output()
+-> Result<(), serde_json::Error> {
+    let full = "x".repeat(crate::subagents::child::MAX_RESULT_CHARS + 1);
+    let result = || {
+        Ok(crate::tools::ToolOutcome {
+            content: Some(full.clone()),
+            ..Default::default()
+        })
+    };
+    let parent: Value = serde_json::from_str(&chat::outcome_for_model(result()))?;
+    let child: Value =
+        serde_json::from_str(&crate::subagents::child::tool_result_for_child(result()))?;
+    assert_eq!(parent["content"], full);
+    assert_eq!(
+        child["content"],
+        format!(
+            "{}\n… (truncated)",
+            &full[..crate::subagents::child::MAX_RESULT_CHARS]
+        )
+    );
+    Ok(())
 }

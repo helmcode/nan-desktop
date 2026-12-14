@@ -1134,7 +1134,7 @@ pub fn list_conversations(
 }
 
 /// Column list read by [`map_message_row`] (order matters).
-const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, sync_revision, synced_document";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, model, media_path, created_at, status, sources, artifacts, parent_message_id, end_reason, tool_trace, attachments, shares, synced_document, sync_revision";
 
 fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::Error> {
     let status: String = row.get(7)?;
@@ -1146,7 +1146,7 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
         model: row.get(4)?,
         media_path: row.get(5)?,
         created_at: row.get(6)?,
-        sync_revision: row.get(15)?,
+        sync_revision: row.get(16)?,
         partial: status == STATUS_IN_PROGRESS,
         sources: decode_sources(row.get(8)?),
         artifacts: row
@@ -1161,7 +1161,7 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> Result<ChatMessageRow, rusqlite::
             .get::<_, Option<String>>(14)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
-        synced_document: row.get(16)?,
+        synced_document: row.get(15)?,
     })
 }
 
@@ -2676,6 +2676,7 @@ mod tests {
             text: (!kind.is_image()).then(|| "PRIVATE EXTRACTED TEXT".to_string()),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         }
     }

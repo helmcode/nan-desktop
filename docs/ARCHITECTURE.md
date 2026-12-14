@@ -143,7 +143,7 @@ paste ─ attachments_stage_bytes (images only) ───┘ caps, classify by c
         └─ document → attachments/staged/<id>.bin → attachment_read (raw bytes)
                        → renderer extracts text (pdf.js; mammoth / SheetJS in
                          src/chat/extractWorker.ts, terminated after 30 s)
-chat_send(..., attachments: [{id, text?}])
+chat_send(..., attachments: [{id, text?, truncated?, pdf_pages?}])
    → commit: count/size/text caps → messages.attachments (JSON, device-local)
    → consume (only after the row is stored: a failed send stays re-sendable)
    → route_model: images + text-only selection → vision_fallback
@@ -156,8 +156,14 @@ chat_send(..., attachments: [{id, text?}])
 lazy-loads) pdf.js, mammoth and SheetJS for the preview pane; moving them
 to Rust would add three parsers to the core for the same result. The core
 still owns everything that matters: which file is read (no renderer path),
-the caps, what is stored and what is sent. The stored text is exactly what
-the model saw, so history replays it verbatim.
+the caps, what is stored and what is sent. Both layers count Unicode
+scalars and keep whole graphemes. A cut in either layer sets the
+truncation flag. PDF page offsets refer to the stored text.
+
+**Large documents.** From the first turn, documents above 15,000 estimated
+tokens or PDFs over 10 pages with readable text travel by reference.
+The model can use `read_attachment` directly or pass the id and a focused
+question to `explore`. Page labels in the result leave source offsets intact.
 
 **Vision.** The model catalog (`src-tauri/src/models/`) says which models
 accept image parts: the server's `supports_vision` from `/v1/models`, and
@@ -191,10 +197,10 @@ description). `NAN_KEY=<member key> node test/vision-check.mjs --real`
 sends the same tiny image to every model in `chat-models.json` on
 `api.nan.builders` and checks each one behaves as the file says.
 
-**Tray per conversation.** Pending files belong to the conversation on
-screen (like the queue): switching chats keeps each one's files apart; the
-blank chat uses `NEW_CHAT_KEY`. Count (10) and total size (50 MB) are
-checked before a send or a queue entry, as the core does.
+**Tray per draft.** Each draft keeps its own files across chat switches
+and its first send. A drop id links a staged result to the draft that
+received the drop, even if another drop finishes first. The tray checks
+count (10) and total size (50 MB) before a send or a queue entry.
 
 **Queue.** Attachments stay usable while a reply runs. Queuing a message
 (`chat/queue.ts`, `enqueue(..., attachments)`) takes the tray's files with
@@ -217,8 +223,8 @@ conversation. Local edits replace the SQLite row while retaining the UUID.
 A pull updates matching UUIDs in place so links to local row IDs survive.
 It orders text rows by their position in the snapshot. Local images
 follow the nearest preceding message that survives the pull. A local
-child report stays with its turn only if the prompt and replies through
-the report still match in order.
+child report survives when its originating prompt and replies through
+the parent reply still match in order, even if the report arrived later.
 NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
 `uuid`. For omitted IDs the desktop reuses local UUIDs along the unchanged
 prefix (role, normalized creation time and projected text) and generates
@@ -251,7 +257,7 @@ stores a boundary message id (`attachment_trim`). In user messages before
 it, images travel as their stand-in and documents as a reference line
 (`[Document "<name>" (<N> characters), id <id>, attached by the user
 earlier. Call read_attachment to read it.]`), except the 5 newest
-documents of at most about 5,000 tokens, which stay whole. The boundary
+eligible small documents of at most about 5,000 tokens, which stay whole. The boundary
 moves only when the estimated request (`context::usage::Meter`) goes past
 60% of the usable window and attachments remain between it and the tail;
 it then jumps to the third-newest user message, the same tail the overflow
@@ -281,8 +287,8 @@ implementation map (`src-tauri/src/telemetry.rs`):
   another feeds paths, URLs, keys, emails and message text through every
   input and asserts none of it reaches the wire.
 - **Hook points:** `context::request::Session::send` (request occupancy and
-  overflow counts), `turn::report_turn` (`turn_end`),
-  `chat::TurnHost::dispatch` (`tool_call`, outcome classified from the result
+  overflow counts), `turn::report_turn` (`turn_end`), the shared loop in
+  `agent_loop::run` via `chat::TurnHost::dispatch` (`tool_call`, outcome classified from the result
   JSON shape: `ok:false` + `declined` = `denied`, other `ok:false` =
   `error`, `timed_out:true` = `timeout`), every classified error emitter
   (`chat://error`, `images://error` for generation and edits,
@@ -330,7 +336,7 @@ background on the shared agent loop (`agent_loop::run`) with its own
 context, so the parent's history gains only the `task` call, its immediate
 `{"ok": true, "run_id": ...}` result and, later, the child's report.
 
-- **Agents** (`agents.rs`): `explore` (read files, web search), `general`
+- **Agents** (`agents.rs`): `explore` (read files and attachments, web search), `general`
   (every file tool and `run_command`), `verifier` (read files, commands, web
   search). Each gets the parent's catalogue filtered by its allowlist, so the
   workspace gating is the parent's own; no child gets `task` (depth 1).

@@ -55,6 +55,7 @@ fn file() -> AttachmentRecord {
         path: None,
         truncated: false,
         description: None,
+        pdf_pages: None,
         vision_rejected: false,
     }
 }
@@ -379,7 +380,9 @@ fn same_name_attachment_stays_only_for_the_same_revision() -> Test {
     assert!(pull(&conn, json!([msg]), LATER)?);
     let same = store::list_messages(&conn, conv)?.remove(0);
     assert_eq!((same.id, same.sync_revision), (row, 0));
+    assert!(!same.synced_document);
     assert_eq!(same.attachments[0].text.as_deref(), Some("LOCAL SECRET"));
+    crate::compaction::boundary::store(&conn, conv, row)?;
     msg["created_at"] = json!(LATER);
     assert!(pull(&conn, json!([msg]), "2026-01-04T03:04:05Z")?);
     let edited = store::list_messages(&conn, conv)?.remove(0);
@@ -387,6 +390,8 @@ fn same_name_attachment_stays_only_for_the_same_revision() -> Test {
     assert_eq!(identity(&conn, edited.id)?, uuid);
     assert_eq!(edited.content, msg["content"]);
     assert!(edited.attachments.is_empty());
+    assert!(edited.synced_document);
+    assert_eq!(crate::compaction::boundary::load(&conn, conv), None);
     let prompt =
         crate::attachments::user_content(&edited.content, &edited.attachments, &mut |_| None);
     assert!(!prompt.to_string().contains("LOCAL SECRET"));

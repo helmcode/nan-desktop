@@ -160,6 +160,38 @@ fn classifies_only_explicit_context_errors() {
 }
 
 #[test]
+fn subagent_results_do_not_displace_user_turns_on_overflow()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::subagents::{child, store::Status};
+    let report =
+        |id| child::result_message(id, "explore", "check", Status::Completed, None, "done");
+    let mut rows = image_rows()?;
+    for id in 1..=3 {
+        let mut row = rows[3].clone();
+        row.role = crate::subagents::RESULT_ROLE.into();
+        row.content = report(id);
+        rows.push(row);
+    }
+    let prefix = turn::history_messages(&rows, false, None);
+    let mut expected = prefix.clone();
+    expected.drain(0..2);
+    let mut meter = Meter::standalone(chat::DEFAULT_MODEL.to_owned());
+    meter.window = None;
+    let mut session = Session::new(meter, prefix.clone(), prefix, tools(), false);
+    session.rows = rows;
+    // A report drained between rounds is live and must also survive the retry.
+    session.messages.push(msg("user", &report(4)));
+    expected.push(msg("user", &report(4)));
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 1, &[(400, OVER), (200, "")]),
+        Ok(true)
+    );
+    assert_eq!(script.bodies[1]["messages"], json!(expected));
+    Ok(())
+}
+
+#[test]
 fn trim_keeps_system_tail_pairs_and_last_round() {
     let prefix = history();
     let mut live = exchange("old");

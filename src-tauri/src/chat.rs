@@ -1458,7 +1458,8 @@ pub(crate) async fn run_chat_stream(
         Err(_) => return fail_early(tracker, ErrorKind::Protocol),
     };
 
-    let host = TurnHost {
+    let mut host = TurnHost {
+        has_documents: false,
         app: app.clone(),
         window: window.clone(),
         dir,
@@ -1518,6 +1519,7 @@ fn report_error(window: &Window, profile_id: &str, conversation_id: i64, kind: E
 /// shares and artifacts of this reply, and the end is persisted, reported
 /// and summarized once in the [`TurnTracker`].
 struct TurnHost {
+    has_documents: bool,
     app: AppHandle,
     window: Window,
     dir: std::path::PathBuf,
@@ -1547,7 +1549,7 @@ struct TurnHost {
 }
 
 impl TurnHost {
-    fn prepare_session(&self, rows: Vec<ChatMessageRow>) -> Session {
+    fn prepare_session(&mut self, rows: Vec<ChatMessageRow>) -> Session {
         let app_data = self.app.path().app_data_dir().ok();
         let load_image = |record: &crate::attachments::AttachmentRecord| {
             app_data
@@ -1572,7 +1574,7 @@ impl TurnHost {
             ));
         }
         offered_tools.extend(self.connector_tools.definitions());
-        read_attachment::offer(&rows, &mut offered_tools);
+        self.has_documents = read_attachment::offer(&rows, &mut offered_tools);
         let mut meter = usage::Meter::new(
             &self.dir,
             &self.profile_id,
@@ -1631,7 +1633,11 @@ impl TurnHost {
 
 /// Store the reply's text so far in its `in_progress` row (a cut keeps
 /// what was flushed). Without a row there is nothing to write to.
-fn flush_reply(conn: &rusqlite::Connection, row: Option<i64>, text: &str) -> Result<(), ErrorKind> {
+pub(crate) fn flush_reply(
+    conn: &rusqlite::Connection,
+    row: Option<i64>,
+    text: &str,
+) -> Result<(), ErrorKind> {
     let row = row.ok_or(ErrorKind::Protocol)?;
     chat_store::update_message_content(conn, row, text).map_err(|_| ErrorKind::Protocol)
 }
@@ -1697,7 +1703,9 @@ impl crate::agent_loop::Host for TurnHost {
     ) -> crate::agent_loop::ToolResult {
         let tool_started = std::time::Instant::now();
         let mut image = None;
-        self.emit_activity(Some(activity_for_tool(&call.name)));
+        if call.name != crate::subagents::TOOL_NAME {
+            self.emit_activity(Some(activity_for_tool(&call.name)));
+        }
         let (content, produced, declared) = if call.name == read_attachment::TOOL_NAME {
             let content = read_attachment::run(&self.conn, self.conversation_id, &call.arguments);
             (content, Vec::new(), Vec::new())
@@ -1741,6 +1749,7 @@ impl crate::agent_loop::Host for TurnHost {
             (done.content, done.added, Vec::new())
         } else if call.name == crate::subagents::TOOL_NAME {
             let parent = crate::subagents::Parent {
+                has_documents: self.has_documents,
                 dir: self.dir.clone(),
                 profile_id: self.profile_id.clone(),
                 conversation_id: self.conversation_id,
@@ -2702,6 +2711,7 @@ mod tests {
                 text: None,
                 truncated: false,
                 description: Some("A receipt.".into()),
+                pdf_pages: None,
                 vision_rejected: false,
             }],
         };

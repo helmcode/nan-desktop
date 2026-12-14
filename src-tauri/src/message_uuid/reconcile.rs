@@ -92,6 +92,17 @@ pub(crate) fn reconcile(
         }
     }
 
+    // Unchanged messages keep their IDs. A revised boundary also keeps its
+    // ID, but must wait for the trim threshold again, like a removed one.
+    if let Some(id) = crate::compaction::boundary::load(tx, conversation)
+        && (revised.contains(&id) || removed.contains(&id))
+    {
+        tx.execute(
+            "DELETE FROM attachment_trim WHERE conversation_id = ?1 AND mask_before_message_id = ?2",
+            params![conversation, id],
+        )?;
+    }
+
     // Neither the inbox nor the recovery sweep may replay a discarded report.
     if !revised.is_empty() {
         crate::subagents::store::cancel_for_revised_parents(tx, conversation, &revised)?;
@@ -141,7 +152,7 @@ pub(crate) fn reconcile(
         } else {
             serde_json::to_string(&message.sources).ok()
         };
-        // A literal marker typed locally stays plain text on an unchanged row.
+        // An unchanged local message may contain a literal pasted marker.
         let synced_document = message.role == "user"
             && crate::compaction::attachments::has_file_marker(&message.content);
         if let Some((id, keep_local)) = existing {

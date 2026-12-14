@@ -130,8 +130,8 @@ pub trait Host: Send {
     /// text and at the end of every round.
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind>;
 
-    /// Chat replies budget results against their turn. Standalone children
-    /// keep the raw results of their allowlisted tools.
+    /// Chat replies and children with attachment access budget their own
+    /// tool results. Other children use only the per-field character cap.
     fn tracker(&mut self) -> Option<&mut turn::TurnTracker> {
         None
     }

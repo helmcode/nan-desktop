@@ -50,6 +50,8 @@ pub const RESULT_ROLE: &str = "subagent_result";
 
 /// The parent turn that makes a `task` call.
 pub struct Parent {
+    /// The attachment reader is available before history projection.
+    pub has_documents: bool,
     /// The realm folder of the conversation's `chat.db`.
     pub dir: PathBuf,
     pub profile_id: String,
@@ -99,6 +101,15 @@ impl RunScope {
     pub fn owner(&self) -> Owner {
         Owner::Run(self.run_id)
     }
+
+    fn read_attachment(&self, conn: &rusqlite::Connection, arguments: &str) -> String {
+        crate::compaction::read_attachment::run_with_delegation(
+            conn,
+            self.conversation_id,
+            arguments,
+            false,
+        )
+    }
 }
 
 /// What a child task needs.
@@ -123,7 +134,7 @@ fn unavailable() -> ToolError {
     )
 }
 
-fn offered_models() -> Vec<String> {
+fn offered_model_ids() -> Vec<String> {
     crate::models::catalog()
         .models
         .iter()
@@ -133,10 +144,10 @@ fn offered_models() -> Vec<String> {
 
 fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent), ToolError> {
     let task = agents::parse_task(arguments)?;
-    let model = agents::resolve_model(task.model.as_deref(), &parent.model, &offered_models())?;
+    let model = agents::resolve_model(task.model.as_deref(), &parent.model, &offered_model_ids())?;
     let workspace = crate::tools::workspace_for(app, &parent.profile_id, parent.conversation_id);
-    let tools = agents::child_tools(&chat::tool_definitions(workspace.as_ref()), task.agent);
-    let system = prompts::system_prompt(task.agent, workspace.as_ref(), &prompts::today());
+    let tools = agents::child_tools(workspace.as_ref(), task.agent, parent.has_documents);
+    let system = prompts::system_prompt(task.agent, workspace.as_ref(), &prompts::today(), &tools);
     let conn = chat_store::open_db(&parent.dir).map_err(|_| unavailable())?;
     let state = app.state::<SubagentState>();
     let ticket = state.ticket(&parent.dir, parent.conversation_id);
@@ -278,6 +289,10 @@ struct AppIo {
 }
 
 impl ChildIo for AppIo {
+    fn read_attachment(&self, arguments: &str) -> String {
+        self.job.scope.read_attachment(&self.job.conn, arguments)
+    }
+
     async fn action(
         &mut self,
         action: crate::tools::ToolAction,

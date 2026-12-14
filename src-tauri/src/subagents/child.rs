@@ -12,12 +12,12 @@ use super::events::Phase;
 use super::store::{self, Status};
 use crate::agent_loop::{Config, End, Host, Outcome, ToolResult};
 use crate::chat::{ErrorKind, ToolCall};
+use crate::compaction::read_attachment;
 use crate::context::{TurnBudget, request::Session, usage::Meter};
 use crate::tools::{Rejection, ToolAction, ToolOutcome};
-use crate::turn::TurnEndReason;
+use crate::turn::{TurnEndReason, TurnTracker};
 
-/// Children cannot call the parent’s output reader. Bound each file or
-/// command output and the report delivered to the parent in characters.
+/// Character cap for each file or command output field and the child report.
 pub const MAX_RESULT_CHARS: usize = 60_000;
 
 /// The report of a child that finished without any text.
@@ -47,6 +47,9 @@ pub struct Progress {
 /// Where a child's work goes: tools, card updates and the run row. The app
 /// implements it over the tools pipeline, the events and `chat.db`.
 pub trait ChildIo: Send {
+    /// Read a document in the parent conversation.
+    fn read_attachment(&self, arguments: &str) -> String;
+
     /// Run one file action (propose, approve, execute) for this run.
     fn action(
         &mut self,
@@ -206,6 +209,7 @@ pub fn first_messages(system: &str, prompt: &str) -> Vec<Value> {
 /// A child run as a host of the agent loop.
 pub struct ChildHost<Io: ChildIo> {
     io: Io,
+    tracker: Option<TurnTracker>,
     run_id: i64,
     prompt: String,
     messages: Vec<Value>,
@@ -224,7 +228,7 @@ pub struct ChildHost<Io: ChildIo> {
 
 impl<Io: ChildIo> ChildHost<Io> {
     pub fn new(io: Io, run_id: i64, prompt: &str, config: &Config) -> Self {
-        let allowed = config
+        let allowed: Vec<String> = config
             .session
             .tools
             .iter()
@@ -232,6 +236,10 @@ impl<Io: ChildIo> ChildHost<Io> {
             .collect();
         ChildHost {
             io,
+            tracker: allowed
+                .iter()
+                .any(|name| name == read_attachment::TOOL_NAME)
+                .then(|| TurnTracker::for_subagent(&config.session.meter.model)),
             run_id,
             prompt: prompt.to_string(),
             messages: config.session.messages.clone(),
@@ -265,12 +273,18 @@ impl<Io: ChildIo> ChildHost<Io> {
         }
     }
 
-    async fn run_tool(&mut self, call: &ToolCall) -> String {
+    async fn run_tool(&mut self, call: &ToolCall, budget: &TurnBudget) -> String {
         if !self.allowed.contains(&call.name) {
             return crate::chat::invalid_call(&format!(
                 "{} is not available to this subagent.",
                 call.name
             ));
+        }
+        if call.name == read_attachment::TOOL_NAME {
+            return self.io.read_attachment(&call.arguments);
+        }
+        if let Some(content) = budget.dispatch_reader(call) {
+            return content;
         }
         if call.name == crate::web_search::TOOL_NAME {
             return match crate::web_search::parse_query(&call.arguments) {
@@ -287,6 +301,10 @@ impl<Io: ChildIo> ChildHost<Io> {
 
 impl<Io: ChildIo> Host for ChildHost<Io> {
     type Output = Settlement;
+
+    fn tracker(&mut self) -> Option<&mut TurnTracker> {
+        self.tracker.as_mut()
+    }
 
     fn before_round(&mut self, _session: &mut Session) {
         self.close_round_text();
@@ -316,7 +334,7 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
     async fn dispatch(
         &mut self,
         call: &ToolCall,
-        _budget: &TurnBudget,
+        budget: &TurnBudget,
         _reply_id: i64,
         _images_allowed: bool,
     ) -> ToolResult {
@@ -324,7 +342,7 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         let progress = self.progress(Phase::Tool, Some(call.name.clone()));
         self.io.update(progress);
         ToolResult {
-            content: self.run_tool(call).await,
+            content: self.run_tool(call, budget).await,
             image: None,
         }
     }
