@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.27 - 2026-12-14 - MCP connectors, folder skills, subagents and long conversations
+
+### Added
+- Add your own remote MCP connectors in Settings > Connectors, with OAuth, a token or headers. Use their tools in the chat under your permission level, and open tools with their own view in the side panel. Keys are stored only in the system keychain.
+- The assistant can delegate work to subagents that run in the background. Each one shows what it is doing and can be stopped, and its report returns to the conversation.
+- Ask about a very large attachment and the assistant can hand it to a subagent that reads it separately and cites the page or section.
+- Skills are standard folders with SKILL.md, references, scripts and resources. Import a folder or a ZIP, and add or remove files. The assistant sees a short catalog and loads only the skill it needs.
+- Team skills download only when you choose Use. Everyone starts with skill-creator to build and improve skills.
+- The assistant chooses which files appear as cards under its reply.
+
+### Changed
+- Replies that use many tools no longer fill the model's context. Long results are trimmed for the model, which can read or search them in full again. Tool cards still show everything.
+- Older attachments are sent as a reference and read in parts when needed, instead of in full with every message.
+- If a conversation exceeds the model's limit, the app trims older history and tool results and retries once instead of failing.
+- Unsent text is kept per conversation. A new chat starts empty, and chats with unsent text appear in Recent.
+
+### Fixed
+- Cloud memory syncs again, including edited messages. Nothing created after switching to local mode is uploaded.
+- Attachments with emoji or special characters are no longer cut mid-character, and trimmed documents and spreadsheets are marked as trimmed.
+- Pressing Esc while dragging the preview divider no longer leaves the resize stuck to the pointer.
+- A website that is still being generated no longer opens in the preview.
+- Projects whose names differ only in case or accent spelling are detected as duplicates.
+
 ## 0.2.26 - 2026-12-13 - Gallery and project shortcuts
 
 ### Added
