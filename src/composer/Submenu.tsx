@@ -1,12 +1,13 @@
 // A submenu of the composer's "+" menu and the items its flyouts are made
 // of. The entry opens a flyout beside the menu on hover, click, Enter or
 // Arrow Right; Arrow Up and Down move through the flyout's items, Arrow
-// Left goes back to the entry, and a flyout opened by hover closes when the
-// pointer leaves it. The flyout's content renders only while it is open, so
+// Left goes back to the entry, and a flyout opened by hover stays open
+// during brief pointer exits. The content renders only while it is open, so
 // a list inside it loads once the entry is expanded.
 
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { IconChevronDown } from "../icons";
+import { useSubmenu } from "./useSubmenu";
 import "./submenu.css";
 
 export function Submenu({
@@ -21,20 +22,14 @@ export function Submenu({
   /** The flyout's items; `focusFirst` is true when the keyboard opened it. */
   children: (focusFirst: boolean) => ReactNode;
 }) {
-  // How the flyout is open: by pointer, or by keyboard, which moves focus into it.
-  const [open, setOpen] = useState<"pointer" | "keyboard" | null>(null);
+  const { rootRef, shown, enter, leave, toggle, openKeyboard, close } = useSubmenu(disabled);
   const entryRef = useRef<HTMLButtonElement | null>(null);
-  const shown = disabled ? null : open;
   const back = (): void => {
-    setOpen(null);
+    close();
     entryRef.current?.focus();
   };
   return (
-    <div
-      className="submenu"
-      onMouseEnter={() => setOpen((current) => current ?? "pointer")}
-      onMouseLeave={() => setOpen((current) => (current === "pointer" ? null : current))}
-    >
+    <div ref={rootRef} className="submenu" onMouseEnter={enter} onMouseLeave={leave}>
       <button
         ref={entryRef}
         type="button"
@@ -43,11 +38,11 @@ export function Submenu({
         aria-haspopup="menu"
         aria-expanded={shown !== null}
         disabled={disabled}
-        onClick={() => setOpen((current) => (current ? null : "pointer"))}
+        onClick={toggle}
         onKeyDown={(e) => {
           if (e.key !== "ArrowRight") return;
           e.preventDefault();
-          setOpen("keyboard");
+          openKeyboard();
         }}
       >
         {icon}
@@ -55,8 +50,10 @@ export function Submenu({
         <IconChevronDown size={14} className="submenu-chevron" />
       </button>
       {shown && (
-        <div className="submenu-flyout" role="menu" aria-label={label} onKeyDown={flyoutKeys(back)}>
-          {children(shown === "keyboard")}
+        <div className="submenu-flyout-wrap">
+          <div className="submenu-flyout" role="menu" aria-label={label} onKeyDown={flyoutKeys(back)}>
+            {children(shown === "keyboard")}
+          </div>
         </div>
       )}
     </div>

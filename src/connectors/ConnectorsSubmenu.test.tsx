@@ -117,7 +117,7 @@ describe("the Connectors submenu", () => {
     expect(await screen.findByText("Waiting for you to finish in the browser…")).toBeTruthy();
   });
 
-  it("opens on hover and closes when the pointer leaves it", async () => {
+  it("opens on hover and closes after the pointer stays outside", async () => {
     setup();
     const entry = screen.getByRole("menuitem", { name: "Connectors" });
     fireEvent.mouseEnter(entry.parentElement ?? entry);
@@ -125,7 +125,8 @@ describe("the Connectors submenu", () => {
     expect(entry.getAttribute("aria-expanded")).toBe("true");
     await within(menu).findByRole("menuitemcheckbox", { name: /Docs/ });
     fireEvent.mouseLeave(entry.parentElement ?? entry);
-    expect(screen.queryByRole("menu", { name: "Connectors" })).toBeNull();
+    expect(screen.getByRole("menu", { name: "Connectors" })).toBe(menu);
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Connectors" })).toBeNull());
   });
 
   it("shows the logo of a catalog service, and the initial otherwise", async () => {
