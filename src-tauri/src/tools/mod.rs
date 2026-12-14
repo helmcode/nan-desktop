@@ -3996,20 +3996,21 @@ mod tests {
     }
 
     #[test]
-    fn large_build_keeps_html_and_documents_under_the_output_cap() {
+    fn large_build_keeps_html_and_documents_under_the_output_cap() -> std::io::Result<()> {
         let (folder, _guard) = tempdir();
         let (dir, _guard2) = granted_dir(&folder);
         let root = canon(&folder);
         let snapshot = || command_files(&dir, &root, &root, "");
         let before = snapshot();
-        let started = SystemTime::now();
+        // Use the fixture filesystem's clock, including its timestamp resolution.
+        let started = fs::metadata(&root)?.modified()?;
         for n in 0..28 {
-            fs::write(root.join(format!("asset-{n}.png")), b"image").unwrap();
+            fs::write(root.join(format!("asset-{n}.png")), b"image")?;
         }
         let page = root.join("launch.HTML");
         let pdf = root.join("sheet.pdf");
-        fs::write(&page, SITE).unwrap();
-        fs::write(&pdf, b"pdf").unwrap();
+        fs::write(&page, SITE)?;
+        fs::write(&pdf, b"pdf")?;
         let found = files_produced_by_command(&before, snapshot(), started);
         assert_eq!(found.len(), MAX_PRODUCED);
         assert!(found.contains_key(&page));
@@ -4018,8 +4019,9 @@ mod tests {
         let st = ToolsState::default();
         let select = || website::compiled(&dir, &st, "nan", 1, &path_str(&page), &found);
         assert!(select().is_ok());
-        fs::write(&page, "<html><body>Replaced</body></html>").unwrap();
+        fs::write(&page, "<html><body>Replaced</body></html>")?;
         assert!(select().is_err());
+        Ok(())
     }
 
     /// Every file a command creates or changes is reported (preview chips),

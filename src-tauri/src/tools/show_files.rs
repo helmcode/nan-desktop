@@ -401,6 +401,7 @@ mod tests {
     use crate::tools::ToolAction;
     use crate::tools::grants::GrantsStore;
     use std::fs;
+    use std::path::MAIN_SEPARATOR as SEP;
     use std::slice::from_ref;
 
     const NAN: &str = "nan";
@@ -472,6 +473,14 @@ mod tests {
 
     fn args(paths: &[&str]) -> String {
         serde_json::json!({ "paths": paths }).to_string()
+    }
+
+    fn work_path(name: &str) -> String {
+        std::env::temp_dir()
+            .join("w")
+            .join(name)
+            .display()
+            .to_string()
     }
 
     fn chip(path: &str) -> Artifact {
@@ -556,7 +565,7 @@ mod tests {
         let mut artifacts = Vec::new();
         for name in ["measure.js", "debug.html", "build.sh", "report.md"] {
             let outcome = Ok(crate::tools::ToolOutcome {
-                produced: vec![format!("/w/{name}")],
+                produced: vec![l.proj.join(name).display().to_string()],
                 ..Default::default()
             });
             let files = crate::chat::file_artifacts("write_file", &outcome);
@@ -566,8 +575,8 @@ mod tests {
         }
         let rows = chat_store::list_messages(&conn, conv)?;
         assert_eq!(rows[0].artifacts.len(), 4);
-        assert_eq!(rows[0].artifacts.last(), Some(&chip("/w/report.md")));
-        let report = "/w/report.md".to_string();
+        let report = l.proj.join("report.md").display().to_string();
+        assert_eq!(rows[0].artifacts.last(), Some(&chip(&report)));
         let retry = show(from_ref(&report), &artifacts, |p| Ok(p.to_string()));
         assert_eq!(retry.refused, vec![(Refusal::OverLimit, report)]);
         Ok(())
@@ -598,17 +607,22 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn read_only_command_cannot_claim_a_recent_file_but_a_write_can() -> Result<(), String> {
+    fn mark_recent(path: &str) -> Result<(), String> {
         use std::time::{Duration, SystemTime};
-        let l = layout();
-        let path = file(&l.proj.join("recent.md"));
         // Keep the timestamp inside the freshness window across second boundaries.
         fs::File::options()
             .write(true)
-            .open(&path)
+            .open(path)
             .and_then(|f| f.set_modified(SystemTime::now() + Duration::from_secs(30)))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_command_cannot_claim_a_recent_file_but_a_write_can() -> Result<(), String> {
+        let l = layout();
+        let path = file(&l.proj.join("recent.md"));
+        mark_recent(&path)?;
         let read = command(&l, "ls recent.md")?;
         let result = run_with_writes(&l, &folders(&l), &[&path], &[], &read.writes);
         assert_eq!(result.refused, vec![(Refusal::NotWritten, path.clone())]);
@@ -626,7 +640,12 @@ mod tests {
         let l = layout();
         let from = file(&l.other.join("existing.md"));
         let path = l.proj.join("temporary.md").display().to_string();
-        let write = command(&l, "printf x > temporary.md")?;
+        // Match size and mtime so replacing the output must change its identity.
+        mark_recent(&from)?;
+        let write = command(
+            &l,
+            "printf x > temporary.md && touch -r ../other/existing.md temporary.md",
+        )?;
         assert_eq!(write.produced, from_ref(&path));
         let show_path =
             |known: &[Artifact]| run_with_writes(&l, &folders(&l), &[&path], known, &write.writes);
@@ -682,31 +701,32 @@ mod tests {
     #[test]
     fn direct_writes_and_selected_outputs_share_three_places_without_limiting_media() {
         let image = Artifact {
-            path: "/w/image.png".into(),
+            path: work_path("image.png"),
             kind: ArtifactKind::Image,
         };
         let video = Artifact {
             path: "project".into(),
             kind: ArtifactKind::Video,
         };
-        let mut known = vec![image.clone(), chip("/w/a"), chip("/w/b")];
-        let outputs = vec!["/w/c".to_string(), "/w/d".to_string()];
+        let file_chip = |name| chip(&work_path(name));
+        let mut known = vec![image.clone(), file_chip("a"), file_chip("b")];
+        let outputs = [work_path("c"), work_path("d")];
         let result = show(&outputs, &known, |path| Ok(path.to_string()));
-        assert_eq!(result.accepted, vec!["/w/c"]);
-        assert_eq!(result.refused, vec![(Refusal::OverLimit, "/w/d".into())]);
+        assert_eq!(result.accepted, vec![work_path("c")]);
+        assert_eq!(result.refused, vec![(Refusal::OverLimit, work_path("d"))]);
         assert!(crate::chat::merge_artifacts(&mut known, result.added));
         assert!(crate::chat::merge_artifacts(
             &mut known,
-            vec![chip("/w/e"), video.clone()]
+            vec![file_chip("e"), video.clone()]
         ));
         assert_eq!(
             known,
             vec![
                 image,
-                chip("/w/a"),
-                chip("/w/b"),
-                chip("/w/c"),
-                chip("/w/e"),
+                file_chip("a"),
+                file_chip("b"),
+                file_chip("c"),
+                file_chip("e"),
                 video
             ]
         );
@@ -779,8 +799,10 @@ mod tests {
         let protected = file(&l.realm.join("tools-extra.json"));
         let missing = l.proj.join("missing.md").display().to_string();
         let folder = l.proj.display().to_string();
-        let traversal = format!("{}/../proj/ok.md", l.proj.display());
-        let overlong = format!("/{}", "a".repeat(MAX_PATH_BYTES));
+        let traversal = format!("{folder}{SEP}..{SEP}proj{SEP}ok.md");
+        let overlong = work_path(&"a".repeat(MAX_PATH_BYTES));
+        assert!(grants::has_parent_component(Path::new(&traversal)));
+        assert!(Path::new(&overlong).is_absolute());
         let result = run(
             &l,
             &store,
@@ -1004,19 +1026,23 @@ mod tests {
 
     #[test]
     fn paths_past_the_replys_room_are_refused_without_touching_the_disk() {
-        let paths: Vec<String> = (0..20).map(|i| format!("/w/f{i}.md")).collect();
-        let mut with_repeats = vec!["/w/f0.md".to_string(), "/w/./f0.md/".to_string()];
-        with_repeats.push("/w/known.md".to_string());
+        let paths: Vec<String> = (0..20).map(|i| work_path(&format!("f{i}.md"))).collect();
+        let existing = work_path("known.md");
+        let dotted = work_path(&format!(".{SEP}f0.md{SEP}"));
+        let mut with_repeats = vec![paths[0].clone(), dotted, existing.clone()];
         with_repeats.extend(paths.iter().cloned());
-        let mut known = vec![chip("/w/known.md")];
+        let mut known = vec![chip(&existing)];
         let mut resolved: Vec<String> = Vec::new();
         let result = show(&with_repeats, &known, |path| {
             resolved.push(path.to_string());
             Ok(path.to_string())
         });
-        assert_eq!(resolved, vec!["/w/f0.md", "/w/known.md", "/w/f1.md"]);
+        assert_eq!(
+            resolved,
+            [paths[0].clone(), existing.clone(), paths[1].clone()]
+        );
         assert_eq!(result.added.len(), 2);
-        assert!(result.accepted.contains(&"/w/known.md".to_string()));
+        assert!(result.accepted.contains(&existing));
         assert_eq!(result.refused.len(), 18);
         assert!(
             result
@@ -1026,7 +1052,10 @@ mod tests {
         );
         let text = result.result_for_model();
         assert!(
-            text.contains("Limit of 3 per reply reached, not shown: /w/f2.md, /w/f3.md"),
+            text.contains(&format!(
+                "Limit of 3 per reply reached, not shown: {}, {}",
+                paths[2], paths[3]
+            )),
             "{text}"
         );
         // A later call of the same reply stays capped.
@@ -1042,39 +1071,31 @@ mod tests {
 
     #[test]
     fn a_path_that_cannot_be_shown_does_not_use_a_place() {
-        let paths: Vec<String> = [
-            "/w/gone.md",
-            "/w/key.pem",
-            "/w/a.md",
-            "/w/b.md",
-            "/w/c.md",
-            "/w/d.md",
-        ]
-        .iter()
-        .map(|p| p.to_string())
-        .collect();
+        let paths = ["gone.md", "key.pem", "a.md", "b.md", "c.md", "d.md"].map(work_path);
         let result = show(&paths, &[], |path| match path {
-            "/w/gone.md" => Err(Refusal::NotFound),
-            "/w/key.pem" => Err(Refusal::Outside),
+            p if p == paths[0] => Err(Refusal::NotFound),
+            p if p == paths[1] => Err(Refusal::Outside),
             _ => Ok(path.to_string()),
         });
         assert_eq!(
             result.added,
-            vec![chip("/w/a.md"), chip("/w/b.md"), chip("/w/c.md")]
+            ["a.md", "b.md", "c.md"].map(|name| chip(&work_path(name)))
         );
         assert_eq!(
             result.refused,
             vec![
-                (Refusal::NotFound, "/w/gone.md".to_string()),
-                (Refusal::Outside, "/w/key.pem".to_string()),
-                (Refusal::OverLimit, "/w/d.md".to_string()),
+                (Refusal::NotFound, work_path("gone.md")),
+                (Refusal::Outside, work_path("key.pem")),
+                (Refusal::OverLimit, work_path("d.md")),
             ]
         );
     }
 
     #[test]
-    fn one_call_checks_at_most_twenty_paths_on_disk() {
-        let paths: Vec<String> = (0..30).map(|i| format!("/w/missing{i}.md")).collect();
+    fn one_call_checks_at_most_twenty_paths_on_disk() -> serde_json::Result<()> {
+        let paths: Vec<String> = (0..30)
+            .map(|i| work_path(&format!("missing{i}.md")))
+            .collect();
         let mut resolved = 0;
         let result = show(&paths, &[], |_| {
             resolved += 1;
@@ -1088,13 +1109,16 @@ mod tests {
             .filter(|(reason, _)| *reason == Refusal::TooManyChecks)
             .collect();
         assert_eq!(unchecked.len(), 10);
+        let result: serde_json::Value = serde_json::from_str(&result.result_for_model())?;
+        let message = result["message"].as_str().unwrap_or_default();
         assert!(
-            result
-                .result_for_model()
-                .contains("Only 20 paths are checked per call, not checked: /w/missing20.md"),
-            "{}",
-            result.result_for_model()
+            message.contains(&format!(
+                "Only 20 paths are checked per call, not checked: {}",
+                paths[20]
+            )),
+            "{message}"
         );
+        Ok(())
     }
 
     #[test]
