@@ -1,0 +1,144 @@
+//! Apply a portable transcript while preserving local row identities.
+
+use crate::attachments::{decode_records, sync_content};
+use crate::chat_store::{MessageRecord, STATUS_COMPLETE, normalize_timestamp};
+use rusqlite::{Row, Transaction, params};
+use std::collections::HashMap;
+
+/// A remote edit can retain the UUID and filename but replace the file.
+fn same_revision(row: &Row<'_>, message: &MessageRecord) -> rusqlite::Result<bool> {
+    Ok(row.get::<_, String>("role")? == message.role
+        && normalize_timestamp(&row.get::<_, String>("created_at")?)
+            == normalize_timestamp(&message.created_at)
+        && sync_content(
+            &row.get::<_, String>("content")?,
+            &decode_records(row.get("attachments")?),
+        ) == message.content)
+}
+
+pub(crate) fn reconcile(
+    tx: &Transaction<'_>,
+    conversation: i64,
+    messages: &[MessageRecord],
+) -> rusqlite::Result<()> {
+    let incoming: HashMap<_, _> = messages
+        .iter()
+        .enumerate()
+        .map(|(index, msg)| (msg.uuid.to_string(), index))
+        .collect();
+    let mut matched = vec![None; messages.len()];
+    let mut removed = Vec::new();
+    // Each gap follows the closest preceding portable row that survives.
+    // Gap zero holds local rows preceding the first such message.
+    let mut gaps: HashMap<usize, Vec<i64>> = HashMap::new();
+    let mut gap = 0;
+    // Reports belong to a prompt and its replies. A new prompt starts
+    // an independent turn, even if an earlier turn disappears.
+    let mut intact_turn = false;
+    let mut keep_report = false;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id, uuid, role, content, created_at, attachments,
+                    media_path IS NOT NULL OR role NOT IN ('user', 'assistant') AS local_only
+             FROM messages WHERE conversation_id = ?1 ORDER BY COALESCE(sync_position, id)",
+        )?;
+        let mut rows = stmt.query([conversation])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get("id")?;
+            if row.get::<_, bool>("local_only")? {
+                if !keep_report && row.get::<_, String>("role")? == "subagent_result" {
+                    removed.push(id);
+                } else {
+                    gaps.entry(gap).or_default().push(id);
+                }
+            } else if let Some(&index) = incoming.get(&row.get::<_, String>("uuid")?) {
+                let unchanged = same_revision(row, &messages[index])?;
+                let prompt = messages[index].role == "user";
+                intact_turn = unchanged && (prompt || (intact_turn && gap == index));
+                keep_report = intact_turn && !prompt;
+                matched[index] = Some((id, unchanged));
+                gap = index + 1;
+            } else {
+                intact_turn = false;
+                keep_report = false;
+                removed.push(id);
+            }
+        }
+    }
+
+    let mut delete = tx.prepare("DELETE FROM messages WHERE id = ?1")?;
+    for id in removed {
+        delete.execute([id])?;
+    }
+    let mut place = tx.prepare("UPDATE messages SET sync_position = ?1 WHERE id = ?2")?;
+    let mut update = tx.prepare(
+        "UPDATE messages SET sync_position = ?1, role = ?2, model = ?3, created_at = ?4,
+             status = ?5, sources = ?6, uuid_snapshot = NULL,
+             sync_revision = CASE WHEN ?7 THEN sync_revision ELSE sync_revision + 1 END,
+             content = CASE WHEN ?7 THEN content ELSE ?8 END,
+             artifacts = CASE WHEN ?7 THEN artifacts END,
+             end_reason = CASE WHEN ?7 THEN end_reason END,
+             tool_trace = CASE WHEN ?7 THEN tool_trace END,
+             attachments = CASE WHEN ?7 THEN attachments END,
+             shares = CASE WHEN ?7 THEN shares END,
+             connector_calls = CASE WHEN ?7 THEN connector_calls END,
+             synced_document = CASE WHEN ?7 THEN synced_document ELSE ?9 END
+         WHERE id = ?10",
+    )?;
+    let mut insert = tx.prepare(
+        "INSERT INTO messages (conversation_id, uuid, sync_position, role, content, model,
+                               created_at, status, sources, synced_document)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?;
+    let mut place_local = |gap: usize, position: &mut i64| -> rusqlite::Result<()> {
+        if let Some(local) = gaps.get(&gap) {
+            for id in local {
+                *position += 1;
+                place.execute(params![*position, id])?;
+            }
+        }
+        Ok(())
+    };
+    let mut position = 0;
+    place_local(0, &mut position)?;
+    for (index, (message, existing)) in messages.iter().zip(matched).enumerate() {
+        position += 1;
+        let sources = if message.sources.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&message.sources).ok()
+        };
+        // A literal marker typed locally stays plain text on an unchanged row.
+        let synced_document = message.role == "user"
+            && crate::compaction::attachments::has_file_marker(&message.content);
+        if let Some((id, keep_local)) = existing {
+            update.execute(params![
+                position,
+                message.role,
+                message.model,
+                message.created_at,
+                STATUS_COMPLETE,
+                sources,
+                keep_local,
+                message.content,
+                synced_document,
+                id
+            ])?;
+        } else {
+            insert.execute(params![
+                conversation,
+                message.uuid.to_string(),
+                position,
+                message.role,
+                message.content,
+                message.model,
+                message.created_at,
+                STATUS_COMPLETE,
+                sources,
+                synced_document
+            ])?;
+        }
+        place_local(index + 1, &mut position)?;
+    }
+    Ok(())
+}

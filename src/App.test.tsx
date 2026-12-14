@@ -292,6 +292,77 @@ describe("Settings as a surface (round 14, S2)", () => {
     return nav;
   }
 
+  it("refreshes history and the open chat when Local takes over a pending download", async () => {
+    let cancelDownload!: (changed: boolean) => void;
+    const download = new Promise<boolean>((resolve) => { cancelDownload = resolve; });
+    let migrated = false;
+    const initial = chatHandlers([]);
+    resetTauri({
+      ...initial,
+      ...settingsHandlers,
+      memory_sync: () => download,
+      memory_set_mode: async () => {
+        await download;
+        migrated = true;
+        return { mode: "local", changed: true };
+      },
+      conversation_list: () => migrated
+        ? [{ id: 9, title: "Downloaded chat", updated_at: "", last_message: null }, ...initial.conversation_list()]
+        : initial.conversation_list(),
+      messages_list: () => [row(1, "user", migrated ? "Updated report" : "Original report")],
+    });
+    renderApp("en");
+    await screen.findByText("Original report");
+    expect(invokedWith("memory_sync")).toEqual([{ profileId: "nan" }]);
+    await openSettings("Memory");
+    fireEvent.click(await screen.findByRole("radio", { name: /Only on this device/ }));
+    expect(invokedWith("memory_set_mode")).toEqual([{ profileId: "nan", mode: "local" }]);
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
+    await act(async () => cancelDownload(false));
+    expect(await screen.findByRole("button", { name: "Downloaded chat" })).toBeTruthy();
+    expect(await screen.findByText("Updated report")).toBeTruthy();
+    expect(invokedWith("memory_sync")).toHaveLength(1);
+  });
+
+  it.each([
+    ["success", "New chat", "How can I help?"],
+    ["error", "Notes", "Current notes"],
+    ["success", "Report", "Reopened report"],
+  ])("ignores a late migration %s after navigating to %s", async (result, destination, expected) => {
+    const refresh = Promise.withResolvers<ChatMessageRow[]>();
+    let reportLoads = 0;
+    resetTauri({
+      ...chatHandlers([]),
+      ...settingsHandlers,
+      conversation_list: () => [
+        { id: 7, title: "Report", updated_at: "", last_message: null },
+        { id: 9, title: "Notes", updated_at: "", last_message: null },
+      ],
+      memory_set_mode: () => ({ mode: "local", changed: true }),
+      messages_list: (args) => {
+        if (args?.conversationId === 9) return [{ ...row(2, "user", "Current notes"), conversation_id: 9 }];
+        reportLoads += 1;
+        if (reportLoads === 2) return refresh.promise;
+        return [row(1, "user", reportLoads === 1 ? "Original report" : "Reopened report")];
+      },
+    });
+    renderApp("en");
+    await screen.findByText("Original report");
+    await openSettings("Memory");
+    fireEvent.click(await screen.findByRole("radio", { name: /Only on this device/ }));
+    await waitFor(() => expect(reportLoads).toBe(2));
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
+    if (destination === "Report") fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: destination }));
+    await screen.findByText(expected);
+    await act(async () => {
+      if (result === "error") refresh.reject(new Error("Download failed"));
+      else refresh.resolve([row(1, "user", "Stale report")]);
+    });
+    expect(screen.queryByText("Stale report")).toBeNull();
+    expect(screen.queryByText(expected)).toBeTruthy();
+  });
+
   it("swaps the chat history for the section list and opens the Account section", async () => {
     resetTauri({ ...chatHandlers([row(1, "user", "Keep this chat")]), ...settingsHandlers });
     const { container } = renderApp("en");
@@ -306,6 +377,7 @@ describe("Settings as a surface (round 14, S2)", () => {
       "Memory",
       "Language",
       "Skills",
+      "Connectors",
     ]);
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
     expect(within(nav).getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");

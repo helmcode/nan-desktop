@@ -828,7 +828,10 @@ mod tests {
             .to_string();
         let served = crate::site_preview::respond(&sites, "GET", &format!("/{token}"));
         let body = String::from_utf8(served.body().clone()).expect("utf8");
-        assert_eq!(body, crate::site_preview::preview_html(&html, true));
+        assert_eq!(
+            body,
+            crate::site_preview::preview_html(&html, crate::site_preview::SITE_CSP, true)
+        );
         assert!(body.ends_with("<p>FIN</p></body></html>"));
     }
 

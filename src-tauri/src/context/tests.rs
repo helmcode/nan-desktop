@@ -864,6 +864,7 @@ fn check_fence<'a>(text: &'a str, old_nonce: &str) -> Result<&'a str, &'static s
 fn replay(kept: Vec<Value>) -> Vec<Value> {
     let row = crate::chat_store::ChatMessageRow {
         id: 1,
+        sync_revision: 0,
         conversation_id: 1,
         role: "assistant".into(),
         content: "Done".into(),
