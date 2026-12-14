@@ -1,6 +1,6 @@
 [package]
 name = "nan-desktop"
-version = "0.2.24"
+version = "0.2.26"
 description = "nan-desktop — native desktop app for the NaN and Helmcode inference platforms (Tauri v2, no third parties)"
 authors = ["Helmcode S.L."]
 edition = "2024"
@@ -59,9 +59,8 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # base64 decoding of the OpenAI images `b64_json` reply. Both are already in
 # the dependency tree transitively (tauri uses uuid; reqwest/tauri use base64).
 uuid = { version = "1", features = ["v4"] }
-# Skill import (`src/skills/import.rs`): reads a skill zip. Already in the
-# lock file through the updater; deflate through flate2/zlib-rs, which are
-# already in the tree.
+# Attachments read ZIP directories without extracting entries. Skill imports
+# also decompress files using flate2/zlib-rs.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.23"
 # Local skills (T14/S1): NFC checks on bundle paths and accent folding for

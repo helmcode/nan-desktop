@@ -159,8 +159,10 @@ still owns everything that matters: which file is read (no renderer path),
 the caps, what is stored and what is sent. The stored text is exactly what
 the model saw, so history replays it verbatim.
 
-**Vision.** `chat-models.json` lists `vision` (models that accept image
-parts) and `vision_fallback`. `turn::history_messages` sends the newest
+**Vision.** The model catalog (`src-tauri/src/models/`) says which models
+accept image parts: the server's `supports_vision` from `/v1/models`, and
+until it answers, each model's `vision` in `chat-models.json`, which also
+names the `vision_fallback`. `turn::history_messages` sends the newest
 `MAX_IMAGES_PER_REQUEST` (10) images as `image_url` data URLs to a vision
 model and every other image as its stand-in
 (`[Image: <name>. Already viewed earlier in this conversation;
@@ -1358,8 +1360,8 @@ realm switch sends `cancel_all`.
 
 Chat integration (`chat.rs`): `offered_tool_definitions` adds the browser
 tools to every reply (`browser_screenshot` only when
-`chat_models_config().is_vision(model)`: the single `vision` list of
-`chat-models.json`, the same one attachments use). Browser calls are routed to
+`crate::models::catalog().is_vision(model)`, the same catalog attachments
+use). Browser calls are routed to
 `browser::run_model_tool`; a screenshot comes back as a `data:` URL and is
 sent as a user message with an `image_url` part after the round's tool
 messages (tool messages cannot carry images). Images are never written to

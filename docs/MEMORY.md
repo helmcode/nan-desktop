@@ -153,10 +153,14 @@ image bytes are never logged.
 ## Chat model picker (allowlist)
 
 The model picker is allowlist-driven, not a blocklist. `src-tauri/chat-models.json`
-lists the exact `/v1/models` ids to show (`models`, in display order) and the
-`headliner` that is always first and is the default model. Ids the server
+lists the exact `/v1/models` ids to show (`models`, in display order, each with
+its `intelligence` rank on the slider and its `vision` default) and the
+`headliner` that is always first and is the default model. Everything else
+about a model (display name, mode, context window, output limit, `supports_*`
+flags) comes from the `/v1/models` response itself, read by `models_list`
+into the catalog in `src-tauri/src/models/`. Ids the server
 serves but the file does not list never appear; listed ids the server does not
 serve are omitted. To change the picker, edit only that file (keep `headliner`
 equal to `DEFAULT_MODEL` in `src-tauri/src/chat.rs` and `src/App.tsx` — a unit
 test pins it). The file is embedded at compile time; a malformed file falls
-back to the built-in default (`deepseek-v4-flash`, `glm5.3`, `glm5.3-flash`).
+back to the default model alone (`deepseek-v4-flash`).

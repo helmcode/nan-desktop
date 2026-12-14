@@ -13,6 +13,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { editErrorLabel } from "../copy";
 import { GrantErrorCard } from "../components/GrantErrorCard";
+import type { SaveImageResult } from "../components/useSaveImage";
+import { ImageActions } from "./ImageActions";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconBrush, IconPlus, IconSelection, IconTrash, IconUndo, IconX } from "../icons";
@@ -71,10 +73,12 @@ function inTextField(target: EventTarget | null): boolean {
 export function ImageEditPanel({
   edit,
   onOpenSettings,
+  onImageSaved,
   trayShown = false,
 }: {
   edit: ImageEdit;
   onOpenSettings: () => void;
+  onImageSaved?: (result: SaveImageResult) => void;
   /// The composer's tray (and its note) shows below: the panel leaves it room.
   trayShown?: boolean;
 }) {
@@ -294,6 +298,9 @@ export function ImageEditPanel({
                 ? s.toolRegionHint
                 : ""}
         </span>
+        {base && !base.localCopy && onImageSaved && (
+          <ImageActions path={base.path} onImageSaved={onImageSaved} />
+        )}
       </div>
 
       <div className={`edit-canvas${running ? " running" : ""}`} aria-busy={running || edit.preparing}>

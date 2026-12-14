@@ -21,7 +21,7 @@ export function UserMessage({
   message: ChatMessageRow;
   edit: MessageEdit;
   /// Start an image edit from an attached image.
-  onEditImage: (path: string, name: string) => void;
+  onEditImage?: (path: string, name: string) => void;
   onImageSaved: (result: SaveImageResult) => void;
 }) {
   const t = useT();

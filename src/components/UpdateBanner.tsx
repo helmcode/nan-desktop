@@ -23,6 +23,7 @@ export function UpdateBanner({
   externalBusy = false,
   dismissedSeq: dismissedSeqProp,
   onDismiss,
+  onReport,
 }: {
   /** The shell's last good check result (null: up to date). */
   update: UpdateInfo | null;
@@ -34,6 +35,7 @@ export function UpdateBanner({
   /** Controlled dismiss: the app keeps it so a banner closed on the sign-in
    *  screen stays closed in the chat for the same check. Omitted: local. */
   dismissedSeq?: number | null;
+  onReport?: () => void;
   onDismiss?: (seq: number) => void;
 }) {
   const t = useT();
@@ -74,6 +76,9 @@ export function UpdateBanner({
           <span className="update-banner-error" role="alert">
             {" "}
             {t.updater.failed}
+            {onReport && <button type="button" className="btn btn-ghost btn-sm" onClick={onReport}>
+              {t.feedback.reportProblem}
+            </button>}
           </span>
         )}
       </span>

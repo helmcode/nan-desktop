@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import { openSkillPicker } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
-import type { Skill, SkillInput } from "./skills/skills";
+import { resolvedTitle, type Skill, type SkillInput } from "./skills/skills";
 import { TEAM_SYNC_INTERVAL_MS, planNextSync, type ShareLink, type TeamMeta } from "./skills/team";
 import type { ChatMessageRow } from "./types";
 
@@ -154,7 +154,7 @@ function setup(opts: Setup = {}) {
       const skill: Skill = {
         id: `${"c".repeat(31)}${next}`,
         name: "copy",
-        title: input.title,
+        title: resolvedTitle(input.title, store),
         description: input.description,
         instructions: input.instructions,
         references: input.references,
@@ -1317,6 +1317,19 @@ describe("Bug fix: editing your own team skill and its attached files", () => {
     expect(body.files.find((f) => f.path === "references/notes.md")?.content).toBe("New notes");
   });
 
+  it("explains the new linked copy when an unlinked local skill has the same title", async () => {
+    const { core } = setup({ rows: [brandRow()], skills: [weekly({ title: "Brand Kit" })] });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    fireEvent.click(await screen.findByRole("button", { name: 'Edit your skill "Brand Kit"' }));
+    expect(await screen.findByDisplayValue("Brand Kit 2")).toBeTruthy();
+    expect(screen.getByText('You’re editing the team copy as "Brand Kit 2". Your existing skill is unchanged.')).toBeTruthy();
+    expect(core.state.links[LOCAL]).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/You’re editing the team copy/)).toBeNull();
+  });
+
   it("with its linked local copy already here, Edit opens that copy and creates nothing", async () => {
     const mine = weekly({ id: LOCAL, title: "Brand Kit", name: "brand-kit", updated_at: 5 });
     const { created } = setup({
@@ -1815,13 +1828,14 @@ describe("Share dialog: review fixes", () => {
     ).toBeTruthy();
   });
 
-  it("a rejected people -> org request shows its reason to the author while the people share stays", async () => {
+  it.each(["approved", "rejected"])("a rejected people -> org request shows its status and keeps the people share (%s)", async (status) => {
     setup({
       sharing: true,
       skills: [weekly({ updated_at: 5 })],
       rows: [
         meta("sk_1", {
-          status: "approved",
+          status,
+          approved_sha256: "old",
           mine: true,
           audience: "people",
           reject_reason: "Not for everyone",
@@ -1833,7 +1847,10 @@ describe("Share dialog: review fixes", () => {
     renderApp();
     await openSkills();
     expect(await screen.findByText("Reason: Not for everyone")).toBeTruthy();
+    expect(screen.getByText("Team sharing declined")).toBeTruthy();
     expect(screen.getByText(`Shared with ${ANA_EMAIL}`)).toBeTruthy();
+    await openTeamTab();
+    expect(screen.getByText("Team sharing declined")).toBeTruthy();
   });
 
   it("an edited people share says it goes to its people, not 'my team'", async () => {

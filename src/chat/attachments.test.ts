@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 const pdf = vi.hoisted(() => ({ destroy: vi.fn(async () => {}) }));
-vi.mock("pdfjs-dist", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => ({
     promise: Promise.resolve({
@@ -15,7 +15,7 @@ vi.mock("pdfjs-dist", () => ({
     destroy: pdf.destroy,
   }),
 }));
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
 vi.mock("mammoth", () => {
   const api = { extractRawText: async () => ({ value: "Word body text" }) };
   return { ...api, default: api };
@@ -24,6 +24,8 @@ vi.mock("mammoth", () => {
 import * as XLSX from "xlsx";
 import {
   MAX_DOC_CHARS,
+  stagedAsPending,
+  attachmentPayload,
   capForCore,
   withTimeout,
   clipboardImages,
@@ -121,4 +123,10 @@ describe("attachment helpers", () => {
     const csv = new TextEncoder().encode(rows.map((r) => r.join(",")).join("\n"));
     expect(sheetText(csv, 1_000_000, 2, 2).split("\n")).toEqual(["r0,1", "r1,1"]);
   });
+});
+
+it("sends a ZIP by id without reading its contents into the renderer", () => {
+  const item = stagedAsPending({ id: "kit", kind: "zip", size: 980265, name: "kit.zip", preview_path: null });
+  expect(item.status).toBe("ready");
+  expect(attachmentPayload([item])).toEqual([{ id: "kit" }]);
 });

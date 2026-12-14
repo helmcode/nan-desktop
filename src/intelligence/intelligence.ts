@@ -1,19 +1,24 @@
 // Chat models ranked by intelligence for the composer's slider: the
 // fastest on the left, the smartest on the right.
 
-/** The known chat models, from fastest (left) to smartest (right). */
-export const INTELLIGENCE_ORDER: readonly string[] = ["glm5.3-flash", "deepseek-v4-flash", "glm5.3"];
+import type { ModelInfo } from "../models/types";
 
 export type IntelligenceLevel = "low" | "medium" | "high" | "max";
 
 /**
- * The offered models in slider order: the known ones by INTELLIGENCE_ORDER,
- * then any other model in the order the server listed it.
+ * The offered models in slider order: the ones the catalog ranks, by their
+ * `intelligence`, then the rest in the order the server listed them.
  */
-export function rankModels(models: readonly string[]): string[] {
-  const known = INTELLIGENCE_ORDER.filter((id) => models.includes(id));
-  const unknown = models.filter((id) => !INTELLIGENCE_ORDER.includes(id));
-  return [...known, ...unknown];
+export function rankModels(
+  models: readonly string[],
+  catalog: readonly Pick<ModelInfo, "id" | "intelligence">[],
+): string[] {
+  const rankOf = (id: string): number | null => catalog.find((model) => model.id === id)?.intelligence ?? null;
+  const ranked = models
+    .filter((id) => rankOf(id) !== null)
+    .sort((a, b) => (rankOf(a) ?? 0) - (rankOf(b) ?? 0));
+  const unranked = models.filter((id) => rankOf(id) === null);
+  return [...ranked, ...unranked];
 }
 
 /** The level shown for each slider position, for `count` models. */

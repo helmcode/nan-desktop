@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "../Markdown";
 import { useT } from "../i18n";
 import { codeLanguage } from "./kind";
+import { loadPdfJs } from "../pdf/pdfjs";
 import { SafeHtml } from "./safeHtml";
 
 const MAX_SHEET_ROWS = 500;
@@ -217,10 +218,8 @@ export function PdfPreview({ bytes }: { bytes: Uint8Array }) {
     let cancelled = false;
     let task: PdfLoadingTask | null = null;
     (async () => {
-      const pdfjs = await import("pdfjs-dist");
-      const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+      const pdfjs = await loadPdfJs();
       if (cancelled) return;
-      pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
       // pdf.js may transfer the buffer: hand it a copy. (pdfjs-dist 5 moved
       // isEvalSupported out of DocumentInitParameters; the worker is a
       // bundled same-origin asset, so the default is fine.)

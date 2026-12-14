@@ -147,9 +147,7 @@ export interface StagedAttachment {
   preview_path: string | null;
 }
 
-/// A file that could not be attached, with the core's reason
-/// (`too_many`, `too_large`, `total_too_large`, `unsupported`,
-/// `unreadable`, `not_allowed`, `protocol`).
+/// A file that could not be attached, with the core's snake_case AttachError code.
 export interface RejectedFile {
   name: string;
   reason: string;
