@@ -311,19 +311,20 @@ describe("ConnectorsSettings", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens the form for a catalog service only when it can't be connected as it is", async () => {
+  it.each([
+    ["Linear", "https://mcp.linear.app/mcp"],
+    ["Sentry", "https://mcp.sentry.dev/mcp"],
+  ])("fills the add form when %s can't connect directly from the catalog", async (name, url) => {
     resetTauri({
       connectors_list: () => current,
       connectors_save: () => ({ result: "failed", test: { state: "failed", reason: "unreachable" } }),
     });
     renderSection();
     const list = await screen.findByRole("list", { name: "Available connectors" });
-    const linear = within(list).getByText("Linear").closest("li") as HTMLElement;
-    fireEvent.click(within(linear).getByRole("button", { name: "Connect Linear" }));
+    fireEvent.click(within(list).getByRole("button", { name: `Connect ${name}` }));
     const dialog = await screen.findByRole("dialog", { name: "Add connector" });
-    expect((within(dialog).getByRole("textbox", { name: /Server URL/ }) as HTMLInputElement).value).toBe(
-      "https://mcp.linear.app/mcp",
-    );
+    expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveProperty("value", name);
+    expect(within(dialog).getByRole("textbox", { name: /Server URL/ })).toHaveProperty("value", url);
   });
 
   it("shows each connector card with the logo of its service, or its initial", async () => {
@@ -342,7 +343,18 @@ describe("ConnectorsSettings", () => {
     expect(docs.querySelector(".connector-letter")?.textContent).toBe("D");
   });
 
-  it("shows each catalog service with its logo", async () => {
+  it("shows the initial for services without a logo in the catalog and on saved cards", async () => {
+    current = snapshot({ connectors: [connector({ name: "Factorial", url: "https://mcp.factorialhr.com" })] });
+    renderSection();
+    const monday = await card("monday.com");
+    expect(monday.querySelector("img")).toBeNull();
+    expect(monday.querySelector(".connector-letter")?.textContent).toBe("M");
+    const factorial = await card("Factorial");
+    expect(factorial.querySelector("img")).toBeNull();
+    expect(factorial.querySelector(".connector-letter")?.textContent).toBe("F");
+  });
+
+  it("shows the brand logo when available in the catalog", async () => {
     renderSection();
     const list = await screen.findByRole("list", { name: "Available connectors" });
     const notion = within(list).getByText("Notion").closest("li") as HTMLElement;
@@ -357,7 +369,7 @@ describe("ConnectorsSettings", () => {
     const names = within(list)
       .getAllByRole("listitem")
       .map((item) => item.querySelector(".connector-catalog-name")?.textContent);
-    expect(names).toEqual(["Gmail", "Google Drive", "Google Calendar", "Google Sheets", "Google Docs"]);
+    expect(names).toEqual(["Gmail", "Google Drive", "Google Calendar", "Google Sheets", "Google Docs", "Google Analytics"]);
     fireEvent.change(search, { target: { value: "jira" } });
     expect(within(list).getByText("Atlassian")).toBeTruthy();
     fireEvent.change(search, { target: { value: "nothing like this" } });
