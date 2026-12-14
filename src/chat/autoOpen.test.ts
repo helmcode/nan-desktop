@@ -108,6 +108,11 @@ describe("the final deliverable wins over intermediates (round 15/F5)", () => {
     expect(lastProducedTarget([rewritten])).toEqual({ kind: "file", ref: "/u/p/scrape.py" });
   });
 
+  it("D2: a single file the assistant showed (show_files) opens like a single written file", () => {
+    const reply = row(2, "assistant", { content: "Listo.", artifacts: [file("/u/p/existing-report.pdf")] });
+    expect(lastProducedTarget([row(1, "user"), reply])).toEqual({ kind: "file", ref: "/u/p/existing-report.pdf" });
+  });
+
   it("D2: with two or more files a script is scratch again and a real file wins", () => {
     const reply = row(2, "assistant", {
       content: "Done.",

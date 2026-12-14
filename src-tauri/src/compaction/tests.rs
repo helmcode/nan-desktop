@@ -331,7 +331,7 @@ fn stored_boundary_advances_to_a_smaller_id_in_transcript_order() -> rusqlite::R
 }
 
 #[test]
-fn sync_preserves_the_trim_boundary_on_the_same_message() -> rusqlite::Result<()> {
+fn sync_preserves_the_trim_boundary_and_message_id() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     for n in 0..4 {
         let name = format!("d{n}");
@@ -600,6 +600,36 @@ fn synced_documents_offer_a_device_explanation_without_the_original_id()
     let other = chat_store::insert_conversation(&conn, "nan", "other")?;
     turn(&conn, other, &[doc("other", SMALL)]);
     assert_eq!(call(&conn, other, json!({"id": id}))["error"], "not_found");
+    Ok(())
+}
+
+#[test]
+fn remote_edits_reclassify_file_markers_on_the_same_row() -> rusqlite::Result<()> {
+    let (_dir, conn, conv) = db();
+    let id = chat_store::insert_user_message(&conn, conv, "original", &[])?;
+    let mut snapshot = chat_store::export_messages(&conn, conv)?;
+    for (revision, content, synced) in [
+        (1, "[Attached file: report.txt]", true),
+        (2, "plain text", false),
+    ] {
+        snapshot[0].content = content.into();
+        let seen = chat_store::conversation_get(&conn, conv)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        chat_store::write_remote_conversation(
+            &conn,
+            Some((conv, &seen.updated_at)),
+            "nan",
+            "remote",
+            "Report",
+            &seen.created_at,
+            &format!("2099-01-0{revision}T00:00:00Z"),
+            &snapshot,
+        )?;
+        let refreshed = rows(&conn, conv);
+        assert_eq!(refreshed[0].id, id);
+        assert_eq!(refreshed[0].sync_revision, revision);
+        assert_eq!(refreshed[0].synced_document, synced);
+    }
     Ok(())
 }
 

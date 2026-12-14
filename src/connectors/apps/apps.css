@@ -1,0 +1,61 @@
+/* MCP App views: the panel reuses the preview pane, header and site frame
+   styles; these add the tabs, the body, the partial note and full screen. */
+.mcp-app-tabs {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+}
+
+.mcp-app-tab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border-radius: 6px;
+}
+
+.mcp-app-tab-name {
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  padding: 0.2rem 0.4rem;
+  cursor: pointer;
+}
+
+.mcp-app-tab-name[aria-selected="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.mcp-app-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.mcp-app-frame[hidden],
+.mcp-app-state[hidden] {
+  display: none;
+}
+
+.mcp-app-state {
+  padding: 1.1rem 1.2rem;
+}
+
+.mcp-app-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+/* Below the macOS title bar strip, which stays on top of the window. */
+.titlebar-overlay .mcp-app-fullscreen {
+  top: 52px;
+}
+
+.mcp-app-partial {
+  padding: 0.4rem 1.2rem;
+  margin: 0;
+}

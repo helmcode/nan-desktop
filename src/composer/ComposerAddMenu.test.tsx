@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-// The composer's "+" button: a menu with "Upload image or file", "Skills"
-// and "Create an image". While the image mode is on, a chip next to the
+// The composer's "+" button: a menu with "Upload image or file", "View
+// skills" (a submenu of skills with their switches) and "Create an image". While the image mode is on, a chip next to the
 // button shows it and turns it off.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nProvider, type Lang } from "../i18n";
+import { EMPTY_VIEW } from "../skills/team";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 
 type Props = Parameters<typeof ComposerAddMenu>[0];
@@ -12,11 +13,10 @@ type Props = Parameters<typeof ComposerAddMenu>[0];
 function setup(over: Partial<Props> = {}, lang: Lang = "en") {
   const props: Props = {
     imageMode: false,
-    skillsOpen: false,
+    skills: { skills: [], team: EMPTY_VIEW, onConnected: vi.fn(), onCreate: vi.fn(), onManage: vi.fn() },
     disabled: false,
     uploadOnly: false,
     onUpload: vi.fn(),
-    onSkills: vi.fn(),
     onToggleImage: vi.fn(),
     ...over,
   };
@@ -58,7 +58,13 @@ describe("ComposerAddMenu", () => {
     expect(props.onUpload).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(within(open()).getByRole("menuitem", { name: "View skills" }));
-    expect(props.onSkills).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Manage skills" }));
+    expect(props.skills.onManage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(within(open()).getByRole("menuitem", { name: "View skills" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "New skill" }));
+    expect(props.skills.onCreate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(within(open()).getByRole("menuitemcheckbox", { name: "Create an image" }));
     expect(props.onToggleImage).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -85,9 +91,16 @@ describe("ComposerAddMenu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("marks Skills while its picker is open", () => {
-    setup({ skillsOpen: true });
-    expect(within(open()).getByRole("menuitem", { name: "View skills" }).className).toContain("active");
+  it("View skills opens its submenu on hover and the menu's arrows skip the submenu's items", () => {
+    setup();
+    const menu = open();
+    const entry = within(menu).getByRole("menuitem", { name: "View skills" });
+    fireEvent.mouseEnter(entry.parentElement as HTMLElement);
+    expect(entry.className).toContain("active");
+    expect(screen.getByRole("menu", { name: "View skills" })).toBeTruthy();
+    entry.focus();
+    fireEvent.keyDown(entry, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }));
   });
 
   it("in image mode: upload and skills are off, Create an image is checked, and a chip turns the mode off", () => {

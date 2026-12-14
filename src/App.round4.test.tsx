@@ -94,6 +94,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("auto-open of produced artifacts (round 4)", () => {
+  it("opens a named fourth write while limiting the reply to three file chips", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("hola");
+    await sendMessage("make a report");
+    const dir = "/Users/ana/Proyecto";
+    store.get(7)?.push(
+      row(2, 7, "assistant", "Here is report.md", {
+        artifacts: ["measure.js", "debug.html", "build.sh", "report.md"].map(
+          (name) => ({ path: `${dir}/${name}`, kind: "file" }),
+        ),
+      }),
+    );
+    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    const pane = await previewPane();
+    await waitFor(() => expect(within(pane).getByTitle(`${dir}/report.md`)).toBeTruthy());
+    const group = await screen.findByRole("group", { name: "Files" });
+    fireEvent.click(within(group).getByRole("button", { name: /Files/ }));
+    expect(within(group).getAllByRole("button", { name: /^Open preview: / })).toHaveLength(3);
+  });
+
   it("round 15 (F5): the requested PDF opens, not the scratch preview-p1.png written after it", async () => {
     resetTauri(handlers());
     renderApp();

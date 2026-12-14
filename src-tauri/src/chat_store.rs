@@ -215,6 +215,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     crate::message_edit::migrate(conn)?;
     // Subagent runs.
     crate::subagents::store::migrate(conn)?;
+    crate::skills::session::migrate(conn)?;
+    ensure_column(conn, "messages", "connector_calls", "TEXT")?;
     crate::compaction::boundary::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
@@ -2959,6 +2961,19 @@ mod tests {
             assert!(message_in_conversation(&conn, conv, image)?);
             assert_eq!(list_messages(&conn, conv)?.len(), remote.len() + 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sync_drops_an_untracked_report_after_an_unanswered_prompt() -> rusqlite::Result<()> {
+        let conn = Connection::open_in_memory()?;
+        ensure_schema(&conn)?;
+        let conv = insert_conversation(&conn, "nan", "Test")?;
+        insert_message(&conn, conv, "user", "start", None)?;
+        let report = insert_message(&conn, conv, crate::subagents::RESULT_ROLE, "done", None)?;
+        let remote = export_messages(&conn, conv)?;
+        pull_snapshot(&conn, conv, &remote)?;
+        assert!(!message_in_conversation(&conn, conv, report)?);
         Ok(())
     }
 

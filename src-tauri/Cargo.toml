@@ -25,8 +25,6 @@ voice-ui = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# Read attachment directories without decompressing entries.
-zip = { version = "9", default-features = false }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 # T8: native folder picker for tools folder grants (capability dialog:allow-open —
@@ -38,12 +36,20 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 reqwest = { version = "0.13.5", features = ["json", "stream", "multipart"] }
+# MCP connectors (issue #99): the official Rust SDK, client side only, over
+# our own reqwest client (no extra TLS stack, no server code). `auth`: OAuth
+# discovery, registration, PKCE and token refresh for connectors.
+rmcp = { version = "=3.12.1", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
+# rmcp's `CredentialStore` is an `async_trait`; the connector vault store
+# implements it. Already in the tree transitively.
+async-trait = "0.1"
 # `sync`: oneshot channels for the inline approval broker (S14).
 # Native host transport (browser extension, F1): `net` for the local IPC
 # (Unix socket / Windows named pipe), `io-util` for the framing, `rt` +
 # `io-std` for the relay process's own runtime over Chrome's stdio. All are
-# features of the tokio already in the tree (no new crate).
-tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "io-std"] }
+# features of the tokio already in the tree (no new crate). `macros` for the
+# `select!` the MCP connector supervisors wait on.
+tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "io-std", "macros"] }
 # Native audio playback (T6, S5): rodio with only the wav decoder enabled —
 # kokoro is requested as `response_format: "wav"` so no mp3/ogg/flac decoder
 # dependency is pulled in. `playback` is the cpal output stream itself.
@@ -61,6 +67,9 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # base64 decoding of the OpenAI images `b64_json` reply. Both are already in
 # the dependency tree transitively (tauri uses uuid; reqwest/tauri use base64).
 uuid = { version = "1", features = ["v4", "serde"] }
+# Attachments read ZIP directories without extracting entries. Skill imports
+# also decompress files using flate2/zlib-rs.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.23"
 # Local skills (T14/S1): NFC checks on bundle paths and accent folding for
 # the generated skill name. Already in the tree transitively (url -> idna).
@@ -123,6 +132,9 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImage", "NSImageRep"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKSnapshotConfiguration", "WKWebView"] }
+# Quarantine on imported skill files (`src/skills/store.rs`). Already in the
+# lock file through tar.
+xattr = "1"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

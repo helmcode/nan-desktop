@@ -1,0 +1,117 @@
+// Known services that publish a remote MCP server, with its address ready.
+// `setup` says whether the server registers the app by itself ("automatic")
+// or needs an OAuth client ID that the user creates with the service.
+
+import { EMPTY_FORM, type ConnectorForm, type ConnectorView } from "./types";
+
+export type CatalogKey =
+  | "gmail"
+  | "drive"
+  | "calendar"
+  | "sheets"
+  | "docs"
+  | "slack"
+  | "canva"
+  | "notion"
+  | "atlassian"
+  | "supabase"
+  | "elevenlabs"
+  | "hubspot"
+  | "vidiq"
+  | "linear"
+  | "vercel";
+
+export interface CatalogEntry {
+  key: CatalogKey;
+  name: string;
+  publisher: string;
+  url: string;
+  setup: "automatic" | "own_client";
+}
+
+export const CATALOG: readonly CatalogEntry[] = [
+  { key: "notion", name: "Notion", publisher: "Notion", url: "https://mcp.notion.com/mcp", setup: "automatic" },
+  { key: "linear", name: "Linear", publisher: "Linear", url: "https://mcp.linear.app/mcp", setup: "automatic" },
+  {
+    key: "atlassian",
+    name: "Atlassian",
+    publisher: "Atlassian",
+    url: "https://mcp.atlassian.com/v2/mcp",
+    setup: "automatic",
+  },
+  { key: "supabase", name: "Supabase", publisher: "Supabase", url: "https://mcp.supabase.com/mcp", setup: "automatic" },
+  { key: "vidiq", name: "vidIQ", publisher: "vidIQ", url: "https://mcp.vidiq.com/mcp", setup: "automatic" },
+  { key: "vercel", name: "Vercel", publisher: "Vercel", url: "https://mcp.vercel.com", setup: "own_client" },
+  {
+    key: "elevenlabs",
+    name: "ElevenLabs",
+    publisher: "ElevenLabs",
+    url: "https://api.elevenlabs.io/v1/mcp",
+    setup: "own_client",
+  },
+  { key: "gmail", name: "Gmail", publisher: "Google", url: "https://gmailmcp.googleapis.com/mcp/v1", setup: "own_client" },
+  {
+    key: "drive",
+    name: "Google Drive",
+    publisher: "Google",
+    url: "https://drivemcp.googleapis.com/mcp/v1",
+    setup: "own_client",
+  },
+  {
+    key: "calendar",
+    name: "Google Calendar",
+    publisher: "Google",
+    url: "https://calendarmcp.googleapis.com/mcp/v1",
+    setup: "own_client",
+  },
+  {
+    key: "sheets",
+    name: "Google Sheets",
+    publisher: "Google",
+    url: "https://sheetsmcp.googleapis.com/mcp/v1",
+    setup: "own_client",
+  },
+  {
+    key: "docs",
+    name: "Google Docs",
+    publisher: "Google",
+    url: "https://docsmcp.googleapis.com/mcp/v1",
+    setup: "own_client",
+  },
+  { key: "slack", name: "Slack", publisher: "Slack", url: "https://mcp.slack.com/mcp", setup: "own_client" },
+  { key: "hubspot", name: "HubSpot", publisher: "HubSpot", url: "https://mcp.hubspot.com", setup: "own_client" },
+  { key: "canva", name: "Canva", publisher: "Canva", url: "https://api.canva.com/connect/v1/mcp", setup: "own_client" },
+];
+
+/** The add form for a catalog entry: its name and address, authorized automatically. */
+export function catalogForm(entry: CatalogEntry): ConnectorForm {
+  return { ...EMPTY_FORM, name: entry.name, url: entry.url };
+}
+
+function sameAddress(a: string, b: string): boolean {
+  return a.trim().replace(/\/+$/, "").toLowerCase() === b.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+/** The catalog entry whose address is `url`, if any. */
+export function catalogEntryFor(url: string): CatalogEntry | undefined {
+  return CATALOG.find((entry) => sameAddress(url, entry.url));
+}
+
+/** The catalog entries whose address none of `connectors` uses. */
+export function notAdded(connectors: readonly ConnectorView[]): CatalogEntry[] {
+  return CATALOG.filter((entry) => !connectors.some((connector) => sameAddress(connector.url, entry.url)));
+}
+
+function fold(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+}
+
+/** Whether `query` appears in the entry's name, company or description `about`; a blank query matches all. */
+export function matches(entry: CatalogEntry, query: string, about: string): boolean {
+  const wanted = fold(query.trim());
+  if (wanted === "") return true;
+  return [entry.name, entry.publisher, about].some((text) => fold(text).includes(wanted));
+}

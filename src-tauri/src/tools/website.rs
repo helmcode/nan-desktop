@@ -149,13 +149,15 @@ pub(crate) fn compiled(
     profile_id: &str,
     conversation_id: i64,
     path: &str,
-    outputs: &[crate::chat_store::Artifact],
+    writes: &super::Writes,
 ) -> Result<super::ToolOutcome, super::Rejection> {
     use super::Rejection;
-    if !outputs
-        .iter()
-        .any(|a| a.kind == crate::chat_store::ArtifactKind::File && a.path == path)
-    {
+    // A build output can be selected before it has a chat chip.
+    let output = std::path::Path::new(path);
+    if !writes.get_key_value(output).is_some_and(|(file, version)| {
+        file.as_os_str() == output.as_os_str()
+            && super::FileVersion::read(file).as_ref() == Some(version)
+    }) {
         return Err(Rejection::new(
             "invalid",
             "use the exact HTML output path from this turn",

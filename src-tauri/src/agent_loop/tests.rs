@@ -3,6 +3,8 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ struct Fake {
     calls: Vec<ToolCall>,
     traces: Vec<Vec<Value>>,
     prefixes: Vec<bool>,
+    tools_skipped: Arc<AtomicBool>,
     /// Every `images_rejected` call.
     rejected: Vec<Vec<(i64, String)>>,
     /// The screenshot every browser call returns.
@@ -58,7 +61,20 @@ impl Host for Fake {
         Ok(())
     }
 
-    async fn dispatch(&mut self, call: &ToolCall, _budget: &TurnBudget) -> ToolResult {
+    fn on_tools_skipped(&self) -> impl Fn() + Send + Sync + 'static {
+        let skipped = self.tools_skipped.clone();
+        move || skipped.store(true, Ordering::Relaxed)
+    }
+
+    async fn dispatch(
+        &mut self,
+        call: &ToolCall,
+        _budget: &TurnBudget,
+        reply_id: i64,
+        images_allowed: bool,
+    ) -> ToolResult {
+        assert_eq!(reply_id, REPLY_ID);
+        assert_eq!(images_allowed, self.prefixes.is_empty());
         self.events.push(format!("start {}", call.id));
         tokio::task::yield_now().await;
         self.events.push(format!("end {}", call.id));
@@ -70,7 +86,7 @@ impl Host for Fake {
         };
         ToolResult {
             content: format!("{} done", call.name),
-            screenshot,
+            image: screenshot.map(crate::browser::ToolImage::Screenshot),
         }
     }
 
@@ -335,6 +351,7 @@ fn the_round_cap_ends_with_a_tool_free_final_round() -> Result<(), String> {
         "the final round offers no tools"
     );
     assert_eq!(host.rounds, 3, "max_rounds tool rounds plus the final one");
+    assert!(!host.tools_skipped.load(Ordering::Relaxed));
     assert_eq!(host.calls.len(), 2);
     assert_eq!(host.begun, 1, "one reply for the whole run");
     assert_eq!(outcome.end, kept(TurnEndReason::ToolCap));
@@ -419,6 +436,7 @@ fn a_400_is_retried_without_traces_then_without_tools_then_given_up() -> Result<
     assert!(offers_tools(&requests[1]), "tools kept on the first retry");
     assert_eq!(messages(&requests[2]), history(false));
     assert!(!offers_tools(&requests[2]), "then tools dropped");
+    assert!(host.tools_skipped.load(Ordering::Relaxed));
     assert!(host.prefixes.is_empty(), "the plain history is cached");
     assert_eq!(host.begun, 0);
     assert_eq!(
