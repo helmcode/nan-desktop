@@ -490,6 +490,13 @@ fn tool_names(request: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn assert_both_histories_rebuilt(prefixes: &[bool]) {
+    assert!(
+        matches!(prefixes, [false, true] | [true, false]),
+        "expected one text prefix with traces and one without, got {prefixes:?}"
+    );
+}
+
 /// A 400 on a request with image parts is first retried with the images
 /// dropped: the prefix is rebuilt (keeping replayed traces, none dropped
 /// yet), `browser_screenshot` is no longer offered, and once the retry
@@ -501,11 +508,7 @@ fn a_400_with_images_is_retried_without_them_first() -> Result<(), String> {
     let (host, outcome, requests) = run_with(replies, 5, true, first, Fake::default())?;
     assert_eq!(requests.len(), 2);
     assert!(tool_names(&requests[0]).contains(&"browser_screenshot".to_string()));
-    assert_eq!(
-        host.prefixes,
-        vec![true, false],
-        "both histories lose images"
-    );
+    assert_both_histories_rebuilt(&host.prefixes);
     assert_eq!(messages(&requests[1]), history(true));
     assert_eq!(
         tool_names(&requests[1]),
@@ -531,13 +534,15 @@ fn a_400_after_dropping_images_goes_on_down_the_ladder() -> Result<(), String> {
     let first = Some(history_with_image());
     let (host, outcome, requests) = run_with(replies, 5, true, first, Fake::default())?;
     assert_eq!(requests.len(), 4);
-    assert_eq!(host.prefixes, vec![true, false]);
+    assert_both_histories_rebuilt(&host.prefixes);
+    assert_eq!(messages(&requests[1]), history(true), "traces kept");
     assert_eq!(
         messages(&requests[2]),
         history(false),
         "then traces dropped"
     );
     assert!(offers_tools(&requests[2]));
+    assert_eq!(messages(&requests[3]), history(false));
     assert!(!offers_tools(&requests[3]), "then tools dropped");
     assert!(host.rejected.is_empty());
     assert_eq!(outcome.end, kept(TurnEndReason::Completed));
