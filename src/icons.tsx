@@ -62,9 +62,18 @@ export const IconPencil = (p: IconProps) => (
   </Icon>
 );
 
+const folderOutline = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+
 export const IconFolder = (p: IconProps) => (
   <Icon {...p}>
-    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <path d={folderOutline} />
+  </Icon>
+);
+
+export const IconProjectFolder = ({ linked, ...p }: IconProps & { linked: boolean }) => (
+  <Icon {...p}>
+    <path d={folderOutline} />
+    <path strokeWidth={2} d={linked ? "M8.5 13l2.5 2.5 4.5-5" : "M9 13h6m-3-3v6"} />
   </Icon>
 );
 
