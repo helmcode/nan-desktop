@@ -608,6 +608,7 @@ export function parseBundleResponse(body: unknown, version: "approved" | "pendin
   return { ...meta, files: files.map(({ path, content }) => ({ path, content })) };
 }
 
+/** Fetch the requested bundle without changing the team cache. */
 async function fetchWire(
   profileId: string,
   id: string,

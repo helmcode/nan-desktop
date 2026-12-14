@@ -989,6 +989,7 @@ describe("bug fix: editing your own team skill", () => {
       body.bundle!.files[1].content = "Updated";
       return { status: 200, body: { ...body, version: "pending" } };
     }), () => [created]);
+    core.state.adopted = [row.id];
     const parse = vi.fn(() => created);
     const create = vi.fn(() => created);
     core.state.adopted = [row.id];
