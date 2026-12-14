@@ -277,7 +277,8 @@ describe("reply parsing", () => {
       ],
     });
     expect(items.map((item) => item.url)).toEqual(["https://share.nan.builders/a/live", null, null]);
-    expect(items.map((item) => linkState(item))).toEqual(["active", "revoked", "expired"]);
+    const now = Date.parse("2026-11-20T00:00:00Z");
+    expect(items.map((item) => linkState(item, now))).toEqual(["active", "revoked", "expired"]);
   });
 
   it("pages: total from the body, else the X-Total-Count header, else the row count", () => {
