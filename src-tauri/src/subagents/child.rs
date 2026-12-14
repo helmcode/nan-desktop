@@ -13,9 +13,12 @@ use super::store::{self, Status};
 use crate::agent_loop::{Config, End, Host, Outcome, ToolResult};
 use crate::chat::{ErrorKind, ToolCall};
 use crate::compaction::read_attachment;
-use crate::context::TurnBudget;
+use crate::context::{TurnBudget, request::Session, usage::Meter};
 use crate::tools::{Rejection, ToolAction, ToolOutcome};
 use crate::turn::{TurnEndReason, TurnTracker};
+
+/// Character cap for each file or command output field and the child report.
+pub const MAX_RESULT_CHARS: usize = 60_000;
 
 /// The report of a child that finished without any text.
 pub const EMPTY_REPORT: &str = "The subagent completed without a text response.";
@@ -152,17 +155,6 @@ pub fn failure_report(kind: ErrorKind) -> String {
     )
 }
 
-fn capped_result(text: &str) -> String {
-    let mut body: String = text
-        .chars()
-        .take(crate::chat::MAX_TOOL_RESULT_CHARS)
-        .collect();
-    if body.len() < text.len() {
-        body.push_str("\n… (truncated)");
-    }
-    body
-}
-
 /// The tool-message content of a child's file action. A declined action is
 /// a soft rejection: the child cannot ask the user, so it re-plans.
 pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
@@ -173,10 +165,12 @@ pub fn tool_result_for_child(result: Result<ToolOutcome, Rejection>) -> String {
             "message": "The user did not allow this action. Do not retry it; rethink and try a different approach, or report in your final message what you could not do."
         })
         .to_string(),
-        // Bound each field before encoding.
         Ok(mut outcome) => {
             for text in [&mut outcome.content, &mut outcome.stdout, &mut outcome.stderr].into_iter().flatten() {
-                *text = capped_result(text);
+                if let Some((end, _)) = text.char_indices().nth(MAX_RESULT_CHARS) {
+                    text.truncate(end);
+                    text.push_str("\n… (truncated)");
+                }
             }
             crate::chat::outcome_for_model(Ok(outcome))
         }
@@ -198,11 +192,8 @@ pub fn config(
         client,
         base,
         key,
-        meter: crate::context::usage::Meter::standalone(model),
-        tools,
+        session: Session::with_history(Meter::standalone(model), messages, None, tools, false),
         max_rounds: MAX_ROUNDS,
-        messages,
-        replayed_traces: false,
         retry_delays: RETRY_DELAYS.to_vec(),
     }
 }
@@ -238,6 +229,7 @@ pub struct ChildHost<Io: ChildIo> {
 impl<Io: ChildIo> ChildHost<Io> {
     pub fn new(io: Io, run_id: i64, prompt: &str, config: &Config) -> Self {
         let allowed: Vec<String> = config
+            .session
             .tools
             .iter()
             .map(|definition| super::agents::definition_name(definition).to_string())
@@ -247,10 +239,10 @@ impl<Io: ChildIo> ChildHost<Io> {
             tracker: allowed
                 .iter()
                 .any(|name| name == read_attachment::TOOL_NAME)
-                .then(|| TurnTracker::for_subagent(&config.meter.model)),
+                .then(|| TurnTracker::for_subagent(&config.session.meter.model)),
             run_id,
             prompt: prompt.to_string(),
-            messages: config.messages.clone(),
+            messages: config.session.messages.clone(),
             allowed,
             started: Instant::now(),
             rounds: 0,
@@ -314,7 +306,7 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         self.tracker.as_mut()
     }
 
-    fn before_round(&mut self, _messages: &mut Vec<Value>) {
+    fn before_round(&mut self, _session: &mut Session) {
         self.close_round_text();
         self.rounds += 1;
     }
@@ -363,12 +355,12 @@ impl<Io: ChildIo> Host for ChildHost<Io> {
         child_budget_note(next_round, max_rounds)
     }
 
-    fn prefix(&mut self, _traces: bool, _skipped: usize) -> Vec<Value> {
+    fn text_prefix(
+        &mut self,
+        _kept: &[crate::chat_store::ChatMessageRow],
+        _traces: bool,
+    ) -> Vec<Value> {
         self.messages.clone()
-    }
-
-    fn drop_images(&mut self, _skipped: usize) -> Vec<(i64, String)> {
-        Vec::new()
     }
 
     fn images_rejected(&mut self, _images: &[(i64, String)]) {}
@@ -439,13 +431,13 @@ pub fn child_budget_note(next_round: usize, max_rounds: usize) -> Option<String>
 pub const LAST_TEXT_HEADING: &str = "Last text before the failure:";
 
 /// A failure report followed by the child's last non-empty text, cut so
-/// the whole report fits [`crate::chat::MAX_TOOL_RESULT_CHARS`] chars.
+/// the whole report fits [`MAX_RESULT_CHARS`] chars.
 pub fn with_last_text(report: String, last_text: Option<&str>) -> String {
     let Some(text) = last_text.map(str::trim).filter(|text| !text.is_empty()) else {
         return report;
     };
     let head = format!("{report}\n\n{LAST_TEXT_HEADING}\n");
-    let room = crate::chat::MAX_TOOL_RESULT_CHARS.saturating_sub(head.chars().count());
+    let room = MAX_RESULT_CHARS.saturating_sub(head.chars().count());
     let text: String = text.chars().take(room).collect();
     format!("{head}{text}")
 }
@@ -492,7 +484,7 @@ fn attribute(text: &str) -> String {
 
 /// The `subagent_result` row content, which is also the message the
 /// parent model reads: the run's tag, the data-not-instructions marker and
-/// the report, capped at [`crate::chat::MAX_TOOL_RESULT_CHARS`] chars. A
+/// the report, capped at [`MAX_RESULT_CHARS`] chars. A
 /// failed run's tag also carries its [`Failure`] as `error_kind`.
 pub fn result_message(
     run_id: i64,
@@ -502,7 +494,11 @@ pub fn result_message(
     failure: Option<Failure>,
     report: &str,
 ) -> String {
-    let body = escape_result_tags(&capped_result(report));
+    let mut body: String = report.chars().take(MAX_RESULT_CHARS).collect();
+    if body.len() < report.len() {
+        body.push_str("\n… (truncated)");
+    }
+    let body = escape_result_tags(&body);
     let error_kind = failure
         .map(|failure| format!(" error_kind=\"{}\"", failure.as_str()))
         .unwrap_or_default();

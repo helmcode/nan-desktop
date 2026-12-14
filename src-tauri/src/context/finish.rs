@@ -1,4 +1,4 @@
-use crate::agent_loop::{End, Outcome};
+use crate::agent_loop::End;
 use crate::chat::{ErrorKind, persist_turn_end};
 use crate::chat_store::{self, WebSource};
 use crate::turn::TurnEndReason;
@@ -8,24 +8,24 @@ use crate::turn::TurnEndReason;
 pub(crate) fn finish_turn(
     conn: &rusqlite::Connection,
     conversation_id: i64,
+    accumulated: &str,
     sources: &[WebSource],
-    outcome: Outcome,
+    end: End,
 ) -> Result<(TurnEndReason, Option<ErrorKind>), ErrorKind> {
-    match outcome.end {
+    let (row, reason, kept_error) = match end {
         End::Failed { reply, kind } => {
             if let Some(row) = reply {
                 let _ = chat_store::delete_message(conn, row);
             }
-            Err(kind)
+            return Err(kind);
         }
         End::Kept {
             reply,
             reason,
             error,
-        } => {
-            persist_turn_end(conn, conversation_id, reply, &outcome.text, sources, reason)
-                .map_err(|_| ErrorKind::Protocol)?;
-            Ok((reason, error))
-        }
-    }
+        } => (reply, reason, error),
+    };
+    persist_turn_end(conn, conversation_id, row, accumulated, sources, reason)
+        .map_err(|_| ErrorKind::Protocol)?;
+    Ok((reason, kept_error))
 }

@@ -884,11 +884,11 @@ fn replay(kept: Vec<Value>) -> Vec<Value> {
         sources: vec![],
         artifacts: vec![],
         shares: vec![],
-        sync_revision: 0,
         parent_message_id: None,
         end_reason: None,
         tool_trace: Some(Value::Array(kept).to_string()),
         attachments: vec![],
+        sync_revision: 0,
         synced_document: false,
     };
     turn::history_messages(&[row], true, None)
@@ -1188,7 +1188,7 @@ fn out_of_range_only_round_reports_protocol_error() -> Result<(), Box<dyn std::e
     ]}, "finish_reason":"tool_calls"}]});
     let chunks = [Ok::<_, ()>(format!("data: {delta}\n\ndata: [DONE]\n\n"))];
     let mut accumulated = String::new();
-    let outcome = tauri::async_runtime::block_on(crate::agent_loop::tests::stored_round(
+    let outcome = tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
         futures_util::stream::iter(chunks),
         dir.path(),
         row,
@@ -1320,7 +1320,7 @@ fn check_skipped_turn(
         chunks.push(Err(()));
     }
     let mut accumulated = String::new();
-    let result = tauri::async_runtime::block_on(crate::agent_loop::tests::stored_round(
+    let result = tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
         futures_util::stream::iter(chunks),
         dir.path(),
         row,
@@ -1335,8 +1335,9 @@ fn check_skipped_turn(
     let saved = super::finish_turn(
         &conn,
         conv,
+        &accumulated,
         &[],
-        crate::agent_loop::Outcome::new(Some(row), accumulated, 0, outcome),
+        crate::agent_loop::End::classify(Some(row), &accumulated, 0, outcome),
     );
     let rows = chat_store::list_messages(&conn, conv)?;
     assert_eq!(rows.len(), 1, "received text must survive finalization");
@@ -1380,7 +1381,7 @@ fn check_oversized_first_round(
         let event = json!({"choices":[{"delta":delta, "finish_reason":finish}]});
         let end = if done { "data: [DONE]\n\n" } else { "" };
         let chunks = [Ok::<_, ()>(format!("data: {event}\n\n{end}"))];
-        tauri::async_runtime::block_on(crate::agent_loop::tests::stored_round(
+        tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
             futures_util::stream::iter(chunks),
             dir.path(),
             row,
@@ -1429,8 +1430,9 @@ fn check_oversized_first_round(
     let saved = super::finish_turn(
         &conn,
         conv,
+        &accumulated,
         &[],
-        crate::agent_loop::Outcome::new(Some(row), accumulated, results.len(), outcome),
+        crate::agent_loop::End::classify(Some(row), &accumulated, results.len(), outcome),
     );
     let rows = chat_store::list_messages(&conn, conv)?;
     assert_eq!(rows.len(), 1, "completed work must survive an empty trace");

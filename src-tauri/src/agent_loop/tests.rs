@@ -15,18 +15,16 @@ use super::*;
 /// Records every call the loop makes.
 #[derive(Debug, Default)]
 struct Fake {
-    stored_reply: Option<(rusqlite::Connection, i64)>,
     rounds: usize,
     begun: usize,
     deltas: Vec<String>,
     flushes: Vec<String>,
+    storage: Option<(rusqlite::Connection, i64)>,
     /// `start <id>` / `end <id>` per dispatched call, in order.
     events: Vec<String>,
     calls: Vec<ToolCall>,
     traces: Vec<Vec<Value>>,
     prefixes: Vec<bool>,
-    /// How many times `drop_images` ran.
-    dropped: usize,
     /// Every `images_rejected` call.
     rejected: Vec<Vec<(i64, String)>>,
     /// The screenshot every browser call returns.
@@ -38,7 +36,7 @@ const REPLY_ID: i64 = 7;
 impl Host for Fake {
     type Output = (Fake, Outcome);
 
-    fn before_round(&mut self, _messages: &mut Vec<Value>) {
+    fn before_round(&mut self, _session: &mut Session) {
         self.rounds += 1;
     }
 
@@ -52,8 +50,8 @@ impl Host for Fake {
     }
 
     fn flush(&mut self, text: &str) -> Result<(), ErrorKind> {
-        if let Some((conn, row)) = &self.stored_reply {
-            chat::flush_reply(conn, Some(*row), text)?;
+        if let Some((conn, id)) = &self.storage {
+            chat::flush_reply(conn, Some(*id), text)?;
         }
         self.flushes.push(text.to_string());
         Ok(())
@@ -79,14 +77,10 @@ impl Host for Fake {
         self.traces.push(trace.to_vec());
     }
 
-    fn prefix(&mut self, traces: bool, _skipped: usize) -> Vec<Value> {
+    fn text_prefix(&mut self, kept: &[ChatMessageRow], traces: bool) -> Vec<Value> {
+        assert_eq!(turn::real_image_ids(kept), image_ids());
         self.prefixes.push(traces);
         history(traces)
-    }
-
-    fn drop_images(&mut self, _skipped: usize) -> Vec<(i64, String)> {
-        self.dropped += 1;
-        image_ids()
     }
 
     fn images_rejected(&mut self, images: &[(i64, String)]) {
@@ -98,9 +92,9 @@ impl Host for Fake {
     }
 }
 
-/// The images `drop_images` reports as sent.
+/// The images in the fake history.
 fn image_ids() -> Vec<(i64, String)> {
-    vec![(3, "att-1".to_string())]
+    vec![(1, "att-1".to_string())]
 }
 
 /// The request prefix: system prompt and a history that names whether it
@@ -236,15 +230,18 @@ fn config(base: String, max_rounds: usize, replayed_traces: bool) -> Result<Conf
         client,
         base,
         key: "test-key".into(),
-        meter: Meter::standalone("test-model".into()),
-        tools: vec![
-            tool_definition("read_file"),
-            tool_definition("browser_click"),
-            tool_definition("browser_screenshot"),
-        ],
+        session: Session::with_history(
+            crate::context::usage::Meter::standalone("test-model".into()),
+            history(true),
+            replayed_traces.then(|| history(false)),
+            vec![
+                tool_definition("read_file"),
+                tool_definition("browser_click"),
+                tool_definition("browser_screenshot"),
+            ],
+            false,
+        ),
         max_rounds,
-        messages: history(true),
-        replayed_traces,
         retry_delays: Vec::new(),
     })
 }
@@ -271,7 +268,19 @@ fn run_with(
     let (base, requests) = serve(replies)?;
     let mut config = config(base, max_rounds, replayed_traces)?;
     if let Some(messages) = messages {
-        config.messages = messages;
+        let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+        crate::chat_store::ensure_schema(&conn).map_err(|e| e.to_string())?;
+        let conv = crate::chat_store::insert_conversation(&conn, "p", "test")
+            .map_err(|e| e.to_string())?;
+        let image = serde_json::from_value(json!({
+            "id":"att-1", "kind":"image", "name":"pic.jpg", "size":1
+        }))
+        .map_err(|e| e.to_string())?;
+        crate::chat_store::insert_user_message(&conn, conv, "mira", &[image])
+            .map_err(|e| e.to_string())?;
+        config.session.rows =
+            crate::chat_store::list_messages(&conn, conv).map_err(|e| e.to_string())?;
+        config.session.messages = messages;
     }
     let (host, outcome) = tauri::async_runtime::block_on(run(config, host));
     Ok((host, outcome, requests.try_iter().collect()))
@@ -409,7 +418,7 @@ fn a_400_is_retried_without_traces_then_without_tools_then_given_up() -> Result<
     assert!(offers_tools(&requests[1]), "tools kept on the first retry");
     assert_eq!(messages(&requests[2]), history(false));
     assert!(!offers_tools(&requests[2]), "then tools dropped");
-    assert_eq!(host.prefixes, vec![false]);
+    assert!(host.prefixes.is_empty(), "the plain history is cached");
     assert_eq!(host.begun, 0);
     assert_eq!(
         outcome.end,
@@ -480,6 +489,13 @@ fn tool_names(request: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn assert_both_histories_rebuilt(prefixes: &[bool]) {
+    assert!(
+        matches!(prefixes, [false, true] | [true, false]),
+        "expected one text prefix with traces and one without, got {prefixes:?}"
+    );
+}
+
 /// A 400 on a request with image parts is first retried with the images
 /// dropped: the prefix is rebuilt (keeping replayed traces, none dropped
 /// yet), `browser_screenshot` is no longer offered, and once the retry
@@ -491,8 +507,7 @@ fn a_400_with_images_is_retried_without_them_first() -> Result<(), String> {
     let (host, outcome, requests) = run_with(replies, 5, true, first, Fake::default())?;
     assert_eq!(requests.len(), 2);
     assert!(tool_names(&requests[0]).contains(&"browser_screenshot".to_string()));
-    assert_eq!(host.dropped, 1);
-    assert_eq!(host.prefixes, vec![true], "traces kept on the image retry");
+    assert_both_histories_rebuilt(&host.prefixes);
     assert_eq!(messages(&requests[1]), history(true));
     assert_eq!(
         tool_names(&requests[1]),
@@ -518,14 +533,15 @@ fn a_400_after_dropping_images_goes_on_down_the_ladder() -> Result<(), String> {
     let first = Some(history_with_image());
     let (host, outcome, requests) = run_with(replies, 5, true, first, Fake::default())?;
     assert_eq!(requests.len(), 4);
-    assert_eq!(host.dropped, 1);
-    assert_eq!(host.prefixes, vec![true, false]);
+    assert_both_histories_rebuilt(&host.prefixes);
+    assert_eq!(messages(&requests[1]), history(true), "traces kept");
     assert_eq!(
         messages(&requests[2]),
         history(false),
         "then traces dropped"
     );
     assert!(offers_tools(&requests[2]));
+    assert_eq!(messages(&requests[3]), history(false));
     assert!(!offers_tools(&requests[3]), "then tools dropped");
     assert!(host.rejected.is_empty());
     assert_eq!(outcome.end, kept(TurnEndReason::Completed));
@@ -897,19 +913,18 @@ fn a_clean_or_truncated_stream_is_classified_by_its_end() -> Result<(), String> 
 
 #[test]
 fn final_usage_is_metadata_with_or_without_done() -> Result<(), ErrorKind> {
+    let sse = |data: &str| chunk(&format!("data: {data}\n\n"));
     let usage = r#"{"choices":[],"usage":{"prompt_tokens":72}}"#;
     for (tail, expected) in [
-        (format!("data: {usage}\n\n{DONE}"), Some(72)),
-        (format!("data: {usage}"), Some(72)),
-        (DONE.to_string(), None),
+        (vec![sse(usage), sse("[DONE]")], Some(72)),
+        (vec![Ok(format!("data: {usage}").into_bytes())], Some(72)),
+        (vec![sse("[DONE]")], None),
     ] {
-        let chunks = vec![
-            chunk(&data(&content_chunk("ok"))),
-            chunk(&data(
-                &json!({"choices":[{"finish_reason":"stop"}],"usage":null}),
-            )),
-            chunk(&tail),
+        let mut chunks = vec![
+            sse(&content_chunk("ok").to_string()),
+            sse(r#"{"choices":[{"finish_reason":"stop"}],"usage":null}"#),
         ];
+        chunks.extend(tail);
         let mut host = Fake::default();
         let out = tauri::async_runtime::block_on(consume_round(
             futures_util::stream::iter(chunks),
@@ -924,8 +939,8 @@ fn final_usage_is_metadata_with_or_without_done() -> Result<(), ErrorKind> {
     Ok(())
 }
 
-/// Stream through the shared parser and the chat host's per-chunk persistence.
-pub(crate) async fn stored_round<S, B, E>(
+/// Exercise the shared parser and per-chunk persistence without a window.
+pub(crate) async fn consume_stored<S, B, E>(
     stream: S,
     dir: &std::path::Path,
     row: i64,
@@ -937,7 +952,7 @@ where
 {
     let conn = crate::chat_store::open_db(dir).map_err(|_| ErrorKind::Protocol)?;
     let mut host = Fake {
-        stored_reply: Some((conn, row)),
+        storage: Some((conn, row)),
         ..Fake::default()
     };
     consume_round(stream, accumulated, &mut host).await
@@ -946,7 +961,7 @@ where
 #[test]
 fn child_file_results_stay_bounded_while_chat_can_page_the_full_output()
 -> Result<(), serde_json::Error> {
-    let full = "x".repeat(chat::MAX_TOOL_RESULT_CHARS + 1);
+    let full = "x".repeat(crate::subagents::child::MAX_RESULT_CHARS + 1);
     let result = || {
         Ok(crate::tools::ToolOutcome {
             content: Some(full.clone()),
@@ -959,7 +974,10 @@ fn child_file_results_stay_bounded_while_chat_can_page_the_full_output()
     assert_eq!(parent["content"], full);
     assert_eq!(
         child["content"],
-        format!("{}\n… (truncated)", &full[..chat::MAX_TOOL_RESULT_CHARS])
+        format!(
+            "{}\n… (truncated)",
+            &full[..crate::subagents::child::MAX_RESULT_CHARS]
+        )
     );
     Ok(())
 }

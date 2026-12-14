@@ -2856,6 +2856,30 @@ mod tests {
     }
 
     #[test]
+    fn synced_document_tracks_remote_revisions_of_the_same_message() -> rusqlite::Result<()> {
+        let conn = Connection::open_in_memory()?;
+        ensure_schema(&conn)?;
+        let conv = insert_conversation(&conn, "nan", "Original")?;
+        let id = insert_user_message(&conn, conv, "original", &[])?;
+        let mut remote = export_messages(&conn, conv)?;
+        let tx = conn.unchecked_transaction()?;
+        for (text, revision, synced) in [
+            ("[Attached file: report.txt]", 1, true),
+            ("[Attached file: report.txt]", 1, true),
+            ("removed", 2, false),
+        ] {
+            remote[0].content = text.into();
+            crate::message_uuid::reconcile(&tx, conv, &remote)?;
+            let row = &list_messages(&tx, conv)?[0];
+            assert_eq!(
+                (row.id, row.sync_revision, row.synced_document),
+                (id, revision, synced)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sync_title_only_keeps_prompt_and_parent_ids() -> rusqlite::Result<()> {
         let conn = Connection::open_in_memory()?;
         ensure_schema(&conn)?;

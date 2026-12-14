@@ -160,30 +160,35 @@ fn classifies_only_explicit_context_errors() {
 }
 
 #[test]
-fn subagent_results_do_not_displace_user_turns_on_overflow() {
+fn subagent_results_do_not_displace_user_turns_on_overflow()
+-> Result<(), Box<dyn std::error::Error>> {
     use crate::subagents::{child, store::Status};
-    let report = |id| {
-        msg(
-            "user",
-            &child::result_message(id, "explore", "check", Status::Completed, None, "done"),
-        )
-    };
-    let mut prefix = history();
-    prefix.extend([report(1), report(2), report(3)]);
+    let report =
+        |id| child::result_message(id, "explore", "check", Status::Completed, None, "done");
+    let mut rows = image_rows()?;
+    for id in 1..=3 {
+        let mut row = rows[3].clone();
+        row.role = crate::subagents::RESULT_ROLE.into();
+        row.content = report(id);
+        rows.push(row);
+    }
+    let prefix = turn::history_messages(&rows, false, None);
     let mut expected = prefix.clone();
-    expected.drain(3..5);
+    expected.drain(0..2);
     let mut meter = Meter::standalone(chat::DEFAULT_MODEL.to_owned());
     meter.window = None;
-    let mut session = Session::new(meter, prefix, false, tools(), false);
+    let mut session = Session::new(meter, prefix.clone(), prefix, tools(), false);
+    session.rows = rows;
     // A report drained between rounds is live and must also survive the retry.
-    session.messages.push(report(4));
-    expected.push(report(4));
+    session.messages.push(msg("user", &report(4)));
+    expected.push(msg("user", &report(4)));
     let mut script = Script::default();
     assert_eq!(
         script.run(&mut session, 1, &[(400, OVER), (200, "")]),
         Ok(true)
     );
     assert_eq!(script.bodies[1]["messages"], json!(expected));
+    Ok(())
 }
 
 #[test]
@@ -210,7 +215,7 @@ fn trim_keeps_system_tail_pairs_and_last_round() {
     assert_eq!(live[4..], original[4..]);
     for to_free in [Some(1), None] {
         let mut trimmed = prefix.clone();
-        assert_eq!(trim::history(&mut trimmed, prefix.len(), to_free), 2);
+        assert_eq!(trim::history(&mut trimmed, prefix.len(), to_free, &[]), 2);
         let mut expected = prefix.clone();
         expected.drain(3..5);
         assert_eq!(trimmed, expected);
@@ -331,7 +336,7 @@ fn trim_stops_at_eighty_and_includes_tools_and_live_results() {
     for (limit, extra_cut) in [(window, false), (window - 1, true)] {
         let mut meter = Meter::new(Path::new("boundary"), "p", 1, chat::DEFAULT_MODEL);
         meter.window = Some(limit);
-        let mut session = Session::new(meter, prefix.clone(), false, tools(), false);
+        let mut session = Session::new(meter, prefix.clone(), prefix.clone(), tools(), false);
         session.messages.extend(live.clone());
         let mut script = Script::default();
         assert_eq!(
@@ -352,12 +357,11 @@ fn session(usage: bool) -> Session {
     traced.splice(8..8, exchange("replay"));
     let mut meter = Meter::new(Path::new("test"), "p", 1, chat::DEFAULT_MODEL);
     meter.window = Some(1800);
-    Session::new(meter, traced, true, tools(), usage)
+    Session::new(meter, traced, history(), tools(), usage)
 }
 
 #[derive(Default)]
 struct Script {
-    rows: Vec<ChatMessageRow>,
     bodies: Vec<Value>,
     events: Vec<EventSpec>,
 }
@@ -382,21 +386,10 @@ impl Script {
         let mut replies = responses.iter();
         let reply = tauri::async_runtime::block_on(session.send(
             round,
-            round == chat::MAX_TOOL_ROUNDS,
-            &[],
-            |skipped, replay, drop_images| {
-                let rows = self.rows.get(skipped..).unwrap_or_default();
-                if drop_images {
-                    (
-                        turn::history_messages(rows, replay, None),
-                        turn::real_image_ids(rows),
-                    )
-                } else {
-                    (history(), Vec::new())
-                }
-            },
+            chat::MAX_TOOL_ROUNDS,
+            |rows, replay| turn::history_messages(rows, replay, None),
             |body| {
-                self.bodies.push(body.clone());
+                self.bodies.push(body);
                 std::future::ready(replies.next().ok_or(ErrorKind::Protocol).and_then(
                     |&(status, text)| {
                         tauri::http::Response::builder()
@@ -407,6 +400,7 @@ impl Script {
                     },
                 ))
             },
+            |_| None,
             |event| self.events.push(event),
         ));
         assert_eq!(replies.len(), 0);
@@ -599,6 +593,30 @@ fn image_rows() -> Result<Vec<ChatMessageRow>, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn overflow_keeps_three_user_turns_even_with_child_reports()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rows = image_rows()?;
+    let mut report = rows[3].clone();
+    report.role = crate::subagents::RESULT_ROLE.into();
+    report.content = "child report".into();
+    rows.insert(4, report);
+    let prefix = turn::history_messages(&rows, false, None);
+    let meter = Meter::new(Path::new("reports"), "p", 1, chat::DEFAULT_MODEL);
+    let mut session = Session::new(meter, prefix.clone(), prefix, tools(), false);
+    session.rows = rows;
+    let mut script = Script::default();
+    assert_eq!(
+        script.run(&mut session, 0, &[(400, OVER), (200, "")]),
+        Ok(true)
+    );
+    assert_eq!(
+        session.messages,
+        turn::history_messages(&session.rows[2..], false, None)
+    );
+    Ok(())
+}
+
+#[test]
 fn untrimmable_overflow_uses_image_descriptions_without_tools()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut rows = image_rows()?;
@@ -606,11 +624,9 @@ fn untrimmable_overflow_uses_image_descriptions_without_tools()
     let load = |_: &crate::attachments::AttachmentRecord| Some("data:image/jpeg;base64,AA".into());
     let prefix = turn::history_messages(&rows, false, Some(&load));
     let meter = Meter::new(Path::new("short"), "p", 1, chat::DEFAULT_MODEL);
-    let mut session = Session::new(meter, prefix, false, vec![], true);
-    let mut script = Script {
-        rows,
-        ..Script::default()
-    };
+    let mut session = Session::new(meter, prefix.clone(), prefix, vec![], true);
+    session.rows = rows;
+    let mut script = Script::default();
     assert_eq!(
         script.run(&mut session, 0, &[(400, OVER), (200, "")]),
         Ok(false)
@@ -623,7 +639,7 @@ fn untrimmable_overflow_uses_image_descriptions_without_tools()
     );
     assert_eq!(
         script.bodies[1]["messages"],
-        json!(turn::history_messages(&script.rows, false, None))
+        json!(turn::history_messages(&session.rows, false, None))
     );
     assert_eq!(
         script.bodies[1]["stream_options"],
@@ -654,12 +670,10 @@ fn check_image_retry_after_trim(
     let load = |_: &crate::attachments::AttachmentRecord| Some("data:image/jpeg;base64,AA".into());
     let prefix = turn::history_messages(&rows, false, Some(&load));
     let meter = Meter::new(Path::new("images"), "p", 1, chat::DEFAULT_MODEL);
-    let mut session = Session::new(meter, prefix, false, tools(), false);
+    let mut session = Session::new(meter, prefix.clone(), prefix, tools(), false);
     session.meter.window = None;
-    let mut script = Script {
-        rows,
-        ..Script::default()
-    };
+    session.rows = rows;
+    let mut script = Script::default();
     assert_eq!(
         script.run(
             &mut session,
@@ -668,7 +682,7 @@ fn check_image_retry_after_trim(
         ),
         Ok(true)
     );
-    let kept = &script.rows[2..];
+    let kept = &session.rows[2..];
     assert_eq!(
         script.bodies[1]["messages"],
         json!(turn::history_messages(kept, false, Some(&load)))
@@ -745,7 +759,7 @@ fn calibrated_occupancy_requires_two_cuts_even_when_text_looks_small() {
     expected.extend(exchange("live"));
     let mut meter = Meter::new(Path::new("actual"), "p", 2, chat::DEFAULT_MODEL);
     meter.window = Some(1000);
-    let mut session = Session::new(meter, prefix, false, tools(), true);
+    let mut session = Session::new(meter, prefix.clone(), prefix, tools(), true);
     let mut script = Script::default();
     assert_eq!(script.run(&mut session, 0, &[(200, "")]), Ok(true));
     session.meter.finish(Some(990));
@@ -807,8 +821,8 @@ fn confirmed_overflow_changes_the_retry_body_or_skips_it() {
     prefix.splice(5..5, [msg("user", "more"), msg("assistant", "answer")]);
     let mut session = Session::new(
         Meter::new(Path::new("forced"), "p", 3, chat::DEFAULT_MODEL),
+        prefix.clone(),
         prefix,
-        false,
         tools(),
         false,
     );
@@ -826,7 +840,7 @@ fn confirmed_overflow_changes_the_retry_body_or_skips_it() {
 
     let bare = vec![msg("system", "rules"), msg("user", "now")];
     let meter = Meter::new(Path::new("forced"), "p", 4, chat::DEFAULT_MODEL);
-    let mut session = Session::new(meter, bare, false, tools(), false);
+    let mut session = Session::new(meter, bare.clone(), bare, tools(), false);
     let mut script = Script::default();
     assert_eq!(
         script.run(&mut session, 0, &[(400, OVER), (200, "")]),
@@ -854,7 +868,7 @@ fn a_rejected_usage_option_is_retried_without_it_and_remembered() {
         ),
     ] {
         let meter = Meter::new(Path::new("tolerated"), profile, 5, model);
-        let mut session = Session::new(meter, history(), false, tools(), true);
+        let mut session = Session::new(meter, history(), history(), tools(), true);
         let mut script = Script::default();
         assert!(script.run(&mut session, 0, responses).is_ok());
         assert_eq!(
@@ -868,7 +882,7 @@ fn a_rejected_usage_option_is_retried_without_it_and_remembered() {
         assert!(script.stages().is_empty());
     }
     let meter = Meter::new(Path::new("tolerated"), "p", 6, chat::DEFAULT_MODEL);
-    let mut session = Session::new(meter, history(), false, tools(), true);
+    let mut session = Session::new(meter, history(), history(), tools(), true);
     let mut script = Script::default();
     assert_eq!(script.run(&mut session, 0, &[(200, "")]), Ok(true));
     assert_eq!(
@@ -891,7 +905,7 @@ fn a_rejected_usage_option_is_retried_without_it_and_remembered() {
 #[test]
 fn repeated_422_does_not_trim_or_remove_tools_or_disable_the_route() {
     let meter = Meter::new(Path::new("tolerated"), "usage-test", 9, "invalid-request");
-    let mut session = Session::new(meter, history(), false, tools(), true);
+    let mut session = Session::new(meter, history(), history(), tools(), true);
     let mut script = Script::default();
     assert_eq!(
         script.run(&mut session, 0, &[(422, OVER), (422, OVER)]),
@@ -937,14 +951,14 @@ fn the_route_and_the_stream_feed_the_next_estimate() -> Result<(), ErrorKind> {
         let mut session = Session::for_route(
             Meter::new(dir.path(), route, id, chat::DEFAULT_MODEL),
             history.clone(),
-            false,
+            history.clone(),
             tools(),
         );
         session.meter.window = Some(1000);
         let mut script = Script::default();
         for round in 0..2 {
             let (response, _) = script.send(&mut session, round, &[(200, &stream)])?;
-            let output = tauri::async_runtime::block_on(crate::agent_loop::tests::stored_round(
+            let output = tauri::async_runtime::block_on(crate::agent_loop::tests::consume_stored(
                 response.bytes_stream(),
                 dir.path(),
                 row,

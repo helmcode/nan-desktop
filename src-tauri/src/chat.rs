@@ -87,7 +87,7 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::chat_store::{self, ChatMessageRow, ConversationView, WebSource};
 use crate::compaction::{self, read_attachment};
-use crate::context::{MAX_ROUND_CALLS, TurnBudget, usage};
+use crate::context::{MAX_ROUND_CALLS, request::Session, usage};
 use crate::profile;
 use crate::skills;
 use crate::skills_team;
@@ -191,9 +191,6 @@ pub fn extract_delta(data: &str) -> DeltaOutcome {
 /// the model is told how many steps are left (`turn::budget_note`) and a
 /// capped turn ends as `tool_cap`, which the UI offers to continue.
 pub const MAX_TOOL_ROUNDS: usize = 60;
-
-/// Maximum length of a subagent report returned to its parent, in characters.
-pub const MAX_TOOL_RESULT_CHARS: usize = 60_000;
 
 /// One complete tool call requested by the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1351,7 +1348,6 @@ pub(crate) async fn run_chat_stream(
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
 ) {
-    let share_tool = share_offer == tools::share_artifact::ShareOffer::On;
     let state = app.state::<ChatState>();
     let ticket = crate::subagents::wake::turn_ticket(&app, &dir, conversation_id);
     // The one place a turn is summarized (an abort reports `user_stop`).
@@ -1438,8 +1434,6 @@ pub(crate) async fn run_chat_stream(
             rows = fresh;
         }
     }
-    let app_data = app.path().app_data_dir().ok();
-
     // ---- tools offered this reply ------------------------------------------
     // Web search is always offered (provider-invisible, silent when the
     // platform cannot serve it). File tools only exist when the user picked
@@ -1448,11 +1442,6 @@ pub(crate) async fn run_chat_stream(
     // Read once per reply: the offered tools and the browser guidance
     // follow the backend chosen when the reply started.
     let browser_backend = crate::tools::browser_backend(&app);
-    let mut offered_tools = offered_tool_definitions(workspace.as_ref(), &model, browser_backend);
-    if share_tool {
-        offered_tools.push(tools::share_artifact::tool_definition(&profile_id));
-    }
-
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .build()
@@ -1461,10 +1450,8 @@ pub(crate) async fn run_chat_stream(
         Err(_) => return fail_early(tracker, ErrorKind::Protocol),
     };
 
-    let has_documents = read_attachment::offer(&rows, &mut offered_tools);
-    let mut meter = usage::Meter::new(&dir, &profile_id, conversation_id, &model);
     let mut host = TurnHost {
-        has_documents,
+        has_documents: false,
         app: app.clone(),
         window: window.clone(),
         dir,
@@ -1478,31 +1465,19 @@ pub(crate) async fn run_chat_stream(
         skill,
         share_offer,
         video_note,
-        rows: Vec::new(),
-        images: crate::models::catalog().is_vision(&model),
-        app_data,
         tracker,
         row: None,
         sources: Vec::new(),
         artifacts: Vec::new(),
         shares: tools::share_artifact::ShareTurn::default(),
     };
-    host.rows =
-        compaction::boundary::project(&host.conn, conversation_id, rows, meter.window, |rows| {
-            let messages = host.compose(host.history(rows, true));
-            meter.measure(&request_body(&model, &messages, &offered_tools))
-        });
-    let traced_history = host.history(&host.rows, true);
-    let replayed_traces = traced_history.len() != host.history(&host.rows, false).len();
+    let session = host.prepare_session(rows);
     let config = crate::agent_loop::Config {
         client,
         base,
         key,
-        meter,
-        tools: offered_tools,
+        session,
         max_rounds: MAX_TOOL_ROUNDS,
-        messages: host.compose(traced_history),
-        replayed_traces,
         retry_delays: Vec::new(),
     };
     crate::agent_loop::run(config, host).await;
@@ -1550,11 +1525,6 @@ struct TurnHost {
     skill: Option<skills::ActiveSkill>,
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
-    rows: Vec<ChatMessageRow>,
-    /// Images travel as images (only to a model that accepts them, and
-    /// until it rejects one in this reply).
-    images: bool,
-    app_data: Option<std::path::PathBuf>,
     tracker: TurnTracker,
     /// The `in_progress` assistant row, once the first request was
     /// accepted.
@@ -1567,16 +1537,52 @@ struct TurnHost {
 }
 
 impl TurnHost {
-    /// The request history, with or without the replayed tool traces.
-    fn history(&self, rows: &[ChatMessageRow], traces: bool) -> Vec<serde_json::Value> {
+    fn prepare_session(&mut self, rows: Vec<ChatMessageRow>) -> Session {
+        let app_data = self.app.path().app_data_dir().ok();
         let load_image = |record: &crate::attachments::AttachmentRecord| {
-            self.app_data
+            app_data
                 .as_deref()
                 .and_then(|root| crate::attachments::image_data_url(root, record))
         };
         let image_url: Option<crate::attachments::ImageLoader<'_>> =
-            if self.images { Some(&load_image) } else { None };
-        request_history(rows, traces, image_url)
+            if crate::models::catalog().is_vision(&self.model) {
+                Some(&load_image)
+            } else {
+                None
+            };
+
+        let mut offered_tools =
+            offered_tool_definitions(self.workspace.as_ref(), &self.model, self.browser_backend);
+        if self.share_offer == tools::share_artifact::ShareOffer::On {
+            offered_tools.push(tools::share_artifact::tool_definition(&self.profile_id));
+        }
+        self.has_documents = read_attachment::offer(&rows, &mut offered_tools);
+        let mut meter = usage::Meter::new(
+            &self.dir,
+            &self.profile_id,
+            self.conversation_id,
+            &self.model,
+        );
+        // Past the threshold, older documents travel as references. All
+        // projections share the same guidance, including image retries.
+        let rows = compaction::boundary::project(
+            &self.conn,
+            self.conversation_id,
+            rows,
+            meter.window,
+            |rows| {
+                let messages = self.compose(request_history(rows, true, image_url));
+                meter.measure(&request_body(&self.model, &messages, &offered_tools))
+            },
+        );
+        let mut session = Session::for_route(
+            meter,
+            self.compose(request_history(&rows, true, image_url)),
+            self.compose(request_history(&rows, false, image_url)),
+            offered_tools,
+        );
+        session.rows = rows;
+        session
     }
 
     /// Every rebuild of the request prefix goes through here, so the share
@@ -1621,18 +1627,14 @@ pub(crate) fn flush_reply(
 impl crate::agent_loop::Host for TurnHost {
     type Output = ();
 
-    fn tracker(&mut self) -> Option<&mut TurnTracker> {
-        Some(&mut self.tracker)
-    }
-
     /// Settled subagent results join the live request between rounds.
-    fn before_round(&mut self, messages: &mut Vec<serde_json::Value>) {
+    fn before_round(&mut self, session: &mut Session) {
         self.tracker.rounds += 1;
-        messages.extend(crate::subagents::drain_inbox(
+        session.messages.extend(crate::subagents::drain_inbox(
             &self.app,
             &self.conn,
             self.conversation_id,
-            &self.rows,
+            &session.rows,
         ));
     }
 
@@ -1663,10 +1665,14 @@ impl crate::agent_loop::Host for TurnHost {
         flush_reply(&self.conn, self.row, text)
     }
 
+    fn tracker(&mut self) -> Option<&mut TurnTracker> {
+        Some(&mut self.tracker)
+    }
+
     async fn dispatch(
         &mut self,
         call: &ToolCall,
-        budget: &TurnBudget,
+        budget: &crate::context::TurnBudget,
     ) -> crate::agent_loop::ToolResult {
         let tool_started = std::time::Instant::now();
         let mut screenshot = None;
@@ -1767,13 +1773,8 @@ impl crate::agent_loop::Host for TurnHost {
         self.emit_activity(None);
     }
 
-    fn prefix(&mut self, traces: bool, skipped: usize) -> Vec<serde_json::Value> {
-        self.compose(self.history(self.rows.get(skipped..).unwrap_or_default(), traces))
-    }
-
-    fn drop_images(&mut self, skipped: usize) -> Vec<(i64, String)> {
-        self.images = false;
-        turn::real_image_ids(self.rows.get(skipped..).unwrap_or_default())
+    fn text_prefix(&mut self, kept: &[ChatMessageRow], traces: bool) -> Vec<serde_json::Value> {
+        self.compose(request_history(kept, traces, None))
     }
 
     /// Remembered: later turns send these images as stand-ins instead of
@@ -1783,13 +1784,15 @@ impl crate::agent_loop::Host for TurnHost {
     }
 
     fn finish(self, outcome: crate::agent_loop::Outcome) {
-        let emit_error = |kind: ErrorKind| {
-            report_error(&self.window, &self.profile_id, self.conversation_id, kind)
-        };
-        match crate::context::finish_turn(&self.conn, self.conversation_id, &self.sources, outcome)
-        {
+        match crate::context::finish_turn(
+            &self.conn,
+            self.conversation_id,
+            &outcome.text,
+            &self.sources,
+            outcome.end,
+        ) {
             Err(kind) => {
-                emit_error(kind);
+                report_error(&self.window, &self.profile_id, self.conversation_id, kind);
                 self.tracker.finish(TurnEndReason::Error, Some(kind));
             }
             Ok((reason, error_kind)) => {

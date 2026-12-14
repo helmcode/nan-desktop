@@ -351,8 +351,9 @@ context, so the parent's history gains only the `task` call, its immediate
 - **Results** (`mod.rs`, `registry.rs`): a settled child writes a
   `subagent_result` message row (replayed to the model as a user message,
   never exported or synced) and queues it in the conversation's in-memory
-  inbox. A running parent turn drains the inbox between rounds; an idle
-  conversation reads the row on its next turn.
+  inbox. A running parent turn drains the inbox between rounds. An idle
+  conversation can wake to process the report. Reports do not count as
+  new user turns when trimming history after a context overflow.
 - **Store** (`store.rs`): `subagent_runs` in the realm's `chat.db`, one row
   per run with counters and a transcript capped at 64 KiB; rows are pruned 30
   days after their last update and deleted with their conversation.
@@ -525,8 +526,8 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   synced_at)`, `messages(id, conversation_id, role, content, model,
   media_path, created_at, status, sources, artifacts, parent_message_id,
   end_reason, tool_trace, attachments, shares, uuid, uuid_snapshot,
-  sync_position, sync_revision)` and
-  `memory_tombstones`
+  sync_position, sync_revision, synced_document)`, `attachment_trim`,
+  `subagent_runs` and `memory_tombstones`
   (`status`: `complete` default, `in_progress` while streaming — T4b;
   `sources`: JSON citation list from web search; `remote_id`/`synced_at`/
   tombstones: memory sync). `uuid` identifies a message within its
