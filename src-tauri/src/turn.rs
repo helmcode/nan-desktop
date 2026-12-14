@@ -1012,6 +1012,7 @@ mod tests {
             sources: vec![],
             artifacts: vec![],
             shares: vec![],
+            sync_revision: 0,
             parent_message_id: None,
             end_reason: None,
             tool_trace: trace.map(|t| serde_json::Value::Array(t).to_string()),

@@ -62,7 +62,7 @@ pub fn load(conn: &Connection, conversation_id: i64) -> Result<Vec<HistoryEntry>
         .prepare(
             "SELECT id, connector_calls FROM messages
              WHERE conversation_id = ?1 AND connector_calls IS NOT NULL
-             ORDER BY id",
+             ORDER BY COALESCE(sync_position, id)",
         )
         .map_err(|err| err.to_string())?;
     let rows = statement
@@ -182,6 +182,29 @@ mod tests {
         for key in ["destructive", "guarded", "allowed"] {
             assert!(!written.contains(key), "{key}");
         }
+    }
+
+    #[test]
+    fn calls_follow_sync_order_and_clear_on_edit() -> Result<(), Box<dyn std::error::Error>> {
+        let mut conn = Connection::open_in_memory()?;
+        chat_store::ensure_schema(&conn)?;
+        let conversation = chat_store::insert_conversation(&conn, "p1", "t")?;
+        let tx = conn.transaction()?;
+        for id in ["a", "b"] {
+            let reply = chat_store::insert_message(&tx, conversation, "assistant", "Done", None)?;
+            save(&tx, reply, &[event(id, CallStatus::Done)])?;
+        }
+        let mut expected = load(&tx, conversation)?;
+        let mut remote = chat_store::export_messages(&tx, conversation)?;
+        remote.reverse();
+        expected.reverse();
+        crate::message_uuid::reconcile(&tx, conversation, &remote)?;
+        assert_eq!(load(&tx, conversation)?, expected);
+
+        remote[0].content = "Edited".into();
+        crate::message_uuid::reconcile(&tx, conversation, &remote)?;
+        assert_eq!(load(&tx, conversation)?, expected[1..]);
+        Ok(())
     }
 
     #[test]

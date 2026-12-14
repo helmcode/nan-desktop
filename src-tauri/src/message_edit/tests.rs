@@ -35,6 +35,7 @@ fn reply(conn: &Connection, conv: i64, content: &str) -> i64 {
 fn edit(message_id: i64, keep: &[&str]) -> EditInput {
     EditInput {
         message_id,
+        revision: 0,
         keep_attachments: keep.iter().map(|id| id.to_string()).collect(),
     }
 }
@@ -69,21 +70,6 @@ fn synced_at(conn: &Connection, conv: i64) -> Option<String> {
     .expect("synced_at")
 }
 
-/// The conversation's messages as memory sync uploads them.
-fn remote_copy(conn: &Connection, conv: i64) -> Vec<MessageRecord> {
-    chat_store::list_messages(conn, conv)
-        .expect("list")
-        .into_iter()
-        .map(|row| MessageRecord {
-            role: row.role,
-            content: row.content,
-            model: row.model,
-            created_at: row.created_at,
-            sources: Vec::new(),
-        })
-        .collect()
-}
-
 /// Memory sync writing `records` over the conversation as a remote copy
 /// stamped `remote_updated_at`, after a snapshot that saw `seen` as the
 /// local `updated_at`.
@@ -107,18 +93,10 @@ fn write_remote(
     .expect("remote write");
 }
 
-/// The conversation rewritten from its remote copy, as memory sync does:
-/// every text row gets a new id.
-fn rewrite_from_remote(conn: &Connection, conv: i64) {
-    let records = remote_copy(conn, conv);
-    let seen = updated_at(conn, conv);
-    write_remote(conn, conv, &seen, "2099-01-01T00:00:00.000Z", &records);
-}
-
 // ---- replace_from ---------------------------------------------------------
 
 #[test]
-fn replace_from_drops_the_message_and_everything_after_it() {
+fn replace_from_drops_the_message_and_everything_after_it() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     user(&conn, conv, "u1");
     reply(&conn, conv, "r1");
@@ -126,43 +104,46 @@ fn replace_from_drops_the_message_and_everything_after_it() {
     reply(&conn, conv, "r2");
     user(&conn, conv, "u3");
 
-    let row = replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    let row = replace_from(&conn, conv, target, 0, "fixed", &[])?;
 
     assert_eq!(contents(&conn, conv), vec!["u1", "r1", "fixed"]);
     let rows = chat_store::list_messages(&conn, conv).expect("list");
     let last = rows.last().expect("row");
     assert_eq!(last.id, row);
     assert_eq!(last.role, "user");
+    Ok(())
 }
 
 #[test]
-fn replace_from_leaves_other_conversations_alone() {
+fn replace_from_leaves_other_conversations_alone() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     let other = chat_store::insert_conversation(&conn, "nan", "other").expect("other");
     let target = user(&conn, conv, "u1");
     user(&conn, other, "o1");
     reply(&conn, other, "o2");
 
-    replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "fixed", &[])?;
 
     assert_eq!(contents(&conn, other), vec!["o1", "o2"]);
+    Ok(())
 }
 
 #[test]
-fn replace_from_stores_the_attachments_on_the_new_row() {
+fn replace_from_stores_the_attachments_on_the_new_row() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     let records = vec![record("a", AttachmentKind::Text, 3, Some("abc"))];
 
-    replace_from(&conn, conv, target, "", &records).expect("replaced");
+    replace_from(&conn, conv, target, 0, "", &records)?;
 
     let rows = chat_store::list_messages(&conn, conv).expect("list");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].attachments, records);
+    Ok(())
 }
 
 #[test]
-fn replace_from_marks_the_conversation_changed_for_memory_sync() {
+fn replace_from_marks_the_conversation_changed_for_memory_sync() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     conn.execute(
@@ -171,13 +152,14 @@ fn replace_from_marks_the_conversation_changed_for_memory_sync() {
     )
     .expect("old timestamps");
 
-    replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "fixed", &[])?;
 
     assert!(updated_at(&conn, conv).as_str() > "2000-01-01T00:00:00.000Z");
+    Ok(())
 }
 
 #[test]
-fn an_edit_is_changed_for_memory_sync_even_when_the_server_clock_is_ahead() {
+fn an_edit_is_changed_for_memory_sync_even_when_the_server_clock_is_ahead() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     let ahead = "2099-01-01T00:00:00.000Z";
@@ -187,10 +169,11 @@ fn an_edit_is_changed_for_memory_sync_even_when_the_server_clock_is_ahead() {
     )
     .expect("timestamps ahead");
 
-    replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "fixed", &[])?;
 
     let synced = synced_at(&conn, conv).expect("synced_at");
     assert!(updated_at(&conn, conv) > synced);
+    Ok(())
 }
 
 #[test]
@@ -211,7 +194,8 @@ fn touching_a_conversation_moves_it_past_its_previous_timestamps() {
 }
 
 #[test]
-fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
+fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it()
+-> Result<(), Box<dyn std::error::Error>> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     reply(&conn, conv, "r1");
@@ -221,8 +205,9 @@ fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
     )
     .expect("synced");
     // Memory sync has decided the remote copy is newer than the local one.
-    let mut stale = remote_copy(&conn, conv);
+    let mut stale = chat_store::export_messages(&conn, conv)?;
     stale.push(MessageRecord {
+        uuid: uuid::Uuid::new_v4(),
         role: "user".to_string(),
         content: "from another device".to_string(),
         model: None,
@@ -232,7 +217,7 @@ fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
 
     let seen = updated_at(&conn, conv);
 
-    replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "fixed", &[])?;
     let edited_at = updated_at(&conn, conv);
     write_remote(&conn, conv, &seen, "2026-01-02T00:00:00.000Z", &stale);
 
@@ -242,10 +227,12 @@ fn a_sync_snapshot_taken_before_an_edit_does_not_overwrite_it() {
         synced_at(&conn, conv).as_deref(),
         Some("2026-01-01T00:00:00.000Z")
     );
+    Ok(())
 }
 
 #[test]
-fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp() {
+fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp()
+-> Result<(), Box<dyn std::error::Error>> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     let ahead = "2099-01-01T00:00:00.000Z";
@@ -255,9 +242,9 @@ fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp() {
     )
     .expect("server clock ahead");
     let seen = updated_at(&conn, conv);
-    let stale = remote_copy(&conn, conv);
+    let stale = chat_store::export_messages(&conn, conv)?;
 
-    replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "fixed", &[])?;
     write_remote(&conn, conv, &seen, "2099-06-01T00:00:00.000Z", &stale);
 
     assert_eq!(contents(&conn, conv), vec!["fixed"]);
@@ -266,6 +253,7 @@ fn a_sync_snapshot_taken_before_an_edit_loses_even_with_a_later_remote_stamp() {
         updated_at(&conn, conv) > synced,
         "the edit is still to upload"
     );
+    Ok(())
 }
 
 #[test]
@@ -294,9 +282,10 @@ fn a_failed_insert_leaves_the_conversation_unchanged() {
     )
     .expect("trigger");
 
-    let err = replace_from(&conn, conv, target, "fixed", &[]).expect_err("refused");
-
-    assert_eq!(err, SAVE_FAILED);
+    assert_eq!(
+        replace_from(&conn, conv, target, 0, "fixed", &[]),
+        Err(SAVE_FAILED.into())
+    );
     assert_eq!(contents(&conn, conv), vec!["u1", "r1"]);
 }
 
@@ -311,30 +300,112 @@ fn a_failed_timestamp_bump_leaves_the_conversation_unchanged() {
     )
     .expect("trigger");
 
-    let err = replace_from(&conn, conv, target, "fixed", &[]).expect_err("refused");
-
-    assert_eq!(err, SAVE_FAILED);
+    assert_eq!(
+        replace_from(&conn, conv, target, 0, "fixed", &[]),
+        Err(SAVE_FAILED.into())
+    );
     assert_eq!(contents(&conn, conv), vec!["u1", "r1"]);
     assert_eq!(updated_at(&conn, conv), before);
 }
 
 #[test]
-fn an_edit_of_a_message_rewritten_by_sync_is_refused_without_changes() {
+fn sync_rejects_an_open_edit_after_a_same_uuid_revision() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_dir, conn, conv) = db();
+    let target = user(&conn, conv, "original");
+    reply(&conn, conv, "old reply");
+    let draft = edit(target, &[]);
+    let prepared = prepare(&conn, conv, &draft, "local draft", vec![])?;
+    let mut remote = chat_store::export_messages(&conn, conv)?;
+    remote[0].content = "remote edit".into();
+    remote[1].uuid = uuid::Uuid::new_v4();
+    remote[1].content = "new reply".into();
+    write_remote(&conn, conv, &updated_at(&conn, conv), "2099-01-01", &remote);
+    let current = &chat_store::list_messages(&conn, conv)?[0];
+    assert_eq!(current.id, target);
+    assert_ne!(current.sync_revision, draft.revision);
+    assert_eq!(
+        prepare(&conn, conv, &draft, "local draft", vec![]),
+        Err(NOT_FOUND.into())
+    );
+    assert_eq!(
+        replace_from(
+            &conn,
+            conv,
+            draft.message_id,
+            draft.revision,
+            "local draft",
+            &prepared
+        ),
+        Err(NOT_FOUND.into())
+    );
+    assert_eq!(chat_store::export_messages(&conn, conv)?, remote);
+    let fresh = EditInput {
+        revision: current.sync_revision,
+        ..draft
+    };
+    let records = prepare(&conn, conv, &fresh, "fresh edit", vec![])?;
+    replace_from(&conn, conv, target, fresh.revision, "fresh edit", &records)?;
+    assert_eq!(contents(&conn, conv), ["fresh edit"]);
+    Ok(())
+}
+
+#[test]
+fn sync_title_only_allows_an_open_edit() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, conn, conv) = db();
+    let target = user(&conn, conv, "original");
+    let draft = edit(target, &[]);
+    let remote = chat_store::export_messages(&conn, conv)?;
+    chat_store::write_remote_conversation(
+        &conn,
+        Some((conv, &updated_at(&conn, conv))),
+        "nan",
+        "remote",
+        "Renamed",
+        "2026-01-01",
+        "2099-01-01",
+        &remote,
+    )?;
+    assert_eq!(
+        chat_store::list_conversations(&conn, "nan")?[0].title,
+        "Renamed"
+    );
+    let prepared = prepare(&conn, conv, &draft, "local draft", vec![])?;
+    replace_from(
+        &conn,
+        conv,
+        draft.message_id,
+        draft.revision,
+        "local draft",
+        &prepared,
+    )?;
+    assert_eq!(contents(&conn, conv), ["local draft"]);
+    Ok(())
+}
+
+#[test]
+fn an_edit_of_a_message_replaced_by_a_different_uuid_is_refused() -> rusqlite::Result<()> {
     let (_dir, conn, conv) = db();
     user(&conn, conv, "u1");
     reply(&conn, conv, "r1");
     let target = user(&conn, conv, "u2");
     reply(&conn, conv, "r2");
-    rewrite_from_remote(&conn, conv);
+    // The remote prompt has identical text but a different identity.
+    let mut records = chat_store::export_messages(&conn, conv)?;
+    records[2].uuid = uuid::Uuid::new_v4();
+    let seen = updated_at(&conn, conv);
+    write_remote(&conn, conv, &seen, "2099-01-01T00:00:00.000Z", &records);
 
-    let err = replace_from(&conn, conv, target, "fixed", &[]).expect_err("gone");
-
-    assert_eq!(err, NOT_FOUND);
+    assert_eq!(
+        replace_from(&conn, conv, target, 0, "fixed", &[]),
+        Err(NOT_FOUND.into())
+    );
     assert_eq!(contents(&conn, conv), vec!["u1", "r1", "u2", "r2"]);
+    Ok(())
 }
 
 #[test]
-fn images_and_files_of_removed_replies_stay_referenced_for_the_sweep() {
+fn images_and_files_of_removed_replies_stay_referenced_for_the_sweep() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     let image = "1b4e28ba-2fa1-41d2-883f-0016d3cca427.png";
@@ -354,11 +425,12 @@ fn images_and_files_of_removed_replies_stay_referenced_for_the_sweep() {
     };
     chat_store::set_message_artifacts(&conn, row, &[artifact]).expect("artifacts");
 
-    replace_from(&conn, conv, target, "fixed", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "fixed", &[])?;
 
     assert_eq!(contents(&conn, conv), vec!["fixed"]);
     assert!(chat_store::references_file_name(&conn, image).expect("image ref"));
     assert!(chat_store::references_file_name(&conn, file).expect("file ref"));
+    Ok(())
 }
 
 // ---- prepare ----------------------------------------------------------------
@@ -424,6 +496,7 @@ fn prepare_applies_the_file_count_cap_to_kept_and_added_together() {
     let keep: Vec<String> = original.iter().map(|r| r.id.clone()).collect();
     let input = EditInput {
         message_id: target,
+        revision: 0,
         keep_attachments: keep,
     };
 
@@ -494,7 +567,7 @@ fn prepare_accepts_kept_attachments_without_text() {
 // ---- check ------------------------------------------------------------------
 
 #[test]
-fn check_accepts_a_user_message_and_refuses_anything_else() {
+fn check_accepts_a_user_message_and_refuses_anything_else() -> Result<(), String> {
     let (_dir, conn, conv) = db();
     let target = user(&conn, conv, "u1");
     let assistant = reply(&conn, conv, "r1");
@@ -506,11 +579,12 @@ fn check_accepts_a_user_message_and_refuses_anything_else() {
             .to_string(),
         NOT_FOUND
     );
-    replace_from(&conn, conv, target, "edited", &[]).expect("replaced");
+    replace_from(&conn, conv, target, 0, "edited", &[])?;
     assert_eq!(
         split_at(&conn, conv, target).expect_err("gone").to_string(),
         NOT_FOUND
     );
+    Ok(())
 }
 
 // ---- busy -------------------------------------------------------------------

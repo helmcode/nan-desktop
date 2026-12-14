@@ -862,7 +862,7 @@ function ChatShell({
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
   const [activities, setActivities] = useState<Map<number, TurnActivity>>(() => new Map());
   const {
-    activeConvId, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
+    activeConvId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
     composerText, videoText, videoAsk, setComposer, setPlainComposer, clearVideoDraft, insertVideo, appendDictation,
   } = useComposerDrafts();
   const [chatSearch, setChatSearch] = useState("");
@@ -1117,13 +1117,6 @@ function ChatShell({
   useEffect(() => {
     activeProfileRef.current = overview.active_profile;
   }, [overview.active_profile]);
-  const activeConvRef = useRef<number | null>(activeConvId);
-  // Synced in the commit (layout effect), not after it: at boot the open
-  // conversation and its messages paint together, and a click on a file
-  // chip before passive effects ran keyed the preview to "new chat".
-  useLayoutEffect(() => {
-    activeConvRef.current = activeConvId;
-  }, [activeConvId]);
   // Round 25: videos whose turn ended while their conversation was off
   // screen are checked again (as they are now) when it comes back.
   useEffect(() => {
@@ -1195,14 +1188,19 @@ function ChatShell({
     }
   }, []);
 
+  const messageLoad = useRef(0);
   const loadMessages = useCallback(async (conversationId: number): Promise<void> => {
+    if (activeConvRef.current !== conversationId) return;
+    const request = ++messageLoad.current;
+    const isCurrent = () => activeConvRef.current === conversationId && request === messageLoad.current;
     try {
       const rows = await invoke<ChatMessageRow[]>("messages_list", { conversationId });
+      if (!isCurrent()) return;
       // A conversation still streaming (the user switched away and back)
       // shows its live draft, not the core's in-progress copy of it.
       setMessages(rowsForDisplay(rows, streamingIdsRef.current.has(conversationId)));
     } catch {
-      setMessages([]);
+      if (isCurrent()) setMessages([]);
     }
   }, []);
 
@@ -1284,6 +1282,12 @@ function ChatShell({
     settleSkillTurn(conversationId, rows);
   }, [settleSkillTurn]);
 
+  const refreshMemory = useCallback(async (): Promise<void> => {
+    await refreshConversations();
+    const current = activeConvRef.current;
+    if (current !== null) await loadMessages(current);
+  }, [refreshConversations, loadMessages]);
+
   // Account memory: reconcile with the account in the background. Silent
   // by design: any failure keeps the local copy; nothing is ever shown.
   const syncMemory = useCallback(async (): Promise<void> => {
@@ -1291,15 +1295,11 @@ function ChatShell({
     if (!profileId) return;
     try {
       const changed = await invoke<boolean>("memory_sync", { profileId });
-      if (changed) {
-        await refreshConversations();
-        const current = activeConvRef.current;
-        if (current !== null) void loadMessages(current);
-      }
+      if (changed) await refreshMemory();
     } catch {
       // Silent: memory sync never interrupts the user.
     }
-  }, [refreshConversations, loadMessages]);
+  }, [refreshMemory]);
 
   // Boot: conversations, most recent conversation open, then sync.
   useEffect(() => {
@@ -1789,7 +1789,6 @@ function ChatShell({
         return; // keep the list untouched on failure
       }
       if (activeConvRef.current === conversationId) {
-        activeConvRef.current = null;
         selectDraft(null);
         setMessages([]);
       }
@@ -1995,7 +1994,6 @@ function ChatShell({
     const created = await invoke<number>("conversation_create", { profileId });
     adoptDraft(created, activeKey);
     if (!isCurrentDraft()) return created;
-    activeConvRef.current = created;
     // Carry a preview opened on the blank chat over to the new row.
     setPreviews((prev) => {
       const pending = prev.get(NEW_CHAT_KEY);
@@ -2238,7 +2236,7 @@ function ChatShell({
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
-        ...(edit ? { edit: { messageId: edit.messageId, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
+        ...(edit ? { edit: { messageId: edit.messageId, revision: edit.revision, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
       });
       if (videoContext && !videoOverride) clearVideoDraft();
       // An edit follows a stopped or failed turn: the held queue goes out
@@ -3370,6 +3368,7 @@ function ChatShell({
           ) : (
             <Settings
               profile={activeProfile}
+              onMemoryChanged={refreshMemory}
               onReport={openFeedback}
               workspace={workspace}
               permission={permission}

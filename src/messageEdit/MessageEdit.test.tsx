@@ -302,6 +302,30 @@ describe("a refused edit", () => {
     expect((await within(editBox()).findByRole("alert")).textContent).toContain("Wait for the reply to finish");
   });
 
+  it("sends the revision seen at draft start and keeps the text on a same-ID conflict", async () => {
+    const original = { ...row(3, "user", "original"), sync_revision: 4 };
+    const revised = { ...original, content: "remote edit", sync_revision: 5 };
+    let updated = false;
+    resetTauri(handlers([original], {
+      messages_list: () => updated ? [revised, row(4, "assistant", "new reply")] : [original],
+      chat_send: () => {
+        updated = true;
+        throw "msgedit:not_found";
+      },
+    }));
+    renderApp();
+    await screen.findByText("original");
+    typeEdit(0, "my draft");
+    fireEvent.click(sendButton());
+    await screen.findByText("new reply");
+    expect(invokedWith("chat_send")[0]).toMatchObject({ edit: { messageId: 3, revision: 4 } });
+    expect((await within(editBox()).findByRole("alert")).textContent).toContain("changed on another device");
+    expect(editInput().value).toBe("my draft");
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.click(within(editBox()).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("remote edit")).toBeTruthy();
+  });
+
   it("keeps the text on screen when the message is gone from the conversation", async () => {
     // Another device rewrote the conversation: every row has a new id.
     const REWRITTEN = [row(11, "user", "hola"), row(12, "assistant", "¿Qué tal?"), row(13, "user", "adiós")];

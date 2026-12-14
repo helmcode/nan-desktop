@@ -45,6 +45,7 @@ mod links;
 mod memory;
 // Editing a sent user message: replaces it and removes every later message.
 mod message_edit;
+mod message_uuid;
 // The chat-model catalog: allowlist, capabilities and limits of each model.
 mod models;
 // Centralized notifications (NaN only): in-app channel + local images.

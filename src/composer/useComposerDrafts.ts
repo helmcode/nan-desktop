@@ -29,12 +29,19 @@ export function useComposerDrafts() {
   });
 
   const currentKey = useRef(activeKey);
-  useLayoutEffect(() => { currentKey.current = activeKey; }, [activeKey]);
+  // Message loads can finish before React commits a draft selection.
+  const activeConvRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    // Selection and the first send can commit together.
+    currentKey.current = activeKey;
+    activeConvRef.current = draft.conversationId;
+  }, [activeKey, draft.conversationId]);
   const isCurrentDraft = useCallback(() => currentKey.current === activeKey, [activeKey]);
 
   // A local key stays with the draft across its first send, even if the
   // conversation ID is later reused for a different chat.
   const selectDraft = useCallback((target: number | string | null) => {
+    activeConvRef.current = typeof target === "number" ? target : null;
     const key = `draft-${++sequence.current}`;
     setState(prev => {
       if (typeof target === "string") return { ...prev, activeKey: target };
@@ -50,6 +57,7 @@ export function useComposerDrafts() {
   }, [drafts]);
 
   const adoptDraft = useCallback((id: number, key = INITIAL.key) => {
+    if (currentKey.current === key) activeConvRef.current = id;
     setState(prev => ({
       ...prev, drafts: prev.drafts.map(item => item.key === key ? { ...item, conversationId: id } : item),
     }));
@@ -100,7 +108,7 @@ export function useComposerDrafts() {
 
   const setComposer = draft.videoAsk ? setVideoText : setPlainComposer;
   return {
-    activeConvId: draft.conversationId, activeKey, listUnsavedDrafts, selectDraft, adoptDraft, discardDraft, isCurrentDraft,
+    activeConvId: draft.conversationId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, adoptDraft, discardDraft, isCurrentDraft,
     composerText: draft.composerText, videoText: draft.videoText, videoAsk: draft.videoAsk,
     setPlainComposer, setComposer, clearVideoDraft, insertVideo, appendDictation,
   };
