@@ -1603,6 +1603,8 @@ const PRODUCED_SCAN_DEPTH: usize = 3;
 const PRODUCED_SCAN_BUDGET: usize = 5_000;
 /// Produced files reported at most per command.
 const MAX_PRODUCED: usize = 20;
+/// A coarse filesystem clock can stamp a new file slightly before command start.
+const COMMAND_MTIME_TOLERANCE: Duration = Duration::from_secs(1);
 
 /// Metadata shared by command output detection and the preview eligibility check.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -1656,6 +1658,9 @@ fn is_document_path(path: &Path) -> bool {
 }
 
 fn files_produced_by_command(before: &Writes, after: Writes, started: SystemTime) -> Writes {
+    let earliest = started
+        .checked_sub(COMMAND_MTIME_TOLERANCE)
+        .unwrap_or(started);
     // Compare across paths so a rename of an unchanged file cannot qualify.
     let previous: HashSet<_> = before.values().collect();
     let mut produced: Vec<_> = after
@@ -1663,7 +1668,7 @@ fn files_produced_by_command(before: &Writes, after: Writes, started: SystemTime
         .filter(|(path, version)| {
             // A new path may be an older file moved in from outside the scan.
             !previous.contains(version)
-                && (before.contains_key(path) || version.modified >= started)
+                && (before.contains_key(path) || version.modified >= earliest)
         })
         .collect();
     if produced.len() > MAX_PRODUCED {
@@ -3993,6 +3998,29 @@ mod tests {
         );
         let err = execute(&dir, &st, &proposal.id).expect_err("file cwd");
         assert_eq!(err.kind, "not_a_folder");
+    }
+
+    #[test]
+    fn command_outputs_tolerate_coarse_mtime_but_exclude_old_files() {
+        let started = SystemTime::UNIX_EPOCH + Duration::from_secs(600);
+        let version = |age: Duration| FileVersion {
+            modified: started - age,
+            created: None,
+            size: 1,
+            #[cfg(unix)]
+            identity: (1, 1),
+        };
+        let after = Writes::from([
+            (
+                PathBuf::from("index.html"),
+                version(Duration::from_millis(5)),
+            ),
+            (PathBuf::from("old.pdf"), version(Duration::from_secs(300))),
+        ]);
+
+        let found = files_produced_by_command(&Writes::new(), after, started);
+        assert!(found.contains_key(Path::new("index.html")));
+        assert!(!found.contains_key(Path::new("old.pdf")));
     }
 
     #[test]

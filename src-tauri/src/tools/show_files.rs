@@ -674,8 +674,10 @@ mod tests {
         file(&l.proj.join("existing.md"));
         let moved = command(&l, "mv existing.md renamed.md")?;
         assert!(moved.produced.is_empty());
-        // A hidden source is outside the command's directory scan.
-        file(&l.proj.join(".cached.md"));
+        // A hidden source is outside the scan, so its mtime must predate the tolerance.
+        fs::File::create(l.proj.join(".cached.md"))
+            .and_then(|f| f.set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .map_err(|e| e.to_string())?;
         let moved = command(&l, "mv .cached.md visible.md")?;
         assert!(moved.produced.is_empty());
         Ok(())
