@@ -343,12 +343,12 @@ describe("ConnectorsSettings", () => {
     expect(docs.querySelector(".connector-letter")?.textContent).toBe("D");
   });
 
-  it("shows the initial for services without a logo in the catalog and on saved cards", async () => {
-    current = snapshot({ connectors: [connector({ name: "Pipedrive", url: "https://mcp.pipedrive.ai/mcp" })] });
+  it.each([
+    ["in the catalog", []],
+    ["on a saved card", [connector({ name: "Pipedrive", url: "https://mcp.pipedrive.ai/mcp" })]],
+  ])("shows the initial for a service without a logo %s", async (_place, connectors) => {
+    current = snapshot({ connectors });
     renderSection();
-    const monday = await card("monday.com");
-    expect(monday.querySelector("img")).toBeNull();
-    expect(monday.querySelector(".connector-letter")?.textContent).toBe("M");
     const pipedrive = await card("Pipedrive");
     expect(pipedrive.querySelector("img")).toBeNull();
     expect(pipedrive.querySelector(".connector-letter")?.textContent).toBe("P");

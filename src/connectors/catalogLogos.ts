@@ -4,7 +4,6 @@
 // Services without a logo display their initial.
 
 import airtable from "./logos/airtable.svg";
-import asana from "./logos/asana.svg";
 import atlassian from "./logos/atlassian.svg";
 import brevo from "./logos/brevo.svg";
 import calendar from "./logos/calendar.svg";
@@ -28,12 +27,10 @@ import stripe from "./logos/stripe.svg";
 import supabase from "./logos/supabase.svg";
 import vercel from "./logos/vercel.svg";
 import vidiq from "./logos/vidiq.svg";
-import zoom from "./logos/zoom.svg";
 import type { CatalogKey } from "./catalog";
 
 export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
   airtable,
-  asana,
   atlassian,
   brevo,
   calendar,
@@ -59,5 +56,4 @@ export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
   supabase,
   vercel,
   vidiq,
-  zoom,
 };

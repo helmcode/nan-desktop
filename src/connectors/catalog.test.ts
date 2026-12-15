@@ -15,9 +15,9 @@ describe("the connector catalog", () => {
     }
   });
 
-  it("requires an OAuth client for Zoom and registers automatically for Mailchimp", () => {
-    expect(catalogEntryFor("https://mcp.zoom.us/mcp/zoom/streamable")).toMatchObject({
-      key: "zoom",
+  it("requires an OAuth client for GitHub and registers automatically for Mailchimp", () => {
+    expect(catalogEntryFor("https://api.githubcopilot.com/mcp/")).toMatchObject({
+      key: "github",
       setup: "own_client",
     });
     expect(catalogEntryFor("https://mcp.mailchimp.com/mcp")).toMatchObject({
@@ -35,7 +35,7 @@ describe("the connector catalog", () => {
 
   it("provides a logo for every service except those shown with initials", () => {
     const initials = CATALOG.filter((entry) => !CATALOG_LOGOS[entry.key]);
-    expect(initials.map((entry) => entry.key).sort()).toEqual(["monday", "pipedrive"]);
+    expect(initials.map((entry) => entry.key).sort()).toEqual(["pipedrive"]);
     expect(CATALOG_LOGOS.posthog_eu).toBe(CATALOG_LOGOS.posthog);
     expect(CATALOG_LOGOS.intercom_eu).toBe(CATALOG_LOGOS.intercom);
   });

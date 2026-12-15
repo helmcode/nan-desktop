@@ -11,7 +11,6 @@ export type CatalogKey =
   | "sheets"
   | "docs"
   | "slack"
-  | "zoom"
   | "canva"
   | "notion"
   | "atlassian"
@@ -26,8 +25,6 @@ export type CatalogKey =
   | "posthog"
   | "posthog_eu"
   | "stripe"
-  | "asana"
-  | "monday"
   | "airtable"
   | "pipedrive"
   | "intercom"
@@ -54,7 +51,6 @@ export const CATALOG: readonly CatalogEntry[] = [
     url: "https://mcp.atlassian.com/v2/mcp",
     setup: "automatic",
   },
-  { key: "monday", name: "monday.com", publisher: "monday.com", url: "https://mcp.monday.com/mcp", setup: "automatic" },
   { key: "airtable", name: "Airtable", publisher: "Airtable", url: "https://mcp.airtable.com/mcp", setup: "automatic" },
   { key: "supabase", name: "Supabase", publisher: "Supabase", url: "https://mcp.supabase.com/mcp", setup: "automatic" },
   { key: "sentry", name: "Sentry", publisher: "Sentry", url: "https://mcp.sentry.dev/mcp", setup: "automatic" },
@@ -137,14 +133,6 @@ export const CATALOG: readonly CatalogEntry[] = [
     setup: "own_client",
   },
   { key: "slack", name: "Slack", publisher: "Slack", url: "https://mcp.slack.com/mcp", setup: "own_client" },
-  {
-    key: "zoom",
-    name: "Zoom",
-    publisher: "Zoom",
-    url: "https://mcp.zoom.us/mcp/zoom/streamable",
-    setup: "own_client",
-  },
-  { key: "asana", name: "Asana", publisher: "Asana", url: "https://mcp.asana.com/v2/mcp", setup: "own_client" },
   { key: "hubspot", name: "HubSpot", publisher: "HubSpot", url: "https://mcp.hubspot.com", setup: "own_client" },
   { key: "canva", name: "Canva", publisher: "Canva", url: "https://api.canva.com/connect/v1/mcp", setup: "own_client" },
 ];
