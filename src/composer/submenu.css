@@ -7,12 +7,16 @@
   transform: rotate(-90deg);
 }
 
-/* The flyout opens beside the "+" menu, aligned with its bottom edge. */
-.submenu-flyout {
+/* The wrapper's padding bridges the gap at the full height of the flyout. */
+.submenu-flyout-wrap {
   position: absolute;
-  left: calc(100% + 0.75rem);
+  left: 100%;
   bottom: -0.35rem;
   z-index: 31;
+  padding-left: 0.75rem;
+}
+
+.submenu-flyout {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -27,16 +31,6 @@
     0 18px 48px rgba(0, 0, 0, 0.45),
     0 2px 8px rgba(0, 0, 0, 0.2);
   animation: submenu-flyout-in 0.14s ease-out;
-}
-
-/* Covers the gap to the entry, so the pointer can cross it without closing the flyout. */
-.submenu-flyout::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 100%;
-  width: 0.75rem;
 }
 
 @keyframes submenu-flyout-in {

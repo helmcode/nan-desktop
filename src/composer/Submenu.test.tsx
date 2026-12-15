@@ -2,15 +2,15 @@
 // The shared submenu of the composer's "+" menu: an entry that opens a
 // flyout by hover, click or Arrow Right, arrow keys inside it, and the
 // switch item its lists are made of.
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Submenu, SubmenuAction, SubmenuNote, SubmenuSeparator, SubmenuSwitch } from "./Submenu";
 
 afterEach(cleanup);
 
 function setup(onFirst = vi.fn(), onAction = vi.fn()) {
   const rendered = vi.fn();
-  render(
+  const { unmount } = render(
     <div role="menu">
       <Submenu icon={<svg data-testid="entry-icon" />} label="Things">
         {(focusFirst) => {
@@ -36,14 +36,42 @@ function setup(onFirst = vi.fn(), onAction = vi.fn()) {
       </Submenu>
     </div>,
   );
-  return { rendered };
+  return { rendered, unmount };
 }
 
 const entry = () => screen.getByRole("menuitem", { name: "Things" });
 const flyout = () => screen.queryByRole("menu", { name: "Things" });
+function advance(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+function setupSiblings() {
+  render(
+    <div role="menu">
+      <Submenu icon={null} label="Things">
+        {() => <SubmenuNote>First list</SubmenuNote>}
+      </Submenu>
+      <button type="button" role="menuitem">Other action</button>
+      <Submenu icon={null} label="More">
+        {() => <SubmenuNote>Second list</SubmenuNote>}
+      </Submenu>
+    </div>,
+  );
+  return screen.getByRole("menuitem", { name: "More" });
+}
 
 describe("Submenu", () => {
-  it("renders its list only once opened, and hover opens and closes it", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("renders its list only once opened and closes after the pointer stays outside", () => {
     const { rendered } = setup();
     expect(entry().getAttribute("aria-haspopup")).toBe("menu");
     expect(entry().getAttribute("aria-expanded")).toBe("false");
@@ -55,7 +83,56 @@ describe("Submenu", () => {
     expect(flyout()).not.toBeNull();
     expect(rendered).toHaveBeenLastCalledWith(false);
     fireEvent.mouseLeave(root);
+    advance(200);
+    expect(flyout()).not.toBeNull();
+    advance(100);
     expect(flyout()).toBeNull();
+  });
+
+  it("keeps the same flyout open when the pointer reaches it during the grace period", () => {
+    const onFirst = vi.fn();
+    setup(onFirst);
+    fireEvent.mouseEnter(entry());
+    const menu = screen.getByRole("menu", { name: "Things" });
+    fireEvent.mouseLeave(entry());
+    advance(200);
+    fireEvent.mouseEnter(menu);
+    advance(300);
+    expect(flyout()).toBe(menu);
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /First/ }));
+    expect(onFirst).toHaveBeenCalledOnce();
+  });
+
+  it("switches immediately to a sibling even when crossing another row", () => {
+    const sibling = setupSiblings();
+    fireEvent.mouseEnter(entry());
+    fireEvent.mouseLeave(entry(), { relatedTarget: screen.getByRole("menuitem", { name: "Other action" }) });
+    advance(100);
+    expect(flyout()).not.toBeNull();
+    fireEvent.mouseEnter(sibling);
+    expect(flyout()).toBeNull();
+    const more = screen.getByRole("menu", { name: "More" });
+    advance(300);
+    expect(screen.getByRole("menu", { name: "More" })).toBe(more);
+  });
+
+  it("only opens the last entry when both hover events arrive before a render", () => {
+    const sibling = setupSiblings();
+    act(() => {
+      fireEvent.mouseEnter(entry());
+      fireEvent.mouseLeave(entry(), { relatedTarget: sibling });
+    });
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+    expect(flyout()).toBeNull();
+  });
+
+  it("clears the pending close on unmount", () => {
+    const { unmount } = setup();
+    fireEvent.mouseEnter(entry());
+    fireEvent.mouseLeave(entry());
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("a click toggles it, and a click-opened flyout closes when the pointer leaves", () => {
@@ -66,6 +143,7 @@ describe("Submenu", () => {
     expect(flyout()).toBeNull();
     fireEvent.click(entry());
     fireEvent.mouseLeave(entry().parentElement as HTMLElement);
+    advance(300);
     expect(flyout()).toBeNull();
   });
 
@@ -86,6 +164,7 @@ describe("Submenu", () => {
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Manage" }));
     // Pointer leaving does not close a flyout opened by keyboard.
     fireEvent.mouseLeave(entry().parentElement as HTMLElement);
+    advance(300);
     expect(flyout()).not.toBeNull();
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowLeft" });
     expect(flyout()).toBeNull();
