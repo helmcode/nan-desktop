@@ -22,7 +22,6 @@ export type CatalogKey =
   | "linear"
   | "vercel"
   | "github"
-  | "figma"
   | "sentry"
   | "posthog"
   | "posthog_eu"
@@ -30,12 +29,10 @@ export type CatalogKey =
   | "asana"
   | "monday"
   | "airtable"
-  | "factorial"
   | "pipedrive"
   | "intercom"
   | "intercom_eu"
   | "google_analytics"
-  | "meta_ads"
   | "brevo"
   | "mailchimp";
 
@@ -59,7 +56,6 @@ export const CATALOG: readonly CatalogEntry[] = [
   },
   { key: "monday", name: "monday.com", publisher: "monday.com", url: "https://mcp.monday.com/mcp", setup: "automatic" },
   { key: "airtable", name: "Airtable", publisher: "Airtable", url: "https://mcp.airtable.com/mcp", setup: "automatic" },
-  { key: "figma", name: "Figma", publisher: "Figma", url: "https://mcp.figma.com/mcp", setup: "automatic" },
   { key: "supabase", name: "Supabase", publisher: "Supabase", url: "https://mcp.supabase.com/mcp", setup: "automatic" },
   { key: "sentry", name: "Sentry", publisher: "Sentry", url: "https://mcp.sentry.dev/mcp", setup: "automatic" },
   { key: "posthog", name: "PostHog", publisher: "PostHog", url: "https://mcp.posthog.com/mcp", setup: "automatic" },
@@ -71,13 +67,6 @@ export const CATALOG: readonly CatalogEntry[] = [
     setup: "automatic",
   },
   { key: "stripe", name: "Stripe", publisher: "Stripe", url: "https://mcp.stripe.com", setup: "automatic" },
-  {
-    key: "factorial",
-    name: "Factorial",
-    publisher: "Factorial",
-    url: "https://mcp.factorialhr.com",
-    setup: "automatic",
-  },
   {
     key: "pipedrive",
     name: "Pipedrive",
@@ -101,7 +90,6 @@ export const CATALOG: readonly CatalogEntry[] = [
     url: "https://mcp.mailchimp.com/mcp",
     setup: "automatic",
   },
-  { key: "meta_ads", name: "Meta Ads", publisher: "Meta", url: "https://mcp.facebook.com/ads", setup: "automatic" },
   { key: "vidiq", name: "vidIQ", publisher: "vidIQ", url: "https://mcp.vidiq.com/mcp", setup: "automatic" },
   { key: "github", name: "GitHub", publisher: "GitHub", url: "https://api.githubcopilot.com/mcp/", setup: "own_client" },
   { key: "vercel", name: "Vercel", publisher: "Vercel", url: "https://mcp.vercel.com", setup: "own_client" },

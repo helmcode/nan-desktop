@@ -35,7 +35,7 @@ describe("the connector catalog", () => {
 
   it("provides a logo for every service except those shown with initials", () => {
     const initials = CATALOG.filter((entry) => !CATALOG_LOGOS[entry.key]);
-    expect(initials.map((entry) => entry.key).sort()).toEqual(["factorial", "monday", "pipedrive"]);
+    expect(initials.map((entry) => entry.key).sort()).toEqual(["monday", "pipedrive"]);
     expect(CATALOG_LOGOS.posthog_eu).toBe(CATALOG_LOGOS.posthog);
     expect(CATALOG_LOGOS.intercom_eu).toBe(CATALOG_LOGOS.intercom);
   });

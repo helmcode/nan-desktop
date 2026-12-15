@@ -344,14 +344,14 @@ describe("ConnectorsSettings", () => {
   });
 
   it("shows the initial for services without a logo in the catalog and on saved cards", async () => {
-    current = snapshot({ connectors: [connector({ name: "Factorial", url: "https://mcp.factorialhr.com" })] });
+    current = snapshot({ connectors: [connector({ name: "Pipedrive", url: "https://mcp.pipedrive.ai/mcp" })] });
     renderSection();
     const monday = await card("monday.com");
     expect(monday.querySelector("img")).toBeNull();
     expect(monday.querySelector(".connector-letter")?.textContent).toBe("M");
-    const factorial = await card("Factorial");
-    expect(factorial.querySelector("img")).toBeNull();
-    expect(factorial.querySelector(".connector-letter")?.textContent).toBe("F");
+    const pipedrive = await card("Pipedrive");
+    expect(pipedrive.querySelector("img")).toBeNull();
+    expect(pipedrive.querySelector(".connector-letter")?.textContent).toBe("P");
   });
 
   it("shows the brand logo when available in the catalog", async () => {

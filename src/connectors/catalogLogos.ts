@@ -12,7 +12,6 @@ import canva from "./logos/canva.svg";
 import docs from "./logos/docs.svg";
 import drive from "./logos/drive.svg";
 import elevenlabs from "./logos/elevenlabs.svg";
-import figma from "./logos/figma.svg";
 import github from "./logos/github.svg";
 import gmail from "./logos/gmail.svg";
 import googleAnalytics from "./logos/googleanalytics.svg";
@@ -20,7 +19,6 @@ import hubspot from "./logos/hubspot.svg";
 import intercom from "./logos/intercom.svg";
 import linear from "./logos/linear.svg";
 import mailchimp from "./logos/mailchimp.svg";
-import metaAds from "./logos/metaads.svg";
 import notion from "./logos/notion.svg";
 import posthog from "./logos/posthog.svg";
 import sentry from "./logos/sentry.svg";
@@ -43,7 +41,6 @@ export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
   docs,
   drive,
   elevenlabs,
-  figma,
   github,
   gmail,
   google_analytics: googleAnalytics,
@@ -52,7 +49,6 @@ export const CATALOG_LOGOS: Partial<Record<CatalogKey, string>> = {
   intercom_eu: intercom,
   linear,
   mailchimp,
-  meta_ads: metaAds,
   notion,
   posthog,
   posthog_eu: posthog,
