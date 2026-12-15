@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.28 - 2026-12-15 - More connectors in the catalog
+
+### Added
+- Add more services from Settings > Connectors: Sentry, PostHog, Stripe, Airtable, Pipedrive, Intercom, Brevo and Mailchimp. PostHog and Intercom have a separate entry for accounts hosted in the EU.
+- GitHub and Google Analytics are also in the catalog. They need an OAuth client ID that you create with the service.
+
+### Fixed
+- The Connectors and Skills menus next to the message box stay open while you move the pointer to them, so you can choose an option with the mouse.
+
 ## 0.2.27 - 2026-12-14 - MCP connectors, folder skills, subagents and long conversations
 
 ### Added
