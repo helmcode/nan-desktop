@@ -19,7 +19,19 @@ export type CatalogKey =
   | "hubspot"
   | "vidiq"
   | "linear"
-  | "vercel";
+  | "vercel"
+  | "github"
+  | "sentry"
+  | "posthog"
+  | "posthog_eu"
+  | "stripe"
+  | "airtable"
+  | "pipedrive"
+  | "intercom"
+  | "intercom_eu"
+  | "google_analytics"
+  | "brevo"
+  | "mailchimp";
 
 export interface CatalogEntry {
   key: CatalogKey;
@@ -39,8 +51,43 @@ export const CATALOG: readonly CatalogEntry[] = [
     url: "https://mcp.atlassian.com/v2/mcp",
     setup: "automatic",
   },
+  { key: "airtable", name: "Airtable", publisher: "Airtable", url: "https://mcp.airtable.com/mcp", setup: "automatic" },
   { key: "supabase", name: "Supabase", publisher: "Supabase", url: "https://mcp.supabase.com/mcp", setup: "automatic" },
+  { key: "sentry", name: "Sentry", publisher: "Sentry", url: "https://mcp.sentry.dev/mcp", setup: "automatic" },
+  { key: "posthog", name: "PostHog", publisher: "PostHog", url: "https://mcp.posthog.com/mcp", setup: "automatic" },
+  {
+    key: "posthog_eu",
+    name: "PostHog (EU)",
+    publisher: "PostHog",
+    url: "https://mcp-eu.posthog.com/mcp",
+    setup: "automatic",
+  },
+  { key: "stripe", name: "Stripe", publisher: "Stripe", url: "https://mcp.stripe.com", setup: "automatic" },
+  {
+    key: "pipedrive",
+    name: "Pipedrive",
+    publisher: "Pipedrive",
+    url: "https://mcp.pipedrive.ai/mcp",
+    setup: "automatic",
+  },
+  { key: "intercom", name: "Intercom", publisher: "Intercom", url: "https://mcp.intercom.com/mcp", setup: "automatic" },
+  {
+    key: "intercom_eu",
+    name: "Intercom (EU)",
+    publisher: "Intercom",
+    url: "https://mcp.eu.intercom.com/mcp",
+    setup: "automatic",
+  },
+  { key: "brevo", name: "Brevo", publisher: "Brevo", url: "https://mcp.brevo.com/v1/brevo/mcp", setup: "automatic" },
+  {
+    key: "mailchimp",
+    name: "Mailchimp",
+    publisher: "Mailchimp",
+    url: "https://mcp.mailchimp.com/mcp",
+    setup: "automatic",
+  },
   { key: "vidiq", name: "vidIQ", publisher: "vidIQ", url: "https://mcp.vidiq.com/mcp", setup: "automatic" },
+  { key: "github", name: "GitHub", publisher: "GitHub", url: "https://api.githubcopilot.com/mcp/", setup: "own_client" },
   { key: "vercel", name: "Vercel", publisher: "Vercel", url: "https://mcp.vercel.com", setup: "own_client" },
   {
     key: "elevenlabs",
@@ -76,6 +123,13 @@ export const CATALOG: readonly CatalogEntry[] = [
     name: "Google Docs",
     publisher: "Google",
     url: "https://docsmcp.googleapis.com/mcp/v1",
+    setup: "own_client",
+  },
+  {
+    key: "google_analytics",
+    name: "Google Analytics",
+    publisher: "Google",
+    url: "https://analyticsdata.googleapis.com/mcp/v1",
     setup: "own_client",
   },
   { key: "slack", name: "Slack", publisher: "Slack", url: "https://mcp.slack.com/mcp", setup: "own_client" },

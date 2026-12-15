@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { useT } from "../i18n";
 import { matches, type CatalogEntry } from "./catalog";
-import { CATALOG_LOGOS } from "./catalogLogos";
+import { ConnectorMark } from "./ConnectorMark";
 
 export function CatalogList({
   entries,
@@ -41,7 +41,7 @@ export function CatalogList({
         {shown.map((entry) => (
           <li key={entry.key} className="connector-catalog-item">
             <span className="connector-logo-tile" aria-hidden="true">
-              <img className="connector-logo" src={CATALOG_LOGOS[entry.key]} alt="" />
+              <ConnectorMark entry={entry} />
             </span>
             <div className="connector-catalog-text">
               <span className="connector-catalog-name">{entry.name}</span>

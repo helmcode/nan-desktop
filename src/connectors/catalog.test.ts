@@ -1,22 +1,43 @@
 import { describe, expect, it } from "vitest";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
-import { CATALOG, catalogForm, matches, notAdded } from "./catalog";
+import { CATALOG, catalogEntryFor, catalogForm, matches, notAdded } from "./catalog";
+import { CATALOG_LOGOS } from "./catalogLogos";
 import { connector } from "./testData";
 
 describe("the connector catalog", () => {
   it("lists each service once, at an https address", () => {
     expect(CATALOG.length).toBeGreaterThan(0);
     expect(new Set(CATALOG.map((entry) => entry.key)).size).toBe(CATALOG.length);
-    expect(new Set(CATALOG.map((entry) => entry.url)).size).toBe(CATALOG.length);
-    for (const entry of CATALOG) expect(new URL(entry.url).protocol).toBe("https:");
+    for (const entry of CATALOG) {
+      expect(new URL(entry.url).protocol).toBe("https:");
+      expect(catalogEntryFor(entry.url)).toBe(entry);
+    }
+  });
+
+  it("requires an OAuth client for GitHub and registers automatically for Mailchimp", () => {
+    expect(catalogEntryFor("https://api.githubcopilot.com/mcp/")).toMatchObject({
+      key: "github",
+      setup: "own_client",
+    });
+    expect(catalogEntryFor("https://mcp.mailchimp.com/mcp")).toMatchObject({
+      key: "mailchimp",
+      setup: "automatic",
+    });
   });
 
   it("describes every entry in both languages", () => {
     for (const entry of CATALOG) {
-      expect(en.connectors.catalog.about[entry.key]).toBeTruthy();
-      expect(es.connectors.catalog.about[entry.key]).toBeTruthy();
+      expect(en.connectors.catalog.about[entry.key].trim()).toBeTruthy();
+      expect(es.connectors.catalog.about[entry.key].trim()).toBeTruthy();
     }
+  });
+
+  it("provides a logo for every service except those shown with initials", () => {
+    const initials = CATALOG.filter((entry) => !CATALOG_LOGOS[entry.key]);
+    expect(initials.map((entry) => entry.key).sort()).toEqual(["pipedrive"]);
+    expect(CATALOG_LOGOS.posthog_eu).toBe(CATALOG_LOGOS.posthog);
+    expect(CATALOG_LOGOS.intercom_eu).toBe(CATALOG_LOGOS.intercom);
   });
 
   it("fills the add form with the entry's name and address", () => {
