@@ -1,11 +1,11 @@
 // Defence in depth for what a notification may make the app do. The server
 // validates CTAs and image URLs (design.md §8); the renderer still refuses
-// anything that is not an in-app view, a NaN web page, or an https URL, and
-// only ever shows images the core saved locally (through the asset protocol:
+// anything that is not an in-app view, a page of the profile's web, or an
+// https URL, and only ever shows images the core saved locally (through the asset protocol:
 // the CSP allows no remote image).
 
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { NotifyCta, NotifyImage } from "./api";
+import type { NotifyCta, NotifyImage, NotifyProfile } from "./api";
 
 /** The app views a route CTA can open in place. */
 export type NotifyView = "chat" | "settings";
@@ -15,8 +15,11 @@ const APP_VIEWS: Record<string, NotifyView> = {
   "/settings": "settings",
 };
 
-/** Where routes the app has no view for open: the NaN web portal. */
-export const NAN_WEB_ORIGIN = "https://nan.builders";
+/** Where routes the app has no view for open: the profile's web. */
+const WEB_ORIGIN: Record<NotifyProfile, string> = {
+  nan: "https://nan.builders",
+  helmcode: "https://cloud.helmcode.com",
+};
 
 export type CtaTarget = { kind: "view"; view: NotifyView } | { kind: "external"; url: string };
 
@@ -42,11 +45,11 @@ function safeHttpsUrl(raw: string): string | null {
 /**
  * What activating a CTA does, or null to drop it.
  * - route: an app view the desktop has (/chat, /settings) opens in
- *   place; any other in-site path opens https://nan.builders<route> in the
- *   system browser.
+ *   place; any other in-site path opens on the profile's web in the system
+ *   browser.
  * - url: an https URL without credentials opens in the system browser.
  */
-export function resolveCta(cta: NotifyCta): CtaTarget | null {
+export function resolveCta(profile: NotifyProfile, cta: NotifyCta): CtaTarget | null {
   if (cta.kind === "route") {
     const r = cta.route;
     // "/\t/evil" or "/\\evil" could turn protocol-relative: refuse.
@@ -55,8 +58,9 @@ export function resolveCta(cta: NotifyCta): CtaTarget | null {
     }
     const view = APP_VIEWS[r];
     if (view) return { kind: "view", view };
-    const url = safeHttpsUrl(`${NAN_WEB_ORIGIN}${r}`);
-    return url && new URL(url).origin === NAN_WEB_ORIGIN ? { kind: "external", url } : null;
+    const origin = WEB_ORIGIN[profile];
+    const url = safeHttpsUrl(`${origin}${r}`);
+    return url && new URL(url).origin === origin ? { kind: "external", url } : null;
   }
   if (cta.kind === "url" && typeof cta.url === "string") {
     const url = safeHttpsUrl(cta.url);

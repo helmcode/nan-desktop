@@ -1,4 +1,4 @@
-/* Notify modal and history (NaN only). One surface, no cards on cards:
+/* Notify modal and history. One surface, no cards on cards:
    items rest on the modal separated by space and a hairline. Above the
    app's other modals (.modal-backdrop is 50): the notify modal mounts after
    an async fetch, so it is also the innermost Escape layer. */

@@ -50,7 +50,7 @@ mod message_edit;
 mod message_uuid;
 // The chat-model catalog: allowlist, capabilities and limits of each model.
 mod models;
-// Centralized notifications (NaN only): in-app channel + local images.
+// Centralized notifications (NaN and Helmcode): in-app channel + local images.
 mod notifications;
 // Native host transport to the browser extension (F1): framing, protocol,
 // the app's IPC server and the relay Chrome launches.
