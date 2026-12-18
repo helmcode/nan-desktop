@@ -1618,9 +1618,12 @@ pub(crate) struct FileVersion {
 
 impl FileVersion {
     fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(std::fs::symlink_metadata(path).ok()?)
+    }
+
+    pub(crate) fn from_metadata(meta: std::fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(path).ok()?;
         if !meta.is_file() {
             return None;
         }
@@ -1636,7 +1639,7 @@ impl FileVersion {
 
 pub(crate) type Writes = BTreeMap<PathBuf, FileVersion>;
 
-fn written_file(path: &Path) -> Writes {
+pub(crate) fn written_file(path: &Path) -> Writes {
     FileVersion::read(path)
         .map(|version| (path.to_path_buf(), version))
         .into_iter()

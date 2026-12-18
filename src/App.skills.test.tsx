@@ -476,7 +476,7 @@ describe("Save as skill", () => {
     });
   }
 
-  it("round 15 (F4): asks the model to distill the chat and opens the form with its draft when the turn ends", async () => {
+  it("round 15 (F4): keeps distilled drafts in chat and opens the editor only on request", async () => {
     resetTauri(handlers([], chatRows()));
     renderApp();
     const box = await composer();
@@ -495,6 +495,9 @@ describe("Save as skill", () => {
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
     await act(async () => emit("chat://done", { conversation_id: 7 }));
+    await screen.findByRole("button", { name: "Review and install" });
+    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
 
     expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
     expect(
@@ -591,7 +594,7 @@ describe("Save as skill", () => {
     expect(screen.queryByText("We copied the start of this chat. Review the text before saving.")).toBeNull();
   });
 
-  it("round 15 (F4): a draft from a request the user typed also opens the form; a plain turn opens nothing", async () => {
+  it("round 15 (F4): a suggested draft stays in chat until the user decides to install it", async () => {
     resetTauri(handlers([], chatRows()));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
@@ -602,14 +605,33 @@ describe("Save as skill", () => {
     await sendMessage("guarda esto como skill");
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe(distilled.title);
-    // D4: nobody pressed Save as skill, so the form says it is a proposal.
+    expect(await screen.findByText(distilled.title)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
     expect(screen.getByText("The assistant suggests saving this skill. Review it before saving.")).toBeTruthy();
     expect(
       screen.queryByText("The AI summarized this conversation as a skill. Review and adjust the text before saving."),
     ).toBeNull();
     expect(invokedWith("skills_prepare_install")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Review and install" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install and use here" }));
+    await waitFor(() => expect(invokedWith("skills_confirm_install")).toHaveLength(1));
+    expect(invokedWith("skills_confirm_install")[0]).toMatchObject({request:{conversation_id:7,connected:false}});
+    expect(invokedWith("chat_send")).toHaveLength(2);
+  });
+
+  it("offers the reviewed manifest when resources were written before the file chip limit", async () => {
+    const paths = ["assets/a.svg","assets/b.svg","assets/c.svg","SKILL.md"].map(name => "/work/demo/" + name);
+    resetTauri({ ...handlers([], [row(1,"user","Create a skill"), {
+      ...row(2,"assistant","Ready"), artifacts: paths.map(path => ({ path, kind: "file" as const })),
+    }]), skills_chat_candidates: () => [{ message_id:2, path:paths[3], resources:paths }] });
+    renderApp();
+    const button = await screen.findByRole("button", { name: "Review and install" });
+    expect(screen.getByText("demo/SKILL.md")).toBeTruthy();
+    expect(screen.queryByText("a.svg")).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(invokedWith("skills_prepare_install")[0]).toEqual({
+      request: {source:"chat",conversation_id:7,message_id:2,path:paths[3]},
+    }));
   });
 
   it("round 15 (D1): Stop cancels Save as skill: no form, no jump to Settings", async () => {

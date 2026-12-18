@@ -134,7 +134,13 @@ pub fn read_zip(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
     if meta.len() > MAX_ARCHIVE_BYTES {
         return Err(SkillError::BundleTooLarge);
     }
-    let file = std::fs::File::open(path).map_err(io)?;
+    read_archive(std::fs::File::open(path).map_err(io)?)
+}
+
+pub(crate) fn read_archive(file: std::fs::File) -> Result<Vec<BundleFile>, SkillError> {
+    if file.metadata().map_err(io)?.len() > MAX_ARCHIVE_BYTES {
+        return Err(SkillError::BundleTooLarge);
+    }
     let mut archive = zip::ZipArchive::new(file).map_err(|_| SkillError::ArchiveInvalid)?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(SkillError::TooManyFiles);

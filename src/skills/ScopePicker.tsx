@@ -39,6 +39,7 @@ type Props = {
   action?: { label: string; busyLabel: string; disabled?: boolean; destructive?: boolean };
   onScopeChange?: () => void;
   children?: ReactNode;
+  extraAction?: (scope: SkillScope) => ReactNode;
   onCancel: () => void;
   onSave: (ids: SkillScope) => void;
 };
@@ -46,7 +47,7 @@ type Props = {
 /** A null selection represents Global. An empty project selection can only
  * be confirmed by an explicit Stop action on a previously scoped skill. */
 export function ScopePicker({
-  projects, initial, multiple, busy, allowStop, action, onScopeChange, children, onCancel, onSave,
+  projects, initial, multiple, busy, allowStop, action, onScopeChange, children, extraAction, onCancel, onSave,
 }: Props) {
   const s = useScopeStrings();
   const t = useT().skills;
@@ -86,6 +87,7 @@ export function ScopePicker({
         disabled={(empty && !allowStop) || action?.disabled} onClick={() => onSave(global ? null : ids)}>
         {empty && allowStop ? t.team.stopUsing : busy ? action?.busyLabel ?? s.saving : action?.label ?? s.save}
       </button>
+      {extraAction?.(global ? null : ids)}
     </div>
   </fieldset>;
 }

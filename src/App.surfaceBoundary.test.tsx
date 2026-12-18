@@ -92,7 +92,7 @@ function setup(): void {
 }
 
 /// Chat with a PDF open in the preview pane, then "Save as skill" until the
-/// turn ends and the app switches to Settings on its own.
+/// turn ends and the user chooses to edit the draft in Settings.
 async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   await screen.findByText("weekly report please");
   messages.push(row(2, "assistant", "PDF listo.", { artifacts: [{ path: "/Users/ana/informe.pdf", kind: "file" }] }));
@@ -106,6 +106,8 @@ async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   });
   await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
   await act(async () => emit("chat://done", { conversation_id: 7 }));
+  const edit = await screen.findByRole("button", {name: "Edit"});
+  await act(async () => fireEvent.click(edit));
 }
 
 function rootRecoveryAbsent(): void {

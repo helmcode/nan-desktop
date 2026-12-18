@@ -466,6 +466,7 @@ pub fn run() {
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
+            skills::install::drafts::chat::skills_chat_candidates,
             skills::install::drafts::skills_prepare_install,
             skills::install::drafts::skills_confirm_install,
             skills::install::drafts::skills_discard_install,

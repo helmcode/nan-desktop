@@ -4,6 +4,10 @@ use super::{
     BundleFile, SkillError, SkillInput, from_input, import, install, layout, manifest, store,
 };
 use crate::skills::{blocking, scope::Scope, without_order_heading};
+use crate::tools::ToolsState;
+
+#[path = "chat/mod.rs"]
+pub(crate) mod chat;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -24,17 +28,33 @@ const MAX_DRAFTS: usize = 4;
 enum Origin {
     Folder(PathBuf),
     Archive(PathBuf),
+    Chat(std::sync::Arc<chat::Proof>),
+    FormChat(i64),
 }
 
 impl Origin {
-    fn read(&self) -> Result<Vec<BundleFile>, SkillError> {
+    fn read(&self, chat: Option<(&ToolsState, i64)>) -> Result<Vec<BundleFile>, SkillError> {
         let mut files = match self {
+            Self::FormChat(_) => return Err(SkillError::NotFound),
             Self::Folder(path) => import::read_folder(path)?,
             Self::Archive(path) => import::read_zip(path)?,
+            Self::Chat(proof) => {
+                let (tools, _) = chat
+                    .filter(|(_, id)| *id == proof.conversation())
+                    .ok_or(SkillError::NotFound)?;
+                proof.read(tools).ok_or(SkillError::NotFound)?
+            }
         };
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
     }
+}
+
+fn live_chat(dir: &Path, id: i64) -> bool {
+    crate::chat_store::open_db(dir)
+        .ok()
+        .and_then(|db| crate::chat_store::conversation_get(&db, id).ok().flatten())
+        .is_some()
 }
 
 struct Pending {
@@ -48,6 +68,7 @@ struct Pending {
 struct State {
     generation: u64,
     drafts: HashMap<String, Pending>,
+    chats: chat::Index,
 }
 
 #[derive(Default)]
@@ -72,6 +93,7 @@ impl Registry {
     pub(crate) fn clear(&self) {
         let mut state = self.lock();
         state.drafts.clear();
+        state.chats.clear();
         // Invalidate native dialogs still open during an account switch.
         state.generation = state.generation.wrapping_add(1);
     }
@@ -142,6 +164,7 @@ impl Registry {
         &self,
         dir: &Path,
         id: &str,
+        chat: Option<(&ToolsState, i64)>,
         save: impl FnOnce(Vec<BundleFile>) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut state = self.lock();
@@ -153,9 +176,20 @@ impl Registry {
             .get(id)
             .filter(|draft| draft.dir == dir)
             .ok_or("expired")?;
-        if let Some(origin) = &draft.origin
-            && !origin.read().is_ok_and(|files| files == draft.files)
-        {
+        let expected = match &draft.origin {
+            Some(Origin::Chat(proof)) => Some(proof.conversation()),
+            Some(Origin::FormChat(id)) => Some(*id),
+            _ => None,
+        };
+        if expected != chat.map(|(_, id)| id) {
+            return Err("expired".into());
+        }
+        let current = match &draft.origin {
+            Some(Origin::FormChat(id)) => live_chat(dir, *id),
+            Some(origin) => origin.read(chat).is_ok_and(|files| files == draft.files),
+            None => true,
+        };
+        if !current {
             state.drafts.remove(id);
             return Err("stale".into());
         }
@@ -168,7 +202,15 @@ impl Registry {
 #[derive(Deserialize)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Prepare {
-    Form { input: SkillInput },
+    Form {
+        input: SkillInput,
+        conversation_id: Option<i64>,
+    },
+    Chat {
+        conversation_id: i64,
+        message_id: i64,
+        path: String,
+    },
     Folder,
     Zip,
 }
@@ -177,6 +219,7 @@ pub(crate) enum Prepare {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Confirm {
     draft_id: String,
+    conversation_id: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
     project: Option<Scope>,
     connected: bool,
@@ -198,7 +241,30 @@ pub(crate) async fn skills_prepare_install(
     let dir = crate::realm::active_dir(&app).map_err(store::io)?;
     store::blocking(move || {
         let (files, origin) = match request {
-            Prepare::Form { input } => (from_input(&input)?, None),
+            Prepare::Form {
+                input,
+                conversation_id,
+            } => {
+                if conversation_id.is_some_and(|id| !live_chat(&dir, id)) {
+                    return Err(SkillError::NotFound);
+                }
+                (from_input(&input)?, conversation_id.map(Origin::FormChat))
+            }
+            Prepare::Chat {
+                conversation_id,
+                message_id,
+                path,
+            } => {
+                let proof = app
+                    .state::<Registry>()
+                    .find(&dir, conversation_id, message_id, &path)
+                    .ok_or(SkillError::NotFound)?;
+                let origin = Origin::Chat(proof);
+                (
+                    origin.read(Some((&app.state::<ToolsState>(), conversation_id)))?,
+                    Some(origin),
+                )
+            }
             Prepare::Folder | Prepare::Zip => {
                 let dialog = app.dialog().file();
                 let picked = match request {
@@ -216,7 +282,7 @@ pub(crate) async fn skills_prepare_install(
                 } else {
                     Origin::Archive(path)
                 };
-                (origin.read()?, Some(origin))
+                (origin.read(None)?, Some(origin))
             }
         };
         if crate::realm::active_dir(&app).map_err(store::io)? != dir {
@@ -237,8 +303,10 @@ pub(crate) async fn skills_confirm_install(
     blocking(
         move || {
             let dir = crate::realm::active_dir(&app)?;
+            let tools = app.state::<ToolsState>();
+            let chat = request.conversation_id.map(|id| (tools.inner(), id));
             app.state::<Registry>()
-                .consume(&dir, &request.draft_id, |files| {
+                .consume(&dir, &request.draft_id, chat, |files| {
                     if crate::realm::active_dir(&app)? != dir {
                         return Err("expired".into());
                     }

@@ -137,3 +137,31 @@
 .skill-install .skill-file small {
   flex: none;
 }
+
+.skill-chat-install {
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: .6rem;
+}
+
+.skill-chat-install .skill-scope-options {
+  justify-content: flex-start;
+  gap: .5rem;
+}
+
+.skill-chat-install .skill-scope-options:empty {
+  display: none;
+}
+
+.skill-install .skill-scope-options .skill-hint {
+  flex: 1 1 100%;
+}
+
+.chat-skill-offer {
+  margin: .75rem 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

@@ -53,3 +53,15 @@ export function useInstallDraft(sourceKey?: unknown) {
 
   return { draft, prepare, cancel, finish };
 }
+
+/** Selection is a second action after installation. An earlier confirmation
+ * must not replace a different active skill or select a now-inaccessible one. */
+export function useSelectionStillCurrent(project: string | null, grant: string | null, title: string | null) {
+  const latest = useRef({ project, grant, title });
+  useLayoutEffect(() => {
+    latest.current = { project, grant, title };
+  }, [project, grant, title]);
+  return (destination: string | null) => latest.current.title === title && (
+    destination === null || (latest.current.project === destination && !!grant && latest.current.grant === grant)
+  );
+}

@@ -118,7 +118,9 @@ import { ImageEditPanel } from "./imageEdit/ImageEditPanel";
 import { useImageEdit } from "./imageEdit/useImageEdit";
 import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
-import { SkillsView, type SkillFormDraft } from "./skills/SkillsView";
+import { ChatInstall } from "./skills/ChatInstall";
+import { useChatSkills } from "./chat/useChatSkills";
+import { SkillsView, reviewHintFor, type SkillFormDraft } from "./skills/SkillsView";
 import { ConnectorsSettings } from "./connectors/ConnectorsSettings";
 import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
 import { useConnectorCalls } from "./connectors/useConnectorCalls";
@@ -2726,7 +2728,7 @@ function ChatShell({
   useEffect(() => {
     if (activeConvId === null || streamingIds.has(activeConvId)) return;
     const draft = readySkillDrafts.get(activeConvId);
-    if (!draft) return;
+    if (!draft || draft.distilled) return;
     setReadySkillDrafts((prev) => {
       const next = new Map(prev);
       next.delete(activeConvId);
@@ -2962,6 +2964,15 @@ function ChatShell({
     target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
 
+  const { candidates, chatProps, suggestion, dismiss } = useChatSkills({
+    messages, activeConvId, activeConvRef, streamingActive, projectId, grantId, activeSkill,
+    readySkillDrafts, setReadySkillDrafts,
+    installed(skill, destination, use) {
+      if (destination) projectSkills.refresh();
+      else setSkills(prev => upsertSkill(prev, skill));
+      if (use) activateSkill(skill);
+    },
+  });
   const renderMessage = (m: ChatMessageRow): ReactNode => {
     if (m.role === RESULT_ROLE) return null;
     if (m.role !== "assistant") {
@@ -3003,7 +3014,8 @@ function ChatShell({
       );
     }
     const visible = stripToolMarkup(m.content);
-    const files = messageFiles(m.artifacts);
+    const offers = candidates.filter(c => c.message_id === m.id && m.role === "assistant");
+    const files = messageFiles(m.artifacts, offers);
     // Only the latest reply offers to continue, and not while a reply runs.
     // A queued message about to go out replaces it too.
     const offerContinue =
@@ -3056,6 +3068,12 @@ function ChatShell({
         <SharedLinkCards links={m.shares ?? []} />
         <VideoChips ids={files.videos} titles={videoTitles} onOpen={openVideoPreview} />
         <FileChips paths={files.chips} onOpen={openFilePreview} onShare={artifactsOn ? openShare : undefined} />
+        {chatProps && offers.filter(c => files.chips.includes(c.path)).map(candidate => (
+          <section className="chat-skill-offer" key={candidate.path}>
+            <strong title={candidate.path}>{candidate.path.split(/[\\/]/).slice(-2).join("/")}</strong>
+            <ChatInstall candidate={candidate} {...chatProps} />
+          </section>
+        ))}
         {VOICE_UI && visible.trim().length > 0 && (
           <div className="msg-actions">
             <button
@@ -3536,6 +3554,13 @@ function ChatShell({
                     {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
                 ))}
+                {chatProps && suggestion && (
+                  <section className="chat-skill-offer">
+                    <p className="skill-hint">{reviewHintFor(t.skills, suggestion)}</p>
+                    <ChatInstall {...chatProps} input={suggestion} onDismiss={dismiss}
+                      onEdit={() => { dismiss(); openSkills(suggestion); }} />
+                  </section>
+                )}
                 <ApprovalCards
                   cards={placed.tail}
                   onRespond={respondApproval}
