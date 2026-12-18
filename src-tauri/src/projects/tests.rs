@@ -1,0 +1,113 @@
+use super::*;
+use crate::tools::grants::{GrantScope, default_store, save};
+use std::error::Error;
+
+fn request(project: &str, grant: Option<&str>) -> FolderBinding {
+    FolderBinding {
+        profile_id: "nan".into(),
+        project_id: project.into(),
+        grant_id: grant.map(str::to_owned),
+    }
+}
+
+fn grant(root: &Path, id: &str) -> std::io::Result<Grant> {
+    let path = root.with_file_name(id);
+    std::fs::create_dir(&path)?;
+    Ok(Grant {
+        id: id.into(),
+        profile_id: "nan".into(),
+        canonical_path: path.canonicalize()?,
+        granted_at: "2026-01-01".into(),
+        scope: GrantScope::Folder,
+    })
+}
+
+#[test]
+fn projects_keep_independent_folders_across_reopens_and_unlink_without_revoking()
+-> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let app = root.path().join("app");
+    let dir = app.as_path();
+    let mut store = default_store();
+    let first = grant(dir, "first")?;
+    let second = grant(dir, "second")?;
+    store.grants = vec![first.clone(), second.clone()];
+    save(dir, &store)?;
+    bind(dir, request("one", Some("first")))?;
+    bind(dir, request("two", Some("first")))?;
+    bind(dir, request("one", Some("second")))?;
+    let conn = crate::chat_store::open_db(dir)?;
+    assert_eq!(resolve_folder(dir, &conn, "nan", "one")?, Some(second));
+    assert_eq!(resolve_folder(dir, &conn, "nan", "two")?, Some(first));
+    assert_eq!(resolve_folder(dir, &conn, "helmcode", "one")?, None);
+    bind(dir, request("one", None))?;
+    assert_eq!(resolve_folder(dir, &conn, "nan", "one")?, None);
+    assert_eq!(grants::load_or_seed(dir)?, store);
+    Ok(())
+}
+
+#[test]
+fn rejects_stale_or_broad_grants_without_losing_the_previous_binding() -> Result<(), Box<dyn Error>>
+{
+    let root = tempfile::tempdir()?;
+    let app = root.path().join("app");
+    let dir = app.as_path();
+    let mut store = default_store();
+    let original = grant(dir, "folder")?;
+    let mut wide = grant(dir, "wide")?;
+    wide.scope = GrantScope::ComputerWide;
+    let mut foreign = grant(dir, "other")?;
+    foreign.profile_id = "helmcode".into();
+    store.grants = vec![
+        original.clone(),
+        wide,
+        foreign,
+        grant(dir, "session-tmp-fake")?,
+    ];
+    save(dir, &store)?;
+    assert!(bind(dir, request("", Some("folder"))).is_err());
+    bind(dir, request("one", Some("folder")))?;
+    for invalid in ["wide", "other", "gone", "session-tmp-fake", ""] {
+        assert!(bind(dir, request("one", Some(invalid))).is_err());
+    }
+    let conn = crate::chat_store::open_db(dir)?;
+    assert_eq!(
+        resolve_folder(dir, &conn, "nan", "one")?,
+        Some(original.clone())
+    );
+    save(dir, &default_store())?;
+    assert_eq!(resolve_folder(dir, &conn, "nan", "one")?, None);
+    save(dir, &store)?;
+    std::fs::remove_dir(original.canonical_path)?;
+    assert_eq!(resolve_folder(dir, &conn, "nan", "one")?, None);
+    bind(dir, request("one", None))?;
+    Ok(())
+}
+
+#[test]
+fn resolves_only_the_current_grant_and_bounds_input() -> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let app = root.path().join("app");
+    let dir = app.as_path();
+    let mut store = default_store();
+    store.grants.push(grant(dir, "folder")?);
+    save(dir, &store)?;
+    assert_eq!(resolve_id(dir, request("one", None))?, None);
+    bind(dir, request("one", Some("folder")))?;
+    assert_eq!(
+        resolve_id(dir, request("one", None))?.as_deref(),
+        Some("folder")
+    );
+    assert_eq!(
+        resolve_id(dir, request("one", Some("folder")))?.as_deref(),
+        Some("folder")
+    );
+    assert_eq!(resolve_id(dir, request("one", Some("old")))?, None);
+    let long = "x".repeat(129);
+    assert!(resolve_id(dir, request(&long, None)).is_err());
+    assert!(resolve_id(dir, request("one", Some(&long))).is_err());
+    assert!(bind(dir, request("one", Some(&long))).is_err());
+    save(dir, &default_store())?;
+    assert_eq!(resolve_id(dir, request("one", None))?, None);
+    Ok(())
+}

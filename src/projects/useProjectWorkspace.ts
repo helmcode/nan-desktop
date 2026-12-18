@@ -1,0 +1,96 @@
+import { useMemo, useState, useLayoutEffect, useRef, useEffect } from "react";
+import { readProjects, writeProjects, type Project } from "./store";
+import { projectScope, activeProject, effectiveFolders, markProject, type Choices } from "./workspace";
+import { resolveFolder, bindFolder, createChat } from "./api";
+
+function readChoices(key: string): Choices {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return data && typeof data === "object" ? data : {};
+  } catch { return {}; }
+}
+
+export function useProjectWorkspace(profile: string | null, realm: string, org: string | undefined,
+  chat: number | null, reportError: () => void) {
+  const scope = projectScope(profile, realm, org);
+  const key = "helmcode.projectContext.v1:" + profile + ":" + scope;
+  const [revision, setRevision] = useState(0);
+  const [state, setState] = useState(() => ({key, choices: readChoices(key)}));
+  const choices = state.key === key ? state.choices : readChoices(key);
+  const rows = useMemo(() => profile && scope ? readProjects(profile, scope) ?? [] : [], [profile, scope, revision]);
+  const project = activeProject(rows, chat, choices);
+
+  const live = useRef("");
+  const latest = useRef(choices);
+  const error = useRef(reportError);
+  useLayoutEffect(() => {
+    live.current = key;
+    latest.current = choices;
+    error.current = reportError;
+    return () => { live.current = ""; };
+  });
+  const [verified, setVerified] = useState("");
+  const id = project?.id;
+  const grant = project?.folderGrantId;
+  const token = JSON.stringify([key, id, grant, revision, chat]);
+  useEffect(() => {
+    let current = true;
+    setVerified("");
+    if (profile && id && grant) {
+      void resolveFolder(profile, id).then(value => {
+        if (current && value === grant) setVerified(token);
+      }).catch(() => { if (current) error.current(); });
+    }
+    return () => { current = false; };
+  }, [profile, id, grant, token]);
+
+  function remember(next: Choices) {
+    if (live.current !== key) return;
+    latest.current = next;
+    setState({key, choices: next});
+    try { localStorage.setItem(key, JSON.stringify(next)); } catch { reportError(); }
+  }
+
+  function changed(_before: Project[], after: Project[]) {
+    setRevision(n => n + 1);
+    if (!profile || !scope) return;
+    const kept: Choices = {};
+    for (const id of Object.keys(choices).map(Number)) {
+      if (activeProject(after, id, choices)) kept[id] = choices[id];
+    }
+    remember(kept);
+  }
+
+  function open(id: number, target: Project) {
+    remember(markProject(latest.current, id, target));
+  }
+
+  async function start(target: Project, select: (id: number) => void) {
+    if (!profile || !scope) return;
+    try {
+      const id = await createChat(profile);
+      if (live.current !== key) return;
+      const current = readProjects(profile, scope);
+      if (!current?.some(p => p.id === target.id)) return reportError();
+      const next = current.map(p => p.id !== target.id ? p : {
+        ...p, links: [...p.links, {kind:"chat" as const, id:String(id)}],
+      });
+      if (!writeProjects(profile, scope, next)) return reportError();
+      setRevision(n => n + 1);
+      open(id, target);
+      select(id);
+    } catch { if (live.current === key) reportError(); }
+  }
+
+  function manual(ids: string[]) {
+    const grant = project?.folderGrantId;
+    if (verified !== token || !grant || !project || chat === null) return ids;
+    remember(markProject(choices, chat, project, ids.includes(grant)));
+    return ids.filter(id => id !== grant);
+  }
+
+  const bind = (id: string, grant: string | null) => profile && scope
+    ? bindFolder(profile, id, grant) : Promise.reject(new Error("No active account"));
+  return { project, bind, revision, changed, open, start, manual,
+    folders: (ids: string[]) => effectiveFolders(ids, verified === token ? project : undefined, chat === null ? undefined : choices[chat]) };
+}

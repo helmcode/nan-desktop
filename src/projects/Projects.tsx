@@ -6,7 +6,7 @@ import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconArrowLeft, IconFolder, IconPlus, IconX } from "../icons";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
-import type { ChatMessageRow, ConversationView } from "../types";
+import type { ChatMessageRow, ConversationView, GrantView } from "../types";
 import { videoList } from "../video/api";
 import { hasProjectTitle, kinds, type Kind, type Project } from "./store";
 import { useProjectStrings } from "./strings";
@@ -18,9 +18,15 @@ type Props = {
   orgId?: string;
   chats: ConversationView[];
   activeChat: number | null;
+  initialProjectId?: string;
   onFile?: (path: string, conversationId: number) => void;
   onVideo: (id: string) => void;
-  onChat: (id: number) => void;
+  folders?: GrantView[];
+  onAddFolder?: () => Promise<GrantView | null>;
+  onBindFolder?: (id: string, grantId: string | null) => Promise<void>;
+  folderError?: boolean;
+  onNewChat?: (project: Project) => void;
+  onChat: (id: number, project: Project) => void;
   onClose: () => void;
 };
 
@@ -94,25 +100,30 @@ export function Projects(props: Props) {
   return <ProjectLibrary key={library.key} {...props} />;
 }
 
-function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile, onClose }: Props) {
+function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile, onClose,
+  initialProjectId, folders = [], onAddFolder, onBindFolder, folderError, onNewChat }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const { projects, save } = useProjectLibrary()!;
-  const [id, setId] = useState<string | null>(null);
+  const [id, setId] = useState<string | null>(initialProjectId ?? null);
   const project = projects?.find(p => p.id === id);
   const [action, setAction] = useState<"name" | "delete" | Kind | null>(null);
-  const [name, setName] = useState("");
-  const [saveError, setSaveError] = useState(false);
+  const available = folders.filter(folder => folder.profile_id === profileId && folder.scope === "folder");
+  const workingFolder = available.find(folder => folder.id === project?.folderGrantId);
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const binding = useRef(false);
   const [selected, setSelected] = useState(activeChat);
   const [image, setImage] = useState<Item | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const source = chats.find(c => c.id === selected)?.id ?? chats[0]?.id;
   const media = useMedia(profileId, project, action === "image" || action === "file" ? source : undefined, chats);
-  const cancel = () => { setSaveError(false); setAction(null); };
+  const cancel = () => { setSaveError(""); setAction(null); };
   const show = (next: string | null) => { cancel(); setId(next); };
   const back = () => project ? show(null) : onClose();
   useEscape(!image, e => {
     e.preventDefault();
+    if (binding.current) return;
     if (action) cancel();
     else back();
   });
@@ -122,13 +133,34 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
     <p role="alert">{s.readError}</p>
   </section>;
 
-  const persist = (next: Project[], target = id) => {
-    if (!save(next)) { setSaveError(true); return; }
-    show(target);
+  const persist = async (next: Project[], target = id) => {
+    if (binding.current) return;
+    const projectId = project?.id ?? target;
+    const before = project?.folderGrantId ?? null;
+    const after = next.find(row => row.id === projectId)?.folderGrantId ?? null;
+    if (!onBindFolder || !projectId || before === after) {
+      if (save(next)) show(target);
+      else setSaveError(s.saveError);
+      return;
+    }
+    binding.current = true;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onBindFolder(projectId, after);
+      if (save(next)) show(target);
+      else {
+        await onBindFolder(projectId, before);
+        setSaveError(s.saveError);
+      }
+    } catch {
+      setSaveError(s.bindError);
+    } finally {
+      binding.current = false;
+      setSaving(false);
+    }
   };
   const update = (item: Project) => persist(projects.map(p => p.id === item.id ? item : p));
-  const title = name.trim();
-  const duplicate = hasProjectTitle(projects, title, id);
   const items: Record<Kind, Item[]> = {
     project: projects.filter(p => p.id !== id),
     chat: chats.map(c => ({ id: String(c.id), title: c.title || t.sidebar.newChat })),
@@ -141,7 +173,7 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
     ((picker !== "image" && picker !== "file") || item.id.startsWith(source + ":")) &&
     !project?.links.some(link => link.kind === picker && link.id === item.id)) : [];
 
-  return <section className="projects" aria-label={s.title}>
+  return <section className="projects" aria-label={s.title} aria-busy={saving} inert={saving}>
     <div className="projects-body">
       <button className="btn btn-ghost btn-sm" onClick={back}>
         <IconArrowLeft size={15} />{project ? s.all : t.settings.back}
@@ -150,29 +182,21 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
         <h1>{project?.title ?? s.title}</h1>
         {!action && <>
           <button className={project ? "btn btn-secondary btn-sm" : "btn btn-primary"}
-            onClick={() => { setName(project?.title ?? ""); setAction("name"); }}>
-            {project ? t.sidebar.rename : <><IconPlus size={16} />{s.add}</>}
+            onClick={() => setAction("name")}>
+            {project ? s.edit : <><IconPlus size={16} />{s.add}</>}
           </button>
           {project && <button className="btn btn-ghost btn-sm" onClick={() => setAction("delete")}>{s.remove}</button>}
         </>}
       </header>
-      {action === "name" && <form className="projects-row projects-panel" onSubmit={e => {
-        e.preventDefault();
-        if (!title || duplicate) return;
-        if (project) update({ ...project, title });
-        else {
-          const created = { id: crypto.randomUUID(), title, links: [] };
-          persist([created, ...projects], created.id);
-        }
-      }}>
-        <label>{s.name}
-          <input autoFocus maxLength={100} value={name} onChange={e => setName(e.target.value)} />
-        </label>
-        <button className="btn btn-primary" disabled={!title || duplicate}>{project ? s.save : s.create}</button>
-        <button className="btn btn-secondary" type="button" onClick={cancel}>{s.cancel}</button>
-        {duplicate && <p role="alert">{s.duplicate}</p>}
-      </form>}
-      {saveError && <p role="alert" className="inline-error">{s.saveError}</p>}
+      {action === "name" && <ProjectForm project={project} projects={projects} folders={available} saving={saving} folderError={folderError}
+        onAddFolder={onAddFolder} cancel={cancel} submit={(title, folderGrantId) => {
+          if (project) update({ ...project, title, folderGrantId });
+          else {
+            const created = { id: crypto.randomUUID(), title, folderGrantId, links: [] };
+            persist([created, ...projects], created.id);
+          }
+        }} />}
+      {saveError && <p role="alert" className="inline-error">{saveError}</p>}
       {!project ? <>
         {!projects.length && <p>{s.empty}</p>}
         <div className="projects-grid">
@@ -191,7 +215,14 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
             {s.confirm}
           </button>
         </div>}
+        {!action && project.folderGrantId && <div className="project-folder">
+          <IconFolder size={16} />
+          <span>{workingFolder?.canonical_path ?? s.unavailableFolder}</span>
+        </div>}
         {!action && <div className="projects-row">
+          {onNewChat && <button className="btn btn-primary btn-sm" onClick={() => onNewChat(project)}>
+            <IconPlus size={14} />{t.sidebar.newChat}
+          </button>}
           {kinds.filter(kind => kind !== "file" || onFile).map(kind => <button className="btn btn-secondary btn-sm" key={kind} onClick={() => setAction(kind)}>
             <IconPlus size={14} />{s.link[kind]}
           </button>)}
@@ -226,7 +257,7 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
                 if (!item) return;
                 switch (link.kind) {
                   case "project": show(item.id); break;
-                  case "chat": onChat(Number(item.id)); break;
+                  case "chat": onChat(Number(item.id), project); break;
                   case "video": onVideo(item.id); break;
                   case "file": if (item.path) onFile?.(item.path, Number(item.id.split(":")[0])); break;
                   case "image": opener.current = e.currentTarget; setImage(item); break;
@@ -247,4 +278,71 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
     {image?.path && <ImageLightbox path={image.path} label={image.title}
       onClose={() => { setImage(null); opener.current?.focus(); }} />}
   </section>;
+}
+
+type ProjectFormProps = {
+  project?: Project;
+  projects: Project[];
+  folders: GrantView[];
+  onAddFolder?: Props["onAddFolder"];
+  folderError?: boolean;
+  saving: boolean;
+  cancel: () => void;
+  submit: (title: string, folderGrantId?: string) => void;
+};
+
+function ProjectForm({ project, projects, folders, onAddFolder, saving, folderError, cancel, submit }: ProjectFormProps) {
+  const s = useProjectStrings();
+  const [name, setName] = useState(project?.title ?? "");
+  const [folderId, setFolderId] = useState(project?.folderGrantId ?? "");
+  const [picked, setPicked] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [error, setError] = useState(false);
+  const title = name.trim();
+  const duplicate = hasProjectTitle(projects, title, project?.id);
+  const unavailable = !!folderId && !folders.some(f => f.id === folderId);
+  const disabled = saving || !title || duplicate || choosing || (unavailable && folderId !== project?.folderGrantId);
+
+  async function choose() {
+    setError(false);
+    setPicked(false);
+    setChoosing(true);
+    try {
+      const folder = await onAddFolder?.();
+      if (folder?.scope === "folder") setFolderId(folder.id);
+    } catch {
+      setError(true);
+    } finally {
+      setPicked(true);
+      setChoosing(false);
+    }
+  }
+
+  return <form className="projects-panel project-form" onSubmit={e => {
+    e.preventDefault();
+    if (!disabled) submit(title, folderId || undefined);
+  }}>
+    <label>{s.name}
+      <input autoFocus maxLength={100} value={name} onChange={e => setName(e.target.value)} />
+    </label>
+    {duplicate && <p role="alert">{s.duplicate}</p>}
+    <div className="projects-row">
+      <label>{s.folder}
+        <select value={folderId} disabled={choosing} onChange={e => { setError(false); setPicked(false); setFolderId(e.target.value); }}>
+          <option value="">{s.noFolder}</option>
+          {unavailable && <option value={folderId} disabled>{s.unavailableFolder}</option>}
+          {folders.map(f => <option key={f.id} value={f.id}>{f.canonical_path}</option>)}
+        </select>
+      </label>
+      {onAddFolder && <button type="button" className="btn btn-secondary" disabled={choosing} onClick={choose}>
+        <IconFolder size={15} />{s.choose}
+      </button>}
+    </div>
+    {(error || (picked && folderError)) && <p role="alert" className="inline-error">{s.folderError}</p>}
+    {folderId && !unavailable && <p>{s.folderHint}</p>}
+    <div className="projects-row">
+      <button className="btn btn-primary" disabled={disabled}>{project ? s.save : s.create}</button>
+      <button className="btn btn-secondary" type="button" onClick={cancel}>{s.cancel}</button>
+    </div>
+  </form>;
 }

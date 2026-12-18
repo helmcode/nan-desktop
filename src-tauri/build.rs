@@ -31,6 +31,8 @@ const APP_COMMANDS: &[&str] = &[
     "memory_settings_get",
     "memory_set_mode",
     "memory_sync",
+    "projects_bind_folder",
+    "projects_resolve_folder",
     "skills_list",
     "skills_unreadable",
     "skills_create",

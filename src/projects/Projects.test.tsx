@@ -80,7 +80,7 @@ it("persists projects by profile and realm, rejects blank or duplicate names and
   expect(screen.queryByRole("button", { name: "Beta" })).toBeNull();
   click("Alpha");
   click("Alpha");
-  click("Rename");
+  click("Edit project");
   nameProject("Gamma");
   click("Save");
   view.unmount();
@@ -115,7 +115,7 @@ it("folds case when renaming a project and excludes its own title", () => {
   create("Straße");
   click("All projects");
   create("Beta");
-  click("Rename");
+  click("Edit project");
   nameProject(" STRASSE ");
   expect(button("Save").hasAttribute("disabled")).toBe(true);
   nameProject("BETA");
@@ -142,7 +142,7 @@ it("links and opens chats, videos and chat images without persisting paths or me
   expect(within(screen.getByRole("dialog")).getByRole("img").getAttribute("src")).toContain("sun.png");
   fireEvent.keyDown(document, { key: "Escape" });
   click("Marketing");
-  expect(openChat).toHaveBeenCalledWith(8);
+  expect(openChat).toHaveBeenCalledWith(8, expect.objectContaining({ title: "Launch" }));
   click("Ad");
   expect(openVideo).toHaveBeenCalledWith("v1");
   click("Unlink Ad");
@@ -202,6 +202,7 @@ it("separates the same Helmcode account's projects by current organization even 
   second.unmount();
   signIn("00000000-0000-0000-0000-000000000000");
   fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
+  await screen.findByRole("button", { name: "Try again" });
   expect(screen.queryByRole("button", { name: "New project" })).toBeNull();
   expect(screen.queryByText("Private campaign")).toBeNull();
   resetTauri({ artifacts_request: () => ({ status: 200, body: { orgId: "d904d133-a4c4-48ac-9af7-10e369fbc098" } }) });
@@ -249,4 +250,124 @@ it("resolves linked web pages and documents from the original message even after
   fireEvent.click(await screen.findByRole("button", { name: "Unlink Unavailable file" }));
   expect(readProjects("nan", "ana")?.[0].links).toEqual([]);
   vi.unstubAllGlobals();
+});
+
+const grant = { id: "g1", granted_at: "", profile_id: "nan", canonical_path: "/work/campaign", scope: "folder" } as const;
+
+it("stores only the project folder grant and starts chats with that project", () => {
+  const onNewChat = vi.fn();
+  const view = render(<I18nProvider initial="en">
+    <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} onNewChat={onNewChat}
+      folders={[grant, { ...grant, scope: "computer_wide", id: "g2", canonical_path: "/home" },
+        { ...grant, profile_id: "helmcode", id: "g3", canonical_path: "/private" }]}
+      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+  </I18nProvider>);
+  click("New project");
+  nameProject("Campaign");
+  expect(screen.getAllByRole("option").map(o => o.textContent)).toEqual(["No folder", grant.canonical_path]);
+  fireEvent.change(screen.getByRole("combobox", { name: "Working folder" }), { target: { value: grant.id } });
+  click("Create");
+  const saved = readProjects("nan", "ana")?.[0];
+  expect(saved?.folderGrantId).toBe(grant.id);
+  expect(JSON.stringify(saved)).not.toContain(grant.canonical_path);
+  expect(screen.getByText(grant.canonical_path)).toBeTruthy();
+  click("New chat");
+  expect(onNewChat).toHaveBeenCalledWith(saved);
+  view.unmount();
+  setup("ana", "nan");
+  click("Campaign");
+  expect(screen.getByText("Folder unavailable")).toBeTruthy();
+  click("Edit project");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
+  click("Save");
+  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBeUndefined();
+});
+
+it("can choose a new folder for an existing project and cancel without changing the saved project", async () => {
+  const onAddFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(grant);
+  const props = { realm: "ana", profileId: "nan", chats, activeChat: 8, onAddFolder,
+    onVideo: openVideo, onChat: openChat, onClose: vi.fn() };
+  const view = render(<I18nProvider initial="en"><Projects {...props} folders={[]} /></I18nProvider>);
+  create("Campaign");
+  click("Edit project");
+  click("Choose folder…");
+  await vi.waitFor(() => expect(button("Choose folder…").hasAttribute("disabled")).toBe(false));
+  click("Cancel");
+  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBeUndefined();
+  click("Edit project");
+  click("Choose folder…");
+  view.rerender(<I18nProvider initial="en"><Projects {...props} folders={[grant]} /></I18nProvider>);
+  await screen.findByDisplayValue(grant.canonical_path);
+  click("Save");
+  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBe(grant.id);
+});
+
+function bindingForm(bind: (id: string, grantId: string | null) => Promise<void>, folderError = false) {
+  render(<I18nProvider initial="en">
+    <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} folders={[grant]}
+      onAddFolder={async () => null} onBindFolder={bind} folderError={folderError} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+  </I18nProvider>);
+  click("New project");
+  nameProject("Campaign");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: grant.id } });
+}
+
+it("waits for one binding before saving, skips unchanged bindings and unbinds on deletion", async () => {
+  let finish = () => {};
+  const bind = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
+    .mockResolvedValue(undefined);
+  bindingForm(bind);
+  click("Create");
+  click("Create");
+  expect(bind).toHaveBeenCalledTimes(1);
+  expect(readProjects("nan", "ana")).toEqual([]);
+  finish();
+  await screen.findByRole("button", { name: "Edit project" });
+  const projectId = readProjects("nan", "ana")?.[0].id;
+  expect(bind).toHaveBeenCalledWith(projectId, grant.id);
+  click("Edit project");
+  nameProject("Campaign 2");
+  click("Save");
+  expect(readProjects("nan", "ana")?.[0].title).toBe("Campaign 2");
+  expect(bind).toHaveBeenCalledTimes(1);
+  click("Delete project");
+  click("Delete");
+  await screen.findByRole("button", { name: "New project" });
+  expect(bind).toHaveBeenLastCalledWith(projectId, null);
+  expect(readProjects("nan", "ana")).toEqual([]);
+});
+
+it("leaves a rejected binding editable and does not persist it", async () => {
+  bindingForm(vi.fn().mockRejectedValue(Error("revoked")));
+  click("Create");
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(button("Create")).toBeTruthy();
+  expect(readProjects("nan", "ana")).toEqual([]);
+});
+
+it.each([false, true])("reports storage failure and a failed restore (%s)", async restoreFails => {
+  const bind = vi.fn().mockResolvedValue(undefined);
+  bindingForm(bind);
+  click("Create");
+  await screen.findByRole("button", { name: "Edit project" });
+  const projectId = readProjects("nan", "ana")?.[0].id;
+  click("Edit project");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
+  if (restoreFails) bind.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("grant revoked"));
+  vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw Error("full"); });
+  click("Save");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(restoreFails ? "working folder" : "available space");
+  expect(button("Save").hasAttribute("disabled")).toBe(false);
+  expect(bind.mock.calls).toEqual([[projectId, grant.id], [projectId, null], [projectId, grant.id]]);
+  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBe(grant.id);
+});
+
+it("shows picker failures only after choosing a folder", async () => {
+  bindingForm(vi.fn(), true);
+  expect(screen.queryByRole("alert")).toBeNull();
+  click("Choose folder…");
+  expect((await screen.findByRole("alert")).textContent).toContain("folder");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
+  expect(screen.queryByRole("alert")).toBeNull();
 });
