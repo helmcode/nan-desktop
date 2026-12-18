@@ -49,7 +49,8 @@ pub const CACHE_DIR: &str = "skills-cache";
 pub const INDEX_FILE: &str = "index.json";
 /// Index schema version; anything else is reset (a cache, never data),
 /// except the previous versions, which are migrated (see [`migrate_index`]).
-pub const INDEX_VERSION: u32 = 3;
+pub const INDEX_VERSION: u32 = 4;
+const INDEX_VERSION_V3: u32 = 3;
 /// The index before skills were in use only after "Use": every cached
 /// bundle had been downloaded by the sync.
 const INDEX_VERSION_V2: u32 = 2;
@@ -268,10 +269,40 @@ struct Index {
     /// device: never sent to the server and never part of a bundle.
     #[serde(default)]
     disconnected: BTreeSet<String>,
-    /// The team skills the user pressed "Use" on (adopted). Only these are
-    /// cached, offered in the picker and listed in the catalog.
+    /// Old adoptions are global. A missing target in a current index never is.
+    #[serde(default, rename = "adopted", skip_serializing)]
+    legacy_adopted: BTreeSet<String>,
     #[serde(default)]
-    adopted: BTreeSet<String>,
+    targets: BTreeMap<String, Target>,
+    #[serde(default)]
+    organization: Option<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum Target {
+    Global,
+    Projects(Vec<String>),
+}
+
+impl Target {
+    fn from_request(ids: Option<Vec<String>>) -> Result<Self, TeamError> {
+        let Some(mut ids) = ids else {
+            return Ok(Self::Global);
+        };
+        if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty() || id.len() > 128) {
+            return Err(TeamError::RequestInvalid);
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(Self::Projects(ids))
+    }
+
+    fn includes(&self, project: Option<&str>) -> bool {
+        match self {
+            Self::Global => true,
+            Self::Projects(ids) => project.is_some_and(|p| ids.iter().any(|id| id == p)),
+        }
+    }
 }
 
 impl Index {
@@ -283,7 +314,9 @@ impl Index {
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
             disconnected: BTreeSet::new(),
-            adopted: BTreeSet::new(),
+            legacy_adopted: BTreeSet::new(),
+            targets: BTreeMap::new(),
+            organization: None,
         }
     }
 
@@ -305,6 +338,8 @@ pub struct CacheView {
     pub links: BTreeMap<String, ShareLink>,
     pub disconnected: Vec<String>,
     pub adopted: Vec<String>,
+    /// Only restricted adoptions have entries here.
+    pub project_ids: BTreeMap<String, Vec<String>>,
 }
 
 impl From<&Index> for CacheView {
@@ -319,7 +354,15 @@ impl From<&Index> for CacheView {
                 .collect(),
             links: index.links.clone(),
             disconnected: index.disconnected.iter().cloned().collect(),
-            adopted: index.adopted.iter().cloned().collect(),
+            adopted: index.targets.keys().cloned().collect(),
+            project_ids: index
+                .targets
+                .iter()
+                .filter_map(|(id, target)| match target {
+                    Target::Global => None,
+                    Target::Projects(ids) => Some((id.clone(), ids.clone())),
+                })
+                .collect(),
         }
     }
 }
@@ -631,15 +674,22 @@ fn load_index(dir: &Path) -> Index {
 /// sync downloaded them before "Use" did, and the user may be using any of
 /// them, so an upgrade removes no skill. It loses its ETag, so the first
 /// sync after the upgrade is a full 200 (a v1 row lacks the fields this
-/// version reads) and rewrites the single-file records as folders. Any
-/// other version is dropped (the caller starts fresh).
+/// version reads) and rewrites the single-file records as folders. A v3
+/// adoption becomes global with its switch untouched. Unknown versions
+/// start fresh.
 fn migrate_index(mut index: Index) -> Option<Index> {
     match index.version {
         INDEX_VERSION => Some(index),
-        INDEX_VERSION_V1 | INDEX_VERSION_V2 => {
+        INDEX_VERSION_V1 | INDEX_VERSION_V2 | INDEX_VERSION_V3 => {
+            if index.version != INDEX_VERSION_V3 {
+                index.etag = None;
+                index.legacy_adopted = index.entries.keys().cloned().collect();
+            }
             index.version = INDEX_VERSION;
-            index.etag = None;
-            index.adopted = index.entries.keys().cloned().collect();
+            index.targets = std::mem::take(&mut index.legacy_adopted)
+                .into_iter()
+                .map(|id| (id, Target::Global))
+                .collect();
             Some(index)
         }
         _ => None,
@@ -722,9 +772,11 @@ pub fn store_list(
         .filter(|meta| meta.is_served())
         .map(|meta| meta.id.clone())
         .collect();
-    index.adopted.retain(|id| served.contains(id));
-    index.entries.retain(|id, _| index.adopted.contains(id));
-    index.disconnected.retain(|id| index.adopted.contains(id));
+    index.targets.retain(|id, _| served.contains(id));
+    index.entries.retain(|id, _| index.targets.contains_key(id));
+    index
+        .disconnected
+        .retain(|id| index.targets.contains_key(id));
     save_index(dir, &index)?;
     sweep_orphans(dir, &index);
     for (id, entry) in &index.entries {
@@ -780,7 +832,7 @@ pub fn put(dir: &Path, wire: WireSkill) -> Result<TeamSkill, TeamError> {
     let _lock = index_lock();
     let mut index = load_index(dir);
     let (skill, listed, files) = validated(&index, wire)?;
-    if index.adopted.contains(&listed.id) {
+    if index.targets.contains_key(&listed.id) {
         cache_bundle(dir, &mut index, &listed, &files)?;
         save_index(dir, &index)?;
     }
@@ -789,14 +841,62 @@ pub fn put(dir: &Path, wire: WireSkill) -> Result<TeamSkill, TeamError> {
 
 /// "Use": cache the fetched bundle of a served skill as its folder and
 /// record the skill as in use.
+#[cfg(test)]
 pub fn adopt(dir: &Path, wire: WireSkill) -> Result<CacheView, TeamError> {
+    adopt_in(dir, wire, None)
+}
+
+pub(super) fn adopt_in(
+    dir: &Path,
+    wire: WireSkill,
+    project_ids: Option<Vec<String>>,
+) -> Result<CacheView, TeamError> {
+    let target = Target::from_request(project_ids)?;
     let _lock = index_lock();
     let mut index = load_index(dir);
     let (_, listed, files) = validated(&index, wire)?;
     cache_bundle(dir, &mut index, &listed, &files)?;
-    index.adopted.insert(listed.id.clone());
+    index.targets.insert(listed.id, target);
     save_index(dir, &index)?;
     Ok(CacheView::from(&index))
+}
+
+/// Drop the project from every assignment, releasing the last copy only
+/// when no other project still uses the skill.
+pub fn forget_project(dir: &Path, project_id: &str) -> Result<(), TeamError> {
+    let _lock = index_lock();
+    let mut index = read_index(dir)?;
+    let mut changed = false;
+    index.targets.retain(|_, target| {
+        let Target::Projects(ids) = target else {
+            return true;
+        };
+        let count = ids.len();
+        ids.retain(|id| id != project_id);
+        changed |= count != ids.len();
+        !ids.is_empty()
+    });
+    if changed {
+        index.entries.retain(|id, _| index.targets.contains_key(id));
+        index
+            .disconnected
+            .retain(|id| index.targets.contains_key(id));
+        save_index(dir, &index)?;
+        sweep_orphans(dir, &index);
+    }
+    Ok(())
+}
+
+/// Manual selection and resource reads must also obey the adopted scope.
+pub fn allowed_in(dir: &Path, id: &str, project_id: Option<&str>) -> bool {
+    read_index(dir).is_ok_and(|index| {
+        index.approved(id).is_some()
+            && index.entries.contains_key(id)
+            && index
+                .targets
+                .get(id)
+                .is_some_and(|target| target.includes(project_id))
+    })
 }
 
 /// "Stop using": forget that the skill `id` is in use, with its cached
@@ -806,7 +906,7 @@ pub fn stop_using(dir: &Path, id: &str) -> Result<CacheView, TeamError> {
     let folder = bundle_dir(dir, id)?;
     let _lock = index_lock();
     let mut index = load_index(dir);
-    index.adopted.remove(id);
+    index.targets.remove(id);
     index.entries.remove(id);
     index.disconnected.remove(id);
     save_index(dir, &index)?;
@@ -876,7 +976,7 @@ pub fn is_connected(dir: &Path, id: &str) -> bool {
 pub fn set_connected(dir: &Path, id: &str, connected: bool) -> Result<(), TeamError> {
     let _lock = index_lock();
     let mut index = load_index(dir);
-    if !index.adopted.contains(id) {
+    if !index.targets.contains_key(id) {
         return Err(TeamError::NotFound);
     }
     let changed = if connected {
@@ -902,7 +1002,12 @@ pub struct Adopted {
 }
 
 /// The adopted team skills; `Io` when the index cannot be read.
+#[cfg(test)]
 pub fn adopted(dir: &Path) -> Result<Adopted, TeamError> {
+    adopted_in(dir, None)
+}
+
+pub fn adopted_in(dir: &Path, project_id: Option<&str>) -> Result<Adopted, TeamError> {
     let index = read_index(dir)?;
     let mut adopted = Adopted {
         links: index
@@ -912,8 +1017,8 @@ pub fn adopted(dir: &Path) -> Result<Adopted, TeamError> {
             .collect(),
         ..Adopted::default()
     };
-    for id in &index.adopted {
-        if index.approved(id).is_none() {
+    for (id, target) in &index.targets {
+        if !target.includes(project_id) || index.approved(id).is_none() {
             continue;
         }
         match active(dir, id) {
@@ -936,7 +1041,7 @@ pub fn clear(dir: &Path) -> Result<(), TeamError> {
     index.etag = None;
     index.skills.clear();
     index.entries.clear();
-    index.adopted.clear();
+    index.targets.clear();
     index.disconnected.clear();
     save_index(dir, &index)?;
     sweep_orphans(dir, &index);
@@ -1001,8 +1106,44 @@ pub fn resolve_active(
 
 // ------------------------------------------------------------ commands --
 
+/// The realm identifies the user. Confirm the organization independently,
+/// keeping legacy adoptions on first verification and while offline.
+fn bind_organization(dir: &Path, organization: uuid::Uuid) -> Result<(), TeamError> {
+    if organization.is_nil() {
+        return Ok(());
+    }
+    let _lock = index_lock();
+    let mut index = read_index(dir)?;
+    if index.organization == Some(organization) {
+        return Ok(());
+    }
+    let changed = index.organization.is_some();
+    if changed {
+        index = Index::fresh();
+    }
+    index.organization = Some(organization);
+    save_index(dir, &index)?;
+    if changed {
+        sweep_orphans(dir, &index);
+    }
+    Ok(())
+}
+
+fn verified_organization(path: &str, response: &TeamResponse) -> Option<uuid::Uuid> {
+    if path != API_ME || response.status != 200 {
+        return None;
+    }
+    let raw = response
+        .body
+        .get("orgId")
+        .or_else(|| response.body.get("org_id"))?
+        .as_str()?;
+    uuid::Uuid::parse_str(raw).ok().filter(|id| !id.is_nil())
+}
+
 #[tauri::command]
 pub async fn skills_team_request(
+    app: AppHandle,
     profile_id: String,
     method: String,
     path: String,
@@ -1013,8 +1154,9 @@ pub async fn skills_team_request(
         return Err(TeamError::RequestInvalid);
     }
     let base = crate::device_flow::platform_base(&profile_id).ok_or(TeamError::Unavailable)?;
+    let dir = cache_dir(&app, &profile_id)?;
     let token = crate::chat::read_session_token(&profile_id).ok_or(TeamError::NoSession)?;
-    send(
+    let response = send(
         &base,
         &token,
         &method,
@@ -1022,7 +1164,14 @@ pub async fn skills_team_request(
         body,
         if_none_match.as_deref(),
     )
-    .await
+    .await?;
+    if cache_dir(&app, &profile_id)? != dir {
+        return Err(TeamError::NoSession);
+    }
+    if let Some(id) = verified_organization(&path, &response) {
+        on_disk(move || bind_organization(&dir, id)).await?;
+    }
+    Ok(response)
 }
 
 /// Validate an author's unapproved revision for the editor only. It must
@@ -1099,6 +1248,7 @@ pub fn skills_team_link(
 pub struct UseRequest {
     pub profile_id: String,
     pub skill: WireSkill,
+    pub project_ids: Option<Vec<String>>,
 }
 
 /// "Stop using" from the renderer.
@@ -1120,7 +1270,21 @@ where
 #[tauri::command]
 pub async fn skills_team_use(app: AppHandle, request: UseRequest) -> Result<CacheView, TeamError> {
     let dir = cache_dir(&app, &request.profile_id)?;
-    on_disk(move || adopt(&dir, request.skill)).await
+    on_disk(move || adopt_in(&dir, request.skill, request.project_ids)).await
+}
+
+#[tauri::command]
+pub async fn skills_team_forget_project(
+    app: AppHandle,
+    profile_id: String,
+    project_id: String,
+) -> Result<CacheView, TeamError> {
+    let dir = cache_dir(&app, &profile_id)?;
+    on_disk(move || {
+        forget_project(&dir, &project_id)?;
+        Ok(view(&dir))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2445,5 +2609,157 @@ mod tests {
             assert_eq!(value["detail"], error.to_string());
             assert!(value.get("reason").is_none());
         }
+    }
+
+    #[test]
+    fn project_adoption_requires_matching_scope_on_manual_and_automatic_use()
+    -> Result<(), TeamError> {
+        use crate::skills::{
+            catalog::{Catalog, forced_scoped},
+            scope::Scope,
+        };
+        let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
+        let realm = tmp.path();
+        let dir = cache_dir_in(realm, "helmcode")?;
+        store_list(&dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
+        adopt_in(&dir, wire(REMOTE, "Private."), Some(vec!["p".into()]))?;
+        let id = format!("team:{REMOTE}");
+        let mut scope = Scope {
+            project_id: "p".into(),
+            grant_id: None,
+        };
+        assert!(forced_scoped(realm, "helmcode", &id, Some(&scope)).is_ok());
+        assert_eq!(
+            Catalog::build_in(realm, Some(&dir), Some("p"))
+                .listed_keys()
+                .len(),
+            1
+        );
+        scope.project_id = "other".into();
+        assert!(forced_scoped(realm, "helmcode", &id, Some(&scope)).is_err());
+        assert!(forced_scoped(realm, "helmcode", &id, None).is_err());
+        assert!(Catalog::build(realm, Some(&dir)).listed_keys().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn only_selected_projects_can_use_a_scoped_skill_after_sync() -> Result<(), TeamError> {
+        let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
+        assert!(!allowed_in(dir, REMOTE, Some("a")));
+        let used = adopt_in(
+            dir,
+            wire(REMOTE, "First."),
+            Some(vec!["b".into(), "a".into()]),
+        )?;
+        assert_eq!(used.project_ids[REMOTE], ["a", "b"]);
+        assert!(allowed_in(dir, REMOTE, Some("a")));
+        assert!(!allowed_in(dir, REMOTE, None));
+        assert!(adopted_in(dir, Some("other"))?.skills.is_empty());
+        assert_eq!(adopted_in(dir, Some("b"))?.skills.len(), 1);
+        set_connected(dir, REMOTE, false)?;
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "v2")])?;
+        put(dir, wire(REMOTE, "Second."))?;
+        assert_eq!(view(dir).project_ids, used.project_ids);
+        assert!(allowed_in(dir, REMOTE, Some("b")));
+        assert!(!allowed_in(dir, REMOTE, Some("other")));
+        forget_project(dir, "a")?;
+        assert_eq!(view(dir).project_ids[REMOTE], ["b"]);
+        assert!(!allowed_in(dir, REMOTE, Some("a")));
+        assert!(allowed_in(dir, REMOTE, Some("b")));
+        assert!(!is_connected(dir, REMOTE));
+        forget_project(dir, "b")?;
+        assert!(view(dir).adopted.is_empty());
+        assert!(view(dir).disconnected.is_empty());
+        assert!(!dir.join(REMOTE).exists());
+        assert!(!allowed_in(dir, REMOTE, None));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_assignments_do_not_broaden_access_and_revocation_drops_them() -> Result<(), TeamError>
+    {
+        let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
+        adopt_in(dir, wire(REMOTE, "Scoped."), Some(vec!["a".into()]))?;
+        for invalid in [vec![], vec![" ".into()], vec!["x".repeat(129)]] {
+            assert_eq!(
+                adopt_in(dir, wire(REMOTE, "Bad."), Some(invalid)),
+                Err(TeamError::RequestInvalid)
+            );
+        }
+        assert!(!allowed_in(dir, REMOTE, None));
+        adopt_in(dir, wire(REMOTE, "Global."), None)?;
+        assert!(allowed_in(dir, REMOTE, None));
+        assert!(view(dir).project_ids.is_empty());
+        adopt_in(dir, wire(REMOTE, "Scoped."), Some(vec!["b".into()]))?;
+        assert!(!allowed_in(dir, REMOTE, None));
+        assert!(stop_using(dir, REMOTE)?.project_ids.is_empty());
+        adopt_in(dir, wire(REMOTE, "Scoped."), Some(vec!["b".into()]))?;
+        store_list(dir, None, vec![])?;
+        assert!(view(dir).project_ids.is_empty());
+        assert!(!allowed_in(dir, REMOTE, Some("b")));
+        Ok(())
+    }
+
+    #[test]
+    fn v3_adoptions_stay_global_until_the_user_selects_projects() -> Result<(), TeamError> {
+        let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
+        adopt(dir, wire(REMOTE, "Global."))?;
+        let mut old = serde_json::to_value(load_index(dir)).map_err(|_| TeamError::Io)?;
+        old["version"] = serde_json::json!(3);
+        old["adopted"] = serde_json::json!([REMOTE]);
+        old.as_object_mut().ok_or(TeamError::Io)?.remove("targets");
+        std::fs::write(dir.join(INDEX_FILE), old.to_string()).map_err(|_| TeamError::Io)?;
+        assert!(allowed_in(dir, REMOTE, None));
+        assert!(view(dir).project_ids.is_empty());
+        assert!(!allowed_in(&dir.join("other-realm"), REMOTE, None));
+        old["version"] = serde_json::json!(INDEX_VERSION);
+        std::fs::write(dir.join(INDEX_FILE), old.to_string()).map_err(|_| TeamError::Io)?;
+        assert!(!allowed_in(dir, REMOTE, None));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_successful_identity_response_can_bind_an_organization() {
+        let id = uuid::Uuid::new_v4();
+        for field in ["orgId", "org_id"] {
+            let mut response = TeamResponse {
+                status: 200,
+                etag: None,
+                body: serde_json::json!({(field): id}),
+            };
+            assert_eq!(verified_organization(API_ME, &response), Some(id));
+            assert_eq!(verified_organization("/api/skills", &response), None);
+            response.status = 401;
+            assert_eq!(verified_organization(API_ME, &response), None);
+            response.status = 200;
+            response.body = serde_json::json!({(field): "invalid"});
+            assert_eq!(verified_organization(API_ME, &response), None);
+        }
+    }
+
+    #[test]
+    fn only_a_verified_organization_change_drops_existing_adoptions() -> Result<(), TeamError> {
+        let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
+        let dir = tmp.path();
+        store_list(dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
+        adopt_in(dir, wire(REMOTE, "Scoped."), Some(vec!["p".into()]))?;
+        let first = uuid::Uuid::new_v4();
+        bind_organization(dir, first)?;
+        bind_organization(dir, uuid::Uuid::nil())?;
+        assert_eq!(read_index(dir)?.organization, Some(first));
+        assert!(allowed_in(dir, REMOTE, Some("p")));
+        bind_organization(dir, first)?;
+        assert!(allowed_in(dir, REMOTE, Some("p")));
+        bind_organization(dir, uuid::Uuid::new_v4())?;
+        assert!(!allowed_in(dir, REMOTE, Some("p")));
+        assert!(view(dir).skills.is_empty());
+        assert!(!dir.join(REMOTE).exists());
+        Ok(())
     }
 }

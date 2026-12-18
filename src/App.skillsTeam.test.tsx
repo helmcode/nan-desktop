@@ -14,6 +14,7 @@ import { fakeTeamCore, localBundleOf, meta, skillRoute, wireSkill, type ApiReply
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { writeProjects } from "./projects/store";
 import { openSkillPicker } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
@@ -147,6 +148,7 @@ function setup(opts: Setup = {}) {
     tools_grant_list: () => [],
     tts_stop: () => undefined,
     chat_send: () => undefined,
+    artifacts_request: () => ({ status: 200, body: { orgId: "12345678-1234-1234-1234-123456789abc" } }),
     skills_list: () => store,
     skills_create: (args: Record<string, unknown> | undefined) => {
       const input = args?.input as SkillInput;
@@ -232,6 +234,24 @@ afterEach(() => {
 });
 
 describe("Share with my team: gating", () => {
+  it("verifies the organization before reading or refreshing its local team cache", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const { core } = setup({ core: {
+      skills_team_request: async args => {
+        if (args?.path === "/api/auth/me") await pending;
+        return core.handlers.skills_team_request(args);
+      },
+    } });
+    renderApp();
+    await waitFor(() => expect(invokedWith("skills_team_request").some(req => req?.path === "/api/auth/me")).toBe(true));
+    expect(invokedWith("skills_team_cache_load")).toEqual([]);
+    expect(invokedWith("skills_team_request").some(req => req?.path === "/api/skills")).toBe(false);
+    await act(async () => { finish(); await pending; });
+    await waitFor(() => expect(invokedWith("skills_team_request").some(req => req?.path === "/api/skills")).toBe(true));
+    expect(invokedWith("skills_team_cache_load").length).toBeGreaterThan(0);
+  });
+
   it("round 13: the bottom-left chip shows the signed-in user's email", async () => {
     setup({ profile: "helmcode" });
     renderApp();
@@ -506,6 +526,27 @@ describe("The Team tab", () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
     await waitFor(() => expect(invokedWith("chat_send")[0]?.skillId).toBe("team:a"));
+  });
+
+  it("sends a folderless project scope with the selected team skill", async () => {
+    const scope = "realm-ana:12345678-1234-1234-1234-123456789abc";
+    writeProjects("helmcode", scope, [{ id: "work", title: "Work", links: [{ kind: "chat", id: "7" }] }]);
+    localStorage.setItem("helmcode.projectContext.v1:helmcode:" + scope, JSON.stringify({ 7: { id: "work", enabled: true } }));
+    setup({ rows });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    fireEvent.click(await screen.findByRole("button", { name: 'Use "Alpha" in the chat' }));
+    expect((await screen.findByLabelText("Work") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Save scope" }));
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+    expect(invokedWith("skills_team_use")[0]).toMatchObject({ request: { project_ids: ["work"] } });
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "go" } });
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    await waitFor(() => expect(invokedWith("chat_send")[0]).toMatchObject({
+      skillId: "team:a", projectScope: { project_id: "work", grant_id: null },
+    }));
   });
 
   it("team skills in use are offered in the composer picker, next to the local ones", async () => {

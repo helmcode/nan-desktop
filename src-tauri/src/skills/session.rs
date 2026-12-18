@@ -178,8 +178,12 @@ impl ReplySkills {
                 .map(|candidate| candidate.skill.clone())
         });
         let team_dir = super::catalog::team_dir(realm_dir, profile_id);
-        let mut catalog = Catalog::build(&skills_dir_in(realm_dir), team_dir.as_deref())
-            .with_project(approved, forced.as_ref());
+        let mut catalog = Catalog::build_in(
+            &skills_dir_in(realm_dir),
+            team_dir.as_deref(),
+            Some(&scope.project_id),
+        )
+        .with_project(approved, forced.as_ref());
         catalog.project_failed = project_failed;
         Self {
             scope: Some(scope),

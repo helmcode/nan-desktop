@@ -73,6 +73,10 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
     let skill = if target.is_team() {
         let dir = stores.team_dir.ok_or(GONE)?;
         let skill = skills_team::active(dir, id).map_err(|_| GONE)?;
+        let project = reply.scope.as_ref().map(|s| s.project_id.as_str());
+        if !skills_team::allowed_in(dir, id, project) {
+            return Err(NOT_PERMITTED);
+        }
         if picked.is_none() && !catalog::connected(skills_team::is_connected(dir, id), true) {
             return Err(NOT_PERMITTED);
         }
@@ -563,6 +567,30 @@ mod tests {
             None,
         );
         (team, reply)
+    }
+
+    #[test]
+    fn moving_a_team_skill_stops_resource_reads_in_an_existing_reply()
+    -> Result<(), skills_team::TeamError> {
+        let f = Fixture::new();
+        let (team, mut reply) = team_reply(&f, false, "sk_1");
+        let meta = skills_team::view(&team).skills.remove(0);
+        let wire = skills_team::WireSkill {
+            meta,
+            files: vec![crate::skills::WireFile {
+                path: crate::skills::SKILL_MD.into(),
+                content: crate::skills::skill_md("weekly", "Weekly report", "Use bullets."),
+            }],
+        };
+        skills_team::adopt_in(&team, wire, Some(vec!["other".into()]))?;
+        let args = serde_json::json!({"key":"team:weekly","file":"references/b.md"});
+        assert_eq!(f.run(&reply, args.clone()), NOT_PERMITTED);
+        reply.scope = Some(crate::skills::scope::Scope {
+            project_id: "first".into(),
+            grant_id: None,
+        });
+        assert_eq!(f.run(&reply, args), NOT_PERMITTED);
+        Ok(())
     }
 
     #[test]

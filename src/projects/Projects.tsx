@@ -23,6 +23,7 @@ type Props = {
   onVideo: (id: string) => void;
   folders?: GrantView[];
   onAddFolder?: () => Promise<GrantView | null>;
+  onForgetProject?: (id: string) => Promise<void>;
   onBindFolder?: (id: string, grantId: string | null) => Promise<void>;
   folderError?: boolean;
   onNewChat?: (project: Project) => void;
@@ -101,7 +102,7 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile, onClose,
-  initialProjectId, folders = [], onAddFolder, onBindFolder, folderError, onNewChat }: Props) {
+  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const { projects, save } = useProjectLibrary()!;
@@ -138,7 +139,10 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
     const projectId = project?.id ?? target;
     const before = project?.folderGrantId ?? null;
     const after = next.find(row => row.id === projectId)?.folderGrantId ?? null;
-    if (!onBindFolder || !projectId || before === after) {
+    const deleting = !!project && !next.some(row => row.id === projectId);
+    const bind = before !== after ? onBindFolder : undefined;
+    const forget = deleting ? onForgetProject : undefined;
+    if (!projectId || (!bind && !forget)) {
       if (save(next)) show(target);
       else setSaveError(s.saveError);
       return;
@@ -147,11 +151,19 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
     setSaving(true);
     setSaveError("");
     try {
-      await onBindFolder(projectId, after);
-      if (save(next)) show(target);
-      else {
-        await onBindFolder(projectId, before);
+      if (bind) await bind(projectId, after);
+      if (!save(next)) {
+        if (bind) await bind(projectId, before);
         setSaveError(s.saveError);
+        return;
+      }
+      show(target);
+      if (forget) {
+        try {
+          await forget(projectId);
+        } catch {
+          setSaveError(s.forgetError);
+        }
       }
     } catch {
       setSaveError(s.bindError);

@@ -133,16 +133,17 @@ import {
   TEAM_PROFILE,
   fetchSkillsSharing,
   isTeamSkillId,
-  loadCache,
   planNextSync,
   setLink,
   syncTeam,
   teamAsSkill,
   TEAM_PREFIX,
+  scopedTeamView,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
 } from "./skills/team";
+import { forgetTeamProject } from "./skills/api";
 import { withTeamConnected } from "./skills/connected";
 import {
   activeSkillFor,
@@ -1007,7 +1008,8 @@ function ChatShell({
   const grantId = grant && selectedFolders.includes(grant) ? grant : null;
   const projectSkills = useProjectSkills(projectId, grantId);
   const localPicker = useMemo(() => [...projectSkills.skills, ...skills], [projectSkills.skills, skills]);
-  const pickerSkills = useMemo(() => [...localPicker, ...usableTeamSkills(teamState.view)], [localPicker, teamState.view]);
+  const scopedTeam = useMemo(() => scopedTeamView(teamState.view, projectId), [teamState.view, projectId]);
+  const pickerSkills = useMemo(() => [...localPicker, ...usableTeamSkills(scopedTeam)], [localPicker, scopedTeam]);
   const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
   const [sharingSource, setSharingSource] = useState<ShareSource | null>(null);
   useEffect(() => {
@@ -1355,16 +1357,22 @@ function ChatShell({
   // Round 14/S3: a round stopped by a rate limit or an expired session left
   // the rows listed with no bundles on disk, so it retries in a minute
   // instead of waiting the full 15 minutes.
+  const teamRound = useRef(0);
   const syncTeamLibrary = useCallback(async (): Promise<TeamState | null> => {
     const profileId = activeProfileRef.current;
     if (profileId !== TEAM_PROFILE) return null;
-    const [next, sharing] = await Promise.all([
-      syncTeam(profileId).catch(() => null),
-      fetchSkillsSharing(profileId),
-    ]);
-    if (activeProfileRef.current !== profileId) return next;
+    const round = ++teamRound.current;
+    const current = () => round === teamRound.current && activeProfileRef.current === profileId;
+    // A verified organization change invalidates the old cache in the core.
+    // Wait for that check before showing cached rows or using their ETag.
+    const sharing = await fetchSkillsSharing(profileId);
+    if (!current()) return null;
     setSkillsSharing(sharing);
-    if (!next) return null;
+    const next = await syncTeam(profileId, {
+      current,
+      onCache: view => setTeamState(prev => ({ ...prev, view })),
+    }).catch(() => null);
+    if (!current() || !next) return null;
     setTeamState(next);
     if (next.problem === "expired") setSessionExpired(true);
     return next;
@@ -1391,17 +1399,13 @@ function ChatShell({
       if (alive) scheduleNext(state);
     }
 
-    loadCache(teamProfile)
-      .then((view) => {
-        if (alive) setTeamState((prev) => (prev.view === EMPTY_VIEW ? { view, problem: null } : prev));
-      })
-      .catch(() => {});
     void runRound();
     return () => {
       alive = false;
+      teamRound.current++;
       window.clearTimeout(timer);
     };
-  }, [teamProfile, syncTeamLibrary]);
+  }, [teamProfile, realm, syncTeamLibrary]);
 
   // Chat event transport. Registered once; refs carry the active ids.
   useEffect(() => {
@@ -3350,6 +3354,10 @@ function ChatShell({
           activeChat={activeConvId}
           folders={workspace.folders} onAddFolder={workspace.pickFolder}
           initialProjectId={projectPage}
+          onForgetProject={teamProfile ? async id => {
+            const view = await forgetTeamProject(teamProfile, id);
+            setTeamState(prev => ({ ...prev, view }));
+          } : undefined}
           onBindFolder={projectSpace.bind} folderError={!!workspace.error}
           onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
           onNewChat={project => void projectSpace.start(project, id => {
@@ -3390,6 +3398,7 @@ function ChatShell({
               team={
                 teamProfile
                   ? {
+                      activeProjectId: projectId,
                       profileId: teamProfile,
                       sharing: skillsSharing,
                       state: teamState,
@@ -3822,7 +3831,7 @@ function ChatShell({
                       skills={{
                         skills: localPicker,
                         onProjectConnected: projectSkills.approve,
-                        team: teamState.view,
+                        team: scopedTeam,
                         onConnected: setConnectedLocally,
                         onCreate: () => openSkills(emptyDraft()),
                         onManage: () => openSkills(null),
