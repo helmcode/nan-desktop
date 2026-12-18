@@ -140,10 +140,14 @@ impl Catalog {
     /// The catalog of the local skills in `skills_dir` and the adopted team
     /// skills in `team_dir`.
     pub fn build(skills_dir: &Path, team_dir: Option<&Path>) -> Self {
+        Self::build_in(skills_dir, team_dir, None)
+    }
+
+    pub fn build_in(skills_dir: &Path, team_dir: Option<&Path>, project: Option<&str>) -> Self {
         Self::from_stores(
             skills_dir,
             store::list_local(skills_dir).ok(),
-            match team_dir.map(skills_team::adopted) {
+            match team_dir.map(|dir| skills_team::adopted_in(dir, project)) {
                 None => TeamRead::NoCache,
                 Some(Err(_)) => TeamRead::Failed,
                 Some(Ok(adopted)) => TeamRead::Read(adopted),
@@ -394,7 +398,15 @@ pub fn forced_scoped(
     scope: Option<&super::scope::Scope>,
 ) -> Result<ActiveSkill, String> {
     if !id.starts_with("project:") {
-        return forced(realm_dir, profile_id, id);
+        if let Some(remote) = id.strip_prefix(TEAM_PREFIX) {
+            let project = scope.map(|s| s.project_id.as_str());
+            if !team_dir(realm_dir, profile_id)
+                .is_some_and(|dir| skills_team::allowed_in(&dir, remote, project))
+            {
+                return Err(SkillError::NotFound.to_string());
+            }
+        }
+        return resolve_pick(realm_dir, profile_id, id);
     }
     scope
         .into_iter()
@@ -407,7 +419,12 @@ pub fn forced_scoped(
 /// The skill the user picked for a reply: a local id or `team:<id>`, read
 /// from the store of `realm_dir` (the picker works whether the skill is
 /// connected or not).
+#[cfg(test)]
 pub fn forced(realm_dir: &Path, profile_id: &str, id: &str) -> Result<ActiveSkill, String> {
+    forced_scoped(realm_dir, profile_id, id, None)
+}
+
+fn resolve_pick(realm_dir: &Path, profile_id: &str, id: &str) -> Result<ActiveSkill, String> {
     match skills_team::resolve_active(realm_dir, profile_id, id) {
         Some(team) => team.map_err(|err| err.to_string()),
         None => {

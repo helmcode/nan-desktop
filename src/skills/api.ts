@@ -34,8 +34,10 @@ export function listUnreadableSkills(): Promise<UnreadableSkill[]> {
 
 /** "Use" on a team skill: the core caches its fetched bundle as a folder
  *  and records it as in use. */
-export function startUsingTeamSkill(profileId: string, skill: WireSkill): Promise<CacheView> {
-  return invoke<CacheView>("skills_team_use", { request: { profile_id: profileId, skill } });
+export function startUsingTeamSkill(
+  profileId: string, skill: WireSkill, project_ids: string[] | null = null,
+): Promise<CacheView> {
+  return invoke<CacheView>("skills_team_use", { request: { profile_id: profileId, skill, project_ids } });
 }
 
 /** "Stop using" a team skill: the core forgets it is in use and removes its
@@ -52,4 +54,8 @@ export function listProjectSkills(project_id: string, grant_id: string) {
 
 export function approveProjectSkill(project_id: string, grant_id: string, id: string, connected: boolean) {
   return invoke<void>("skills_project_approve", { request: { project_id, grant_id, id, connected } });
+}
+
+export function forgetTeamProject(profileId: string, projectId: string): Promise<CacheView> {
+  return invoke<CacheView>("skills_team_forget_project", { profileId, projectId });
 }

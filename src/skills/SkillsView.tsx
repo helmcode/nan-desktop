@@ -6,6 +6,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./skills.css";
+import { useProjectLibrary } from "../projects/ProjectProvider";
+import { ScopePicker, ScopeLabel, useScopeStrings, type SkillScope } from "./ScopePicker";
 import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
@@ -40,6 +42,7 @@ import {
   peopleComplete,
   isAdopted,
   isBundleCached,
+  scopedTeamView,
   loadTeamSkill,
   problemForError,
   MAX_RECIPIENTS,
@@ -62,6 +65,7 @@ import {
 
 /** The team side of the view (Helmcode only; `null` hides all of it). */
 export type TeamProps = {
+  activeProjectId?: string | null;
   profileId: string;
   /** The org's `skills_sharing` flag: share is enabled only with it, shown
    *  disabled (with the reason) when it is off, and absent while unknown. */
@@ -152,6 +156,7 @@ export function SkillsView({
   const t = useT();
   const s = t.skills;
   const [tab, setTab] = useState<Tab>("mine");
+  const projectKey = useProjectLibrary()?.key;
   const armedDelete = useArmedDelete();
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
@@ -250,7 +255,7 @@ export function SkillsView({
         {form ? (
           <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} onUpdated={onUpdated} />
         ) : activeTab === "team" && team ? (
-          <TeamPanel
+          <TeamPanel key={projectKey}
             team={team}
             skills={skills}
             onUseTeam={team.onUse}
@@ -1070,6 +1075,13 @@ function TeamPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [duplicateError, setDuplicateError] = useState("");
+  const libraryProjects = useProjectLibrary()?.projects;
+  const projects = libraryProjects ?? [];
+  const labels = useScopeStrings();
+  const active = team.activeProjectId ?? null;
+  const [editingScope, setEditingScope] = useState<{ id: string; activate: boolean } | null>(null);
+  const restoreScopeFocus = useRef<typeof editingScope>(null);
+  const [unavailableId, setUnavailableId] = useState<string | null>(null);
   const library = teamLibrary(team.state.view);
   const syncProblem = team.state.problem;
 
@@ -1087,17 +1099,23 @@ function TeamPanel({
     setBusyId(meta.id);
     setProblem(null);
     setDuplicateError("");
-    const result = await loadTeamSkill(team.profileId, meta.id);
-    setBusyId(null);
-    if ("problem" in result) {
-      setProblem(result.problem);
+    try {
+      const result = await loadTeamSkill(team.profileId, meta.id);
+      if ("problem" in result) {
+        setProblem(result.problem);
+        return null;
+      }
+      const { view } = team.state;
+      if (isAdopted(view, meta.id) && !(meta.id in view.cached)) {
+        team.onState({ ...team.state, view: { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } } });
+      }
+      return result.skill;
+    } catch (err) {
+      setProblem(problemForError(err));
       return null;
+    } finally {
+      setBusyId(null);
     }
-    const { view } = team.state;
-    if (isAdopted(view, meta.id) && !(meta.id in view.cached)) {
-      team.onState({ ...team.state, view: { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } } });
-    }
-    return result.skill;
   };
 
   const open = async (meta: TeamMeta): Promise<void> => {
@@ -1105,33 +1123,58 @@ function TeamPanel({
     if (skill) setViewing({ meta, skill });
   };
 
-  /** "Use": a skill not in use yet is downloaded and put in use first;
-   *  either way it is turned on in the chat. */
-  const use = async (meta: TeamMeta): Promise<void> => {
+  const closeScope = () => {
+    restoreScopeFocus.current = editingScope;
+    setEditingScope(null);
+  };
+
+  const focusAction = (id: string, activate: boolean) => (node: HTMLButtonElement | null) => {
+    const target = restoreScopeFocus.current;
+    if (node && target?.id === id && target.activate === activate) {
+      restoreScopeFocus.current = null;
+      node.focus();
+    }
+  };
+
+  const startUsing = async (meta: TeamMeta, ids: SkillScope, activate: boolean): Promise<void> => {
+    setBusyId(meta.id);
     setDownloadingId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
     try {
-      await startUsing(meta);
+      const result = await startUsingTeamSkill(team.profileId, meta.id, ids);
+      if ("problem" in result) {
+        setProblem(result.problem);
+        return;
+      }
+      closeScope();
+      team.onState({ ...team.state, view: result.view });
+      if (activate && (ids === null || (active && ids.includes(active)))) onUseTeam(meta);
+      else if (activate) setUnavailableId(meta.id);
+    } catch (err) {
+      setProblem(problemForError(err));
     } finally {
+      setBusyId(null);
       setDownloadingId(null);
     }
   };
 
-  const startUsing = async (meta: TeamMeta): Promise<void> => {
-    if (isAdopted(team.state.view, meta.id)) {
-      if (await load(meta)) onUseTeam(meta);
-      return;
+  const use = async (meta: TeamMeta): Promise<void> => {
+    setUnavailableId(null);
+    if (isAdopted(scopedTeamView(team.state.view, active), meta.id)) {
+      setDownloadingId(meta.id);
+      try {
+        if (await load(meta)) onUseTeam(meta);
+      } catch (err) {
+        setProblem(problemForError(err));
+      } finally {
+        setDownloadingId(null);
+      }
+    } else if (!libraryProjects || projects.length || isAdopted(team.state.view, meta.id)) {
+      setEditingScope({ id: meta.id, activate: true });
+    } else {
+      await startUsing(meta, null, true);
     }
-    setBusyId(meta.id);
-    setProblem(null);
-    setDuplicateError("");
-    const result = await startUsingTeamSkill(team.profileId, meta.id);
-    setBusyId(null);
-    if ("problem" in result) {
-      setProblem(result.problem);
-      return;
-    }
-    team.onState({ ...team.state, view: result.view });
-    onUseTeam(meta);
   };
 
   const stopUsing = async (meta: TeamMeta): Promise<void> => {
@@ -1140,6 +1183,7 @@ function TeamPanel({
     setDuplicateError("");
     try {
       const view = await stopUsingTeamSkill(team.profileId, meta.id);
+      closeScope();
       team.onState({ ...team.state, view });
     } catch (err) {
       setProblem(problemForError(err));
@@ -1188,6 +1232,29 @@ function TeamPanel({
     );
   }
 
+  const scope = (meta: TeamMeta) => {
+    const saved = team.state.view.project_ids?.[meta.id] ?? null;
+    const adopted = isAdopted(team.state.view, meta.id);
+    if (editingScope?.id !== meta.id) return adopted ? <>
+      <ScopeLabel ids={saved} projects={projects} />
+      {unavailableId === meta.id && saved && (!active || !saved.includes(active)) &&
+        <p role="status" className="skill-hint">{labels.elsewhere}</p>}
+    </> : null;
+    const initial = adopted ? saved : active && projects.some(p => p.id === active) ? [active] : null;
+    return <ScopePicker key={meta.id} projects={projects} initial={initial} multiple
+      allowStop={adopted && saved !== null} busy={busyId === meta.id}
+      onCancel={closeScope} onSave={ids => {
+        setUnavailableId(null);
+        if (ids?.length === 0) void stopUsing(meta);
+        else if (adopted && saved && ids && saved.length === ids.length && saved.every(id => ids.includes(id))) {
+          closeScope();
+          if (editingScope.activate) setUnavailableId(meta.id);
+        } else void startUsing(meta, ids, editingScope.activate);
+      }}>
+      {!libraryProjects && <p className="skill-hint">{labels.projectsUnavailable}</p>}
+    </ScopePicker>;
+  };
+
   const actions = (meta: TeamMeta) => (
     <>
       <button
@@ -1196,11 +1263,17 @@ function TeamPanel({
         aria-label={s.useLabel(meta.title)}
         aria-busy={downloadingId === meta.id}
         disabled={busyId === meta.id}
+        ref={focusAction(meta.id, true)}
         onClick={() => void use(meta)}
       >
         {downloadingId === meta.id ? s.downloading : s.use}
       </button>
-      {isAdopted(team.state.view, meta.id) && (
+      {isAdopted(team.state.view, meta.id) && <>
+        <button type="button" className="btn btn-ghost btn-sm" aria-label={labels.editLabel(meta.title)}
+          ref={focusAction(meta.id, false)} disabled={busyId === meta.id}
+          onClick={() => setEditingScope({ id: meta.id, activate: false })}>
+          {labels.edit}
+        </button>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
@@ -1210,7 +1283,7 @@ function TeamPanel({
         >
           {s.stopUsing}
         </button>
-      )}
+      </>}
       {/* The author edits their own skill (its files too) and shares the
           new version to the same row; anyone else duplicates it. */}
       {meta.mine ? (
@@ -1278,7 +1351,8 @@ function TeamPanel({
           </>
         )}
         {problems}
-        <div className="grant-actions">{actions(meta)}</div>
+        {scope(meta)}
+        {editingScope?.id !== meta.id && <div className="grant-actions">{actions(meta)}</div>}
       </article>
     );
   }
@@ -1335,7 +1409,8 @@ function TeamPanel({
                     {provenanceFor(s, meta)}
                     {date && ` · ${s.updated(date)}`}
                   </p>
-                  {inUse && !preparing && (
+                  {scope(meta)}
+                  {inUse && !preparing && editingScope?.id !== meta.id && (
                     <ConnectedSwitch
                       id={`team:${meta.id}`}
                       title={meta.title}
@@ -1346,7 +1421,7 @@ function TeamPanel({
                     />
                   )}
                 </div>
-                <div className="grant-actions">
+                {editingScope?.id !== meta.id && <div className="grant-actions">
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -1357,7 +1432,7 @@ function TeamPanel({
                     {s.view}
                   </button>
                   {actions(meta)}
-                </div>
+                </div>}
               </li>
             );
           })}

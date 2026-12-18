@@ -371,3 +371,39 @@ it("shows picker failures only after choosing a folder", async () => {
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it("forgets team assignments after deleting a project without a folder binding callback", async () => {
+  const forget = vi.fn().mockResolvedValue(undefined);
+  render(<I18nProvider initial="en">
+    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats} activeChat={8}
+      onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+  </I18nProvider>);
+  create("Campaign");
+  const projectId = readProjects("helmcode", "ana:org1")?.[0].id;
+  click("Delete project");
+  click("Delete");
+  await screen.findByRole("button", { name: "New project" });
+  expect(readProjects("helmcode", "ana:org1")).toEqual([]);
+  expect(forget).toHaveBeenCalledExactlyOnceWith(projectId);
+});
+
+it.each(["en", "es"] as const)("reports failed team cleanup after a successful deletion in %s", async locale => {
+  const forget = vi.fn().mockRejectedValue(Error("offline"));
+  const bind = vi.fn().mockResolvedValue(undefined);
+  const spanish = locale === "es";
+  render(<I18nProvider initial={locale}>
+    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats} activeChat={8}
+      onBindFolder={bind} onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+  </I18nProvider>);
+  click(spanish ? "Nuevo proyecto" : "New project");
+  nameProject("Campaign");
+  click(spanish ? "Crear" : "Create");
+  click(spanish ? "Eliminar proyecto" : "Delete project");
+  click(spanish ? "Eliminar" : "Delete");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(spanish ? "Se eliminó el proyecto" : "The project was deleted");
+  expect(alert.textContent).toContain(spanish ? "skills del equipo" : "team skills");
+  expect(readProjects("helmcode", "ana:org1")).toEqual([]);
+  expect(button(spanish ? "Nuevo proyecto" : "New project")).toBeTruthy();
+  expect(bind).not.toHaveBeenCalled();
+});
