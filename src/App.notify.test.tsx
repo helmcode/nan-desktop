@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 // Centralized notifications in the shell (helmcode/nan-desktop#54): NaN
-// only. Helmcode mounts nothing and never calls a notify command; NaN runs
-// the session cycle, offers the "Novedades" bell next to the account chip
-// (nan-desktop#54, consistent with the web's bell), and a route
-// CTA to an app view opens that view in place.
+// and Helmcode run the session cycle against their own platform, offer the
+// "Novedades" bell next to the account chip, and a route CTA to an app view
+// opens that view in place.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { emit, invoke, invokedWith, resetTauri } from "./test/tauriMock";
+import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
@@ -49,20 +48,9 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("notifications in the shell", () => {
-  it("Helmcode mounts nothing and calls no notify command", async () => {
-    setup("helmcode");
-    await screen.findByRole("textbox", { name: "Mensaje" });
-    await act(async () => {});
-    const notifyCalls = invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("notify_"));
-    expect(notifyCalls).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "Novedades" })).toBeNull();
-  });
-
-  it("NaN shows the session's notification; a route CTA opens the app view", async () => {
+  it.each(["nan", "helmcode"] as const)("%s shows the session's notification; a route CTA opens the app view", async (profile) => {
     let shown = false;
-    setup("nan", {
+    setup(profile, {
       notify_unseen: () => {
         const reply = shown
           ? { notification: null, pending: 0 }
@@ -94,14 +82,15 @@ describe("notifications in the shell", () => {
     });
     await screen.findByText("Ajustes nuevos");
     fireEvent.click(screen.getByRole("button", { name: /Abrir ajustes/ }));
-    expect(invokedWith("notify_click")).toEqual([{ profileId: "nan", id: ID, item: 0 }]);
-    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID }]));
+    expect(invokedWith("notify_click")).toEqual([{ profileId: profile, id: ID, item: 0 }]);
+    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: profile, id: ID }]));
+    expect(invokedWith("notify_unseen").every((args) => args?.profileId === profile)).toBe(true);
     expect(await screen.findByRole("navigation", { name: es.settings.sections })).toBeTruthy();
     expect(screen.queryByText("Ajustes nuevos")).toBeNull();
   });
 
-  it("NaN offers the 'Novedades' bell, with a dot while unseen, opening the history", async () => {
-    setup("nan", {
+  it.each(["nan", "helmcode"] as const)("%s offers the 'Novedades' bell, with a dot while unseen, opening the history", async (profile) => {
+    setup(profile, {
       notify_unseen: () => ({ notification: null, pending: 2 }),
       notify_history: () => ({
         items: [
@@ -136,8 +125,8 @@ describe("notifications in the shell", () => {
     expect(document.activeElement).toBe(bell);
   });
 
-  it("NaN with the module off shows no modal and no bell", async () => {
-    setup("nan", {
+  it.each(["nan", "helmcode"] as const)("%s with the module off shows no modal and no bell", async (profile) => {
+    setup(profile, {
       notify_unseen: () => {
         throw { code: "unavailable" };
       },

@@ -1,4 +1,4 @@
-// Centralized notifications (NaN only): the renderer side of the core's
+// Centralized notifications: the renderer side of the core's
 // notify_* commands (src-tauri/src/notifications.rs). The core holds the
 // session token and downloads item images; the renderer only sees the
 // notification content and LOCAL image paths, which it shows through the
@@ -6,8 +6,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-/** The only profile with notifications. Helmcode never mounts any of this. */
-export const NOTIFY_PROFILE = "nan";
+/** The profiles whose platform sends notifications. */
+export type NotifyProfile = "nan" | "helmcode";
+
+/** The active profile when it has notifications; null mounts nothing. */
+export function notifyProfile(activeProfile: string | null): NotifyProfile | null {
+  return activeProfile === "nan" || activeProfile === "helmcode" ? activeProfile : null;
+}
 
 export type NotifyKind = "changelog" | "announcement" | "event" | "campaign";
 export type NotifyPriority = "info" | "important" | "critical";
@@ -95,28 +100,28 @@ export function isNotifyNotFound(err: unknown): boolean {
 
 export const HISTORY_PAGE_SIZE = 20;
 
-export function getUnseen(): Promise<UnseenReply> {
-  return invoke<UnseenReply>("notify_unseen", { profileId: NOTIFY_PROFILE });
+export function getUnseen(profileId: NotifyProfile): Promise<UnseenReply> {
+  return invoke<UnseenReply>("notify_unseen", { profileId });
 }
 
-export function listHistory(cursor: string | null): Promise<HistoryPage> {
+export function listHistory(profileId: NotifyProfile, cursor: string | null): Promise<HistoryPage> {
   return invoke<HistoryPage>("notify_history", {
-    profileId: NOTIFY_PROFILE,
+    profileId,
     cursor,
     limit: HISTORY_PAGE_SIZE,
   });
 }
 
-export function getNotification(id: string): Promise<Notification> {
-  return invoke<Notification>("notify_get", { profileId: NOTIFY_PROFILE, id });
+export function getNotification(profileId: NotifyProfile, id: string): Promise<Notification> {
+  return invoke<Notification>("notify_get", { profileId, id });
 }
 
-export function markSeen(id: string): Promise<void> {
-  return invoke<void>("notify_seen", { profileId: NOTIFY_PROFILE, id });
+export function markSeen(profileId: NotifyProfile, id: string): Promise<void> {
+  return invoke<void>("notify_seen", { profileId, id });
 }
 
-export function recordClick(id: string, item: number): Promise<void> {
-  return invoke<void>("notify_click", { profileId: NOTIFY_PROFILE, id, item });
+export function recordClick(profileId: NotifyProfile, id: string, item: number): Promise<void> {
+  return invoke<void>("notify_click", { profileId, id, item });
 }
 
 // A notification was marked seen (by the session cycle or the history):

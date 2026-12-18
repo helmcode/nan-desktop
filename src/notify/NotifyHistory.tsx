@@ -1,8 +1,8 @@
-// The member's notification history: one row per notification, newest
+// The user's notification history: one row per notification, newest
 // first (server order), title of its first item and "+n" when it has more,
 // a dot while unseen. Pages load with the server's cursor ("Load more").
 // Pressing a row reopens the notification in the notify modal as it was
-// sent; closing an unseen one marks it seen. NaN profile only.
+// sent; closing an unseen one marks it seen.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { isTopLayer, useEscapeLayer } from "../escapeLayers";
@@ -17,6 +17,7 @@ import {
   markSeen,
   type HistoryRow,
   type Notification,
+  type NotifyProfile,
 } from "./api";
 import { formatNotifyDate, kindLabel } from "./format";
 import { NotifyModal } from "./NotifyModal";
@@ -26,10 +27,12 @@ import "./notify.css";
 type Status = "loading" | "ready" | "failed";
 
 export function NotifyHistory({
+  profile,
   onClose,
   onUnavailable,
   onOpenView,
 }: {
+  profile: NotifyProfile;
   onClose: () => void;
   /** Module off or channel unavailable: the caller hides the feature. */
   onUnavailable: () => void;
@@ -73,7 +76,7 @@ export function NotifyHistory({
 
   const loadFirst = useCallback(() => {
     setStatus("loading");
-    listHistory(null).then(
+    listHistory(profile, null).then(
       (page) => {
         if (!alive.current) return;
         setRows(page.items);
@@ -87,7 +90,7 @@ export function NotifyHistory({
         else setStatus("failed");
       },
     );
-  }, []);
+  }, [profile]);
 
   useEffect(() => {
     loadFirst();
@@ -97,7 +100,7 @@ export function NotifyHistory({
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
     setMoreFailed(false);
-    listHistory(cursor)
+    listHistory(profile, cursor)
       .then(
         (page) => {
           if (!alive.current) return;
@@ -169,7 +172,7 @@ export function NotifyHistory({
     setLoadingId(id);
     setFailedId(null);
     setGoneNote(false);
-    getNotification(id)
+    getNotification(profile, id)
       .then(
         (n) => {
           if (alive.current) setOpen(n);
@@ -219,7 +222,7 @@ export function NotifyHistory({
     const id = n.id;
     acknowledged.current.add(id);
     setRowSeen(id, new Date().toISOString());
-    markSeen(id).then(announceNotifySeen, () => {
+    markSeen(profile, id).then(announceNotifySeen, () => {
       acknowledged.current.delete(id);
       if (alive.current) setRowSeen(id, null);
     });
@@ -350,7 +353,7 @@ export function NotifyHistory({
           </div>
         </div>
       </div>
-      {open && <NotifyModal key={open.id} notification={open} onClose={closeModal} onOpenView={openView} />}
+      {open && <NotifyModal key={open.id} profile={profile} notification={open} onClose={closeModal} onOpenView={openView} />}
     </>
   );
 }

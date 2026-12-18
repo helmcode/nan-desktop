@@ -16,7 +16,7 @@ import { BrandMark } from "../brand";
 import { isTopLayer, useEscapeLayer } from "../escapeLayers";
 import { useI18n } from "../i18n";
 import { IconExternal, IconX } from "../icons";
-import { recordClick, type Notification, type NotifyItem } from "./api";
+import { recordClick, type Notification, type NotifyItem, type NotifyProfile } from "./api";
 import { formatNotifyDate, kindLabel } from "./format";
 import { NotifyMarkdown } from "./NotifyMarkdown";
 import { imageSrc, resolveCta, type NotifyView } from "./safety";
@@ -26,12 +26,14 @@ const FOCUSABLE =
   'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function NotifyModal({
+  profile,
   notification: n,
   onClose,
   onOpenView,
   pending = 0,
   onShowAll,
 }: {
+  profile: NotifyProfile;
   notification: Notification;
   /** Close (normal) or acknowledge (critical). Marking seen is the caller's. */
   onClose: () => void;
@@ -107,9 +109,9 @@ export function NotifyModal({
   }, []);
 
   const activate = (index: number, item: NotifyItem): void => {
-    const target = item.cta ? resolveCta(item.cta) : null;
+    const target = item.cta ? resolveCta(profile, item.cta) : null;
     if (!target) return;
-    recordClick(n.id, index).catch(() => {});
+    recordClick(profile, n.id, index).catch(() => {});
     if (target.kind === "external") {
       void invoke("open_external", { url: target.url }).catch(() => {});
       return;
@@ -121,7 +123,7 @@ export function NotifyModal({
 
   const ctaFor = (item: NotifyItem, index: number, style: "button" | "link") => {
     if (!item.cta) return null;
-    const target = resolveCta(item.cta);
+    const target = resolveCta(profile, item.cta);
     if (!target) return null;
     const external = target.kind === "external";
     return (
