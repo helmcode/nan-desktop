@@ -202,6 +202,7 @@ it("separates the same Helmcode account's projects by current organization even 
   second.unmount();
   signIn("00000000-0000-0000-0000-000000000000");
   fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
+  await screen.findByRole("button", { name: "Try again" });
   expect(screen.queryByRole("button", { name: "New project" })).toBeNull();
   expect(screen.queryByText("Private campaign")).toBeNull();
   resetTauri({ artifacts_request: () => ({ status: 200, body: { orgId: "d904d133-a4c4-48ac-9af7-10e369fbc098" } }) });
