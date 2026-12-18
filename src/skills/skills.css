@@ -165,3 +165,10 @@
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.skill-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: .4rem;
+}

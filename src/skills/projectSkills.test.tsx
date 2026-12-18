@@ -121,3 +121,15 @@ it("explains how to discover project skills when the folder is not selected", ()
   expect(screen.getByText(/Select the project folder/)).toBeTruthy();
   expect(invokedWith("skills_project_list")).toEqual([]);
 });
+
+it("exports only approved project copies with their current grant", async () => {
+  resetTauri({
+    skills_project_list: () => [draft, { ...draft, approved: true, id: "project:two", title: "Approved" }],
+    skills_export: () => true,
+  });
+  render(<Review />);
+  const button = await screen.findByRole("button", { name: 'Export "Approved" as .skill' });
+  expect(screen.queryByRole("button", { name: 'Export "Reports" as .skill' })).toBeNull();
+  await act(async () => fireEvent.click(button));
+  expect(invokedWith("skills_export")).toEqual([{ request: { id: "project:two", project: request } }]);
+});

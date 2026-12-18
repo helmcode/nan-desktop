@@ -91,3 +91,10 @@ export function approveProjectSkill(project_id: string, grant_id: string, id: st
 export function forgetTeamProject(profileId: string, projectId: string): Promise<CacheView> {
   return invoke<CacheView>("skills_team_forget_project", { profileId, projectId });
 }
+
+export type ExportProject = { project_id: string; grant_id: string };
+
+/** Only the native save dialog can choose the destination. False on cancel. */
+export function exportSkill(id: string, project: ExportProject | null): Promise<boolean> {
+  return invoke("skills_export", { request: { id, project } });
+}
