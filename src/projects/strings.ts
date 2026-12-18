@@ -2,6 +2,10 @@ import { useI18n } from "../i18n";
 
 const en = {
   title: "Projects", all: "All projects", add: "New project", create: "Create", name: "Project name",
+  edit: "Edit project", folder: "Working folder", noFolder: "No folder", choose: "Choose folder…",
+  unavailableFolder: "Folder unavailable", folderError: "Couldn’t open the folder. Try again.",
+  bindError: "Couldn’t save the working folder. Check access and try again.",
+  folderHint: "Chats opened from this project will select this folder by default.",
   addTo: "Add to project", createAndAdd: "Create and add", manage: "Manage projects",
   recent: "Recent projects", selected: "Select a checked project to remove this item.",
   duplicate: "You already have a project with that name.", save: "Save", cancel: "Cancel",
@@ -24,6 +28,10 @@ const en = {
 
 const es: typeof en = {
   title: "Proyectos", all: "Todos los proyectos", add: "Nuevo proyecto", create: "Crear", name: "Nombre del proyecto",
+  edit: "Editar proyecto", folder: "Carpeta de trabajo", noFolder: "Sin carpeta", choose: "Elegir carpeta…",
+  unavailableFolder: "Carpeta no disponible", folderError: "No se pudo abrir la carpeta. Inténtalo de nuevo.",
+  bindError: "No se pudo guardar la carpeta de trabajo. Comprueba el acceso e inténtalo de nuevo.",
+  folderHint: "Las conversaciones que abras desde este proyecto usarán esta carpeta por defecto.",
   addTo: "Añadir a proyecto", createAndAdd: "Crear y añadir", manage: "Gestionar proyectos",
   recent: "Proyectos recientes", selected: "Pulsa en un proyecto marcado para quitar este elemento.",
   duplicate: "Ya tienes un proyecto con ese nombre.", save: "Guardar", cancel: "Cancelar",

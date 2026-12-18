@@ -64,6 +64,7 @@ mod artifact_link;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;
+mod projects;
 // R20-D: sandboxed preview of the websites write_website built.
 mod site_download;
 mod site_preview;
@@ -499,6 +500,8 @@ pub fn run() {
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
+            projects::projects_bind_folder,
+            projects::projects_resolve_folder,
             tools::tools_grant_revoke,
             tools::tools_approval_respond,
             tools::tools_settings_get,

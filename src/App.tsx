@@ -161,6 +161,7 @@ import {
   type Skill,
   type DistilledDraft,
 } from "./skills/skills";
+import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
 import { ProjectProvider, ProjectButton, ProjectChatTitle } from "./projects/ProjectButton";
@@ -836,6 +837,7 @@ function ChatShell({
 
   const gallery = useGalleryStrings();
   const projectStrings = useProjectStrings();
+  const [projectPage, setProjectPage] = useState<string>();
   const [view, setView] = useState<"chat" | "settings" | "videos" | "projects" | "gallery">("chat");
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
@@ -1943,11 +1945,14 @@ function ChatShell({
   }, []);
 
   // The open conversation's folder selection (only folders that exist).
-  const selectedFolders = pruneSelection(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY), workspace.folders);
+  const projectSpace = useProjectWorkspace(overview.active_profile, realm,
+    accessLoading ? undefined : artifactsAccess.orgId, activeConvId, () => setInlineError(projectStrings.saveError));
+  const selectedFolders = pruneSelection(projectSpace.folders(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY)), workspace.folders);
   const changeSelection = useCallback((grantIds: string[]): void => {
     const key = String(activeConvRef.current ?? NEW_CHAT_KEY);
-    setSelections((prev) => ({ ...prev, [key]: grantIds }));
-  }, []);
+    const manual = projectSpace.manual(grantIds);
+    setSelections((prev) => ({ ...prev, [key]: manual }));
+  }, [projectSpace]);
 
   // Stop: abort the stream; what already arrived stays persisted.
   // Stop a conversation's reply: the composer's Stop and the browser bar's
@@ -3056,6 +3061,7 @@ function ChatShell({
 
   return (
     <ProjectProvider profileId={overview.active_profile} realm={realm} orgId={artifactsAccess.orgId}
+      workspaceRevision={projectSpace.revision} onProjectsChanged={projectSpace.changed}
       loading={accessLoading} messages={messages} onRetry={() => setAccessAttempt(n => n + 1)}>
     <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
@@ -3100,7 +3106,7 @@ function ChatShell({
                   className={`sidebar-link${view === "projects" ? " active" : ""}`}
                   aria-current={view === "projects" ? "page" : undefined}
                   title={sidebar.collapsed ? projectStrings.title : undefined}
-                  onClick={() => setView("projects")}
+                  onClick={() => { setProjectPage(undefined); setView("projects"); }}
                 >
                   <IconFolder size={16} />
                   <span className="sidebar-label">{projectStrings.title}</span>
@@ -3333,7 +3339,14 @@ function ChatShell({
           orgId={artifactsAccess.orgId}
           chats={conversations}
           activeChat={activeConvId}
-          onChat={selectConversation}
+          folders={workspace.folders} onAddFolder={workspace.pickFolder}
+          initialProjectId={projectPage}
+          onBindFolder={projectSpace.bind} folderError={!!workspace.error}
+          onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
+          onNewChat={project => void projectSpace.start(project, id => {
+            void refreshConversations();
+            selectConversation(id);
+          })}
           onFile={(path, id) => openResult(id, { kind: "file", ref: path })}
           onVideo={openVideos}
           onClose={() => setView("chat")}
@@ -3815,6 +3828,11 @@ function ChatShell({
                       onManageConnectors={() => openSettings("connectors")}
                     />
                   )}
+                  {projectSpace.project && <button className="btn btn-ghost btn-sm" type="button"
+                    aria-label={projectStrings.type.project + " · " + projectSpace.project.title}
+                    onClick={() => { setProjectPage(projectSpace.project?.id); setView("projects"); }}>
+                    {projectSpace.project.title}
+                  </button>}
                   <FolderPicker
                     onAttach={imageMode || editingImage || imageGeneratingActive ? undefined : () => void attach.pick()}
                     workspace={workspace}

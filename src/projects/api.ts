@@ -1,0 +1,13 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export function createChat(profileId: string) {
+  return invoke<number>("conversation_create", { profileId });
+}
+
+export function bindFolder(profile_id: string, project_id: string, grant_id: string | null) {
+  return invoke<void>("projects_bind_folder", { request: { profile_id, project_id, grant_id } });
+}
+
+export function resolveFolder(profile_id: string, project_id: string) {
+  return invoke<string | null>("projects_resolve_folder", { request: { profile_id, project_id } });
+}

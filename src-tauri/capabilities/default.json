@@ -31,6 +31,8 @@
     "allow-memory-settings-get",
     "allow-memory-set-mode",
     "allow-memory-sync",
+    "allow-projects-bind-folder",
+    "allow-projects-resolve-folder",
     "allow-skills-list",
     "allow-skills-unreadable",
     "allow-skills-create",
