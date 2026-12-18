@@ -168,23 +168,31 @@ fn approved_skills_require_the_bound_grant_and_unchanged_files() -> Result<(), B
 fn installer_rechecks_the_current_account_and_project_in_the_transaction()
 -> Result<(), Box<dyn Error>> {
     use crate::skills::{install::drafts::authorize, scope::Scope};
-    let root = tempfile::tempdir()?;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("app");
+    std::fs::create_dir(&root)?;
     let login = |id: &str| -> Result<(), Box<dyn Error>> {
         let identity = crate::realm::Identity {
             id: id.to_owned(),
             email: None,
         };
         let (store, _) =
-            crate::realm::bind_login_in(root.path(), "nan", &identity).map_err(|_| "login")?;
-        crate::profile::save(root.path(), &store)?;
+            crate::realm::bind_login_in(&root, "nan", &identity).map_err(|_| "login")?;
+        crate::profile::save(&root, &store)?;
         Ok(())
     };
     login("first")?;
-    let dir = crate::realm::active_dir_in(root.path()).map_err(|_| "no realm")?;
-    let first = grant(&dir, "first")?;
+    let dir = crate::realm::active_dir_in(&root).map_err(|_| "no realm")?;
+    // Application data is protected. A user workspace must be outside it.
+    let first = grant(&root, "first")?;
+    let protected = grant(&dir, "private")?;
     let mut store = default_store();
-    store.grants.push(first.clone());
+    store.grants = vec![first.clone(), protected];
     save(&dir, &store)?;
+    assert_eq!(
+        bind(&dir, request("one", Some("private"))),
+        Err("folder_unavailable".into())
+    );
     bind(&dir, request("one", Some("first")))?;
     let conn = crate::chat_store::open_db(&dir)?;
     let mut scope = Scope {
@@ -193,7 +201,7 @@ fn installer_rechecks_the_current_account_and_project_in_the_transaction()
     };
     let check = |scope: &Scope, path: &Path| authorize(&dir, &conn, scope, path);
     check(&scope, &first.canonical_path)?;
-    assert_eq!(check(&scope, root.path()), Err("folder_unavailable".into()));
+    assert_eq!(check(&scope, &root), Err("folder_unavailable".into()));
     for id in [Some("other".to_string()), None] {
         scope.grant_id = id;
         assert_eq!(
