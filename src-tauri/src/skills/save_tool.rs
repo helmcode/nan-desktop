@@ -30,9 +30,12 @@ pub const DRAFT_EVENT: &str = "chat://skill_draft";
 /// request or pressed "Save as skill".
 pub const GUIDANCE: &str = "Saving a conversation as a skill:\n\
 - When the user asks to save, keep, codify or reuse this conversation (or a way of \
-working from it) as a skill, call save_chat_as_skill once. It opens the app's save \
-form prefilled with your draft; the user reviews and saves it, nothing is saved by the \
+working from it) as a text-only skill, call save_chat_as_skill once. It prepares a \
+draft for review and installation. Nothing is saved by the \
 call itself.\n\
+- For a skill with resources, use a dedicated draft folder when workspace tools are available. \
+Write its resources and SKILL.md in the same reply. Present the manifest using its file card. \
+Skip the text-only draft in this case.\n\
 - Distill the WHOLE conversation, never copy the first message: what the user wanted, \
 the decisions taken, the order of work that ended up working, the inputs it needs, the \
 expected output and the gotchas or corrections along the way. Generalize it so it works \
@@ -46,7 +49,7 @@ apply it. Start with one sentence of purpose, then numbered steps (the working o
 then short sections only when useful (inputs, output format, checks, gotchas). Do not \
 add a top heading or a \"Working order\" heading: the app adds it.\n\
 - Never include passwords, API keys, tokens or other credentials; the app refuses them.\n\
-- After the call, tell the user in one short sentence that the form is ready to review.";
+- After the call, tell the user in one short sentence that the draft is ready to review.";
 
 /// The arguments the model sends.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -76,7 +79,7 @@ pub struct DraftPayload {
 pub fn tool_definition() -> serde_json::Value {
     serde_json::json!({ "type": "function", "function": {
         "name": TOOL_NAME,
-        "description": "Prefill the app's 'Save as skill' form with a skill distilled from this whole conversation (the user reviews and saves it). Use only when the user asks to save or codify the conversation, or a way of working from it, as a skill.",
+        "description": "Prepare a text-only skill distilled from this whole conversation for the user to review and install. Use only when the user asks to save or codify the conversation, or a way of working from it, as a skill.",
         "parameters": { "type": "object", "properties": {
             "name": { "type": "string", "description": "Short human title of the skill, in the user's language (at most 120 characters)." },
             "description": { "type": "string", "description": "One line: what it does, then when to use it with the user's trigger phrases. \"<What it does>. Use when: <trigger phrases>.\"" },
@@ -170,6 +173,8 @@ mod tests {
     #[test]
     fn the_guidance_encodes_the_skill_creator_method() {
         assert!(GUIDANCE.contains(TOOL_NAME));
+        assert!(GUIDANCE.contains("SKILL.md"));
+        assert!(!GUIDANCE.contains("show_files"));
         assert!(GUIDANCE.contains("never copy the first message"));
         assert!(GUIDANCE.contains("Distill the WHOLE conversation"));
         // The description rule is the same one the form shows.

@@ -11,7 +11,7 @@ function discard(draft: InstallDraft) {
  * A late picker result cannot reopen a closed view or cross account scopes. */
 export function useInstallDraft(sourceKey?: unknown) {
   const scope = useProjectLibrary()?.key;
-  const [draft, setDraft] = useState<InstallDraft | null>(null);
+  const [draft, setDraft] = useState<(InstallDraft & { source: InstallSource["source"] }) | null>(null);
   const current = useRef<InstallDraft | null>(null);
   const revision = useRef(0);
 
@@ -40,8 +40,9 @@ export function useInstallDraft(sourceKey?: unknown) {
       return;
     }
     if (current.current) discard(current.current);
-    current.current = result;
-    setDraft(result);
+    const preview = { ...result, source: source.source };
+    current.current = preview;
+    setDraft(preview);
   }
 
   function finish() {

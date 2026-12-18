@@ -57,6 +57,23 @@ function renderView(props: Partial<SkillsViewProps>) {
 afterEach(cleanup);
 
 describe("Importing a skill", () => {
+  it("reviews an optional default update through the installer without replacing a custom version on cancel", async () => {
+    const current = { ...skill(), default_update: true, connected: false };
+    resetTauri({
+      skills_prepare_install: () => ({ ...skill(), draft_id: "preview", instructions: "Updated steps." }),
+      skills_discard_install: () => undefined,
+    });
+    const props = renderView({ skills: [current] });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: 'Review update for "Weekly"' })); });
+    expect(invokedWith("skills_prepare_install")).toEqual([{ request: { source: "default", name: "weekly" } }]);
+    expect(screen.getByText("Updated steps.")).toBeTruthy();
+    expect((screen.getByLabelText("Allow automatic use") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(invokedWith("skills_confirm_install")).toEqual([]);
+    expect(props.onSaved).not.toHaveBeenCalled();
+    expect(screen.getByText("Review update")).toBeTruthy();
+  });
+
   it("imports a folder through the core and announces it", async () => {
     const imported = skill([{ path: "scripts/run.py", bytes: 12, binary: false }]);
     resetTauri({

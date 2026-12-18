@@ -44,7 +44,7 @@ const MAX_PATH_BYTES: usize = 4096;
 pub const GUIDANCE: &str = "Show at most 3 files per reply, including automatic chips for direct writes. \
 Use show_files with the absolute paths of deliverables your commands created or changed \
 this turn, as reported in their files list. Skip scratch files and files you only read \
-or renamed. Do not paste file paths as a list in your reply.";
+or renamed. For a skill draft, present SKILL.md once its resources are ready. Do not paste file paths as a list in your reply.";
 
 /// The OpenAI function definition offered to the main conversation.
 pub fn tool_definition() -> serde_json::Value {
