@@ -50,15 +50,20 @@ fn drafts_bind_to_one_realm_and_one_confirmation_but_survive_conflicts() -> Test
         .map_err(|e| e.to_string())?;
     let id = &draft.draft_id;
     assert_eq!(
-        registry.consume(other.path(), id, |_| Ok(())),
+        registry.consume(other.path(), id, None, |_| Ok(())),
         Err("expired".into())
     );
     assert_eq!(
-        registry.consume(dir.path(), id, |_| Err::<(), _>("conflict:abc".into())),
+        registry.consume(dir.path(), id, None, |_| Err::<(), _>(
+            "conflict:abc".into()
+        )),
         Err("conflict:abc".into())
     );
-    assert_eq!(registry.consume(dir.path(), id, Ok)?, files());
-    assert_eq!(registry.consume(dir.path(), id, Ok), Err("expired".into()));
+    assert_eq!(registry.consume(dir.path(), id, None, Ok)?, files());
+    assert_eq!(
+        registry.consume(dir.path(), id, None, Ok),
+        Err("expired".into())
+    );
     Ok(())
 }
 
@@ -74,7 +79,7 @@ fn stale_imports_are_never_confirmed() -> Test {
         .map_err(|e| e.to_string())?;
     std::fs::write(source.path().join("SKILL.md"), "changed")?;
     assert_eq!(
-        registry.consume(dir.path(), &draft.draft_id, Ok),
+        registry.consume(dir.path(), &draft.draft_id, None, Ok),
         Err("stale".into())
     );
     Ok(())
@@ -94,7 +99,7 @@ fn drafts_are_bounded_expire_cancel_and_do_not_survive_account_changes() -> Test
         prepare()?;
     }
     assert_eq!(
-        registry.consume(dir.path(), &first.draft_id, Ok),
+        registry.consume(dir.path(), &first.draft_id, None, Ok),
         Err("expired".into())
     );
     let expiring = prepare()?;
@@ -105,19 +110,19 @@ fn drafts_are_bounded_expire_cancel_and_do_not_survive_account_changes() -> Test
         .ok_or("draft missing")?
         .created -= TTL;
     assert_eq!(
-        registry.consume(dir.path(), &expiring.draft_id, Ok),
+        registry.consume(dir.path(), &expiring.draft_id, None, Ok),
         Err("expired".into())
     );
     let cancelled = prepare()?;
     registry.discard(dir.path(), &cancelled.draft_id);
     assert_eq!(
-        registry.consume(dir.path(), &cancelled.draft_id, Ok),
+        registry.consume(dir.path(), &cancelled.draft_id, None, Ok),
         Err("expired".into())
     );
     let abandoned = prepare()?;
     registry.clear();
     assert_eq!(
-        registry.consume(dir.path(), &abandoned.draft_id, Ok),
+        registry.consume(dir.path(), &abandoned.draft_id, None, Ok),
         Err("expired".into())
     );
     assert!(prepare().is_err());

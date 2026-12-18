@@ -4,6 +4,13 @@ export function useInstallStrings() {
   const { locale } = useI18n();
   return locale === "es" ? {
     review: "Revisar instalación",
+    reviewChat: "Revisar e instalar", edit: "Editar", dismiss: "Descartar",
+    preparing: "Preparando revisión…", prepareError: "No se pudo preparar la skill. Revisa los archivos e inténtalo de nuevo.",
+    useHere: "Instalar y usar aquí", replaceHere: "Reemplazar y usar aquí",
+    differentProject: "Para usarla aquí, elige Global o el proyecto activo con su carpeta de trabajo seleccionada.",
+    replaces: (title: string) => `Si la usas aquí, sustituirá a «${title}» en el próximo mensaje.`,
+    savedHere: (title: string) => `«${title}» instalada y seleccionada para el próximo mensaje.`,
+    saved: (title: string) => `«${title}» instalada.`,
     archive: "Importar ZIP o .skill",
     duplicate: "Ya tienes una skill con este nombre. Revisa el destino antes de instalarla.",
     name: "Nombre de carpeta",
@@ -24,6 +31,13 @@ export function useInstallStrings() {
     installed: (title: string, target: string) => `«${title}» instalada en ${target}.`,
   } : {
     review: "Review installation",
+    reviewChat: "Review and install", edit: "Edit", dismiss: "Dismiss",
+    preparing: "Preparing preview…", prepareError: "Could not prepare this skill. Check the files and try again.",
+    useHere: "Install and use here", replaceHere: "Replace and use here",
+    differentProject: "To use it here, choose Global or the active project with its working folder selected.",
+    replaces: (title: string) => `Using this skill here will replace "${title}" for your next message.`,
+    savedHere: (title: string) => `Installed "${title}" and selected it for your next message.`,
+    saved: (title: string) => `Installed "${title}".`,
     archive: "Import ZIP or .skill",
     duplicate: "You already have a skill with this name. Review the destination before installing.",
     name: "Folder name",

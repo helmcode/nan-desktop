@@ -1490,6 +1490,9 @@ pub(crate) async fn run_chat_stream(
         sources: Vec::new(),
         artifacts: Vec::new(),
         writes: tools::Writes::new(),
+        draft_generation: app
+            .state::<skills::install::drafts::Registry>()
+            .generation(),
     };
     let session = host.prepare_session(rows);
     let config = crate::agent_loop::Config {
@@ -1500,7 +1503,8 @@ pub(crate) async fn run_chat_stream(
         max_rounds: MAX_TOOL_ROUNDS,
         retry_delays: Vec::new(),
     };
-    crate::agent_loop::run(config, host).await;
+    let (host, outcome) = crate::agent_loop::run(config, host).await;
+    host.finish_reply(outcome).await;
     commands.disarm();
     crate::subagents::wake::end_turn(&app, ticket, conversation_id, generation);
 }
@@ -1545,6 +1549,7 @@ struct TurnHost {
     reply_skills: std::sync::Arc<skills::session::ReplySkills>,
     connector_tools: std::sync::Arc<crate::connectors::chat::ChatTools>,
     writes: tools::Writes,
+    draft_generation: u64,
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
     tracker: TurnTracker,
@@ -1653,7 +1658,7 @@ pub(crate) fn flush_reply(
 }
 
 impl crate::agent_loop::Host for TurnHost {
-    type Output = ();
+    type Output = (Self, crate::agent_loop::Outcome);
 
     /// Settled subagent results join the live request between rounds.
     fn before_round(&mut self, session: &mut Session) {
@@ -1844,7 +1849,13 @@ impl crate::agent_loop::Host for TurnHost {
         let _ = chat_store::mark_images_vision_rejected(&self.conn, images);
     }
 
-    fn finish(self, outcome: crate::agent_loop::Outcome) {
+    fn finish(self, outcome: crate::agent_loop::Outcome) -> Self::Output {
+        (self, outcome)
+    }
+}
+
+impl TurnHost {
+    async fn finish_reply(self, outcome: crate::agent_loop::Outcome) {
         match crate::context::finish_turn(
             &self.conn,
             self.conversation_id,
@@ -1857,6 +1868,24 @@ impl crate::agent_loop::Host for TurnHost {
                 self.tracker.finish(TurnEndReason::Error, Some(kind));
             }
             Ok((reason, error_kind)) => {
+                use skills::install::drafts::chat::{Owner, Turn};
+                if reason == TurnEndReason::Completed
+                    && let Some(message_id) = self.row
+                {
+                    Turn {
+                        owner: Owner {
+                            dir: self.dir,
+                            profile: self.profile_id.clone(),
+                            conversation_id: self.conversation_id,
+                            message_id,
+                        },
+                        generation: self.draft_generation,
+                        artifacts: self.artifacts,
+                        writes: self.writes,
+                    }
+                    .remember(&self.app)
+                    .await;
+                }
                 let _ = self.window.emit(
                     "chat://done",
                     DonePayload {

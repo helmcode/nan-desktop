@@ -207,7 +207,6 @@ fn show(
     mut resolve: impl FnMut(&str) -> Result<String, Refusal>,
 ) -> Shown {
     let is_known = |path: &str| chips(known).any(|a| a.path == path);
-    let room = MAX_PER_REPLY - chips(known).count();
     let mut result = Shown::default();
     let mut seen: Vec<String> = Vec::new();
     let mut checks = 0;
@@ -220,7 +219,7 @@ fn show(
             continue;
         }
         seen.push(path.clone());
-        if result.added.len() >= room && !is_known(&path) {
+        if !is_known(&path) && !has_room(known, &result.added, &path) {
             result.refuse(Refusal::OverLimit, raw);
             continue;
         }
@@ -233,7 +232,9 @@ fn show(
             Err(reason) => result.refuse(reason, raw),
             Ok(canonical) if is_known(&canonical) => result.accept(canonical),
             Ok(canonical) if result.accepted.contains(&canonical) => {}
-            Ok(_) if result.added.len() >= room => result.refuse(Refusal::OverLimit, raw),
+            Ok(canonical) if canonical != path && !has_room(known, &result.added, &canonical) => {
+                result.refuse(Refusal::OverLimit, raw)
+            }
             Ok(canonical) => {
                 result.added.push(Artifact {
                     path: canonical.clone(),
@@ -271,6 +272,62 @@ fn check(
         return Err(Refusal::NotWritten);
     }
     Ok(canonical.display().to_string())
+}
+
+/// A reviewed bundle must still satisfy every file check used by show_files.
+pub(crate) fn verified_outputs(
+    dir: &Path,
+    state: &ToolsState,
+    profile: &str,
+    conversation: i64,
+    writes: &Writes,
+) -> bool {
+    let Ok(scope) = ActionScope::for_reading(dir, state, profile, conversation) else {
+        return false;
+    };
+    let home = std::env::home_dir();
+    writes.keys().all(|path| {
+        path.to_str().is_some_and(|raw| {
+            check(&scope, dir, profile, home.as_deref(), writes, raw)
+                .is_ok_and(|canonical| canonical == raw)
+        })
+    })
+}
+
+/// Reserve one visible slot for a manifest and its resources. This is only
+/// chip accounting. Authorization and final bundle validation are separate.
+fn has_room(known: &[Artifact], added: &[Artifact], next: &str) -> bool {
+    let paths = known
+        .iter()
+        .chain(added)
+        .filter(|a| a.kind == ArtifactKind::File)
+        .map(|a| Path::new(&a.path))
+        .chain(std::iter::once(Path::new(next)));
+    let manifests: std::collections::HashSet<_> = paths
+        .clone()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(crate::skills::SKILL_MD))
+        .filter_map(Path::parent)
+        .collect();
+    let mut visible = std::collections::HashSet::new();
+    for path in paths {
+        let group = path
+            .ancestors()
+            .skip(2)
+            .take(crate::skills::layout::MAX_SEGMENTS - 1)
+            .find(|root| {
+                manifests.contains(root)
+                    && crate::skills::layout::ROOTS
+                        .iter()
+                        .any(|name| path.starts_with(root.join(name)))
+            })
+            .map(|root| root.join(crate::skills::SKILL_MD))
+            .unwrap_or_else(|| path.to_owned());
+        visible.insert(group);
+        if visible.len() > MAX_PER_REPLY {
+            return false;
+        }
+    }
+    true
 }
 
 /// One `show_files` call, owned so it can run on a blocking thread.
@@ -488,6 +545,34 @@ mod tests {
             path: path.to_string(),
             kind: ArtifactKind::File,
         }
+    }
+
+    #[test]
+    fn manifest_and_resources_share_one_slot_before_the_chip_limit() {
+        let known = vec![
+            chip(&work_path(&format!("report{SEP}references{SEP}a.md"))),
+            chip(&work_path(&format!("report{SEP}scripts{SEP}b.py"))),
+            chip(&work_path(&format!("report{SEP}assets{SEP}c.csv"))),
+        ];
+        let paths = vec![
+            work_path(&format!("report{SEP}SKILL.md")),
+            work_path("extra.txt"),
+        ];
+        let result = show(&paths, &known, |path| Ok(path.into()));
+        assert_eq!(result.accepted, paths);
+        let all: Vec<_> = known
+            .iter()
+            .map(|a| a.path.clone())
+            .chain(paths.clone())
+            .collect();
+        let same_call = show(&all, &[], |path| Ok(path.into()));
+        assert_eq!(same_call.accepted, all);
+        let unrelated = show(
+            &[work_path(&format!("other{SEP}SKILL.md"))],
+            &known,
+            |path| Ok(path.into()),
+        );
+        assert!(unrelated.accepted.is_empty());
     }
 
     fn fixture_writes(paths: &[String]) -> Writes {

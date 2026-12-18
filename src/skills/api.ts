@@ -10,7 +10,16 @@ import type { CacheView, WireSkill } from "./team";
 
 export type ImportSource = "folder" | "zip";
 
-export type InstallSource = { source: ImportSource } | { source: "form"; input: SkillInput };
+export type ChatCandidate = { message_id: number; path: string; resources: string[] };
+
+export function listChatCandidates(conversation_id: number): Promise<ChatCandidate[]> {
+  return invoke("skills_chat_candidates", { request: { conversation_id } });
+}
+
+export type InstallSource =
+  | { source: ImportSource }
+  | { source: "form"; input: SkillInput; conversation_id?: number }
+  | { source: "chat"; conversation_id: number; message_id: number; path: string };
 export type InstallDraft = Pick<Skill, "name" | "title" | "description" | "instructions"> & {
   draft_id: string;
   files: SkillFileEntry[];
@@ -22,6 +31,7 @@ export function prepareInstall(request: InstallSource): Promise<InstallDraft | n
 }
 
 export function confirmInstall(request: {
+  conversation_id?: number;
   draft_id: string;
   project: { project_id: string; grant_id: string } | null;
   connected: boolean;
