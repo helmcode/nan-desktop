@@ -151,7 +151,65 @@ fn approved_skills_require_the_bound_grant_and_unchanged_files() -> Result<(), B
         scope.read_file(&dir, "nan", &id, "references/input.md")?,
         b"first"
     );
+    use crate::skills::load_tool::GONE;
+    use crate::subagents::{SkillRun, SubagentState, agents::SkillMode};
+    use crate::tools::ToolsState;
+    use std::sync::Arc;
+    let state = SubagentState::default();
+    let tools = ToolsState::default();
+    let selected = || Some(vec!["sample".to_string()]);
+    tools.set_conversation_scope(7, selected());
+    state.set_scope(7, Some(scope.clone()));
+    let child = Arc::new(reply.child(None));
+    let loader = SkillRun {
+        state: &state,
+        tools: &tools,
+        conversation_id: 7,
+        realm_dir: &dir,
+        profile_id: "nan",
+        reply: &child,
+        active: || true,
+    };
+    let explicit = Arc::new(reply.child(Some("demo")));
+    let paired = SkillRun {
+        reply: &explicit,
+        ..loader
+    };
+    let mode = SkillMode::With("demo".into());
+    let resource = r#"{"key":"demo","file":"references/input.md"}"#;
+    let load = |args: &str| tauri::async_runtime::block_on(loader.load_skill(args));
+    let run =
+        |mode| tauri::async_runtime::block_on(paired.first_messages("system", "verify", mode));
+    let initial = tauri::async_runtime::block_on(loader.first_messages(
+        "system",
+        "verify",
+        &SkillMode::Auto,
+    ))?;
+    assert_eq!(initial.len(), 3);
+    assert!(!initial[1].to_string().contains("Check these items."));
+    assert!(load(r#"{"key":"demo"}"#).contains("Check these items."));
+    assert!(load(resource).contains("first"));
+    let trial = run(&mode)?;
+    assert_eq!(trial.len(), 3);
+    assert!(trial[1].to_string().contains("Check these items."));
+    assert!(!reply.is_loaded("demo"));
+    state.set_scope(
+        7,
+        Some(Scope {
+            project_id: "other".into(),
+            ..scope.clone()
+        }),
+    );
+    assert_eq!(load(resource), GONE);
+    assert!(run(&mode).is_err());
+    state.set_scope(7, Some(scope.clone()));
+    tools.set_conversation_scope(7, Some(Vec::new()));
+    assert_eq!(load(resource), GONE);
+    assert!(run(&mode).is_err());
+    tools.set_conversation_scope(7, selected());
+    assert!(load(resource).contains("first"));
     std::fs::write(&file, "second")?;
+    assert_eq!(load(resource), GONE);
     assert!(
         scope
             .read_file(&dir, "nan", &id, "references/input.md")
@@ -160,6 +218,7 @@ fn approved_skills_require_the_bound_grant_and_unchanged_files() -> Result<(), B
     assert!(scope.approved(&dir, "nan").is_empty());
     std::fs::write(&file, "first")?;
     save(&dir, &default_store())?;
+    assert_eq!(load(resource), GONE);
     assert!(scope.approved(&dir, "nan").is_empty());
     Ok(())
 }

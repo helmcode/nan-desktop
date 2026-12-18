@@ -47,6 +47,8 @@ pub struct Progress {
 /// Where a child's work goes: tools, card updates and the run row. The app
 /// implements it over the tools pipeline, the events and `chat.db`.
 pub trait ChildIo: Send {
+    fn load_skill(&mut self, arguments: &str) -> impl Future<Output = String> + Send;
+
     /// Read a document in the parent conversation.
     fn read_attachment(&self, arguments: &str) -> String;
 
@@ -83,14 +85,20 @@ pub struct Settlement {
 impl Settlement {
     /// A run that failed before its first request.
     pub fn failed(prompt: &str, kind: ErrorKind) -> Self {
-        let report = failure_report(kind);
+        Self {
+            failure: Some(Failure::of(kind)),
+            ..Self::unavailable(prompt, failure_report(kind))
+        }
+    }
+
+    pub fn unavailable(prompt: &str, report: String) -> Self {
         Settlement {
             status: Status::Error,
             transcript: store::transcript(prompt, &[], Some(&report)),
             report,
             rounds: 0,
             tool_calls: 0,
-            failure: Some(Failure::of(kind)),
+            failure: Some(Failure::Other),
         }
     }
 }
@@ -279,6 +287,9 @@ impl<Io: ChildIo> ChildHost<Io> {
                 "{} is not available to this subagent.",
                 call.name
             ));
+        }
+        if call.name == crate::skills::load_tool::TOOL_NAME {
+            return self.io.load_skill(&call.arguments).await;
         }
         if call.name == read_attachment::TOOL_NAME {
             return self.io.read_attachment(&call.arguments);
