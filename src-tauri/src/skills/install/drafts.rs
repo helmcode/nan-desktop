@@ -211,6 +211,9 @@ pub(crate) enum Prepare {
         message_id: i64,
         path: String,
     },
+    Default {
+        name: String,
+    },
     Folder,
     Zip,
 }
@@ -265,6 +268,7 @@ pub(crate) async fn skills_prepare_install(
                     Some(origin),
                 )
             }
+            Prepare::Default { name } => (crate::skills::defaults::bundled(&name)?, None),
             Prepare::Folder | Prepare::Zip => {
                 let dialog = app.dialog().file();
                 let picked = match request {

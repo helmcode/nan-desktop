@@ -1473,6 +1473,24 @@ pub(super) fn form_files(input: &SkillInput) -> Result<Vec<BundleFile>, SkillErr
     skill_files(&skill, &KeptFrontMatter::default(), &body, Vec::new())
 }
 
+/// Files must be sorted by path. Distribution checks cover only bytes and
+/// names. Replacement tokens cover mutable account preferences as well.
+pub(super) fn fingerprint(files: &[BundleFile], state: Option<(i64, bool)>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    if let Some((updated_at, connected)) = state {
+        hash.update(updated_at.to_be_bytes());
+        hash.update([u8::from(connected)]);
+    }
+    for file in files {
+        hash.update((file.path.len() as u64).to_be_bytes());
+        hash.update(file.path.as_bytes());
+        hash.update((file.bytes.len() as u64).to_be_bytes());
+        hash.update(&file.bytes);
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Install without implicit renaming. The version token covers the whole
 /// destination because a global ID survives edits to the skill and its files.
 pub(super) fn install_global(
@@ -1483,7 +1501,6 @@ pub(super) fn install_global(
     replace_id: Option<&str>,
 ) -> Result<LocalSkill, String> {
     use super::install::{check_replacement, snapshot};
-    use sha2::{Digest, Sha256};
     let _guard = lock();
     if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir())
         || std::fs::symlink_metadata(dir.join(SIDECAR_DIR)).is_ok_and(|m| !m.is_dir())
@@ -1498,16 +1515,7 @@ pub(super) fn install_global(
             return Err("unmanaged".into());
         }
         let current = snapshot(&dir.join(name), name)?;
-        let mut hash = Sha256::new();
-        hash.update(item.updated_at.to_be_bytes());
-        hash.update([u8::from(item.connected)]);
-        for file in &current {
-            hash.update((file.path.len() as u64).to_be_bytes());
-            hash.update(file.path.as_bytes());
-            hash.update((file.bytes.len() as u64).to_be_bytes());
-            hash.update(&file.bytes);
-        }
-        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let digest = fingerprint(&current, Some((item.updated_at, item.connected)));
         check_replacement(Some(&format!("{}@{digest}", item.id)), replace_id)?;
         let before = item.clone();
         item.connected = connected;

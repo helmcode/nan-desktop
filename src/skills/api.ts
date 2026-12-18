@@ -17,6 +17,7 @@ export function listChatCandidates(conversation_id: number): Promise<ChatCandida
 }
 
 export type InstallSource =
+  | { source: "default"; name: string }
   | { source: ImportSource }
   | { source: "form"; input: SkillInput; conversation_id?: number }
   | { source: "chat"; conversation_id: number; message_id: number; path: string };

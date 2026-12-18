@@ -33,6 +33,8 @@ export type Skill = {
   ignored?: string[];
   /** A record the core could not move into a folder: served read-only. */
   migration_failed?: CoreError;
+  /** A bundled update is available, but this copy needs manual review. */
+  default_update?: boolean;
 };
 
 /** A skill the core knows of but cannot read (it can only be deleted), or a

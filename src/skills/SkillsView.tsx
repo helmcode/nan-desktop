@@ -170,7 +170,7 @@ export function SkillsView({
   const armedDelete = useArmedDelete();
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
-  const [importing, setImporting] = useState<ImportSource | null>(null);
+  const [importing, setImporting] = useState<ImportSource | "default" | null>(null);
   const [sharing, setSharing] = useState<{ skill: Skill; mode: ShareMode; state: ShareState } | null>(null);
   const showTabs = !form && team !== null;
   const activeTab: Tab = showTabs ? tab : "mine";
@@ -207,13 +207,14 @@ export function SkillsView({
     setNotice("");
   };
 
-  const runImport = async (source: ImportSource): Promise<void> => {
+  const runImport = async (source: ImportSource | { source: "default"; name: string }): Promise<void> => {
     if (importing) return;
-    setImporting(source);
+    const request = typeof source === "string" ? { source } : source;
+    setImporting(request.source);
     setListError("");
     setNotice("");
     try {
-      await install.prepare({ source });
+      await install.prepare(request);
     } catch (err) {
       setListError(folderErrorText(t, err));
     } finally {
@@ -222,12 +223,16 @@ export function SkillsView({
   };
 
   if (install.draft) {
+    const update = install.draft.source === "default"
+      ? skills.find(skill => skill.name === install.draft?.name)
+      : undefined;
     return <section className="settings skills-view" aria-labelledby="skills-title">
       <header className="settings-header">
         <h1 id="skills-title">{strings.review}</h1>
       </header>
       <div className="settings-body">
-        <InstallPreview key={install.draft.draft_id} draft={install.draft} activeProjectId={activeProjectId}
+        <InstallPreview key={install.draft.draft_id} draft={install.draft}
+          activeProjectId={update ? null : activeProjectId} initialConnected={update?.connected}
           onCancel={install.cancel} onInstalled={(saved, projectId) => {
             if (!install.finish()) return;
             if (projectId !== null) {
@@ -382,6 +387,16 @@ export function SkillsView({
                           {state && !team?.state.problem && <ShareVersion state={state} />}
                           {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
                           {readOnly && <p className="skill-share-note">{s.migrationFailed}</p>}
+                          {skill.default_update && (
+                            <p className="skill-share-note">
+                              {strings.updateHint}{" "}
+                              <button type="button" className="btn btn-ghost btn-sm" disabled={importing !== null}
+                                aria-label={strings.reviewLabel(skill.title)}
+                                onClick={() => void runImport({ source: "default", name: skill.name })}>
+                                {strings.reviewUpdate}
+                              </button>
+                            </p>
+                          )}
                           {!readOnly && (
                             <ConnectedSwitch
                               id={skill.id}
@@ -1481,7 +1496,7 @@ function ImportButtons({
   importing,
   onImport,
 }: {
-  importing: ImportSource | null;
+  importing: ImportSource | "default" | null;
   onImport: (source: ImportSource) => Promise<void>;
 }) {
   const s = useT().skills;
