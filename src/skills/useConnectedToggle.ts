@@ -5,7 +5,9 @@
 import { useState } from "react";
 import { setSkillConnected } from "./api";
 
-export function useConnectedToggle(id: string, onChanged: (connected: boolean) => void) {
+export function useConnectedToggle(
+  id: string, onChanged?: (connected: boolean) => void, persist = setSkillConnected,
+) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -14,8 +16,8 @@ export function useConnectedToggle(id: string, onChanged: (connected: boolean) =
     setBusy(true);
     setFailed(false);
     try {
-      await setSkillConnected(id, next);
-      onChanged(next);
+      await persist(id, next);
+      onChanged?.(next);
     } catch {
       setFailed(true);
     } finally {

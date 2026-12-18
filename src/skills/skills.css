@@ -16,3 +16,52 @@
 .skills-view .skill-card .skill-share-note {
   color: var(--text-2);
 }
+
+.project-skills {
+  margin-bottom: 1.25rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.project-skills h2 {
+  font-size: 1rem;
+  margin-right: auto;
+}
+
+.project-skill {
+  padding: .8rem 0;
+  overflow-wrap: anywhere;
+}
+
+.project-skill summary {
+  cursor: pointer;
+}
+
+.project-skill pre {
+  font: inherit;
+  white-space: pre-wrap;
+  max-height: 16rem;
+  overflow: auto;
+  padding: .75rem;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+}
+
+.project-skill details > * + * {
+  margin-top: .6rem;
+}
+
+.project-skill ul {
+  padding-left: 1.25rem;
+}
+
+.skill-option .skill-badge {
+  flex: none;
+  margin-left: auto;
+}
+
+.project-skills .skills-toolbar {
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}

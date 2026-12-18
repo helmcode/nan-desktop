@@ -111,3 +111,55 @@ fn resolves_only_the_current_grant_and_bounds_input() -> Result<(), Box<dyn Erro
     assert_eq!(resolve_id(dir, request("one", None))?, None);
     Ok(())
 }
+
+#[test]
+fn approved_skills_require_the_bound_grant_and_unchanged_files() -> Result<(), Box<dyn Error>> {
+    use crate::skills::{catalog, project, scope::Scope, session::ReplySkills};
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("app");
+    let g = grant(&dir, "sample")?;
+    let root = &g.canonical_path;
+    let folder = project::skills_dir(root).join("demo");
+    std::fs::create_dir_all(folder.join("references"))?;
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: demo\ndescription: Check items.\n---\nCheck these items.",
+    )?;
+    let file = folder.join("references/input.md");
+    std::fs::write(&file, "first")?;
+    let mut store = default_store();
+    store.grants.push(g.clone());
+    save(&dir, &store)?;
+    bind(&dir, request("p", Some("sample")))?;
+    let conn = crate::chat_store::open_db(&dir)?;
+    let scope = Scope {
+        project_id: "p".into(),
+        grant_id: Some("sample".into()),
+    };
+    let id = project::list(&conn, "p", root)?
+        .into_iter()
+        .next()
+        .ok_or("missing")?
+        .local
+        .skill
+        .id;
+    assert!(catalog::forced_scoped(&dir, "nan", &id, Some(&scope)).is_err());
+    project::approve(&conn, "p", root, &id, true)?;
+    let reply = ReplySkills::build_scoped(&dir, &conn, "nan", 7, None, Some(scope.clone()));
+    assert!(reply.catalog.find("demo").is_some());
+    assert_eq!(
+        scope.read_file(&dir, "nan", &id, "references/input.md")?,
+        b"first"
+    );
+    std::fs::write(&file, "second")?;
+    assert!(
+        scope
+            .read_file(&dir, "nan", &id, "references/input.md")
+            .is_err()
+    );
+    assert!(scope.approved(&dir, "nan").is_empty());
+    std::fs::write(&file, "first")?;
+    save(&dir, &default_store())?;
+    assert!(scope.approved(&dir, "nan").is_empty());
+    Ok(())
+}

@@ -323,6 +323,12 @@ pub fn trace_round(calls: &[ToolCall], results: &[String]) -> Vec<serde_json::Va
         "tool_calls": requested,
     })];
     for (call, result) in calls.iter().zip(results) {
+        // Only a freshly authorized skill can supply instructions in later turns.
+        let result = if call.name == crate::skills::load_tool::TOOL_NAME {
+            "Skill result omitted. Load resources again if needed."
+        } else {
+            result
+        };
         round.push(serde_json::json!({
             "role": "tool",
             "tool_call_id": call.id,
@@ -863,6 +869,28 @@ pub(crate) mod tests {
             name: name.into(),
             arguments: arguments.into(),
         }
+    }
+
+    #[test]
+    fn skill_text_does_not_follow_a_chat_into_another_project() {
+        let calls = [
+            call("s1", "load_skill", r#"{"key":"report"}"#),
+            call(
+                "s2",
+                "load_skill",
+                r#"{"key":"report","file":"references/note.md"}"#,
+            ),
+        ];
+        let round = trace_round(
+            &calls,
+            &["private instructions".into(), "private reference".into()],
+        );
+        assert_eq!(round.len(), 3);
+        assert!(
+            !serde_json::Value::Array(round)
+                .to_string()
+                .contains("private")
+        );
     }
 
     #[test]

@@ -1055,6 +1055,7 @@ pub fn chat_send(
     content: String,
     grant_ids: Option<Vec<String>>,
     skill_id: Option<String>,
+    project_scope: Option<skills::scope::Scope>,
     continuation: Option<bool>,
     attachments: Option<Vec<crate::attachments::AttachmentInput>>,
     artifacts: Option<String>,
@@ -1090,10 +1091,16 @@ pub fn chat_send(
     // Resolved before anything is persisted: an unknown skill sends nothing.
     // A `team:<id>` is a skill shared by the user's org (S4), read from this
     // profile's offline cache (only while it is listed as approved).
+    let project_scope = project_scope.map(|s| s.selected(grant_ids.as_deref()));
     let skill = match skill_id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => Some(
-            skills::catalog::forced(&dir, &conversation.profile_id, id)
-                .map_err(|err| format!("skill:{err}"))?,
+            skills::catalog::forced_scoped(
+                &dir,
+                &conversation.profile_id,
+                id,
+                project_scope.as_ref(),
+            )
+            .map_err(|err| format!("skill:{err}"))?,
         ),
         None => None,
     };
@@ -1262,6 +1269,7 @@ pub fn chat_send(
         conversation.profile_id,
         model,
         skill,
+        project_scope,
         generation,
         continuation.unwrap_or(false),
         // The renderer's reading of `/api/auth/me` (artifacts on for this
@@ -1341,6 +1349,7 @@ pub(crate) async fn run_chat_stream(
     profile_id: String,
     model: String,
     skill: Option<skills::ActiveSkill>,
+    project_scope: Option<skills::scope::Scope>,
     generation: u64,
     continued: bool,
     share_offer: tools::share_artifact::ShareOffer,
@@ -1443,12 +1452,13 @@ pub(crate) async fn run_chat_stream(
     let browser_backend = crate::tools::browser_backend(&app);
     // The catalog and the skill blocks are built once: every request of the
     // reply sends the same bytes.
-    let reply_skills = std::sync::Arc::new(skills::session::ReplySkills::build(
+    let reply_skills = std::sync::Arc::new(skills::session::ReplySkills::build_scoped(
         &dir,
         &conn,
         &profile_id,
         conversation_id,
         skill,
+        project_scope,
     ));
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))

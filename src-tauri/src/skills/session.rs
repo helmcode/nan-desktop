@@ -23,7 +23,7 @@ use super::skills_dir_in;
 /// The most bytes the recorded skill blocks of one request take together.
 pub const RECORDED_BUDGET_BYTES: usize = 64 * 1024;
 
-const ORIGIN_LOCAL: &str = "local";
+const ORIGIN_PROJECT: &str = "project";
 const ORIGIN_TEAM: &str = "team";
 
 /// The table of loaded skills; a conversation's rows go with it.
@@ -55,12 +55,7 @@ impl LoadRecord {
     pub fn of(skill: &ActiveSkill) -> Self {
         LoadRecord {
             key: skill.key.clone(),
-            origin: if skill.is_team() {
-                ORIGIN_TEAM
-            } else {
-                ORIGIN_LOCAL
-            }
-            .to_string(),
+            origin: skill.origin().to_string(),
             skill_id: skill.skill.id.clone(),
             sha: if skill.is_outside() {
                 skill.sha.clone()
@@ -83,6 +78,8 @@ impl LoadRecord {
     fn unreadable(&self, catalog: &Catalog) -> bool {
         if self.is_team() {
             catalog.team_failed || catalog.team_unreadable.contains(&self.skill_id)
+        } else if self.origin == ORIGIN_PROJECT {
+            catalog.project_failed
         } else {
             catalog.local_failed
         }
@@ -143,6 +140,7 @@ pub fn forget(conn: &Connection, conversation_id: i64, key: &str) -> Result<(), 
 /// catalog, the skill the user picked and the recorded skills.
 #[derive(Debug, Default)]
 pub struct ReplySkills {
+    pub scope: Option<super::scope::Scope>,
     pub catalog: Catalog,
     pub forced: Option<ActiveSkill>,
     pub recorded: Vec<ActiveSkill>,
@@ -154,6 +152,41 @@ pub struct ReplySkills {
 }
 
 impl ReplySkills {
+    /// Recheck a manual project selection against this reply's approved
+    /// snapshot. A change between send and prompt construction invalidates it.
+    pub fn build_scoped(
+        realm_dir: &Path,
+        conn: &Connection,
+        profile_id: &str,
+        conversation_id: i64,
+        forced: Option<ActiveSkill>,
+        scope: Option<super::scope::Scope>,
+    ) -> Self {
+        let Some(scope) = scope else {
+            return Self::build(realm_dir, conn, profile_id, conversation_id, forced);
+        };
+        let rows = scope.try_approved(realm_dir, profile_id);
+        let project_failed = rows.is_err();
+        let approved = rows.unwrap_or_default();
+        let forced = forced.and_then(|picked| {
+            if !picked.is_project() {
+                return Some(picked);
+            }
+            approved
+                .iter()
+                .find(|candidate| candidate.skill.skill.id == picked.skill.id)
+                .map(|candidate| candidate.skill.clone())
+        });
+        let team_dir = super::catalog::team_dir(realm_dir, profile_id);
+        let mut catalog = Catalog::build(&skills_dir_in(realm_dir), team_dir.as_deref())
+            .with_project(approved, forced.as_ref());
+        catalog.project_failed = project_failed;
+        Self {
+            scope: Some(scope),
+            ..Self::from_catalog(catalog, conn, conversation_id, forced)
+        }
+    }
+
     /// Build the reply's skills from the stores.
     pub fn build(
         realm_dir: &Path,
@@ -164,7 +197,12 @@ impl ReplySkills {
     ) -> Self {
         let team_dir = super::catalog::team_dir(realm_dir, profile_id);
         let catalog = Catalog::build(&skills_dir_in(realm_dir), team_dir.as_deref());
-        Self::from_catalog(catalog, conn, conversation_id, forced)
+        Self::from_catalog(
+            catalog,
+            conn,
+            conversation_id,
+            forced.filter(|p| !p.is_project()),
+        )
     }
 
     /// The picked skill takes its catalog key. A recorded skill is resolved
@@ -187,7 +225,13 @@ impl ReplySkills {
         let mut left_out = Vec::new();
         let mut bytes = 0;
         for record in recorded(conn, conversation_id).unwrap_or_default() {
-            if Some(&record.key) == forced_key.as_ref() || record.unreadable(&catalog) {
+            if record.unreadable(&catalog) {
+                continue;
+            }
+            if let Some(picked) = forced.as_ref().filter(|p| p.key == record.key) {
+                if !record.matches(picked) {
+                    let _ = forget(conn, conversation_id, &record.key);
+                }
                 continue;
             }
             match catalog.find(&record.key) {
@@ -210,6 +254,7 @@ impl ReplySkills {
             .chain(forced_key)
             .collect();
         ReplySkills {
+            scope: None,
             catalog,
             forced,
             recorded: kept,
@@ -360,6 +405,47 @@ mod tests {
             &candidate(name, name, true, false).skill,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn recorded_project_loads_follow_the_approved_identity_and_never_switch_by_name()
+    -> Result<(), rusqlite::Error> {
+        let conn = conn_with(&[1]);
+        let first = candidate("project:aa", "weekly", true, false);
+        let second = candidate("project:bb", "weekly", true, false);
+        let global = candidate("a", "weekly", true, false);
+        assert_eq!(LoadRecord::of(&first.skill).origin, "project");
+        for changed in [second, global] {
+            record(&conn, 1, &first.skill)?;
+            let mut failed = Catalog::from_candidates(vec![]);
+            failed.project_failed = true;
+            let skipped = ReplySkills::from_catalog(failed, &conn, 1, None);
+            assert!(skipped.recorded.is_empty());
+            assert_eq!(keys(&conn, 1).len(), 1);
+            let catalog = Catalog::from_candidates(vec![first.clone()]);
+            assert_eq!(
+                ReplySkills::from_catalog(catalog, &conn, 1, None)
+                    .recorded
+                    .len(),
+                1
+            );
+            let replaced = Catalog::from_candidates(vec![changed]);
+            let reply = ReplySkills::from_catalog(replaced, &conn, 1, None);
+            assert!(reply.recorded.is_empty());
+            assert!(keys(&conn, 1).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_manual_project_picks_are_discarded_before_building_context()
+    -> Result<(), std::io::Error> {
+        let dir = tempfile::tempdir()?;
+        let conn = conn_with(&[1]);
+        let picked = candidate("project:aa", "weekly", true, false).skill;
+        let reply = ReplySkills::build_scoped(dir.path(), &conn, "nan", 1, Some(picked), None);
+        assert!(reply.forced.is_none());
+        Ok(())
     }
 
     #[test]

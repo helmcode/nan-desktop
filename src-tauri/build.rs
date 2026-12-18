@@ -34,6 +34,8 @@ const APP_COMMANDS: &[&str] = &[
     "projects_bind_folder",
     "projects_resolve_folder",
     "skills_list",
+    "skills_project_list",
+    "skills_project_approve",
     "skills_unreadable",
     "skills_create",
     "skills_update",
