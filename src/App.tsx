@@ -161,6 +161,8 @@ import {
   type Skill,
   type DistilledDraft,
 } from "./skills/skills";
+import { useProjectSkills } from "./skills/useProjectSkills";
+import { ProjectSkillReview } from "./skills/ProjectSkillReview";
 import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
@@ -988,8 +990,6 @@ function ChatShell({
   const teamProfile = overview.active_profile === TEAM_PROFILE ? TEAM_PROFILE : null;
   const [teamState, setTeamState] = useState<TeamState>({ view: EMPTY_VIEW, problem: null });
   const [skillsSharing, setSkillsSharing] = useState<boolean | null>(null);
-  const pickerSkills = useMemo(() => [...skills, ...usableTeamSkills(teamState.view)], [skills, teamState.view]);
-  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
 
   // Shared artifacts (design 5.1): whether the share action shows for the
   // active profile (Helmcode org flag, community capability) and whether
@@ -998,6 +998,17 @@ function ChatShell({
   const [accessLoading, setAccessLoading] = useState(true);
   const [accessAttempt, setAccessAttempt] = useState(0);
   const [artifactsAccess, setArtifactsAccess] = useState<ArtifactsAccess>({ availability: "off", admin: false });
+  // The open conversation's folder selection (only folders that exist).
+  const projectSpace = useProjectWorkspace(overview.active_profile, realm,
+    accessLoading ? undefined : artifactsAccess.orgId, activeConvId, () => setInlineError(projectStrings.saveError));
+  const selectedFolders = pruneSelection(projectSpace.folders(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY)), workspace.folders);
+  const projectId = projectSpace.project?.id ?? null;
+  const grant = projectSpace.project?.folderGrantId;
+  const grantId = grant && selectedFolders.includes(grant) ? grant : null;
+  const projectSkills = useProjectSkills(projectId, grantId);
+  const localPicker = useMemo(() => [...projectSkills.skills, ...skills], [projectSkills.skills, skills]);
+  const pickerSkills = useMemo(() => [...localPicker, ...usableTeamSkills(teamState.view)], [localPicker, teamState.view]);
+  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
   const [sharingSource, setSharingSource] = useState<ShareSource | null>(null);
   useEffect(() => {
     const profileId = overview.active_profile;
@@ -1944,10 +1955,6 @@ function ChatShell({
     });
   }, []);
 
-  // The open conversation's folder selection (only folders that exist).
-  const projectSpace = useProjectWorkspace(overview.active_profile, realm,
-    accessLoading ? undefined : artifactsAccess.orgId, activeConvId, () => setInlineError(projectStrings.saveError));
-  const selectedFolders = pruneSelection(projectSpace.folders(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY)), workspace.folders);
   const changeSelection = useCallback((grantIds: string[]): void => {
     const key = String(activeConvRef.current ?? NEW_CHAT_KEY);
     const manual = projectSpace.manual(grantIds);
@@ -2234,6 +2241,7 @@ function ChatShell({
         content: text,
         grantIds,
         ...(skillId ? { skillId } : {}),
+        ...(projectId ? { projectScope: { project_id: projectId, grant_id: grantId } } : {}),
         ...(continuation ? { continuation: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         // Offers the share-by-talking tool (whether the core asks first depends on the permission level),
@@ -2306,6 +2314,7 @@ function ChatShell({
         setSkills((prev) => prev.filter((skill) => skill.id !== skillId));
         // A team skill revoked since the last sync: refresh the library.
         if (isTeamSkillId(skillId)) void syncTeamLibrary();
+        if (skillId.startsWith("project:")) projectSkills.refresh();
         if (override === undefined) setComposer(text);
         if (conversationId !== null) {
           const id = conversationId;
@@ -2338,7 +2347,7 @@ function ChatShell({
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
+  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, projectSkills.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
 
   const messageEdit = useMessageEdit({
     conversationId: activeConvId,
@@ -3368,6 +3377,7 @@ function ChatShell({
             <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
             <SkillsView
+              projectReview={projectId && <ProjectSkillReview {...projectSkills} />}
               skills={skills}
               loadError={skillsLoadError}
               form={skillForm}
@@ -3810,7 +3820,8 @@ function ChatShell({
                     <ComposerAddMenu
                       imageMode={imageMode}
                       skills={{
-                        skills,
+                        skills: localPicker,
+                        onProjectConnected: projectSkills.approve,
                         team: teamState.view,
                         onConnected: setConnectedLocally,
                         onCreate: () => openSkills(emptyDraft()),

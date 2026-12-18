@@ -34,6 +34,8 @@
     "allow-projects-bind-folder",
     "allow-projects-resolve-folder",
     "allow-skills-list",
+    "allow-skills-project-list",
+    "allow-skills-project-approve",
     "allow-skills-unreadable",
     "allow-skills-create",
     "allow-skills-update",

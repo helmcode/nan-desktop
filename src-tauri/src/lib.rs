@@ -458,6 +458,8 @@ pub fn run() {
             memory::memory_set_mode,
             memory::memory_sync,
             skills::skills_list,
+            skills::scope::skills_project_list,
+            skills::scope::skills_project_approve,
             skills::skills_unreadable,
             skills::skills_create,
             skills::skills_update,

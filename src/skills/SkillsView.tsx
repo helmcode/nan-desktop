@@ -4,7 +4,7 @@
 // form (name, what it is for, instructions) plus optional reference files;
 // the user never sees the generated SKILL.md or its frontmatter.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./skills.css";
 import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
@@ -77,6 +77,7 @@ export type TeamProps = {
 };
 
 export type SkillsViewProps = {
+  projectReview?: ReactNode;
   skills: Skill[];
   /** The skills could not be listed. */
   loadError: boolean;
@@ -136,6 +137,7 @@ function draftHasContent(form: SkillDraft): boolean {
 }
 
 export function SkillsView({
+  projectReview,
   skills,
   loadError,
   form,
@@ -280,6 +282,7 @@ export function SkillsView({
                 {listError}
               </p>
             )}
+            {projectReview}
             <UnreadableSkills skills={unreadable} onDeleted={refreshUnreadable} />
             {skills.length === 0 ? (
               <div className="skills-empty">

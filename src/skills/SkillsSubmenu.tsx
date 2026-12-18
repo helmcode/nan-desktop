@@ -9,6 +9,7 @@ import { Submenu, SubmenuAction, SubmenuNote, SubmenuSeparator, SubmenuSwitch } 
 import { isTeamConnected } from "./connected";
 import type { Skill } from "./skills";
 import { TEAM_PREFIX, usableTeamSkills, type CacheView } from "./team";
+import { isProjectSkill, useProjectSkillStrings } from "./projectStrings";
 import { useConnectedToggle } from "./useConnectedToggle";
 
 export type SkillsMenu = {
@@ -18,6 +19,7 @@ export type SkillsMenu = {
   team: CacheView;
   /** The core stored a new connected state for the skill `id`. */
   onConnected: (id: string, connected: boolean) => void;
+  onProjectConnected?: (id: string, connected: boolean) => Promise<void>;
   onCreate: () => void;
   onManage: () => void;
 };
@@ -44,8 +46,10 @@ export function SkillsSubmenu({ disabled, ...menu }: SkillsMenu & { disabled: bo
   );
 }
 
-function SkillsList({ skills, team, onConnected, onCreate, onManage, focusFirst }: SkillsMenu & { focusFirst: boolean }) {
+function SkillsList({ skills, team, onConnected, onProjectConnected, onCreate, onManage, focusFirst }: SkillsMenu & { focusFirst: boolean }) {
   const s = useT().skills;
+  const labels = useProjectSkillStrings();
+  const mixed = skills.some(isProjectSkill);
   const rows = rowsFor(skills, team);
   const titleCounts = new Map<string, number>();
   for (const { skill } of rows) {
@@ -58,6 +62,8 @@ function SkillsList({ skills, team, onConnected, onCreate, onManage, focusFirst 
         <SkillRow
           key={row.skill.id}
           row={row}
+          aside={row.team ? s.team.tabTeam : mixed ? (isProjectSkill(row.skill) ? labels.project : labels.global) : undefined}
+          persist={onProjectConnected}
           showName={titleCounts.get(row.skill.title) !== 1}
           autoFocus={focusFirst && index === 0}
           onChanged={(connected) => onConnected(row.skill.id, connected)}
@@ -77,24 +83,32 @@ function SkillsList({ skills, team, onConnected, onCreate, onManage, focusFirst 
 
 function SkillRow({
   row,
+  aside,
+  persist,
   showName,
   autoFocus,
   onChanged,
 }: {
   row: Row;
+  aside?: string;
+  persist?: SkillsMenu["onProjectConnected"];
   showName: boolean;
   autoFocus: boolean;
   onChanged: (connected: boolean) => void;
 }) {
   const s = useT().skills;
-  const { busy, failed, toggle } = useConnectedToggle(row.skill.id, onChanged);
+  const project = isProjectSkill(row.skill);
+  const { busy, failed, toggle } = useConnectedToggle(
+    row.skill.id, project ? undefined : onChanged, project ? persist : undefined,
+  );
   return (
     <>
       <SubmenuSwitch
         icon={<IconBolt size={18} />}
         label={row.skill.title}
         detail={showName ? row.skill.name : undefined}
-        aside={row.team ? s.team.tabTeam : undefined}
+        aside={aside}
+        disabled={project && !persist}
         on={row.connected}
         busy={busy}
         autoFocus={autoFocus}

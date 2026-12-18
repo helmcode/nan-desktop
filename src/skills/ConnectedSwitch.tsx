@@ -13,12 +13,13 @@ export type ConnectedSwitchProps = {
   id: string;
   title: string;
   connected: boolean;
-  onChanged: (connected: boolean) => void;
+  onChanged?: (connected: boolean) => void;
+  persist?: (id: string, connected: boolean) => Promise<void>;
 };
 
-export function ConnectedSwitch({ id, title, connected, onChanged }: ConnectedSwitchProps) {
+export function ConnectedSwitch({ id, title, connected, onChanged, persist }: ConnectedSwitchProps) {
   const s = useT().skills;
-  const { busy, failed, toggle } = useConnectedToggle(id, onChanged);
+  const { busy, failed, toggle } = useConnectedToggle(id, onChanged, persist);
   const hintId = useId();
 
   const state = connected ? s.connected : s.disconnected;

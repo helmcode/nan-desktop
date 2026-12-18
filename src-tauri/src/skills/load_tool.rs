@@ -56,6 +56,8 @@ struct Arguments {
 /// Where the reply's skills live: the local skills folder and the active
 /// profile's team cache.
 pub struct Stores<'a> {
+    pub realm_dir: &'a Path,
+    pub profile_id: &'a str,
     pub skills_dir: &'a Path,
     pub team_dir: Option<&'a Path>,
 }
@@ -76,8 +78,19 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
         }
         skill
     } else {
-        let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
-        let candidate = catalog::local_candidate(stores.skills_dir, local);
+        let candidate = if target.is_project() {
+            reply
+                .scope
+                .as_ref()
+                .ok_or(GONE)?
+                .approved(stores.realm_dir, stores.profile_id)
+                .into_iter()
+                .find(|candidate| candidate.skill.skill.id == id)
+                .ok_or(GONE)?
+        } else {
+            let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
+            catalog::local_candidate(stores.skills_dir, local)
+        };
         if picked.is_none() && !candidate.connected {
             return Err(NOT_PERMITTED);
         }
@@ -88,7 +101,12 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
 
 /// The text of `path` in `skill`: it must be in the index, pass the layout
 /// rules and be UTF-8 text.
-fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String, &'static str> {
+fn read_text(
+    stores: &Stores,
+    reply: &ReplySkills,
+    skill: &ActiveSkill,
+    path: &str,
+) -> Result<String, &'static str> {
     let entry = skill
         .files
         .iter()
@@ -104,7 +122,16 @@ fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String,
             .map(str::to_string)
             .ok_or(NOT_IN_INDEX);
     }
-    let bytes = store::read_file(stores.skills_dir, &skill.skill.id, path).map_err(|_| GONE)?;
+    let bytes = if skill.is_project() {
+        reply
+            .scope
+            .as_ref()
+            .ok_or(GONE)?
+            .read_file(stores.realm_dir, stores.profile_id, &skill.skill.id, path)
+            .map_err(|_| GONE)?
+    } else {
+        store::read_file(stores.skills_dir, &skill.skill.id, path).map_err(|_| GONE)?
+    };
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => Ok(text),
         _ => Err(BINARY),
@@ -161,6 +188,8 @@ pub fn run_at(
     let skills_dir = skills_dir_in(realm_dir);
     let team_dir = catalog::team_dir(realm_dir, profile_id);
     let stores = Stores {
+        realm_dir,
+        profile_id,
         skills_dir: &skills_dir,
         team_dir: team_dir.as_deref(),
     };
@@ -188,7 +217,7 @@ pub fn run(
         }
     };
     match args.file.as_deref().filter(|file| !file.is_empty()) {
-        Some(path) => match read_text(stores, &skill, path) {
+        Some(path) => match read_text(stores, reply, &skill, path) {
             Ok(text) => file_result(&skill, path, &text),
             Err(refusal) => refusal.to_string(),
         },
@@ -274,6 +303,8 @@ mod tests {
             let skills_dir = self.skills_dir();
             let team_dir = self.tmp.path().join("team");
             let stores = Stores {
+                realm_dir: self.tmp.path(),
+                profile_id: PROFILE,
                 skills_dir: &skills_dir,
                 team_dir: Some(&team_dir),
             };
@@ -287,6 +318,25 @@ mod tests {
             .into_iter()
             .map(|record| record.key)
             .collect()
+    }
+
+    #[test]
+    fn a_stale_project_candidate_cannot_read_instructions_or_resources() {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        let mut picked = catalog::forced(f.tmp.path(), PROFILE, &id).ok();
+        if let Some(skill) = picked.as_mut() {
+            skill.skill.id = "project:lost".into();
+        }
+        let reply = ReplySkills::from_catalog(catalog::Catalog::default(), &f.conn, 1, picked);
+        assert_eq!(f.run(&reply, serde_json::json!({"key": "informe"})), GONE);
+        assert_eq!(
+            f.run(
+                &reply,
+                serde_json::json!({"key": "informe", "file": "references/plantilla.md"})
+            ),
+            GONE
+        );
     }
 
     #[test]

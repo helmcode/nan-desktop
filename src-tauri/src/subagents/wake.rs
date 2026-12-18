@@ -230,6 +230,7 @@ impl WakeIo for AppWake<'_> {
                 inputs.profile_id,
                 inputs.model,
                 None,
+                None,
                 generation,
                 false,
                 ShareOffer::Off,

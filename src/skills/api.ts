@@ -43,3 +43,13 @@ export function startUsingTeamSkill(profileId: string, skill: WireSkill): Promis
 export function stopUsingTeamSkill(profileId: string, id: string): Promise<CacheView> {
   return invoke<CacheView>("skills_team_stop_using", { request: { profile_id: profileId, id } });
 }
+
+export type ProjectSkill = Skill & { approved: boolean };
+
+export function listProjectSkills(project_id: string, grant_id: string) {
+  return invoke<ProjectSkill[]>("skills_project_list", { request: { project_id, grant_id } });
+}
+
+export function approveProjectSkill(project_id: string, grant_id: string, id: string, connected: boolean) {
+  return invoke<void>("skills_project_approve", { request: { project_id, grant_id, id, connected } });
+}
