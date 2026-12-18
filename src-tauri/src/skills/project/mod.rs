@@ -193,14 +193,14 @@ pub fn approve(
     Ok(())
 }
 
-/// Return the exact bytes hashed on this read, never reopen a resource after checking it.
-pub fn read_file(
+/// The approved version and its bytes are read together. A changed
+/// resource invalidates the approval for both loading and exporting.
+pub(super) fn approved_files(
     conn: &Connection,
     project: &str,
     root: &Path,
     id: &str,
-    path: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<(String, Vec<BundleFile>), String> {
     ensure_table(conn)?;
     let name: String = conn
         .query_row(
@@ -210,9 +210,24 @@ pub fn read_file(
         )
         .map_err(|_| UNAVAILABLE)?;
     let files = snapshot(root, &name).ok_or(UNAVAILABLE)?;
-    if identity(project, root, &name, &files) != id || path == SKILL_MD {
+    if identity(project, root, &name, &files) != id {
         return Err(UNAVAILABLE.into());
     }
+    Ok((name, files))
+}
+
+/// Return the exact bytes hashed on this read, never reopen a resource after checking it.
+pub fn read_file(
+    conn: &Connection,
+    project: &str,
+    root: &Path,
+    id: &str,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    if path == SKILL_MD {
+        return Err(UNAVAILABLE.into());
+    }
+    let (_, files) = approved_files(conn, project, root, id)?;
     files
         .into_iter()
         .find(|file| file.path == path)

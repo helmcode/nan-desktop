@@ -83,9 +83,13 @@ fn check_entries(dir: &Path, prefix: &str, files: &[BundleFile]) -> Result<(), S
     Ok(())
 }
 
+pub(super) fn validated_name(files: &[BundleFile]) -> Result<String, SkillError> {
+    manifest(files).map(|parsed| parsed.name)
+}
+
 pub(super) fn snapshot(dir: &Path, name: &str) -> Result<Vec<BundleFile>, String> {
     let mut files = import::read_folder(dir).map_err(|_| "unmanaged")?;
-    if manifest(&files).map_err(|_| "unmanaged")?.name != name {
+    if validated_name(&files).map_err(|_| "unmanaged")? != name {
         return Err("unmanaged".into());
     }
     check_entries(dir, "", &files)?;

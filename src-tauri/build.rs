@@ -42,6 +42,7 @@ const APP_COMMANDS: &[&str] = &[
     "skills_delete",
     "skills_bundle",
     "skills_chat_candidates",
+    "skills_export",
     "skills_prepare_install",
     "skills_confirm_install",
     "skills_discard_install",

@@ -42,6 +42,7 @@
     "allow-skills-delete",
     "allow-skills-bundle",
     "allow-skills-chat-candidates",
+    "allow-skills-export",
     "allow-skills-prepare-install",
     "allow-skills-confirm-install",
     "allow-skills-discard-install",
