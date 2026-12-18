@@ -156,7 +156,8 @@ fn file_result(skill: &ActiveSkill, path: &str, text: &str) -> String {
 pub struct Call {
     pub realm_dir: PathBuf,
     pub profile_id: String,
-    pub conversation_id: i64,
+    /// Absent for children, whose loads never read or write conversation history.
+    pub conversation_id: Option<i64>,
     pub reply: Arc<ReplySkills>,
     pub arguments: String,
 }
@@ -182,13 +183,10 @@ pub async fn run_in(call: Call) -> String {
 pub fn run_at(
     realm_dir: &Path,
     profile_id: &str,
-    conversation_id: i64,
+    conversation_id: Option<i64>,
     reply: &ReplySkills,
     arguments: &str,
 ) -> String {
-    let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
-        return GONE.to_string();
-    };
     let skills_dir = skills_dir_in(realm_dir);
     let team_dir = catalog::team_dir(realm_dir, profile_id);
     let stores = Stores {
@@ -197,14 +195,19 @@ pub fn run_at(
         skills_dir: &skills_dir,
         team_dir: team_dir.as_deref(),
     };
-    run(&stores, &conn, conversation_id, reply, arguments)
+    let Some(id) = conversation_id else {
+        return run(&stores, None, reply, arguments);
+    };
+    let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
+        return GONE.to_string();
+    };
+    run(&stores, Some((&conn, id)), reply, arguments)
 }
 
 /// Run one `load_skill` call and return the tool result.
 pub fn run(
     stores: &Stores,
-    conn: &Connection,
-    conversation_id: i64,
+    history: Option<(&Connection, i64)>,
     reply: &ReplySkills,
     arguments: &str,
 ) -> String {
@@ -214,7 +217,9 @@ pub fn run(
     let skill = match fresh(stores, reply, &args.key) {
         Ok(skill) => skill,
         Err(refusal) => {
-            if refusal != UNKNOWN_KEY {
+            if refusal != UNKNOWN_KEY
+                && let Some((conn, conversation_id)) = history
+            {
                 let _ = session::forget(conn, conversation_id, &args.key);
             }
             return refusal.to_string();
@@ -233,7 +238,7 @@ pub fn run(
                 .forced
                 .as_ref()
                 .is_some_and(|forced| forced.key == skill.key);
-            if !is_picked {
+            if !is_picked && let Some((conn, conversation_id)) = history {
                 let _ = session::record(conn, conversation_id, &skill);
             }
             reply.mark_loaded(&skill.key);
@@ -312,7 +317,12 @@ mod tests {
                 skills_dir: &skills_dir,
                 team_dir: Some(&team_dir),
             };
-            run(&stores, &self.conn, 1, reply, &arguments.to_string())
+            run(
+                &stores,
+                Some((&self.conn, 1)),
+                reply,
+                &arguments.to_string(),
+            )
         }
     }
 
@@ -622,5 +632,40 @@ mod tests {
             f.run(&reply, serde_json::json!({ "key": "team:weekly" })),
             GONE
         );
+    }
+
+    #[test]
+    fn child_loads_are_private_revalidated_and_omit_parent_context() -> Result<(), String> {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        f.create("Notas");
+        let parent = f.reply(None);
+        let args = r#"{"key":"informe"}"#;
+        let load = |reply: &ReplySkills, arguments: &str| {
+            run_at(f.tmp.path(), PROFILE, None, reply, arguments)
+        };
+        let child = parent.child(None);
+        assert!(load(&child, args).contains("Informe steps."));
+        assert!(!parent.is_loaded("informe"));
+        assert!(recorded_keys(&f.conn).is_empty());
+        assert!(load(&child, args).contains(ALREADY_LOADED));
+        f.run(&parent, serde_json::json!({"key":"informe"}));
+        let sibling = f.reply(None).child(None);
+        assert!(!sibling.is_loaded("informe"));
+        assert_eq!(sibling.messages().len(), 1);
+        assert!(load(&sibling, args).contains("Informe steps."));
+        let trial = parent.child(Some("informe"));
+        assert_eq!(trial.keys(), ["informe"]);
+        assert_eq!(load(&trial, r#"{"key":"notas"}"#), UNKNOWN_KEY);
+        let file = r#"{"key":"informe","file":"references/plantilla.md"}"#;
+        assert!(load(&trial, file).contains("# Plantilla"));
+        store::set_connected(&f.skills_dir(), &id, false).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(load(&trial, file), NOT_PERMITTED);
+        assert_eq!(recorded_keys(&f.conn), ["informe"]);
+        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).map_err(|e| format!("{e:?}"))?;
+        let manual = f.reply(Some(picked));
+        assert_eq!(load(&manual.child(None), args), UNKNOWN_KEY);
+        assert!(load(&manual.child(Some("informe")), args).contains("Informe steps."));
+        Ok(())
     }
 }

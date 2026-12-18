@@ -1252,7 +1252,7 @@ pub fn chat_send(
     // generation so a superseded task is aborted instead of orphaned.
     let superseding = has_active_stream(&state, conversation_id);
     let generation = reserve_stream(&state, conversation_id)?;
-    crate::subagents::user_sent(&app, conversation_id);
+    crate::subagents::user_sent(&app, conversation_id, project_scope.clone());
     if superseding {
         // The replaced turn ends like a Stop: its reply keeps what arrived
         // and records `user_stop` (its task reports the same from Drop), and
@@ -1759,6 +1759,7 @@ impl crate::agent_loop::Host for TurnHost {
             (done.content, done.added, Vec::new())
         } else if call.name == crate::subagents::TOOL_NAME {
             let parent = crate::subagents::Parent {
+                skills: self.reply_skills.clone(),
                 has_documents: self.has_documents,
                 dir: self.dir.clone(),
                 profile_id: self.profile_id.clone(),
@@ -2191,7 +2192,7 @@ async fn run_tool_call(
         let load = skills::load_tool::Call {
             realm_dir: app_data.to_path_buf(),
             profile_id: profile_id.to_string(),
-            conversation_id,
+            conversation_id: Some(conversation_id),
             reply: reply_skills.clone(),
             arguments: call.arguments.clone(),
         };
@@ -3259,7 +3260,7 @@ mod tests {
         // A skill the model loads comes back as one more text block.
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
         let load = r#"{"key":"escalate"}"#;
-        let loaded = skills::load_tool::run_at(dir, "nan", 7, &reply, load);
+        let loaded = skills::load_tool::run_at(dir, "nan", Some(7), &reply, load);
         assert!(loaded.contains("Enable run_command"));
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
         let recorded = compose_messages(workspace.as_ref(), Some(&reply), history.clone());

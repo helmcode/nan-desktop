@@ -8,7 +8,7 @@ use super::{
 use rusqlite::Connection;
 use serde::Deserialize;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Scope {
     pub project_id: String,
     pub grant_id: Option<String>,

@@ -152,6 +152,29 @@ pub struct ReplySkills {
 }
 
 impl ReplySkills {
+    /// Start a separate load set. Only an explicit trial of the user's pick
+    /// may use that pick's manual permission. It still needs a fresh read.
+    pub(crate) fn child(&self, key: Option<&str>) -> Self {
+        let mut child = Self {
+            scope: self.scope.clone(),
+            ..Self::default()
+        };
+        match key {
+            None => child.catalog = self.catalog.clone(),
+            Some(key) => {
+                child.forced = self.forced.as_ref().filter(|s| s.key == key).cloned();
+                child.catalog.all.extend(
+                    self.catalog
+                        .all
+                        .iter()
+                        .filter(|c| c.connected && c.skill.key == key)
+                        .cloned(),
+                );
+            }
+        }
+        child
+    }
+
     /// Recheck a manual project selection against this reply's approved
     /// snapshot. A change between send and prompt construction invalidates it.
     pub fn build_scoped(
