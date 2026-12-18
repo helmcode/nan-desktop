@@ -110,3 +110,30 @@
   flex: none;
   accent-color: var(--accent);
 }
+
+.skill-install {
+  overflow-wrap: anywhere;
+}
+
+.skill-install pre {
+  padding: .75rem;
+  white-space: pre-wrap;
+  max-height: 28vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font: .9rem/1.5 var(--mono);
+}
+
+.skill-install .skill-files {
+  max-height: 20vh;
+  overflow-y: auto;
+}
+
+.skill-install .skill-file {
+  justify-content: space-between;
+}
+
+.skill-install .skill-file small {
+  flex: none;
+}

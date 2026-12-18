@@ -37,6 +37,7 @@ pub mod catalog;
 pub mod context;
 pub mod defaults;
 pub mod import;
+pub mod install;
 pub mod layout;
 pub mod load_tool;
 pub mod project;

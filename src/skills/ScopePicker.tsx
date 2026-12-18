@@ -36,6 +36,8 @@ type Props = {
   multiple?: boolean;
   busy?: boolean;
   allowStop?: boolean;
+  action?: { label: string; busyLabel: string; disabled?: boolean; destructive?: boolean };
+  onScopeChange?: () => void;
   children?: ReactNode;
   onCancel: () => void;
   onSave: (ids: SkillScope) => void;
@@ -43,7 +45,9 @@ type Props = {
 
 /** A null selection represents Global. An empty project selection can only
  * be confirmed by an explicit Stop action on a previously scoped skill. */
-export function ScopePicker({ projects, initial, multiple, busy, allowStop, children, onCancel, onSave }: Props) {
+export function ScopePicker({
+  projects, initial, multiple, busy, allowStop, action, onScopeChange, children, onCancel, onSave,
+}: Props) {
   const s = useScopeStrings();
   const t = useT().skills;
   const group = useId();
@@ -59,8 +63,8 @@ export function ScopePicker({ projects, initial, multiple, busy, allowStop, chil
   return <fieldset className="skill-scope" disabled={busy}>
     <legend>{s.choose}</legend>
     <div className="skill-scope-options">
-      <label><input type="radio" name={group} checked={global} onChange={() => setGlobal(true)} autoFocus={initial === null} />{s.global}</label>
-      <label><input type="radio" name={group} checked={!global} onChange={() => setGlobal(false)} autoFocus={initial !== null}
+      <label><input type="radio" name={group} checked={global} onChange={() => { setGlobal(true); onScopeChange?.(); }} autoFocus={initial === null} />{s.global}</label>
+      <label><input type="radio" name={group} checked={!global} onChange={() => { setGlobal(false); onScopeChange?.(); }} autoFocus={initial !== null}
         disabled={!projects.length && initial === null} />{s.projects}</label>
     </div>
     {!global && <div className="skill-scope-projects">
@@ -68,6 +72,7 @@ export function ScopePicker({ projects, initial, multiple, busy, allowStop, chil
       {projects.map(({ id, title }) => <label key={id}>
         <input type={multiple ? "checkbox" : "radio"} name={group + "-project"} checked={ids.includes(id)}
           onChange={event => {
+            onScopeChange?.();
             if (!multiple) setSelected([id]);
             else setSelected(event.target.checked ? [...ids, id] : ids.filter(value => value !== id));
           }} />
@@ -77,9 +82,9 @@ export function ScopePicker({ projects, initial, multiple, busy, allowStop, chil
     {children}
     <div className="skill-scope-options">
       <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>{t.cancel}</button>
-      <button type="button" className={empty && allowStop ? "btn btn-danger btn-sm" : "btn btn-primary btn-sm"}
-        disabled={empty && !allowStop} onClick={() => onSave(global ? null : ids)}>
-        {empty && allowStop ? t.team.stopUsing : busy ? s.saving : s.save}
+      <button type="button" className={(empty && allowStop) || action?.destructive ? "btn btn-danger btn-sm" : "btn btn-primary btn-sm"}
+        disabled={(empty && !allowStop) || action?.disabled} onClick={() => onSave(global ? null : ids)}>
+        {empty && allowStop ? t.team.stopUsing : busy ? action?.busyLabel ?? s.saving : action?.label ?? s.save}
       </button>
     </div>
   </fieldset>;

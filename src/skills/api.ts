@@ -5,13 +5,34 @@
 // "Stop using" on a team skill.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Skill, UnreadableSkill } from "./skills";
+import type { Skill, SkillFileEntry, SkillInput, UnreadableSkill } from "./skills";
 import type { CacheView, WireSkill } from "./team";
 
 export type ImportSource = "folder" | "zip";
 
-export function importSkill(source: ImportSource): Promise<Skill | null> {
-  return invoke<Skill | null>("skills_import", { request: { source } });
+export type InstallSource = { source: ImportSource } | { source: "form"; input: SkillInput };
+export type InstallDraft = Pick<Skill, "name" | "title" | "description" | "instructions"> & {
+  draft_id: string;
+  files: SkillFileEntry[];
+  connected: boolean;
+};
+
+export function prepareInstall(request: InstallSource): Promise<InstallDraft | null> {
+  return invoke("skills_prepare_install", { request });
+}
+
+export function confirmInstall(request: {
+  draft_id: string;
+  project: { project_id: string; grant_id: string } | null;
+  connected: boolean;
+  replace_id: string | null;
+  rename: string | null;
+}): Promise<Skill> {
+  return invoke("skills_confirm_install", { request });
+}
+
+export function discardInstall(draft_id: string): Promise<void> {
+  return invoke("skills_discard_install", { request: { draft_id } });
 }
 
 export function addSkillFiles(id: string): Promise<Skill | null> {

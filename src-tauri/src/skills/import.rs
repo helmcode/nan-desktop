@@ -18,19 +18,6 @@ pub const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 /// The most entries (folders included) a zip may list.
 pub const MAX_ARCHIVE_ENTRIES: usize = 4 * layout::MAX_FILES;
 
-/// Where an imported skill comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportSource {
-    Folder,
-    Zip,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ImportRequest {
-    pub source: ImportSource,
-}
-
 #[derive(Debug, Deserialize)]
 pub struct AddFilesRequest {
     pub id: String,
@@ -222,32 +209,6 @@ fn read_picked(paths: &[std::path::PathBuf]) -> Result<Vec<(String, Vec<u8>)>, S
             Ok((name, bytes))
         })
         .collect()
-}
-
-/// "Import folder" / "Import zip": the native dialog, then the new skill.
-/// `None` when the user cancels the dialog.
-#[tauri::command]
-pub async fn skills_import(
-    app: AppHandle,
-    request: ImportRequest,
-) -> Result<Option<LocalSkill>, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || {
-        let dialog = app.dialog().file();
-        let picked = match request.source {
-            ImportSource::Folder => dialog.blocking_pick_folder(),
-            ImportSource::Zip => dialog.add_filter("Zip", &["zip"]).blocking_pick_file(),
-        };
-        let Some(path) = picked.and_then(|picked| picked.into_path().ok()) else {
-            return Ok(None);
-        };
-        let files = match request.source {
-            ImportSource::Folder => read_folder(&path)?,
-            ImportSource::Zip => read_zip(&path)?,
-        };
-        store::import_files(&dir, files, now_millis()).map(Some)
-    })
-    .await
 }
 
 /// "Add files" in the skill form: scripts, data and assets picked with the

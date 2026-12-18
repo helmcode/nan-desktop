@@ -3385,6 +3385,8 @@ function ChatShell({
             <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
             <SkillsView
+              activeProjectId={projectId}
+              onProjectInstalled={() => projectSkills.refresh()}
               projectReview={projectId && <ProjectSkillReview {...projectSkills} />}
               skills={skills}
               loadError={skillsLoadError}
