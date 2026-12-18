@@ -114,7 +114,7 @@ where
     super::blocking(job, || SkillError::Io).await
 }
 
-fn lock() -> MutexGuard<'static, ()> {
+pub(super) fn lock() -> MutexGuard<'static, ()> {
     STORE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -149,7 +149,7 @@ fn read_in(root: &Path, rel: &str, cap: usize) -> Result<Vec<u8>, SkillError> {
 
 /// Flush a folder's entries after a rename, where the platform lets a
 /// folder be opened.
-fn sync_dir(dir: &Path) {
+pub(super) fn sync_dir(dir: &Path) {
     if let Ok(handle) = std::fs::File::open(dir) {
         let _ = handle.sync_all();
     }
@@ -955,6 +955,18 @@ fn commit(
     quarantined: &[String],
     carry: &[PathBuf],
 ) -> Result<(), SkillError> {
+    commit_checked(dir, sidecar, previous, files, quarantined, carry, None)
+}
+
+fn commit_checked(
+    dir: &Path,
+    sidecar: &Sidecar,
+    previous: Option<&str>,
+    files: &[BundleFile],
+    quarantined: &[String],
+    carry: &[PathBuf],
+    expected: Option<(&Sidecar, &[BundleFile])>,
+) -> Result<(), SkillError> {
     layout::check_files(files)?;
     if !is_valid_name(&sidecar.dir) {
         return Err(SkillError::NameInvalid);
@@ -967,7 +979,7 @@ fn commit(
     }
     let target = dir.join(&sidecar.dir);
     let placed = if previous == Some(sidecar.dir.as_str()) {
-        replace_in_place(dir, sidecar, &tmp, &target, carry)
+        replace_in_place(dir, sidecar, &tmp, &target, carry, expected)
     } else {
         place_new(dir, sidecar, previous, &tmp, &target, carry)
     };
@@ -990,9 +1002,19 @@ fn replace_in_place(
     tmp: &Path,
     target: &Path,
     carry: &[PathBuf],
+    expected: Option<(&Sidecar, &[BundleFile])>,
 ) -> Result<(), SkillError> {
     let old = staging_dir(dir, "old", &sidecar.id);
     std::fs::rename(target, &old).map_err(io)?;
+    // A user can edit the skill outside the app while its replacement is
+    // staged. Check the actual set-aside folder before retiring anything.
+    if let Some((metadata, files)) = expected
+        && (!read_sidecar(dir, &sidecar.id).is_ok_and(|current| &current == metadata)
+            || !super::install::snapshot(&old, &sidecar.dir).is_ok_and(|current| current == files))
+    {
+        let _ = std::fs::rename(&old, target);
+        return Err(SkillError::Io);
+    }
     if let Err(err) = std::fs::rename(tmp, target) {
         let _ = std::fs::rename(&old, target);
         return Err(io(err));
@@ -1433,6 +1455,99 @@ fn unowned_folders(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The same title, reference normalization and ordered body as the creation form.
+pub(super) fn form_files(input: &SkillInput) -> Result<Vec<BundleFile>, SkillError> {
+    let (references, renames) = safe_references(&input.references);
+    let skill = build(
+        &SkillInput {
+            instructions: renamed_in(&input.instructions, &renames),
+            references,
+            ..input.clone()
+        },
+        "",
+        &[],
+        0,
+        0,
+    )?;
+    let body = ordered_body(&skill.instructions);
+    skill_files(&skill, &KeptFrontMatter::default(), &body, Vec::new())
+}
+
+/// Install without implicit renaming. The version token covers the whole
+/// destination because a global ID survives edits to the skill and its files.
+pub(super) fn install_global(
+    dir: &Path,
+    name: &str,
+    files: &[BundleFile],
+    connected: bool,
+    replace_id: Option<&str>,
+) -> Result<LocalSkill, String> {
+    use super::install::{check_replacement, snapshot};
+    use sha2::{Digest, Sha256};
+    let _guard = lock();
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir())
+        || std::fs::symlink_metadata(dir.join(SIDECAR_DIR)).is_ok_and(|m| !m.is_dir())
+    {
+        return Err("unmanaged".into());
+    }
+    prepare(dir);
+    let mut existing = sidecars(dir).into_iter().filter(|item| item.dir == name);
+    let now = now_millis();
+    let (metadata, previous) = if let Some(mut item) = existing.next() {
+        if existing.next().is_some() {
+            return Err("unmanaged".into());
+        }
+        let current = snapshot(&dir.join(name), name)?;
+        let mut hash = Sha256::new();
+        hash.update(item.updated_at.to_be_bytes());
+        hash.update([u8::from(item.connected)]);
+        for file in &current {
+            hash.update((file.path.len() as u64).to_be_bytes());
+            hash.update(file.path.as_bytes());
+            hash.update((file.bytes.len() as u64).to_be_bytes());
+            hash.update(&file.bytes);
+        }
+        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        check_replacement(Some(&format!("{}@{digest}", item.id)), replace_id)?;
+        let before = item.clone();
+        item.connected = connected;
+        item.updated_at = now;
+        (item, Some((before, current)))
+    } else {
+        if taken_names(dir, None, None)
+            .iter()
+            .any(|taken| taken == name)
+        {
+            return Err("unmanaged".into());
+        }
+        check_replacement(None, replace_id)?;
+        (
+            Sidecar {
+                id: uuid::Uuid::new_v4().simple().to_string(),
+                dir: name.to_string(),
+                connected,
+                created_at: now,
+                updated_at: now,
+            },
+            None,
+        )
+    };
+    let quarantine: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    commit_checked(
+        dir,
+        &metadata,
+        previous.as_ref().map(|_| name),
+        files,
+        &quarantine,
+        &[],
+        previous
+            .as_ref()
+            .map(|(before, files)| (before, files.as_slice())),
+    )
+    .map_err(|e| e.to_string())?;
+    load(dir, metadata).map(local).map_err(|e| e.to_string())
+}
+
 /// Create a skill from the form at `now` (unix ms). A title another skill
 /// already shows becomes `Title 2`, `Title 3`...
 pub fn create_local(dir: &Path, input: &SkillInput, now: i64) -> Result<LocalSkill, SkillError> {
@@ -1601,7 +1716,7 @@ pub fn update_at(dir: &Path, id: &str, input: &SkillInput, now: i64) -> Result<S
 
 /// Make room for a name suffix by omitting the optional blank line and
 /// trailing newline. Keep the source spelling of all other fields.
-fn renamed_import(text: &str, name: &str, body: &str) -> Result<String, SkillError> {
+pub(super) fn renamed_import(text: &str, name: &str, body: &str) -> Result<String, SkillError> {
     let (front, _) = super::split_skill_md(text)?;
     let mut result = String::from("---\n");
     let mut in_name = false;
@@ -1829,6 +1944,34 @@ mod tests {
             instructions: "Collect the numbers.\nWrite the summary.".into(),
             references,
         }
+    }
+
+    #[test]
+    fn install_keeps_an_edit_made_during_staging() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new()?;
+        let dir = temp.path();
+        let local =
+            create_local(dir, &input("Report", Vec::new()), 5).map_err(|e| e.to_string())?;
+        let meta = read_sidecar(dir, &local.skill.id).map_err(|e| e.to_string())?;
+        let folder = dir.join(&meta.dir);
+        let before = super::super::install::snapshot(&folder, &meta.dir)?;
+        let edit = folder.join("notes.txt");
+        std::fs::write(&edit, "unrelated")?;
+        assert!(
+            commit_checked(
+                dir,
+                &meta,
+                Some(&meta.dir),
+                &before,
+                &[],
+                &[],
+                Some((&meta, &before))
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(edit)?, "unrelated");
+        assert_eq!(entries(dir).len(), 2);
+        Ok(())
     }
 
     fn reference(name: &str, content: &str) -> ReferenceFile {

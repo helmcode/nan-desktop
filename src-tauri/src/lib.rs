@@ -307,6 +307,7 @@ pub fn run() {
         .manage(chat::ChatState::default())
         .manage(subagents::SubagentState::default())
         .manage(attachments::AttachmentsState::default())
+        .manage(skills::install::drafts::Registry::default())
         .manage(image_edit::EditDropState::default())
         .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
@@ -465,7 +466,9 @@ pub fn run() {
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
-            skills::import::skills_import,
+            skills::install::drafts::skills_prepare_install,
+            skills::install::drafts::skills_confirm_install,
+            skills::install::drafts::skills_discard_install,
             skills::import::skills_add_files,
             skills::import::skills_remove_file,
             skills::catalog::skills_set_connected,

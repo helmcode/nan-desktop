@@ -1,0 +1,46 @@
+import { useI18n } from "../i18n";
+
+export function useInstallStrings() {
+  const { locale } = useI18n();
+  return locale === "es" ? {
+    review: "Revisar instalación",
+    archive: "Importar ZIP o .skill",
+    duplicate: "Ya tienes una skill con este nombre. Revisa el destino antes de instalarla.",
+    name: "Nombre de carpeta",
+    invalidName: "Elige otro nombre de carpeta. Algunos nombres, como con o nul, están reservados.",
+    syntax: "Usa de 1 a 64 letras minúsculas sin acentos, números o guiones. Empieza por una letra o un número.",
+    connected: "Permitir el uso automático",
+    projects: "Para instalar en un proyecto, asígnale primero una carpeta de trabajo.",
+    install: "Instalar",
+    busy: "Instalando…",
+    replace: "Reemplazar skill",
+    agree: "Eliminar la versión anterior y todos sus archivos",
+    conflict: "Ya existe esa skill en este destino. Puedes cambiar el nombre de carpeta o reemplazar todos los archivos de la versión anterior.",
+    unmanaged: "No se puede reemplazar esa carpeta. Elige otro nombre de carpeta o destino.",
+    stale: "La skill o el destino han cambiado. Cancela y abre de nuevo la skill.",
+    unavailable: "No se puede acceder a la carpeta del proyecto. Comprueba los permisos o cambia el destino.",
+    expired: "La revisión ha caducado. Cancela y vuelve a abrir la skill.",
+    failed: "No se ha podido instalar la skill. Vuelve a intentarlo.",
+    installed: (title: string, target: string) => `«${title}» instalada en ${target}.`,
+  } : {
+    review: "Review installation",
+    archive: "Import ZIP or .skill",
+    duplicate: "You already have a skill with this name. Review the destination before installing.",
+    name: "Folder name",
+    invalidName: "Choose another folder name. Some names such as con and nul are reserved.",
+    syntax: "Use 1 to 64 lowercase letters, numbers or hyphens. Start with a letter or number.",
+    connected: "Allow automatic use",
+    projects: "To install in a project, assign it a working folder first.",
+    install: "Install",
+    busy: "Installing…",
+    replace: "Replace skill",
+    agree: "Remove the previous version and all its files",
+    conflict: "This skill already exists here. Change the folder name or replace all files in the previous version.",
+    unmanaged: "This folder cannot be replaced. Choose a different folder name or destination.",
+    stale: "The skill or destination changed. Cancel and open the skill again.",
+    unavailable: "The project folder is unavailable. Check permissions or choose another destination.",
+    expired: "This preview expired. Cancel and open the skill again.",
+    failed: "Could not install this skill. Try again.",
+    installed: (title: string, target: string) => `Installed "${title}" in ${target}.`,
+  };
+}

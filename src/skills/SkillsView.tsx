@@ -6,13 +6,16 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./skills.css";
-import { useProjectLibrary } from "../projects/ProjectProvider";
 import { ScopePicker, ScopeLabel, useScopeStrings, type SkillScope } from "./ScopePicker";
 import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
-import { importSkill, stopUsingTeamSkill, type ImportSource } from "./api";
+import { stopUsingTeamSkill, type ImportSource, type InstallSource } from "./api";
+import { useProjectLibrary } from "../projects/ProjectProvider";
+import { InstallPreview } from "./InstallPreview";
+import { useInstallDraft } from "./useInstallDraft";
+import { useInstallStrings } from "./installStrings";
 import { isTeamConnected, withTeamConnected } from "./connected";
 import { ConnectedSwitch } from "./ConnectedSwitch";
 import { SkillFiles } from "./SkillFiles";
@@ -83,6 +86,8 @@ export type TeamProps = {
 export type SkillsViewProps = {
   projectReview?: ReactNode;
   skills: Skill[];
+  activeProjectId?: string | null;
+  onProjectInstalled?: (skill: Skill, projectId: string) => void;
   /** The skills could not be listed. */
   loadError: boolean;
   /** The open form (null shows the list). Owned by the shell so "Save as
@@ -143,6 +148,8 @@ function draftHasContent(form: SkillDraft): boolean {
 export function SkillsView({
   projectReview,
   skills,
+  activeProjectId,
+  onProjectInstalled,
   loadError,
   form,
   onFormChange,
@@ -155,6 +162,9 @@ export function SkillsView({
 }: SkillsViewProps) {
   const t = useT();
   const s = t.skills;
+  const install = useInstallDraft(form);
+  const strings = useInstallStrings();
+  const library = useProjectLibrary();
   const [tab, setTab] = useState<Tab>("mine");
   const projectKey = useProjectLibrary()?.key;
   const armedDelete = useArmedDelete();
@@ -175,7 +185,7 @@ export function SkillsView({
   // button closes it -- and an Escape that cancels an IME composition is not a
   // dismissal at all. Round 14 review (F2): only the innermost open surface
   // consumes the key (see escapeLayers).
-  useEscape(formOpen, (e) => {
+  useEscape(formOpen && !install.draft, (e) => {
     // Consumed either way, so the Settings surface behind the form stays put.
     e.preventDefault();
     if (!formFilled) onFormChange(null);
@@ -203,16 +213,36 @@ export function SkillsView({
     setListError("");
     setNotice("");
     try {
-      const imported = await importSkill(source);
-      if (!imported) return;
-      onSaved(imported);
-      setNotice(s.imported(imported.title));
+      await install.prepare({ source });
     } catch (err) {
       setListError(folderErrorText(t, err));
     } finally {
       setImporting(null);
     }
   };
+
+  if (install.draft) {
+    return <section className="settings skills-view" aria-labelledby="skills-title">
+      <header className="settings-header">
+        <h1 id="skills-title">{strings.review}</h1>
+      </header>
+      <div className="settings-body">
+        <InstallPreview key={install.draft.draft_id} draft={install.draft} activeProjectId={activeProjectId}
+          onCancel={install.cancel} onInstalled={(saved, projectId) => {
+            if (!install.finish()) return;
+            if (projectId !== null) {
+              onProjectInstalled?.(saved, projectId);
+              onFormChange(null);
+              const title = library?.projects?.find(project => project.id === projectId)?.title;
+              setNotice(strings.installed(saved.title, title ?? s.title));
+            } else {
+              onSaved(saved);
+              if (!form) setNotice(s.imported(saved.title));
+            }
+          }} />
+      </div>
+    </section>;
+  }
 
   return (
     <section className="settings skills-view" aria-labelledby="skills-title">
@@ -253,7 +283,7 @@ export function SkillsView({
           </p>
         )}
         {form ? (
-          <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} onUpdated={onUpdated} />
+          <SkillForm onPrepare={install.prepare} form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} onUpdated={onUpdated} />
         ) : activeTab === "team" && team ? (
           <TeamPanel key={projectKey}
             team={team}
@@ -1455,9 +1485,10 @@ function ImportButtons({
   onImport: (source: ImportSource) => Promise<void>;
 }) {
   const s = useT().skills;
+  const strings = useInstallStrings();
   const sources: Array<{ source: ImportSource; label: string }> = [
     { source: "folder", label: s.importFolder },
-    { source: "zip", label: s.importZip },
+    { source: "zip", label: strings.archive },
   ];
   return (
     <>
@@ -1479,13 +1510,14 @@ function ImportButtons({
 
 function SkillForm({
   form,
+  onPrepare,
   skills,
   onChange,
   onSaved,
   onUpdated,
 }: {
   form: SkillFormDraft;
-  /** Every local skill: a new one with a taken title shows its suffixed name. */
+  onPrepare: (source: InstallSource) => Promise<void>;
   skills: Skill[];
   onChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
@@ -1495,10 +1527,11 @@ function SkillForm({
   const s = t.skills;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const labels = useInstallStrings();
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   const set = (patch: Partial<SkillFormDraft>): void => onChange({ ...form, ...patch });
-  // Round 15 (F2): only NEW skills are suffixed; an edit keeps its title.
+  // The destination is chosen during review. A global collision is only a hint.
   const resolved = form.id ? "" : resolvedTitle(form.title, skills);
   const current = form.id ? skills.find((skill) => skill.id === form.id) : undefined;
   const renamed = resolved !== "" && resolved !== cleanTitle(form.title);
@@ -1527,8 +1560,8 @@ function SkillForm({
     setSaving(true);
     setError("");
     try {
-      const saved = form.id ? await updateSkill(form.id, input) : await createSkill(input);
-      onSaved(saved);
+      if (form.id) onSaved(await updateSkill(form.id, input));
+      else await onPrepare({ source: "form", input });
     } catch (err) {
       setError(skillErrorText(t, err));
     } finally {
@@ -1568,7 +1601,7 @@ function SkillForm({
           role=status would announce it on every keystroke. */}
       {renamed && (
         <span className="skill-hint" id="skill-name-resolved">
-          {s.nameTaken(resolved)}
+          {labels.duplicate}
         </span>
       )}
       <label className="skill-field">
@@ -1651,7 +1684,7 @@ function SkillForm({
           {s.cancel}
         </button>
         <button type="submit" className="btn btn-primary" disabled={saving}>
-          {saving ? s.saving : s.save}
+          {saving ? s.saving : form.id ? s.save : labels.review}
         </button>
       </div>
     </form>
