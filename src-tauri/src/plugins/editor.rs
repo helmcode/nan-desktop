@@ -347,8 +347,14 @@ fn put_skill(
                     }
                 })
                 .transpose()?;
-            let mut made = skill::from_form(&input, current, &names(own)).map_err(report)?;
-            skill::add_files(&mut made.files, added, layout::folder_for).map_err(report)?;
+            let there = current.as_ref().map_or(&[][..], |(_, files)| files);
+            let placed = skill::place_files(there, added, layout::folder_for).map_err(report)?;
+            let named = SkillInput {
+                instructions: placed.named_in(&input.instructions),
+                ..input.clone()
+            };
+            let mut made = skill::from_form(&named, current, &names(own)).map_err(report)?;
+            made.files.extend(placed.files);
             if let Some(own) = own.filter(|own| *own != made.name) {
                 // Only the files that stay in their folder keep their mark.
                 if let Some(old) = skills.map(|skills| skills.join(own)) {

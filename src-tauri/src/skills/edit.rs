@@ -65,29 +65,79 @@ pub fn from_form(
     })
 }
 
-/// Add `picked` (`(file name, bytes)`) to `files`: each goes to the root
-/// folder that `folder_of` gives for its name, under one the layout accepts.
-pub fn add_files(
-    files: &mut Vec<BundleFile>,
+/// The picked files of a form, as they are stored.
+pub struct Placed {
+    pub files: Vec<BundleFile>,
+    /// `(picked name, stored name)` of those stored under another name.
+    renames: Vec<(String, String)>,
+}
+
+impl Placed {
+    /// `text` naming the files as they are stored.
+    pub fn named_in(&self, text: &str) -> String {
+        renamed_in(text, &self.renames)
+    }
+}
+
+/// Where `picked` (`(file name, bytes)`) goes next to the files in `current`:
+/// each to the root folder that `folder_of` gives for its name, under one the
+/// layout accepts.
+pub fn place_files(
+    current: &[BundleFile],
     picked: Vec<(String, Vec<u8>)>,
     folder_of: impl Fn(&str) -> Option<&'static str>,
-) -> Result<(), SkillError> {
+) -> Result<Placed, SkillError> {
+    let mut files: Vec<BundleFile> = Vec::new();
+    let mut renames = Vec::new();
     for (file_name, bytes) in picked {
         let folder = folder_of(&file_name).ok_or_else(|| SkillError::ExtensionNotAllowed {
             path: file_name.clone(),
         })?;
-        let mut taken: Vec<String> = files
+        let mut taken: Vec<String> = current
             .iter()
+            .chain(&files)
             .filter_map(|file| file.path.strip_prefix(&format!("{folder}/")))
             .map(str::to_string)
             .collect();
+        // The text may already name the file that has this name.
+        let in_use = taken.contains(&file_name);
         let segment = safe_segment(&to_nfc(&file_name), &mut taken);
         files.push(BundleFile {
             path: format!("{folder}/{segment}"),
             bytes,
         });
+        if !in_use && segment != file_name {
+            renames.push((file_name, segment));
+        }
     }
-    Ok(())
+    Ok(Placed { files, renames })
+}
+
+/// `text` with every exact occurrence of an old name replaced by its new
+/// name, in a single left-to-right pass (the longest old name wins).
+fn renamed_in(text: &str, renames: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let hit = renames
+            .iter()
+            .filter(|(old, _)| !old.is_empty() && rest.starts_with(old.as_str()))
+            .max_by_key(|(old, _)| old.len());
+        match hit {
+            Some((old, new)) => {
+                out.push_str(new);
+                rest = rest.get(old.len()..).unwrap_or_default();
+            }
+            None => {
+                let mut chars = rest.chars();
+                if let Some(c) = chars.next() {
+                    out.push(c);
+                }
+                rest = chars.as_str();
+            }
+        }
+    }
+    out
 }
 
 /// A SKILL.md written for another tool, as this app takes it.
@@ -328,15 +378,28 @@ mod tests {
 
     #[test]
     fn a_file_with_a_name_in_use_gets_another() {
-        let mut files = vec![file("references/a.md", "1")];
+        let current = [file("references/a.md", "1")];
         let picked = vec![("a.md".to_owned(), b"2".to_vec())];
-        add_files(&mut files, picked, layout::folder_for).unwrap();
-        assert_eq!(files.len(), 2);
-        assert_ne!(files[0].path, files[1].path);
+        let placed = place_files(&current, picked, layout::folder_for).unwrap();
+        assert_eq!(placed.files.len(), 1);
+        assert_ne!(placed.files[0].path, current[0].path);
+        // The text goes on naming the file that was there.
+        assert_eq!(placed.named_in("Read a.md."), "Read a.md.");
         let picked = vec![("run.exe".to_owned(), Vec::new())];
         assert!(matches!(
-            add_files(&mut files, picked, layout::folder_for),
+            place_files(&current, picked, layout::folder_for),
             Err(SkillError::ExtensionNotAllowed { .. })
         ));
+    }
+
+    #[test]
+    fn the_text_names_the_files_as_they_are_stored() {
+        let picked = ["my notes.md", "guía.md"].map(|name| (name.to_owned(), b"x".to_vec()));
+        let placed = place_files(&[], picked.into(), layout::folder_for).unwrap();
+        assert_eq!(placed.files[0].path, "references/my-notes.md");
+        assert_eq!(
+            placed.named_in("Read references/my notes.md, then guía.md."),
+            "Read references/my-notes.md, then guia.md."
+        );
     }
 }

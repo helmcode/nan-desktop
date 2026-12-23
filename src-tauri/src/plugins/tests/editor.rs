@@ -983,12 +983,15 @@ fn a_skill_with_another_title_keeps_its_id_its_files_and_its_marks() {
             plugin.sidecar.state.skills.into_iter().next().unwrap()
         };
         let (_, before) = state(&app);
-        let change = form(
+        let mut change = form(
             Some("notes"),
             "Release notes",
-            &["more.md"],
+            &["guía.md"],
             &["references/old.md"],
         );
+        if let SkillChange::Form { input, .. } = &mut change {
+            input.instructions = "Read guía.md.".into();
+        }
         let after = app
             .editor()
             .save_skill(view.owner.clone(), view.base.clone(), change)
@@ -999,7 +1002,8 @@ fn a_skill_with_another_title_keeps_its_id_its_files_and_its_marks() {
             .iter()
             .map(|f| f.path.as_str())
             .collect();
-        assert_eq!(paths, ["references/more.md", "references/style.md"]);
+        assert_eq!(paths, ["references/guia.md", "references/style.md"]);
+        assert_eq!(after.skills[0].instructions, "Read guia.md.");
         let (name, now) = state(&app);
         assert_eq!((name.as_str(), &now.id), ("release-notes", &before.id));
         #[cfg(target_os = "macos")]
