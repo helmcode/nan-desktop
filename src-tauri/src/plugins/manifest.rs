@@ -187,11 +187,7 @@ impl Manifest {
                 return Err(invalid(field("oauth"), "invalid"));
             }
             let def = spec.to_def("", false);
-            if let Err(errors) = check_def(&def, &seen)
-                && let Some(error) = errors.first()
-            {
-                return Err(invalid(field(&error.field), error.code));
-            }
+            check_def(&def, &seen).map_err(|error| invalid(field(&error.field), error.code))?;
             seen.push(def);
         }
         Ok(())

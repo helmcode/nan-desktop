@@ -320,7 +320,6 @@ fn recover(plugins: &Path) -> Result<(), PluginError> {
     }
     // A damaged sidecar may be the one that names a folder.
     let sidecars = sidecars(plugins);
-    let mut gone = Vec::new();
     for id in ids_of(plugins, GONE) {
         if let Ok(sidecar) = read_json::<Sidecar>(plugins, &id, GONE)
             && is_valid_name(&sidecar.dir)
@@ -330,13 +329,12 @@ fn recover(plugins: &Path) -> Result<(), PluginError> {
             if !taken && !remove_folder(&plugins.join(&sidecar.dir)) {
                 continue;
             }
-            gone.push(sidecar.dir);
         }
         let _ = disk::remove_file(&personal_path(plugins, &id, GONE)?);
     }
     folder::recover(plugins, |dir| match &sidecars {
         Ok(sidecars) => sidecars.iter().any(|sidecar| sidecar.dir == dir),
-        Err(_) => !gone.iter().any(|gone| gone == dir),
+        Err(_) => true,
     });
     Ok(())
 }
@@ -592,6 +590,8 @@ pub fn update_state(
 
 /// Delete the plugin `id`, readable or not. Its credentials are left noted
 /// for [`sweep`], which can try again: a plugin never comes back without them.
+/// If its sidecar is damaged, only the sidecar goes: nothing else says which
+/// folder and which ids were its own.
 pub fn delete(plugins: &Path, id: &str) -> Result<(), PluginError> {
     let _lock = open(plugins)?;
     let sidecar = match read_sidecar(plugins, id) {

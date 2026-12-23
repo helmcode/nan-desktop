@@ -159,41 +159,28 @@ pub fn validate(
 }
 
 /// Check a definition on its own, without the credentials [`validate`] asks
-/// for. Fields are `name`, `url`, `header_names`, `oauth.client_id` and
+/// for, up to its first error. Fields are `name`, `url`, `header_names`, `oauth.client_id` and
 /// `oauth.scopes`.
-pub fn check_def(def: &ConnectorDef, others: &[ConnectorDef]) -> Result<(), Vec<Invalid>> {
-    let mut errors = Vec::new();
-    if let Err(code) = check_name(&def.name, others) {
-        errors.push(invalid("name", code));
-    }
-    if let Err(code) = check_url(&def.url) {
-        errors.push(invalid("url", code));
-    }
+pub fn check_def(def: &ConnectorDef, others: &[ConnectorDef]) -> Result<(), Invalid> {
+    let refused = |field: &'static str| move |code| invalid(field, code);
+    check_name(&def.name, others).map_err(refused("name"))?;
+    check_url(&def.url).map_err(refused("url"))?;
     if def.auth == AuthKind::Headers && def.header_names.is_empty() {
-        errors.push(invalid("header_names", "required"));
+        return Err(invalid("header_names", "required"));
     }
     let mut seen = BTreeSet::new();
     for name in &def.header_names {
-        if let Err(code) = check_header_name(name, &mut seen) {
-            errors.push(invalid("header_names", code));
-        }
+        check_header_name(name, &mut seen).map_err(refused("header_names"))?;
     }
-    if let Some(id) = &def.oauth.client_id
-        && let Err(code) = check_client_id(id)
-    {
-        errors.push(invalid("oauth.client_id", code));
+    if let Some(id) = &def.oauth.client_id {
+        check_client_id(id).map_err(refused("oauth.client_id"))?;
     }
     let blank = |scope: &String| scope.is_empty() || scope.contains(char::is_whitespace);
     if def.oauth.scopes.iter().any(blank) {
-        errors.push(invalid("oauth.scopes", "invalid"));
-    } else if let Err(code) = check_scopes(&def.oauth.scopes.join(" ")) {
-        errors.push(invalid("oauth.scopes", code));
+        return Err(invalid("oauth.scopes", "invalid"));
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    check_scopes(&def.oauth.scopes.join(" ")).map_err(refused("oauth.scopes"))?;
+    Ok(())
 }
 
 fn check_name(name: &str, others: &[ConnectorDef]) -> Result<(), &'static str> {

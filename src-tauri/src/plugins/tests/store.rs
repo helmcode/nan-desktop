@@ -4,7 +4,7 @@ use super::fault::{self, Fault};
 use super::{connector, file, sample, skill_md};
 use crate::plugins::PluginError;
 use crate::plugins::folder::Edit;
-use crate::plugins::store::{self, ConnectorState, Plugin, State, Updated};
+use crate::plugins::store::{self, ConnectorState, Plugin, Sidecar, State, Updated};
 use crate::skills::store::Quarantine;
 
 fn create(plugins: &Path) -> Plugin {
@@ -518,6 +518,16 @@ fn folders_are_kept_while_a_damaged_sidecar_may_own_them() {
     for sidecar in [&deleted, &aside] {
         assert!(tmp.path().join(&sidecar.dir).join("plugin.json").exists());
     }
+}
+
+#[test]
+fn deleting_a_plugin_with_a_damaged_sidecar_leaves_its_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Sidecar { id, dir, .. } = create(tmp.path()).sidecar;
+    std::fs::write(sidecar_file(tmp.path(), &id), "{").unwrap();
+    store::delete(tmp.path(), &id).unwrap();
+    assert_eq!(list(tmp.path()), (vec![], vec![]));
+    assert!(tmp.path().join(dir).join("plugin.json").exists());
 }
 
 #[test]
