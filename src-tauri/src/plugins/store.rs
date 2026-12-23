@@ -235,6 +235,11 @@ impl Next {
     }
 }
 
+/// The plugins folder of the account whose realm is `realm`.
+pub fn dir_in(realm: &Path) -> PathBuf {
+    realm.join("plugins")
+}
+
 fn personal_path(plugins: &Path, id: &str, kind: &str) -> Result<PathBuf, PluginError> {
     if !is_valid_id(id) {
         return Err(PluginError::NotFound);
@@ -434,9 +439,10 @@ fn transact(
     written
 }
 
-/// A folder name for a plugin called `name` that nothing in `plugins` uses,
-/// not even a sidecar whose folder is missing.
-pub fn free_dir(plugins: &Path, name: &str) -> String {
+/// A folder name for a plugin called `name` that is not in `reserved` and that
+/// nothing in `plugins` uses, not even a sidecar whose folder is missing.
+/// A `name` that is already a folder name is kept as it is if it is free.
+pub fn free_dir(plugins: &Path, name: &str, reserved: &[String]) -> String {
     let mut taken: Vec<String> = std::fs::read_dir(plugins)
         .into_iter()
         .flatten()
@@ -452,7 +458,12 @@ pub fn free_dir(plugins: &Path, name: &str) -> String {
     );
     taken.extend(layout::WINDOWS_RESERVED.map(str::to_ascii_lowercase));
     taken.push(RESERVED_DIR.to_owned());
-    unique_name(&slug_or(name, "plugin"), &taken)
+    taken.extend_from_slice(reserved);
+    if is_valid_name(name) {
+        unique_name(name, &taken)
+    } else {
+        unique_name(&slug_or(name, "plugin"), &taken)
+    }
 }
 
 /// Read the plugin of `sidecar`, which takes in here any edit made by hand in
@@ -506,12 +517,15 @@ pub fn get(plugins: &Path, id: &str, now: i64) -> Result<Plugin, PluginError> {
     load_by_id(plugins, id, now)
 }
 
-/// Create the plugin `id` in the folder `dir` ([`free_dir`]). `state` holds
-/// the ids its pieces already have; the others get one. If it fails, the
+/// Create the plugin `id` in a folder named after `base`, but not one of
+/// `reserved` ([`free_dir`]).
+/// `state` holds the ids its pieces already have; the others get one. If it fails, the
 /// credentials stored for those ids are the caller's to delete.
 pub fn create(
     plugins: &Path,
     id: &str,
+    base: &str,
+    reserved: &[String],
     edit: Edit,
     mut state: State,
     quarantine: Quarantine<'_>,
@@ -522,7 +536,7 @@ pub fn create(
     state.adopt(&contents, state.created_at);
     let sidecar = Sidecar {
         id: id.to_owned(),
-        dir: free_dir(plugins, &contents.manifest.name),
+        dir: free_dir(plugins, base, reserved),
         state,
     };
     if personal_path(plugins, id, SIDECAR)?.exists() {

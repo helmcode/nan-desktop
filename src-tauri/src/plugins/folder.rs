@@ -317,7 +317,7 @@ fn is_ignored(name: &str) -> bool {
 }
 
 /// Every file under `root`, read without following a symlink.
-fn read_files(root: &Path) -> Result<Vec<BundleFile>, PluginError> {
+pub fn read_files(root: &Path) -> Result<Vec<BundleFile>, PluginError> {
     match std::fs::symlink_metadata(root) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(PluginError::PathInvalid { path: ".".into() }),

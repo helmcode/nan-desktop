@@ -199,6 +199,15 @@ fn is_folder(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
+/// What `path` is, links not followed; `None` when there is nothing there.
+fn metadata(path: &Path) -> Result<Option<std::fs::Metadata>, SkillError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(io(err)),
+    }
+}
+
 fn sidecar_path(dir: &Path, id: &str) -> Result<PathBuf, SkillError> {
     if !is_valid_id(id) {
         return Err(SkillError::NotFound);
@@ -1646,22 +1655,27 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), SkillError> {
     prepare(dir);
     let sidecar_file = sidecar_path(dir, id)?;
     let record = legacy_path(dir, id);
-    let has_sidecar = std::fs::symlink_metadata(&sidecar_file).is_ok();
-    let has_record = std::fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_file());
+    let has_sidecar = metadata(&sidecar_file)?.is_some();
+    let has_record = metadata(&record)?.is_some_and(|meta| meta.is_file());
     if !has_sidecar && !has_record {
         return Err(SkillError::NotFound);
     }
     for path in staged(dir, id) {
         std::fs::remove_dir_all(&path).map_err(io)?;
     }
-    if let Ok(sidecar) = read_sidecar(dir, id) {
-        let root = dir.join(&sidecar.dir);
-        let shared = sidecars(dir)
-            .iter()
-            .any(|other| other.id != id && other.dir == sidecar.dir);
-        if !shared && is_folder(&root) {
-            std::fs::remove_dir_all(&root).map_err(io)?;
+    match read_sidecar(dir, id) {
+        Ok(sidecar) => {
+            let root = dir.join(&sidecar.dir);
+            let shared = sidecars(dir)
+                .iter()
+                .any(|other| other.id != id && other.dir == sidecar.dir);
+            if !shared && metadata(&root)?.is_some_and(|meta| meta.is_dir()) {
+                std::fs::remove_dir_all(&root).map_err(io)?;
+            }
         }
+        // Without a sidecar, or with a damaged one, no folder is known.
+        Err(SkillError::NotFound) => {}
+        Err(err) => return Err(err),
     }
     if has_sidecar {
         std::fs::remove_file(&sidecar_file).map_err(io)?;
@@ -1951,7 +1965,6 @@ fn rewrite(
     load_by_id(dir, &sidecar.id).map(local)
 }
 
-#[cfg(test)]
 /// Every indexed file of a skill, SKILL.md included, with its size and
 /// whether it is binary.
 pub fn files(dir: &Path, id: &str) -> Result<Vec<FileEntry>, SkillError> {

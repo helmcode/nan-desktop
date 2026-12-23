@@ -1,5 +1,6 @@
 //! `connectors.json` in the active realm folder.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::model::ConnectorsFile;
@@ -13,20 +14,25 @@ fn path(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
+/// The realm's connectors, or an empty list if the file cannot be read now
+/// ([`read`]).
+pub fn load(dir: &Path) -> ConnectorsFile {
+    read(dir).unwrap_or_default()
+}
+
 /// The realm's connectors. A missing file is an empty list; a corrupt one is
 /// set aside as `connectors.corrupt.json`.
-pub fn load(dir: &Path) -> ConnectorsFile {
+pub fn read(dir: &Path) -> io::Result<ConnectorsFile> {
     let path = path(dir);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return ConnectorsFile::default();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(ConnectorsFile::default()),
+        Err(err) => return Err(err),
     };
-    match serde_json::from_slice(&bytes) {
-        Ok(file) => file,
-        Err(_) => {
-            let _ = std::fs::rename(&path, dir.join(CORRUPT_NAME));
-            ConnectorsFile::default()
-        }
-    }
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        let _ = std::fs::rename(&path, dir.join(CORRUPT_NAME));
+        ConnectorsFile::default()
+    }))
 }
 
 /// Write the realm's connectors atomically.

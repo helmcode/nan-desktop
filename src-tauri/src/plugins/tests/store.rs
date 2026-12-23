@@ -12,6 +12,8 @@ fn create(plugins: &Path) -> Plugin {
     store::create(
         plugins,
         &id,
+        "Gestión de incidencias",
+        &[],
         sample(),
         State::new(1),
         Quarantine::Paths(&[]),
@@ -83,7 +85,16 @@ fn creation_keeps_the_ids_it_is_given_for_its_own_pieces_only() {
     state.connectors.insert("linear".into(), given.clone());
     state.connectors.insert("gone".into(), linear());
     let id = store::new_id();
-    let plugin = store::create(tmp.path(), &id, sample(), state, Quarantine::Paths(&[])).unwrap();
+    let plugin = store::create(
+        tmp.path(),
+        &id,
+        "linear",
+        &[],
+        sample(),
+        state,
+        Quarantine::Paths(&[]),
+    )
+    .unwrap();
     assert_eq!(plugin.sidecar.state.connectors.len(), 1);
     assert_eq!(plugin.sidecar.state.connectors["linear"], given);
 }
@@ -95,13 +106,16 @@ fn folder_names_are_unique_and_some_are_reserved() {
     std::fs::remove_dir_all(tmp.path().join(&first.sidecar.dir)).unwrap();
     assert_eq!(create(tmp.path()).sidecar.dir, "gestion-de-incidencias-2");
     std::fs::create_dir(tmp.path().join("Mine")).unwrap();
+    let reserved = ["kept".to_owned()];
     for (name, dir) in [
         ("mine", "mine-2"),
         ("Team", "team-2"),
         ("CON", "con-2"),
         ("日本", "plugin"),
+        ("two--hyphens", "two--hyphens"),
+        ("Kept", "kept-2"),
     ] {
-        assert_eq!(store::free_dir(tmp.path(), name), dir);
+        assert_eq!(store::free_dir(tmp.path(), name, &reserved), dir);
     }
 }
 
@@ -360,7 +374,15 @@ fn a_creation_that_stops_anywhere_leaves_a_whole_plugin_or_nothing() {
         |plugins, _, _| {
             let mut state = State::new(1);
             state.connectors.insert("linear".into(), given.clone());
-            store::create(plugins, &id, sample(), state, Quarantine::Paths(&[]))
+            store::create(
+                plugins,
+                &id,
+                "linear",
+                &[],
+                sample(),
+                state,
+                Quarantine::Paths(&[]),
+            )
         },
         |plugins, vault, first, result| {
             let made = store::get(plugins, &id, 9);
