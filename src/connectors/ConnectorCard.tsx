@@ -3,9 +3,10 @@
 // automatic authentication are authorized in the browser: until then their
 // switch shows off, and turning it on starts the authorization.
 
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../video/ConfirmDialog";
+import { Switch } from "../components/Switch";
 import { useT } from "../i18n";
 import { IconPencil, IconTrash } from "../icons";
 import { ConnectorMark } from "./ConnectorMark";
@@ -173,37 +174,5 @@ export function ConnectorCard({
         )}
       </div>
     </li>
-  );
-}
-
-/** The app's on/off switch (`.switch-row` markup) with `children` as its text. */
-function Switch({
-  label,
-  checked,
-  disabled = false,
-  onChange,
-  children,
-}: {
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (checked: boolean) => void;
-  children: ReactNode;
-}) {
-  return (
-    <label className="switch-row">
-      <span className="switch">
-        <input
-          type="checkbox"
-          role="switch"
-          aria-label={label}
-          checked={checked}
-          disabled={disabled}
-          onChange={(e) => onChange(e.currentTarget.checked)}
-        />
-        <span className="switch-track" aria-hidden="true" />
-      </span>
-      <span className="switch-label">{children}</span>
-    </label>
   );
 }

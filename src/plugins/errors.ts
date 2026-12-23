@@ -1,0 +1,64 @@
+// The text for a refusal of the plugin commands.
+
+import type { Strings } from "../i18n";
+import { folderErrorText } from "../skills/skills";
+import type { PluginStrings } from "./strings";
+import type { PluginError } from "./types";
+
+function asPluginError(err: unknown): PluginError | null {
+  if (typeof err !== "object" || err === null || !("code" in err)) return null;
+  return typeof err.code === "string" ? { ...err, code: err.code } : null;
+}
+
+function invalidText(e: PluginStrings["errors"], err: PluginError): string {
+  const tooLong = err.reason === "too_long";
+  switch (err.field) {
+    case "name":
+      return tooLong ? e.nameLong : e.nameRequired;
+    case "description":
+      return tooLong ? e.descriptionLong : e.generic;
+    case "pieces":
+      return e.piecesRequired;
+    case "connectors":
+      return err.reason === "too_many" ? e.tooManyConnectors : e.generic;
+    case "skills":
+      return err.reason === "too_many" ? e.tooManySkills : e.generic;
+    default:
+      return e.generic;
+  }
+}
+
+export function pluginErrorText(t: Strings, p: PluginStrings, err: unknown): string {
+  const e = p.errors;
+  const core = asPluginError(err);
+  switch (core?.code) {
+    case "invalid":
+      return invalidText(e, core);
+    case "path_invalid":
+      return core.path === "plugin.json" ? e.wholePlugin : e.generic;
+    case "skill":
+      return folderErrorText(t, core.error);
+    case "too_large":
+      return e.tooLarge;
+    case "secret_detected":
+      return e.secret(core.path ?? "");
+    case "stale":
+      return e.stale;
+    case "vault":
+      return e.vault;
+    case "not_found":
+      return e.notFound;
+    case "read_only":
+      return e.readOnly;
+    default:
+      return e.generic;
+  }
+}
+
+/** Why a plugin of the list can't be read. */
+export function unreadableText(p: PluginStrings, reason: PluginError): string {
+  const e = p.errors;
+  const cause = reason.code === "unreadable" ? asPluginError(reason.reason) : reason;
+  if (cause?.code === "newer_format") return e.newer;
+  return cause?.code === "missing_folder" ? e.missing : e.damaged;
+}

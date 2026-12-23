@@ -10,7 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 vi.mock("@hyperframes/player", () => ({}));
-const flags = vi.hoisted(() => ({ VOICE_UI: false }));
+const flags = vi.hoisted(() => ({ PLUGINS_UI: false, VOICE_UI: false }));
 vi.mock("./flags", () => flags);
 const lintResult = vi.hoisted(() => ({ problems: [] as unknown[] }));
 vi.mock("./video/lint", () => ({

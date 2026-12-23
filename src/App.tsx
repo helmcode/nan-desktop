@@ -73,7 +73,7 @@ import {
   setExportFixSender,
 } from "./video/exportFix";
 import { useEscape } from "./escapeLayers";
-import { VOICE_UI } from "./flags";
+import { PLUGINS_UI, VOICE_UI } from "./flags";
 import { useI18n, useT, type Strings } from "./i18n";
 import {
   IconArrowLeft,
@@ -199,6 +199,9 @@ import { useAutoGrow } from "./composer/useAutoGrow";
 import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
+import { LeaveGuardContext, leaveGuard } from "./plugins/leaveGuard";
+import { PluginsView } from "./plugins/PluginsView";
+import { usePluginStrings } from "./plugins/strings";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SubagentActivity } from "./subagents/SubagentActivity";
 import { lastReplyId, RESULT_ROLE } from "./subagents/types";
@@ -214,7 +217,7 @@ import { ExtensionMissingCards } from "./browserExtension/ExtensionMissingCards"
 import { cardsAt } from "./browserExtension/extensionMissing";
 import { useExtensionMissing } from "./browserExtension/useExtensionMissing";
 import { FeedbackModal } from "./feedback/FeedbackModal";
-import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
+import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type AppView, type FeedbackDraft } from "./feedback/feedback";
 import { UserMessage } from "./messageEdit/UserMessage";
 import { EditBox } from "./messageEdit/EditBox";
 import { useMessageEdit, type EditSubmit } from "./messageEdit/useMessageEdit";
@@ -842,8 +845,11 @@ function ChatShell({
 
   const gallery = useGalleryStrings();
   const projectStrings = useProjectStrings();
+  const plugins = usePluginStrings();
   const [projectPage, setProjectPage] = useState<string>();
-  const [view, setView] = useState<"chat" | "settings" | "videos" | "projects" | "gallery">("chat");
+  const [view, showView] = useState<AppView>("chat");
+  const [pluginsGuard] = useState(leaveGuard);
+  const setView = useCallback((next: AppView) => pluginsGuard.leave(() => showView(next)), [pluginsGuard]);
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
   // Titles of the user's videos, for the chips under the replies.
@@ -3143,6 +3149,18 @@ function ChatShell({
                   <span className="sidebar-label">{projectStrings.title}</span>
                 </button>
               )}
+              {PLUGINS_UI && (
+                <button
+                  type="button"
+                  className={`sidebar-link${view === "plugins" ? " active" : ""}`}
+                  aria-current={view === "plugins" ? "page" : undefined}
+                  title={sidebar.collapsed ? plugins.title : undefined}
+                  onClick={() => setView("plugins")}
+                >
+                  <IconPlug size={16} />
+                  <span className="sidebar-label">{plugins.title}</span>
+                </button>
+              )}
               <button type="button"
                 className={`sidebar-link${view === "gallery" ? " active" : ""}`}
                 aria-current={view === "gallery" ? "page" : undefined}
@@ -3363,6 +3381,10 @@ function ChatShell({
       {view === "gallery" && overview.active_profile ? (
         <Gallery profileId={overview.active_profile} chats={conversations} onOpen={openResult}
           onVideo={openVideos} onClose={() => setView("chat")} />
+      ) : view === "plugins" && overview.active_profile ? (
+        <LeaveGuardContext.Provider value={pluginsGuard}>
+          <PluginsView key={overview.active_profile} onClose={() => setView("chat")} />
+        </LeaveGuardContext.Provider>
       ) : view === "projects" && overview.active_profile ? (
         <Projects
           profileId={overview.active_profile}

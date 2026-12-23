@@ -4,7 +4,8 @@
 // "no". Same pattern as the app's other alert dialogs: focus starts on
 // Cancel, Escape and a click outside cancel.
 
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { useDialogFocus } from "../components/useDialogFocus";
 import { useT } from "../i18n";
 import { useEscape } from "../escapeLayers";
 import { IconWarning } from "../icons";
@@ -24,14 +25,7 @@ export function ConfirmDialog({
 }) {
   const t = useT();
   const cancelRef = useRef<HTMLButtonElement | null>(null);
-  // Focus starts on Cancel and goes back to what opened the dialog.
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    cancelRef.current?.focus();
-    return () => {
-      if (opener && opener.isConnected) opener.focus();
-    };
-  }, []);
+  const dialogRef = useDialogFocus<HTMLDivElement>(cancelRef);
   useEscape(true, (e) => {
     e.preventDefault();
     onCancel();
@@ -39,6 +33,7 @@ export function ConfirmDialog({
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onCancel}>
       <div
+        ref={dialogRef}
         className="modal modal-warn"
         role="alertdialog"
         aria-modal="true"
