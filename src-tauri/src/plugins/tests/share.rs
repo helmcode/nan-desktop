@@ -64,6 +64,7 @@ fn a_plugin_with_more_than_the_library_carries_is_not_shareable() {
         alone(file("scripts/run.py", "x = 1\n")),
         alone(file("references/deep/labels.md", "# Labels\n")),
         alone(file("references/labels.csv", "name,color\n")),
+        alone(file("references/labels.md", [0xff, 0xfe])),
     ];
     for (n, edit) in edits.into_iter().enumerate() {
         let tmp = tempfile::tempdir().unwrap();
@@ -82,8 +83,20 @@ fn files_that_are_not_those_on_screen_are_not_shared() {
     std::fs::write(&reference, "# Other\n").unwrap();
     let changed = share::bundle(tmp.path(), &id, &base, None, 9);
     assert_eq!(changed, Err(PluginError::Stale));
+}
 
+#[test]
+fn a_plugin_that_cannot_be_read_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (id, base) = install(tmp.path(), alone(labels()));
+    let folder = store::folder_of(tmp.path(), &id).unwrap();
     std::fs::remove_file(folder.join("plugin.json")).unwrap();
     let unreadable = share::bundle(tmp.path(), &id, &base, None, 9).unwrap_err();
-    assert_ne!(unreadable, PluginError::NotFound);
+    let PluginError::Unreadable { reason } = unreadable else {
+        panic!("{unreadable:?}");
+    };
+    let PluginError::Invalid { field, .. } = *reason else {
+        panic!("{reason:?}");
+    };
+    assert_eq!(field, "plugin.json");
 }

@@ -368,12 +368,16 @@
   color: var(--text-2);
 }
 
+.plugin-names,
 .plugin-paths {
   padding-left: 20px;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugin-paths {
   font-family: var(--mono);
   font-size: 0.82rem;
-  overflow-wrap: anywhere;
 }
 
 .plugin-everywhere {
@@ -431,10 +435,4 @@
   white-space: pre-wrap;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-}
-
-.plugin-names {
-  padding-left: 20px;
-  margin: 0;
-  overflow-wrap: anywhere;
 }

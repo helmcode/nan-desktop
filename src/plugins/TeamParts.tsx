@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { useI18n, useT } from "../i18n";
 import { IconPlug } from "../icons";
 import { formatDate, recipientLabel, teamProblemText, type TeamProps } from "../skills/SkillsView";
-import type { TeamMeta, TeamProblem } from "../skills/team";
+import { isServed, type TeamMeta, type TeamProblem } from "../skills/team";
 import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings, type PluginStrings } from "./strings";
 import type { TeamPlugin } from "./teamAdapter";
@@ -24,8 +24,7 @@ export function TeamProblemNote({ problem, team, onRetry }: { problem: TeamProbl
           </button>
         </div>
       ) : (
-        onRetry &&
-        problem !== "disabled" && (
+        onRetry && (
           <div className="plugin-actions">
             <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
               {p.tryAgain}
@@ -42,6 +41,13 @@ export function sharedText({ team: s }: PluginStrings, meta: TeamMeta): string {
   if (meta.status === "approved" && meta.audience === "people") return s.people(meta.recipients?.length ?? 0);
   if (meta.status === "approved" || meta.status === "rejected" || meta.status === "hidden") return s.status[meta.status];
   return s.status.pending;
+}
+
+/** Who keeps using what the user shared while its last version is not
+ *  approved. Null when that does not apply. */
+export function stillUsedText({ team: s }: PluginStrings, meta: TeamMeta): string | null {
+  if (!meta.mine || meta.status === "approved" || !isServed(meta)) return null;
+  return meta.audience === "people" ? s.stillWithPeople(meta.recipients?.length ?? 0) : s.stillApproved;
 }
 
 /** Where it comes from, or what became of it, and when it was published. */

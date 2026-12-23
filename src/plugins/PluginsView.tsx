@@ -130,7 +130,7 @@ export function PluginsView({
           tabs={[
             { key: "installed", text: p.tabs.installed },
             { key: "available", text: p.tabs.available },
-            ...(team ? [{ key: "team" as const, text: p.team.tab }] : []),
+            ...(team ? [{ key: "team" as const, text: p.team.title }] : []),
           ]}
           active={tab}
           onPick={setTab}

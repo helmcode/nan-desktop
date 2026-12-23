@@ -15,7 +15,7 @@ describe("the team library as plugins", () => {
     ]);
     expect(fromOthers(view).map(({ id }) => id)).toEqual(["star", "t1"]);
     expect(sharedByUser(view).map(({ id }) => id)).toEqual(["own"]);
-    expect(fromOthers(view)[1]).toMatchObject({ name: "Releases", publisher: "Ana", connectors: [], skills: [{ title: "Releases" }] });
+    expect(fromOthers(view)[1]).toMatchObject({ name: "Releases", publisher: "Ana" });
   });
 
   it("tells where one is used, if it is on and if its files are here", () => {
@@ -36,14 +36,15 @@ describe("the team library as plugins", () => {
       adopted: ["t1"],
       links: { s1: { remote_id: "t1", sha: "x", local_updated_at: 1 } },
     });
-    expect(sourceOf(view, sharedByUser(view)[0], [own])).toBe(own);
+    expect(sourceOf(view, sharedByUser(view)[0].id, [own])).toBe(own);
     expect(inUse(view, [own])).toEqual([]);
     expect(inUse(view, [])).toHaveLength(1);
   });
 });
 
 // Texts of the Skills section only.
-const LIBRARY = ["tabsLabel", "linkedCopy", "duplicate", "duplicateLabel", "duplicated", "back", "editOwnLabel"];
+const LIBRARY = ["tabsLabel", "linkedCopy", "duplicate", "duplicateLabel", "duplicated", "back", "editOwnLabel",
+  "intro", "empty", "notLive", "pendingHint", "pendingOrgFromPeople"];
 
 // Why the core or the library refuses the files of a plugin.
 const REFUSALS = [

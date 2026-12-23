@@ -5,8 +5,11 @@ import { loadLatest, problemForError, type TeamMeta, type TeamProblem, type Team
 
 export type TeamContent = { skill: TeamSkill } | { problem: TeamProblem };
 
-/** Null while it is being read. */
-export function useTeamSkill(profileId: string, meta: TeamMeta | undefined): TeamContent | null {
+/** `content` is null while it is being read. */
+export function useTeamSkill(
+  profileId: string,
+  meta: TeamMeta | undefined,
+): { content: TeamContent | null; retry: () => void } {
   const [read, setRead] = useState<{ version: string; content: TeamContent } | null>(null);
   const version = meta && JSON.stringify([meta.id, meta.status, meta.updated_at]);
   useEffect(() => {
@@ -20,5 +23,5 @@ export function useTeamSkill(profileId: string, meta: TeamMeta | undefined): Tea
       current = false;
     };
   }, [profileId, meta, version, read]);
-  return read && read.version === version ? read.content : null;
+  return { content: read && read.version === version ? read.content : null, retry: () => setRead(null) };
 }

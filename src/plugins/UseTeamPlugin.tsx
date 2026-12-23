@@ -66,6 +66,7 @@ function WhereDialog({
   );
   const [tried, setTried] = useState(false);
   const busy = actions.busy(plugin.id);
+  const problem = tried ? actions.problemOf(plugin.id) : null;
 
   const onSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -109,9 +110,9 @@ function WhereDialog({
             </fieldset>
           )}
         </Editable>
-        {tried && actions.problem && (
+        {problem && (
           <p className="inline-error" role="alert">
-            {teamProblemText(t, actions.problem)}
+            {teamProblemText(t, problem)}
           </p>
         )}
         <div className="modal-actions">

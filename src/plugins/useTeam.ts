@@ -16,11 +16,13 @@ export interface TeamActions {
   busy: (id: string) => boolean;
   /** Why the last change to one of `ids` failed. */
   problem: TeamProblem | null;
+  /** Why the last change to the plugin `id` failed. */
+  problemOf: (id: string) => TeamProblem | null;
   /** Use it in the whole app (null) or only in these projects. Whether it
    *  went through. */
   use: (id: string, projects: string[] | null) => Promise<boolean>;
-  stop: (id: string) => Promise<boolean>;
-  setEnabled: (id: string, enabled: boolean) => Promise<boolean>;
+  stop: (id: string) => Promise<unknown>;
+  setEnabled: (id: string, enabled: boolean) => Promise<unknown>;
 }
 
 /** `ids` are the plugins on the screen. */
@@ -51,6 +53,7 @@ export function useTeam(team: TeamProps, ids: readonly string[]): TeamActions {
   return {
     busy: (id) => working.has(id),
     problem: (failed !== undefined && problems.get(failed)) || null,
+    problemOf: (id) => problems.get(id) ?? null,
     use: (id, projects) => run(id, () => startUsingTeamSkill(profileId, id, projects)),
     stop: (id) => run(id, async () => ({ view: await stopUsingTeamSkill(profileId, id) })),
     setEnabled: (id, enabled) =>

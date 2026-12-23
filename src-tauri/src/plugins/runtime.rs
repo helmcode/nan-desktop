@@ -211,13 +211,7 @@ fn candidate(
     let state = plugin.sidecar.state.skills.get(&piece.name)?;
     let skill = Skill {
         id: format!("{prefix}{}", state.id),
-        name: piece.name.clone(),
-        title: piece.title.clone(),
-        description: piece.description.clone(),
-        instructions: piece.instructions.clone(),
-        references: Vec::new(),
-        created_at: state.created_at,
-        updated_at: state.updated_at,
+        ..piece.to_skill(state, Vec::new())
     };
     Some(Candidate {
         connected: !piece.manual,

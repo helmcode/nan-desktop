@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::manifest::{Manifest, PLUGIN_JSON};
+use super::store::SkillState;
 use super::{MAX_PLUGIN_BYTES, MAX_SKILLS, PluginError, disk, invalid};
 use crate::skills::store::{FileEntry, Quarantine, is_quarantined, skill_md_extras, sync_dir};
 use crate::skills::{
-    BundleFile, MAX_DESCRIPTION_CHARS, SKILL_MD, SkillError, hash_parts, is_valid_id,
-    is_valid_name, layout, parse_skill_md_strict, without_order_heading,
+    BundleFile, MAX_DESCRIPTION_CHARS, ReferenceFile, SKILL_MD, Skill, SkillError, hash_parts,
+    is_valid_id, is_valid_name, layout, parse_skill_md_strict, without_order_heading,
 };
 
 pub const SKILLS_DIR: &str = "skills";
@@ -41,6 +42,22 @@ pub struct SkillPiece {
     pub manual: bool,
     /// Its files other than SKILL.md that the app can load.
     pub files: Vec<FileEntry>,
+}
+
+impl SkillPiece {
+    /// The skill as the rest of the app takes it.
+    pub fn to_skill(&self, state: &SkillState, references: Vec<ReferenceFile>) -> Skill {
+        Skill {
+            id: state.id.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            description: self.description.clone(),
+            instructions: self.instructions.clone(),
+            references,
+            created_at: state.created_at,
+            updated_at: state.updated_at,
+        }
+    }
 }
 
 /// A plugin's folder, read once: what is checked, hashed and used are the

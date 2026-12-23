@@ -12,10 +12,7 @@ interface Wording {
 
 const en: Wording = {
   team: {
-    intro: "Plugins that your organization approved for everyone and plugins shared with you.",
-    notLive: "Your team can't use this plugin yet.",
     unavailable: "This plugin is not available in the team library.",
-    empty: "Your team hasn't shared any plugins yet.",
     disabled: "Your organization doesn't have shared plugins turned on",
     shareFailed: "The plugin could not be shared. Try again.",
     stale:
@@ -42,14 +39,10 @@ const en: Wording = {
 
 const es: Wording = {
   team: {
-    intro: "Plugins que tu organización ha aprobado para todos y plugins compartidos contigo.",
-    pendingHint: "Un administrador debe aprobarlo antes de que lo vea tu equipo.",
-    notLive: "Tu equipo aún no puede usar este plugin.",
     unavailable: "Este plugin no está disponible en la biblioteca del equipo.",
     warning: "Tu nombre aparecerá como autor. Un administrador lo revisará antes de que el equipo lo vea.",
     warningPeople:
       "Tu nombre aparecerá como autor. Solo lo verán las personas que elijas, desde ahora y sin revisión de un administrador.",
-    empty: "Tu equipo todavía no ha compartido plugins.",
     disabled: "Tu organización no tiene plugins compartidos activados",
     shareFailed: "No se ha podido compartir el plugin. Vuelve a intentarlo.",
     stale:
@@ -72,10 +65,6 @@ const es: Wording = {
     dialogPeopleTitle: "Cambiar quién puede verlo",
     recipientIsAuthor: "No puedes compartir un plugin contigo. Quítate de la lista de personas.",
     audienceInvalid: "No se ha podido guardar quién puede verlo. Cierra esta ventana y vuelve a intentarlo.",
-    pendingOrgFromPeople: (n) =>
-      `Pendiente de que un administrador apruebe compartirlo con todo el equipo; sigue compartido con ${
-        n === 1 ? "1 persona" : `${n} personas`
-      }.`,
   },
   errors: {
     bundleTooLarge: "El plugin es demasiado grande con sus archivos (256 KB como máximo).",

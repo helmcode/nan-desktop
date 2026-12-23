@@ -14,7 +14,7 @@ import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings } from "./strings";
 import { asSkill, findTeamPlugin, sourceOf, usageOf } from "./teamAdapter";
 import { copyToApp } from "./teamCopy";
-import { TeamFacts, TeamProblemNote } from "./TeamParts";
+import { stillUsedText, TeamFacts, TeamProblemNote } from "./TeamParts";
 import { withLinkOf } from "./teamState";
 import { appIdOf, ownerOf, type PluginView } from "./types";
 import { UseTeamPlugin } from "./UseTeamPlugin";
@@ -41,7 +41,7 @@ export function TeamDetail({
   const s = p.team;
   const { profileId, state: { view }, onState } = team;
   const plugin = findTeamPlugin(view, id);
-  const content = useTeamSkill(profileId, plugin?.meta);
+  const { content, retry } = useTeamSkill(profileId, plugin?.meta);
   const actions = useTeam(team, [id]);
   const [copying, setCopying] = useState(false);
   useAskToLeave(copying ? stay : null);
@@ -49,8 +49,9 @@ export function TeamDetail({
   if (!plugin) return <p role="alert">{t.skills.team.unavailable}</p>;
 
   const { meta } = plugin;
-  const source = meta.mine ? sourceOf(view, plugin, plugins) : null;
+  const source = meta.mine ? sourceOf(view, id, plugins) : null;
   const use = source ? null : usageOf(view, plugin);
+  const stillUsed = stillUsedText(p, meta);
   const busy = copying || actions.busy(id);
   const skill = content && "skill" in content ? content.skill : null;
 
@@ -70,7 +71,7 @@ export function TeamDetail({
   /** The plugin of the user that updates this one when it is shared again,
    *  made now if there is none. */
   const own = async (): Promise<PluginView | string> => {
-    const existing = sourceOf(view, plugin, (await listPlugins()).plugins);
+    const existing = sourceOf(view, id, (await listPlugins()).plugins);
     if (existing) return existing;
     let copy: PluginView | undefined;
     const create = async (latest: TeamSkill): Promise<Skill> => {
@@ -81,12 +82,12 @@ export function TeamDetail({
       copy ? shareBundle(appIdOf(copy), copy.base, name) : Promise.reject(new Error());
     const done = await ownTeamSkillForEdit(profileId, meta, [], view, create, bundleOf);
     if (done.ok && copy) {
-      const link = asSkill(copy, copy.skills[0]).id;
-      onState((prev) => ({ ...prev, view: withLinkOf(prev.view, done.view, link) }));
+      onState((prev) => ({ ...prev, view: withLinkOf(prev.view, done.view, done.skill.id) }));
       return copy;
     }
-    // Without the link it would be one more copy each time.
-    if (copy) await deletePlugin(ownerOf(copy), null);
+    // Without the link it would be one more copy each time. What matters is
+    // why there is no link, even if the copy stays.
+    if (copy) await deletePlugin(ownerOf(copy), null).catch(() => undefined);
     return "problem" in done
       ? teamProblemText(t, done.problem)
       : pluginErrorText(t, p, "error" in done ? done.error : null);
@@ -102,7 +103,7 @@ export function TeamDetail({
             <TeamFacts plugin={plugin} />
             {use && !use.ready && <span>{s.using}</span>}
           </span>
-          {meta.mine && meta.status !== "approved" && isServed(meta) && <p className="skill-hint">{s.stillApproved}</p>}
+          {stillUsed && <p className="skill-hint">{stillUsed}</p>}
         </div>
         {isServed(meta) && !source && (
           <div className="plugin-actions">
@@ -134,7 +135,7 @@ export function TeamDetail({
       )}
       {actions.problem && <TeamProblemNote problem={actions.problem} team={team} />}
       {!content && <p role="status">{p.loading}</p>}
-      {content && "problem" in content && <TeamProblemNote problem={content.problem} team={team} />}
+      {content && "problem" in content && <TeamProblemNote problem={content.problem} team={team} onRetry={retry} />}
       {skill && (
         <section className="plugin-section" aria-label={s.instructions}>
           <h2>{s.instructions}</h2>

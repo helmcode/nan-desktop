@@ -97,6 +97,15 @@ it("says why a switch could not change", async () => {
   expect(await screen.findByText("El plugin ha cambiado. Revísalo otra vez.")).toBeTruthy();
 });
 
+it("says why the switch of one of the team could not change", async () => {
+  fakeCore({}, { skills_set_connected: () => { throw { code: "io" }; } });
+  const onTeamEnabled = vi.fn();
+  await open(undefined, { team: teamView([teamRow()], { adopted: ["t1"] }), onTeamEnabled });
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Releases/ }));
+  expect(await screen.findByText("No ha funcionado. Inténtalo de nuevo en un momento.")).toBeTruthy();
+  expect(onTeamEnabled).not.toHaveBeenCalled();
+});
+
 it("lists those of the team in use, without the ones the user has installed", async () => {
   fakeCore({ plugins: [plugin({ name: "Mine", skills: [skill({ id: "mine" })] })] }, { skills_set_connected: () => undefined });
   const rows = [teamRow(), teamRow({ id: "t2", title: "Mine too", mine: true }), teamRow({ id: "t3", title: "Unused" })];

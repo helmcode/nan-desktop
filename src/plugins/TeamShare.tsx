@@ -6,7 +6,7 @@ import { useT } from "../i18n";
 import { ShareDialog, shareFailureText, type ShareMode, type TeamProps } from "../skills/SkillsView";
 import { errorCode } from "./errors";
 import { usePluginStrings } from "./strings";
-import { sharedText } from "./TeamParts";
+import { sharedText, stillUsedText } from "./TeamParts";
 import { withShared } from "./teamState";
 import { useTeamAnswer } from "./useTeamAnswer";
 import type { PluginView } from "./types";
@@ -65,11 +65,12 @@ export function TeamShare({
     }
     const { skill, state, edited } = share;
     const row = team.state.view.skills.find((meta) => meta.id === team.state.view.links[skill.id]?.remote_id);
+    const stillUsed = row && stillUsedText(p, row);
     return (
       <>
         {row && <p>{sharedText(p, row)}</p>}
         {state.kind !== "local" && state.reason && <p className="skill-hint">{s.reason(state.reason)}</p>}
-        {state.kind !== "local" && state.kind !== "approved" && state.live && <p className="skill-hint">{s.stillApproved}</p>}
+        {stillUsed && <p className="skill-hint">{stillUsed}</p>}
         {edited && <p className="skill-hint">{s.unshared}</p>}
         <div className="plugin-actions">
           {state.kind === "local" && button("share", s.share, share)}
@@ -106,13 +107,15 @@ export function TeamShare({
               answer(team.state.view, (view) => withShared(view, done, sharing.skill.id, row)),
           }}
           onCancel={() => setSharing(null)}
-          onShared={(title, target) => {
+          onShared={(title, chosen) => {
+            // Without a choice, it goes to those who had it.
+            const target = chosen ?? (sharing.state.kind === "local" ? null : sharing.state);
             setNotice(
-              sharing.mode === "people"
-                ? s.peopleSaved
-                : target?.audience === "people"
-                  ? s.sharedWithPeople(title, target.recipients.length)
-                  : s.sent(title),
+              target?.audience !== "people"
+                ? s.sent(title)
+                : sharing.mode === "people"
+                  ? s.peopleSaved
+                  : s.sharedWithPeople(title, target.recipients.length),
             );
             setSharing(null);
           }}

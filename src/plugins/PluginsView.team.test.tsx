@@ -178,6 +178,48 @@ describe("the Team tab", () => {
     expect(within(await screen.findByRole("region", { name: "Web" })).getByRole("button", { name: "Releases" })).toBeTruthy();
   });
 
+  it("changes where one in use is used, starting from where it is", async () => {
+    writeProjects("nan", "ana", PROJECTS);
+    show({ view: teamView([teamRow()], { adopted: ["t1"], project_ids: { t1: ["web"] } }) });
+    await click("Releases");
+    await click("Cambiar dónde se usa");
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole<HTMLInputElement>("checkbox", { name: "Web" }).checked).toBe(true);
+    fireEvent.click(dialog.getByRole("radio", { name: /En toda la app/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(invokedWith("skills_team_use").at(-1)).toMatchObject({ request: { project_ids: null } });
+  });
+
+  it("reads the content again when it could not", async () => {
+    let fails = true;
+    show({
+      broken: ["skills_team_request"],
+      handlers: {
+        skills_team_cache_get: () => {
+          if (fails) throw { code: "not_found" };
+          return { ...teamRow(), instructions: "Tag it.", references: [] };
+        },
+      },
+    });
+    await openTab();
+    await click("Releases");
+    await screen.findByRole("alert");
+    fails = false;
+    await click("Reintentar");
+    expect(await screen.findByText("Tag it.")).toBeTruthy();
+  });
+
+  it.each([
+    [[{ user_id: "u1", name: "Luis" }], "Sigue compartido con 1 persona."],
+    [undefined, "Sigue compartido con las personas que elegiste."],
+  ])("says who keeps using a share with people that waits for approval", async (recipients, said) => {
+    show({ view: teamView([teamRow({ mine: true, status: "pending", audience: "people", recipients })]) });
+    await openTab();
+    await click("Releases");
+    expect(await screen.findByText(said)).toBeTruthy();
+  });
+
   it("keeps the dialog open and says why when it fails", async () => {
     writeProjects("nan", "ana", PROJECTS);
     show({ broken: ["skills_team_use"] });

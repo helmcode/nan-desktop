@@ -7,7 +7,8 @@ import type { PluginRoute } from "./PluginScreen";
 import { PluginRows } from "./PluginRows";
 import { ProjectRows } from "./ProjectRows";
 import { usePluginStrings } from "./strings";
-import { TeamRows, type InUse } from "./TeamRows";
+import type { InUse } from "./teamAdapter";
+import { TeamRows } from "./TeamRows";
 import { TeamWording } from "./teamWording";
 import { hasPlugins, type Installed } from "./types";
 

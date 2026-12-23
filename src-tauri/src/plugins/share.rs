@@ -5,8 +5,8 @@ use std::path::Path;
 use super::folder::Contents;
 use super::{PluginError, store};
 use crate::skills::{
-    REFERENCES_DIR, ReferenceFile, SKILL_MD, Skill, SkillError, WireBundle,
-    validate_reference_name, wire_bundle_as,
+    REFERENCES_DIR, ReferenceFile, SKILL_MD, SkillError, WireBundle, validate_reference_name,
+    wire_bundle_as,
 };
 
 /// What sharing the plugin `id` sends, as long as its files are those of the
@@ -36,19 +36,7 @@ pub fn bundle(
     let own = plugin.sidecar.state.skills.get(&piece.name);
     let own = own.ok_or(PluginError::NotFound)?;
     references(contents, &piece.name)
-        .and_then(|references| {
-            let skill = Skill {
-                id: own.id.clone(),
-                name: piece.name.clone(),
-                title: piece.title.clone(),
-                description: piece.description.clone(),
-                instructions: piece.instructions.clone(),
-                references,
-                created_at: own.created_at,
-                updated_at: own.updated_at,
-            };
-            wire_bundle_as(&skill, name)
-        })
+        .and_then(|references| wire_bundle_as(&piece.to_skill(own, references), name))
         .map_err(|error| shared(&piece.name, error))
 }
 

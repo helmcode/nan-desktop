@@ -17,6 +17,7 @@ import { pluginErrorText } from "./errors";
 import type { PluginRoute } from "./PluginScreen";
 import { statusText } from "./StatusText";
 import { usePluginStrings } from "./strings";
+import { sourceOf } from "./teamAdapter";
 import { useTeamWork, workOn } from "./teamWork";
 import { keyOf, ownerOf, statusOf, type Owner, type PluginView } from "./types";
 import type { InChat } from "./useChatPlugins";
@@ -49,11 +50,10 @@ function PluginList({ plugins, team, onTeamEnabled, onOpen, focusFirst }: Plugin
   const { working } = useTeamWork();
   const [failure, setFailure] = useState<{ error: unknown; scope: Owner["scope"] } | null>(null);
   const [first] = [...project, ...app];
-  // The core uses the copy of the user instead of the one they shared.
-  const own = new Set(app.flatMap(({ skills }) => skills.map(({ id }) => id && team.links[id]?.remote_id)));
   const ofTeam = usableTeamSkills(team)
     .map(({ id, title }) => ({ id, title, teamId: id.slice(TEAM_PREFIX.length) }))
-    .filter(({ teamId }) => !own.has(teamId));
+    // The core uses the copy of the user instead of the one they shared.
+    .filter(({ teamId }) => !sourceOf(team, teamId, app));
   const empty = !first && ofTeam.length === 0;
 
   const toggle = async (plugin: PluginView): Promise<void> => {

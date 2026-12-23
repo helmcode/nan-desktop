@@ -4,11 +4,9 @@ import { Switch } from "../components/Switch";
 import type { TeamProps } from "../skills/SkillsView";
 import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings } from "./strings";
-import type { TeamPlugin, Use } from "./teamAdapter";
+import type { InUse } from "./teamAdapter";
 import { TeamProblemNote, TeamRow } from "./TeamParts";
 import { useTeam } from "./useTeam";
-
-export type InUse = { plugin: TeamPlugin; use: Use };
 
 export function TeamRows({ team, rows, onRoute }: { team: TeamProps; rows: readonly InUse[]; onRoute: (route: PluginRoute) => void }) {
   const p = usePluginStrings();

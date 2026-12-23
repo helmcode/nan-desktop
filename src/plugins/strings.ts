@@ -201,7 +201,6 @@ const en = {
     importing: "Importing…",
   },
   team: {
-    tab: "Team",
     empty: "Your team hasn't shared any plugins yet",
     own: "Shared by you",
     updated: (date: string) => `Updated ${date}`,
@@ -230,9 +229,14 @@ const en = {
       rejected: "Not approved",
       hidden: "Hidden by an administrator",
     },
-    people: (count: number) => (count === 1 ? "Shared with 1 person" : `Shared with ${count} people`),
+    people: (count: number) =>
+      count === 0 ? "Shared with the people you chose" : count === 1 ? "Shared with 1 person" : `Shared with ${count} people`,
     reason: (reason: string) => `Reason: ${reason}`,
     stillApproved: "Your team keeps using the approved version.",
+    stillWithPeople: (count: number) =>
+      count === 0
+        ? "It is still shared with the people you chose."
+        : `It is still shared with ${count === 1 ? "1 person" : `${count} people`}.`,
     stillShared: "Your team keeps using the version you shared.",
     unshared: "You have changes that are not shared.",
     title: "Team",
@@ -468,7 +472,6 @@ const es: typeof en = {
     importing: "Importando…",
   },
   team: {
-    tab: "Equipo",
     empty: "Tu equipo todavía no ha compartido plugins",
     own: "Compartidos por ti",
     updated: (date) => `Actualizado el ${date}`,
@@ -497,9 +500,18 @@ const es: typeof en = {
       rejected: "No aprobado",
       hidden: "Oculto por un administrador",
     },
-    people: (count) => (count === 1 ? "Compartido con 1 persona" : `Compartido con ${count} personas`),
+    people: (count) =>
+      count === 0
+        ? "Compartido con las personas que elegiste"
+        : count === 1
+          ? "Compartido con 1 persona"
+          : `Compartido con ${count} personas`,
     reason: (reason) => `Motivo: ${reason}`,
     stillApproved: "El equipo sigue usando la versión aprobada.",
+    stillWithPeople: (count) =>
+      count === 0
+        ? "Sigue compartido con las personas que elegiste."
+        : `Sigue compartido con ${count === 1 ? "1 persona" : `${count} personas`}.`,
     stillShared: "El equipo sigue usando la versión que compartiste.",
     unshared: "Tienes cambios sin compartir.",
     title: "Equipo",

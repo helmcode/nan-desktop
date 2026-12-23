@@ -39,7 +39,7 @@ export function TeamList({
 
   const row = (plugin: TeamPlugin) => {
     const use = usageOf(view, plugin);
-    const usable = isServed(plugin.meta) && !(plugin.meta.mine && sourceOf(view, plugin, plugins));
+    const usable = isServed(plugin.meta) && !(plugin.meta.mine && sourceOf(view, plugin.id, plugins));
     return (
       <TeamRow
         key={plugin.id}

@@ -1,6 +1,5 @@
-// The team library as plugins. What the server shares is one skill with its
-// title and description, so each of its rows is a plugin with that skill and
-// no connector.
+// The team library as plugins: each of its rows is one skill with its title
+// and description, which here is a plugin.
 
 import { isTeamConnected } from "../skills/connected";
 import type { Skill } from "../skills/skills";
@@ -14,8 +13,6 @@ export interface TeamPlugin {
   /** When the version that the team uses was published. */
   updated: string;
   publisher: string;
-  connectors: never[];
-  skills: Array<{ title: string }>;
   /** The row it comes from. */
   meta: TeamMeta;
 }
@@ -27,8 +24,6 @@ function asPlugin(meta: TeamMeta): TeamPlugin {
     description: meta.description,
     updated: meta.updated_at,
     publisher: meta.author_name,
-    connectors: [],
-    skills: [{ title: meta.title }],
     meta,
   };
 }
@@ -68,18 +63,20 @@ export function usageOf(view: CacheView, { id, meta }: TeamPlugin): Use | null {
   };
 }
 
-/** The installed plugin that the user shares as `plugin`. */
-export function sourceOf(view: CacheView, { id }: TeamPlugin, installed: readonly PluginView[]): PluginView | null {
+/** The installed plugin that the user shares as `id`. */
+export function sourceOf(view: CacheView, id: string, installed: readonly PluginView[]): PluginView | null {
   const isSource = (skill: SkillView): boolean => skill.id !== null && view.links[skill.id]?.remote_id === id;
   return installed.find((plugin) => plugin.scope === "app" && plugin.skills.some(isSource)) ?? null;
 }
 
+export type InUse = { plugin: TeamPlugin; use: Use };
+
 /** The plugins in use, without those whose own copy the core uses instead. */
-export function inUse(view: CacheView, installed: readonly PluginView[]): Array<{ plugin: TeamPlugin; use: Use }> {
+export function inUse(view: CacheView, installed: readonly PluginView[]): InUse[] {
   return teamLibrary(view).flatMap((meta) => {
     const plugin = asPlugin(meta);
     const use = usageOf(view, plugin);
-    return use && !(meta.mine && sourceOf(view, plugin, installed)) ? [{ plugin, use }] : [];
+    return use && !(meta.mine && sourceOf(view, meta.id, installed)) ? [{ plugin, use }] : [];
   });
 }
 
