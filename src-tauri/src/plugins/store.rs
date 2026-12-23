@@ -694,7 +694,7 @@ pub fn update_state(
 
 /// The connectors of the plugin `id`, which its folder may no longer say.
 /// None if the app's own record of it is damaged.
-pub fn connectors_of(plugins: &Path, id: &str) -> Result<Vec<ConnectorDef>, PluginError> {
+pub fn stored_defs(plugins: &Path, id: &str) -> Result<Vec<ConnectorDef>, PluginError> {
     let _lock = open(plugins)?;
     match read_sidecar(plugins, id) {
         Ok(sidecar) => Ok(sidecar.state.defs()),

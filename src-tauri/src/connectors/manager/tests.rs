@@ -134,13 +134,13 @@ impl Harness {
         *self.active.lock().unwrap() = None;
     }
 
-    /// Poll the snapshot until `done` holds (5 s at most).
     /// The connectors of every set.
     pub(crate) async fn all(&self) -> Snapshot {
         let state = self.manager.inner.state.lock().await;
         snapshot_of(&state, &state.file)
     }
 
+    /// Poll the snapshot until `done` holds (5 s at most).
     pub(crate) async fn wait_for(&self, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
         for _ in 0..250 {
             let snapshot = self.all().await;

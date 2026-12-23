@@ -18,7 +18,7 @@ use super::store::{self, ConnectorState, Prefs, SkillState, State};
 use super::{PluginError, disk};
 use crate::connectors;
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorPrefs, ConnectorsFile};
-use crate::skills::store::{self as skill_store, LocalSkill, Quarantine, is_quarantined};
+use crate::skills::store::{self as skill_store, LocalSkill, Quarantine, quarantined_paths};
 use crate::skills::{self, BundleFile, SkillError};
 
 const LEDGER: &str = ".nan/migration.json";
@@ -193,10 +193,10 @@ fn migrate_skill(dir: &Path, plugins: &Path, local: &LocalSkill) -> Result<(), P
     };
     let create = |files: Vec<BundleFile>| {
         let root = dir.join(&skill.name);
-        let marked: Vec<String> = files
-            .iter()
-            .filter(|file| is_quarantined(&root.join(&file.path)))
-            .map(|file| format!("{}/{}/{}", folder::SKILLS_DIR, skill.name, file.path))
+        let paths = files.iter().map(|file| file.path.as_str());
+        let marked: Vec<String> = quarantined_paths(&root, paths)
+            .into_iter()
+            .map(|path| format!("{}/{}/{path}", folder::SKILLS_DIR, skill.name))
             .collect();
         let mut edit = Edit::new(Manifest::for_piece(title, Some(&skill.description)));
         edit.set_skill(&skill.name, files);

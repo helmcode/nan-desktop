@@ -21,11 +21,10 @@ use serde::{Deserialize, Serialize};
 use super::edit::{self, Edited};
 use super::layout::{self, Kind};
 use super::{
-    BODY_ORDER_HEADING, BundleFile, MAX_BUNDLE_BYTES, MAX_REFERENCE_BYTES, MAX_REFERENCES,
-    MAX_SKILL_MD_BYTES, REFERENCE_EXTENSIONS, REFERENCES_DIR, ReferenceFile, SKILL_MD, Skill,
-    SkillError, SkillInput, build, build_with_name, extension, is_valid_id, is_valid_name,
-    name_kept, now_millis, one_line, ordered_body, parse_skill_md_strict, slugify, to_nfc,
-    unique_name, unique_title, unquote, write_atomic,
+    BundleFile, MAX_BUNDLE_BYTES, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_SKILL_MD_BYTES,
+    REFERENCE_EXTENSIONS, REFERENCES_DIR, ReferenceFile, SKILL_MD, Skill, SkillError, SkillInput,
+    build, extension, is_valid_id, is_valid_name, now_millis, one_line, ordered_body,
+    parse_skill_md_strict, slugify, to_nfc, unique_name, unique_title, unquote, write_atomic,
 };
 
 /// The folder, inside the skills folder, that holds the sidecars.
@@ -508,11 +507,6 @@ struct Loaded {
     sidecar: Sidecar,
     root: PathBuf,
     skill: Skill,
-    /// The front-matter lines a rewrite keeps.
-    kept: KeptFrontMatter,
-    /// Whether the body starts with [`BODY_ORDER_HEADING`]: a form save
-    /// writes the heading only into a body that has it.
-    ordered: bool,
     /// Every indexed file, SKILL.md included.
     all: Vec<FileEntry>,
     /// The indexed files the form does not edit.
@@ -570,8 +564,6 @@ fn load(dir: &Path, sidecar: Sidecar) -> Result<Loaded, SkillError> {
         sidecar,
         root,
         skill,
-        kept: kept_front_matter(&text),
-        ordered: body.trim().starts_with(BODY_ORDER_HEADING),
         all: index.files,
         others,
         ignored: index.ignored,
@@ -893,12 +885,11 @@ pub fn is_quarantined(_path: &Path) -> bool {
     false
 }
 
-/// The paths of `entries` that carry the quarantine attribute in `root`.
-fn quarantined_paths(root: &Path, entries: &[FileEntry]) -> Vec<String> {
-    entries
-        .iter()
-        .filter(|entry| is_quarantined(&root.join(&entry.path)))
-        .map(|entry| entry.path.clone())
+/// The `paths` that carry the quarantine attribute in `root`.
+pub fn quarantined_paths<'a>(root: &Path, paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    paths
+        .filter(|path| is_quarantined(&root.join(path)))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -1586,24 +1577,22 @@ pub fn create_local(dir: &Path, input: &SkillInput, now: i64) -> Result<LocalSki
         references,
         ..input.clone()
     };
-    let skill = build(&input, &id, &taken_names(dir, None, None), now, now)?;
+    let made = edit::from_form(&input, None, &taken_names(dir, None, None))?;
     let sidecar = Sidecar {
         id: id.clone(),
-        dir: skill.name.clone(),
+        dir: made.name,
         connected: true,
         created_at: now,
         updated_at: now,
     };
-    let body = ordered_body(&skill.instructions);
-    let files = skill_files(&skill, &KeptFrontMatter::default(), &body, Vec::new())?;
-    commit(dir, &sidecar, None, &files, &[], &[])?;
+    commit(dir, &sidecar, None, &made.files, &[], &[])?;
     load_by_id(dir, &id).map(local)
 }
 
 /// Save the edited form over a skill at `now` (unix ms). The files the form
 /// does not show, the entries that do not fit the layout, the front-matter
 /// keys it does not edit and the quarantine attribute are kept as they are
-/// on disk. The body gets [`BODY_ORDER_HEADING`] only when it had it.
+/// on disk. The body gets [`super::BODY_ORDER_HEADING`] only when it had it.
 pub fn update_local(
     dir: &Path,
     id: &str,
@@ -1620,32 +1609,25 @@ pub fn update_local(
         references,
         ..input.clone()
     };
-    let skill = build_with_name(
-        &input,
-        id,
-        &taken_names(dir, Some(&own), None),
-        current.sidecar.created_at,
-        now,
-        name_kept(&own, &slugify(&input.title)).as_deref(),
-    )?;
-    let others = read_entries(&current.root, &current.others)?;
+    let mut files = read_entries(&current.root, &current.others)?;
+    files.push(BundleFile {
+        path: SKILL_MD.to_owned(),
+        bytes: read_in(&current.root, SKILL_MD, MAX_SKILL_MD_BYTES)?,
+    });
+    let taken = taken_names(dir, Some(&own), None);
+    let made = edit::from_form(&input, Some((&own, files)), &taken)?;
     let sidecar = Sidecar {
-        dir: skill.name.clone(),
+        dir: made.name,
         updated_at: now,
         ..current.sidecar.clone()
     };
-    let body = if current.ordered {
-        ordered_body(&skill.instructions)
-    } else {
-        skill.instructions.clone()
-    };
-    let files = skill_files(&skill, &current.kept, &body, others)?;
-    let quarantined = quarantined_paths(&current.root, &current.all);
+    let paths = current.all.iter().map(|entry| entry.path.as_str());
+    let quarantined = quarantined_paths(&current.root, paths);
     commit(
         dir,
         &sidecar,
         Some(&own),
-        &files,
+        &made.files,
         &quarantined,
         &current.carry,
     )?;
@@ -1900,7 +1882,8 @@ fn rewrite(
         updated_at: now,
         ..current.sidecar.clone()
     };
-    let quarantined = quarantined_paths(&current.root, quarantine_from);
+    let paths = quarantine_from.iter().map(|entry| entry.path.as_str());
+    let quarantined = quarantined_paths(&current.root, paths);
     commit(
         dir,
         &sidecar,

@@ -20,7 +20,7 @@ use crate::connectors::manager::{Manager, RealmRef, SaveRequest, Scope, TestResu
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorView};
 use crate::connectors::secrets::{self, Secrets};
 use crate::connectors::validate::{self, Draft, Invalid};
-use crate::skills::store::{FileEntry, is_quarantined};
+use crate::skills::store::{FileEntry, quarantined_paths};
 use crate::skills::{
     BundleFile, SKILL_MD, SkillError, SkillInput, edit as skill, layout, now_millis,
 };
@@ -227,11 +227,8 @@ fn put_skill(
             if let Some(own) = own.filter(|own| *own != made.name) {
                 // Only the files that stay in their folder keep their mark.
                 if let Some(old) = root.map(|root| root.join(super::folder::SKILLS_DIR).join(own)) {
-                    let paths = made.files.iter().map(|file| file.path.clone());
-                    let marked: Vec<String> = paths
-                        .filter(|path| is_quarantined(&old.join(path)))
-                        .collect();
-                    edit.mark(&made.name, marked);
+                    let paths = made.files.iter().map(|file| file.path.as_str());
+                    edit.mark(&made.name, quarantined_paths(&old, paths));
                 }
                 edit.remove_skill(own);
             }
@@ -340,7 +337,7 @@ impl<'a> Editor<'a> {
 
     /// Revoke the tokens of the connectors `gone`, before they are deleted.
     async fn revoke(self, realm: &RealmRef, gone: &[ConnectorDef]) {
-        for def in gone.iter().filter(|def| def.auth == AuthKind::Automatic) {
+        for def in gone {
             self.manager.revoke(realm, def).await;
         }
     }
@@ -465,7 +462,8 @@ impl<'a> Editor<'a> {
         let owner = Owner::Draft { id: id.to_owned() };
         // Its connectors stop even if its files stay until the next start.
         self.run(realm, &owner, None).await;
-        self.settle(realm, &owner, had?, None).await;
+        self.revoke(realm, &had?).await;
+        self.sweep(realm).await;
         Ok(())
     }
 
@@ -679,7 +677,7 @@ impl<'a> Editor<'a> {
     pub async fn delete(self, id: String) -> Result<(), PluginError> {
         let (_editing, realm) = self.begin().await?;
         let (plugins, of) = (folder(&realm), id.clone());
-        let had = blocking(move || store::connectors_of(&plugins, &of)).await?;
+        let had = blocking(move || store::stored_defs(&plugins, &of)).await?;
         let ids: Vec<String> = had.iter().map(|def| def.id.clone()).collect();
         self.manager.stop(&realm, &ids).await;
         let done = self.erase(&realm, id, had).await;

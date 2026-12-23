@@ -13,7 +13,7 @@ use super::store::{self, Plugin, SIDECAR_DIR, State};
 use super::{PluginError, disk, invalid};
 use crate::connectors::model::ConnectorDef;
 use crate::skills::is_valid_id;
-use crate::skills::store::{Quarantine, is_quarantined};
+use crate::skills::store::{Quarantine, quarantined_paths};
 
 /// How many can exist at once. The oldest one goes when another is opened.
 pub const MAX_DRAFTS: usize = 4;
@@ -119,13 +119,8 @@ pub fn commit(
 ) -> Result<Plugin, PluginError> {
     let draft = read(plugins, id, now)?.ok_or_else(|| invalid("pieces", "required"))?;
     let root = dir_of(plugins, id)?.join(&draft.sidecar.dir);
-    let marked: Vec<String> = draft
-        .contents
-        .files()
-        .iter()
-        .filter(|file| is_quarantined(&root.join(&file.path)))
-        .map(|file| file.path.clone())
-        .collect();
+    let paths = draft.contents.files().iter().map(|file| file.path.as_str());
+    let marked = quarantined_paths(&root, paths);
     let mut edit = draft.contents.edit();
     edit.manifest.describe(name, Some(description));
     let state = State {

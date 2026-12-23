@@ -98,7 +98,7 @@ pub fn secrets_kept<'a>(
 
 /// Whether a blank client secret keeps the stored one: same origin, a
 /// stored secret, and the same client ID.
-fn client_secret_kept(draft: &Draft, current: Option<&ConnectorDef>) -> bool {
+pub(super) fn client_secret_kept(draft: &Draft, current: Option<&ConnectorDef>) -> bool {
     secrets_kept(draft, current).is_some_and(|c| {
         c.auth == AuthKind::Automatic
             && c.oauth.has_secret

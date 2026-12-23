@@ -13,7 +13,7 @@ use crate::credentials::{CredError, CredentialStore};
 
 use super::model::{AuthKind, ConnectorDef, Origin};
 use super::oauth;
-use super::validate::{Draft, filled, same_origin, secrets_kept};
+use super::validate::{Draft, client_secret_kept, filled, same_origin, secrets_kept};
 
 /// What a connection sends. `Debug` never prints a value.
 #[derive(Clone, Default)]
@@ -67,7 +67,7 @@ impl<'a> Secrets<'a> {
     }
 
     /// Every account `def` can own besides its OAuth tokens, which
-    /// [`oauth::invalidate`] deletes.
+    /// [`oauth::forget`] deletes with them.
     fn accounts(&self, def: &ConnectorDef) -> Vec<String> {
         let mut accounts = vec![
             self.bearer_account(&def.id),
@@ -206,7 +206,7 @@ impl<'a> Secrets<'a> {
             }
             AuthKind::Automatic
                 if filled(&draft.oauth_client_secret).is_none()
-                    && filled(&draft.oauth_client_id) == previous.oauth.client_id.as_deref() =>
+                    && client_secret_kept(draft, Some(previous)) =>
             {
                 draft.oauth_client_secret = self.client_secret(previous)?;
             }
@@ -251,9 +251,7 @@ impl<'a> Secrets<'a> {
             .into_iter()
             .filter(|account| *account != keep)
             .collect();
-        let accounts: Vec<&str> = accounts.iter().map(String::as_str).collect();
-        oauth::invalidate(self.store, &self.oauth_account(&def.id), true)?;
-        self.store.delete_many(&accounts)
+        oauth::forget(self.store, [self.oauth_account(&def.id)].into(), &accounts)
     }
 
     /// Delete every secret of `def`, on delete.
@@ -383,6 +381,37 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_blank_client_secret_goes_along_only_with_the_same_client() {
+        let store = MemoryStore::default();
+        let secrets = Secrets::new(&store, "r");
+        let mut previous = def(AuthKind::Automatic, &[]);
+        previous.oauth.client_id = Some("app".into());
+        previous.oauth.has_secret = true;
+        let typed = Draft {
+            auth: AuthKind::Automatic,
+            oauth_client_id: Some("app".into()),
+            oauth_client_secret: Some("s3cret".into()),
+            ..bearer_draft(None)
+        };
+        secrets.save(&previous, &typed, None).unwrap();
+        let filled_with = |client: &str, url: &str| {
+            let mut draft = Draft {
+                url: url.into(),
+                oauth_client_id: Some(client.into()),
+                oauth_client_secret: None,
+                scopes: Some("read".into()),
+                ..typed.clone()
+            };
+            secrets.fill(&mut draft, &previous).unwrap();
+            draft.oauth_client_secret
+        };
+        let kept = filled_with("app", "https://x.test/v2");
+        assert_eq!(kept.as_deref(), Some("s3cret"));
+        assert_eq!(filled_with("other", "https://x.test/mcp"), None);
+        assert_eq!(filled_with("app", "https://y.test/mcp"), None);
     }
 
     #[test]
