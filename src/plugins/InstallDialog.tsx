@@ -81,7 +81,7 @@ export function InstallDialog({
   })();
 
   return (
-    <Dialog title={p.available.installOne(plugin.name)} busy={saving} onClose={onClose}>
+    <Dialog title={p.available.installOne(plugin.name)} busy={saving} written={forms !== untouched} onClose={onClose}>
       <form className="connector-form" onSubmit={onSubmit} noValidate>
         <Editable disabled={saving}>
           {forms.map(

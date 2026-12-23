@@ -64,6 +64,15 @@ it("asks for the client of a service that needs the user's own", async () => {
   expect(JSON.stringify(invokedWith("plugins_connector_save"))).toContain("my-client");
 });
 
+it("asks before Escape drops what was written", async () => {
+  fakeCore({});
+  await open();
+  click("Instalar GitHub");
+  fireEvent.change(dialog().getByLabelText(/ID de cliente OAuth/), { target: { value: "my-client" } });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  expect(screen.getByRole("alertdialog", { name: "¿Cerrar sin guardar?" })).toBeTruthy();
+});
+
 it("needs no client for a service that is used with a token", async () => {
   fakeCore({});
   await open();
