@@ -615,3 +615,21 @@ fn a_skill_is_picked_only_where_it_can_be_used() {
         assert!(pick(id, None).is_err(), "{id}");
     }
 }
+
+#[test]
+fn a_connector_taken_out_of_the_folder_by_hand_is_not_used_and_keeps_its_state() {
+    let f = Fixture::new();
+    let issues = install(&f.app(), "Issues", "minutes");
+    assert_eq!(connectors(&f.chat()), [connector_id(&issues)]);
+
+    let path = f.app().join("issues/plugin.json");
+    let whole = std::fs::read(&path).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&whole).unwrap();
+    manifest["connectors"] = serde_json::json!({});
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    assert!(connectors(&f.chat()).is_empty());
+    assert!(Installed::app(f.realm()).connectors().connectors.is_empty());
+
+    std::fs::write(&path, whole).unwrap();
+    assert_eq!(connectors(&f.chat()), [connector_id(&issues)]);
+}

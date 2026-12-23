@@ -92,7 +92,7 @@ impl From<(Vec<(PathBuf, Plugin)>, bool)> for Installed {
 pub fn connectors_of<'a>(plugins: impl IntoIterator<Item = &'a Plugin>) -> ConnectorsFile {
     let mut file = ConnectorsFile::default();
     for plugin in plugins {
-        for state in plugin.sidecar.state.connectors.values() {
+        for state in plugin.connectors() {
             file.connectors.push(state.def());
             file.prefs.insert(
                 state.id.clone(),
@@ -151,7 +151,7 @@ impl ReplyPlugins {
     }
 
     fn add(&mut self, skills: &Path, plugin: &Plugin, prefix: &str) {
-        for state in plugin.sidecar.state.connectors.values() {
+        for state in plugin.connectors() {
             self.connectors.insert(state.id.clone());
             let name = plugin.contents.manifest.name.clone();
             self.names.insert(state.id.clone(), name);

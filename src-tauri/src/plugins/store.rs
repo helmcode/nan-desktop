@@ -212,6 +212,21 @@ pub struct Plugin {
     pub contents: Contents,
 }
 
+impl Plugin {
+    /// The state of the connectors its folder has. One taken out of
+    /// `plugin.json` by hand keeps its state in case it comes back, but it is
+    /// not part of the plugin meanwhile.
+    pub fn connectors(&self) -> impl Iterator<Item = &ConnectorState> {
+        let defined = &self.contents.manifest.connectors;
+        self.sidecar
+            .state
+            .connectors
+            .iter()
+            .filter(|(slug, _)| defined.contains_key(*slug))
+            .map(|(_, state)| state)
+    }
+}
+
 /// A plugin the app knows of but cannot read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unreadable {
