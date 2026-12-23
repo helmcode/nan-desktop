@@ -17,7 +17,7 @@ pub(crate) mod model;
 mod oauth;
 mod permissions;
 pub(crate) mod secrets;
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod test_support;
 mod tools;

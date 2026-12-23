@@ -37,8 +37,8 @@ pub enum PluginError {
     NewerFormat,
     /// The app knows the plugin, but its folder is not there.
     MissingFolder,
-    /// A symlink, a special file, a name that is not UTF-8, or two paths
-    /// that differ only in case.
+    /// A symlink, a special file, a name that is not UTF-8 or not a plain
+    /// file name, or two paths that a file system could take for the same.
     PathInvalid {
         path: String,
     },

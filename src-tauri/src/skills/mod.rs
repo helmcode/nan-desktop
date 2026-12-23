@@ -708,18 +708,25 @@ pub fn canonical_bundle(skill: &Skill) -> Vec<WireFile> {
     files
 }
 
-/// Hex SHA-256 of a bundle in canonical order (each path and content is
-/// length-prefixed, so no two different bundles share a preimage).
+/// Hex SHA-256 of a bundle in canonical order.
 pub fn bundle_sha(files: &[WireFile]) -> String {
-    use sha2::Digest as _;
     let mut sorted = files.to_vec();
     canonical_order(&mut sorted);
+    hash_parts(
+        sorted
+            .iter()
+            .flat_map(|file| [file.path.as_bytes(), file.content.as_bytes()]),
+    )
+}
+
+/// Hex SHA-256 of `parts`, each one length-prefixed, so that no two different
+/// lists share a preimage.
+pub(crate) fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
-    for file in &sorted {
-        for part in [file.path.as_bytes(), file.content.as_bytes()] {
-            hasher.update((part.len() as u64).to_be_bytes());
-            hasher.update(part);
-        }
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
     }
     hasher
         .finalize()

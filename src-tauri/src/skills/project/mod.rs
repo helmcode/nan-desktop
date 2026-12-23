@@ -5,11 +5,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use super::{
-    BundleFile, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, SKILL_MD, Skill, import, is_valid_name,
-    layout, parse_skill_md_strict, refuse_secret,
+    BundleFile, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, SKILL_MD, Skill, hash_parts, import,
+    is_valid_name, layout, parse_skill_md_strict, refuse_secret,
     store::{FileEntry, LocalSkill, skill_md_extras},
     to_nfc, without_order_heading,
 };
@@ -40,26 +39,17 @@ fn ensure_table(conn: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Length-prefix paths as well as binary file contents to avoid boundary ambiguity.
+/// What an approval is for: these files, in this place.
 pub(super) fn identity(project: &str, root: &Path, name: &str, files: &[BundleFile]) -> String {
-    let mut hash = Sha256::new();
-    let mut add = |part: &[u8]| {
-        hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part);
-    };
-    add(project.as_bytes());
-    add(root.as_os_str().as_encoded_bytes());
-    add(name.as_bytes());
-    for file in files {
-        add(file.path.as_bytes());
-        add(&file.bytes);
-    }
-    let digest: String = hash
-        .finalize()
+    let place = [
+        project.as_bytes(),
+        root.as_os_str().as_encoded_bytes(),
+        name.as_bytes(),
+    ];
+    let files = files
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("project:{digest}")
+        .flat_map(|file| [file.path.as_bytes(), &file.bytes]);
+    format!("project:{}", hash_parts(place.into_iter().chain(files)))
 }
 
 /// Never follow a symlink in the project prefix, skill folder or resources.

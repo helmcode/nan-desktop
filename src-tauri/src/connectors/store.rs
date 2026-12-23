@@ -36,7 +36,7 @@ pub fn save(dir: &Path, file: &ConnectorsFile) -> Result<(), String> {
         .map_err(|e| format!("Could not save the connectors: {e}"))
 }
 
-/// A fresh connector id.
+/// A new random id, as [`crate::skills::is_valid_id`] expects it.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }

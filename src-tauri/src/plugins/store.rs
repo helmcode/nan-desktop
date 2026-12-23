@@ -9,10 +9,10 @@
 //! sidecar to `.nan/<id>.gone`, and a crash after that finishes it.
 //!
 //! The vault cannot take part in that, so no write changes or deletes stored
-//! credentials: new ones come with a new connector id. Every id that a
-//! write brings or drops is noted in `.nan/<connector-id>.forget` before the
-//! vault is touched, and [`sweep`] deletes the credentials of those that no
-//! plugin has in the end.
+//! credentials: new ones come with a new connector id. Every id that an
+//! update brings, and every id that an update, a read or a deletion drops, is
+//! noted in `.nan/<connector-id>.forget`, and [`sweep`] deletes the
+//! credentials of those that no plugin has in the end.
 //!
 //! An id is for one server and one way to sign in to it. The sidecar keeps
 //! the definition that each id was given for, and a connector that
@@ -30,6 +30,7 @@ use super::manifest::ConnectorSpec;
 use super::{PluginError, disk, invalid};
 use crate::connectors::model::ConnectorDef;
 use crate::connectors::secrets::credentials_kept;
+pub use crate::connectors::store::new_id;
 use crate::skills::store::Quarantine;
 use crate::skills::{is_valid_id, is_valid_name, layout, slug_or, unique_name};
 
@@ -208,10 +209,6 @@ pub struct Updated {
     pub after: Plugin,
 }
 
-pub fn new_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
-}
-
 /// A write in progress.
 #[derive(Serialize, Deserialize)]
 struct Next {
@@ -284,7 +281,8 @@ fn write_sidecar(plugins: &Path, sidecar: &Sidecar) -> Result<(), PluginError> {
     write_json(plugins, &sidecar.id, SIDECAR, sidecar)
 }
 
-/// The plugin ids with a file of `kind`, readable or not, sorted.
+/// The ids with a file of `kind`, readable or not, sorted: of connectors for
+/// [`FORGET`], of plugins for the others.
 fn ids_of(plugins: &Path, kind: &str) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(plugins.join(SIDECAR_DIR)) else {
         return Vec::new();
@@ -511,7 +509,8 @@ pub fn get(plugins: &Path, id: &str, now: i64) -> Result<Plugin, PluginError> {
 }
 
 /// Create the plugin `id` in the folder `dir` ([`free_dir`]). `state` holds
-/// the ids its pieces already have; the others get one.
+/// the ids its pieces already have; the others get one. If it fails, the
+/// credentials stored for those ids are the caller's to delete.
 pub fn create(
     plugins: &Path,
     id: &str,

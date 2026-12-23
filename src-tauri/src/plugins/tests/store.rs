@@ -477,6 +477,50 @@ fn credentials_the_vault_refuses_to_delete_are_tried_again() {
 }
 
 #[test]
+fn no_credentials_are_deleted_while_a_damaged_sidecar_may_own_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plugin = create(tmp.path());
+    let other = create(tmp.path());
+    store::delete(tmp.path(), &plugin.sidecar.id).unwrap();
+    let damaged = sidecar_file(tmp.path(), &other.sidecar.id);
+    let sound = std::fs::read(&damaged).unwrap();
+    std::fs::write(&damaged, "{").unwrap();
+    let refused = store::sweep(tmp.path(), |_| panic!("nothing can be forgotten yet"));
+    assert!(refused.is_err());
+
+    std::fs::write(&damaged, sound).unwrap();
+    let mut forgotten = Vec::new();
+    store::sweep(tmp.path(), |def| {
+        forgotten.push(def.id.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        forgotten,
+        [plugin.sidecar.state.connectors["linear"].id.clone()]
+    );
+}
+
+#[test]
+fn folders_are_kept_while_a_damaged_sidecar_may_own_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deleted = create(tmp.path()).sidecar;
+    let aside = create(tmp.path()).sidecar;
+    let gone = sidecar_file(tmp.path(), &deleted.id).with_extension("gone");
+    std::fs::rename(sidecar_file(tmp.path(), &deleted.id), &gone).unwrap();
+    std::fs::write(sidecar_file(tmp.path(), &aside.id), "{").unwrap();
+    let old = format!(".old-{}.{}", aside.dir, store::new_id());
+    std::fs::rename(tmp.path().join(&aside.dir), tmp.path().join(old)).unwrap();
+
+    let (readable, unreadable) = list(tmp.path());
+    assert_eq!((readable.len(), unreadable.len()), (0, 1));
+    assert!(gone.exists());
+    for sidecar in [&deleted, &aside] {
+        assert!(tmp.path().join(&sidecar.dir).join("plugin.json").exists());
+    }
+}
+
+#[test]
 fn a_deletion_does_not_take_a_folder_with_a_new_owner() {
     let tmp = tempfile::tempdir().unwrap();
     let plugin = create(tmp.path());

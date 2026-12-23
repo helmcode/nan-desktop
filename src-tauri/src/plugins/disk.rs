@@ -76,11 +76,14 @@ pub fn read(path: &Path, cap: usize, rel: &str) -> Result<Vec<u8>, PluginError> 
     let refused = || PluginError::PathInvalid {
         path: rel.to_owned(),
     };
-    let missing = |err: io::Error| match err.kind() {
+    let read_error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => PluginError::NotFound,
         _ => PluginError::Io,
     };
-    if !std::fs::symlink_metadata(path).map_err(missing)?.is_file() {
+    if !std::fs::symlink_metadata(path)
+        .map_err(read_error)?
+        .is_file()
+    {
         return Err(refused());
     }
     let mut options = File::options();
@@ -91,8 +94,8 @@ pub fn read(path: &Path, cap: usize, rel: &str) -> Result<Vec<u8>, PluginError> 
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).map_err(missing)?;
-    if !file.metadata().map_err(missing)?.is_file() {
+    let file = options.open(path).map_err(read_error)?;
+    if !file.metadata().map_err(read_error)?.is_file() {
         return Err(refused());
     }
     read_capped(file, cap, rel).map_err(|err| match err {

@@ -196,7 +196,7 @@ fn a_definition_takes_its_id_and_secret_flag_from_the_person() {
 }
 
 #[test]
-fn credentials_are_refused_for_other_readers_only() {
+fn credentials_are_found_in_urls_and_unknown_keys() {
     let secret = [
         with_connector(
             "a",

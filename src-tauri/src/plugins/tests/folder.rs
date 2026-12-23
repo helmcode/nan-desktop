@@ -301,6 +301,22 @@ fn a_replacement_that_fails_leaves_the_previous_plugin() {
     assert_eq!(names(tmp.path()), ["p"]);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_replacement_keeps_the_quarantine_of_the_files_that_had_it() {
+    use crate::skills::store::is_quarantined;
+    let tmp = tempfile::tempdir().unwrap();
+    let before = sample().build(Audience::Own).unwrap();
+    folder::place(tmp.path(), "p", &before, Quarantine::All, ok).unwrap();
+    let mut edit = before.edit();
+    edit.set_skill("mine", vec![file("SKILL.md", skill_md("mine"))]);
+    let next = edit.build(Audience::Own).unwrap();
+    folder::replace(tmp.path(), "p", &before.hash, &next, ok).unwrap();
+    let marked = |path: &str| is_quarantined(&tmp.path().join("p").join(path));
+    assert!(marked("skills/triage/SKILL.md"));
+    assert!(!marked("skills/mine/SKILL.md"));
+}
+
 #[test]
 fn a_new_plugin_never_lands_on_another_and_a_failed_one_leaves_nothing() {
     let tmp = tempfile::tempdir().unwrap();

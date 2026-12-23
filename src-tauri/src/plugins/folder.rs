@@ -5,14 +5,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 
 use super::manifest::{Manifest, PLUGIN_JSON};
 use super::{MAX_PLUGIN_BYTES, MAX_SKILLS, PluginError, disk, invalid};
 use crate::skills::store::{FileEntry, Quarantine, is_quarantined, skill_md_extras, sync_dir};
 use crate::skills::{
-    BundleFile, MAX_DESCRIPTION_CHARS, SKILL_MD, SkillError, is_valid_id, is_valid_name, layout,
-    parse_skill_md_strict, without_order_heading,
+    BundleFile, MAX_DESCRIPTION_CHARS, SKILL_MD, SkillError, hash_parts, is_valid_id,
+    is_valid_name, layout, parse_skill_md_strict, without_order_heading,
 };
 
 pub const SKILLS_DIR: &str = "skills";
@@ -297,20 +296,12 @@ fn check_tree(files: &[BundleFile]) -> Result<(), PluginError> {
     }
 }
 
-/// Every part is length-prefixed, so two different trees never hash the same.
 fn hash(files: &[BundleFile]) -> String {
-    let mut hasher = Sha256::new();
-    for file in files {
-        for part in [file.path.as_bytes(), &file.bytes] {
-            hasher.update((part.len() as u64).to_be_bytes());
-            hasher.update(part);
-        }
-    }
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hash_parts(
+        files
+            .iter()
+            .flat_map(|file| [file.path.as_bytes(), &file.bytes]),
+    )
 }
 
 /// The content hash of the folder `root`, if it can be read.

@@ -9,14 +9,15 @@ use serde_json::Value;
 use super::{MAX_CONNECTORS, PluginError, invalid};
 use crate::connectors::model::{AuthKind, ConnectorDef, OAuthSettings, Origin};
 use crate::connectors::validate::check_def;
-use crate::skills::{is_valid_name, one_line, refuse_secret, slug_or, to_nfc, unique_name};
+use crate::skills::{
+    MAX_DESCRIPTION_CHARS, is_valid_name, one_line, refuse_secret, slug_or, to_nfc, unique_name,
+};
 
 pub const PLUGIN_JSON: &str = "plugin.json";
 /// The `format` this version writes, and the newest it reads.
 pub const FORMAT: u64 = 1;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
-pub const MAX_NAME_CHARS: usize = 120;
-pub const MAX_DESCRIPTION_CHARS: usize = 1024;
+pub const MAX_PLUGIN_NAME_CHARS: usize = 120;
 
 type Extra = BTreeMap<String, Value>;
 
@@ -145,7 +146,8 @@ impl Manifest {
             _ => return Err(invalid("format", "invalid")),
         }
         // From the bytes and not from `value`, which has already merged
-        // repeated keys: serde refuses them.
+        // repeated keys: serde refuses a known field that comes twice. Of a
+        // repeated slug or unknown key, the last one counts.
         let manifest: Self = serde_json::from_slice(bytes).map_err(|_| unreadable())?;
         manifest.check()?;
         Ok(manifest)
@@ -161,7 +163,7 @@ impl Manifest {
     }
 
     fn check(&self) -> Result<(), PluginError> {
-        check_text("name", &self.name, MAX_NAME_CHARS)?;
+        check_text("name", &self.name, MAX_PLUGIN_NAME_CHARS)?;
         if self.name.trim().is_empty() {
             return Err(invalid("name", "required"));
         }
