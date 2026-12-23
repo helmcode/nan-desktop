@@ -33,11 +33,11 @@ export function ImportPlugin(props: Props) {
   const [picking, setPicking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  const pick = async (kind: "folder" | "zip"): Promise<void> => {
+  const pick = async (source: "folder" | "file"): Promise<void> => {
     setPicking(true);
     setProblem(null);
     try {
-      setPreview(await pickImport(kind));
+      setPreview(await pickImport(source));
     } catch (err) {
       setProblem(pluginErrorText(t, p, err));
     } finally {
@@ -62,15 +62,15 @@ export function ImportPlugin(props: Props) {
       <h1>{s.title}</h1>
       <p>{s.hint}</p>
       <div className="plugin-actions">
-        {(["folder", "zip"] as const).map((kind) => (
+        {(["folder", "file"] as const).map((source) => (
           <button
-            key={kind}
+            key={source}
             type="button"
             className="btn btn-secondary"
             disabled={picking}
-            onClick={() => void pick(kind)}
+            onClick={() => void pick(source)}
           >
-            {kind === "folder" ? s.pickFolder : s.pickZip}
+            {source === "folder" ? s.pickFolder : s.pickZip}
           </button>
         ))}
       </div>

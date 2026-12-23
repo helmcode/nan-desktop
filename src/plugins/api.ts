@@ -61,8 +61,8 @@ export function getPlugin(owner: Owner): Promise<PluginView> {
 }
 
 /** Let the user pick a plugin to import. Null if they cancel. */
-export function pickImport(kind: "folder" | "zip"): Promise<Preview | null> {
-  return invoke<Preview | null>("plugins_import_pick", { request: { kind } });
+export function pickImport(source: "folder" | "file"): Promise<Preview | null> {
+  return invoke<Preview | null>("plugins_import_pick", { request: { source } });
 }
 
 /** Install a plugin that was picked, as it was then. */

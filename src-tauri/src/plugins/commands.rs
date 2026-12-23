@@ -3,7 +3,7 @@
 //! [`PluginError::NotFound`].
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -124,7 +124,7 @@ pub struct AddedFile {
     data: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Folder,
@@ -270,14 +270,7 @@ pub async fn plugins_draft_commit(
 
 #[derive(Debug, Deserialize)]
 pub struct PickImport {
-    kind: ImportKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ImportKind {
-    Folder,
-    Zip,
+    source: Source,
 }
 
 /// Let the user pick a folder or a zip and read the plugin in it. `None` if
@@ -289,23 +282,15 @@ pub async fn plugins_import_pick(
     plugins: Edits<'_>,
     request: PickImport,
 ) -> Result<Option<Preview>, PluginError> {
-    let is_folder = request.kind == ImportKind::Folder;
+    let source = request.source;
     let session = plugins.imports.session();
     let realm = manager.realm().await.ok_or(PluginError::NotFound)?;
-    let picked = blocking(move || {
-        let dialog = app.dialog().file();
-        let picked = match is_folder {
-            true => dialog.blocking_pick_folder(),
-            false => dialog.add_filter("Zip", &["zip"]).blocking_pick_file(),
-        };
-        let path = picked.map(|picked| picked.into_path());
-        path.transpose().map_err(|_| PluginError::Io)
-    });
+    let picked = blocking(move || pick_path(&app, source, "Zip", &["zip"]));
     let Some(path) = picked.await? else {
         return Ok(None);
     };
     let editor = editor(&manager, &plugins);
-    let found = editor.review_import(session, realm, path, is_folder);
+    let found = editor.review_import(session, realm, path, source == Source::Folder);
     found.await.map(Some)
 }
 
@@ -383,7 +368,7 @@ pub async fn plugins_skill_save(
         },
         SkillRequest::Pick { source } => {
             let dialogs = app.clone();
-            let Some(files) = blocking(move || pick(&dialogs, &source)).await? else {
+            let Some(files) = blocking(move || pick(&dialogs, source)).await? else {
                 return Ok(None);
             };
             SkillChange::Import(files)
@@ -425,23 +410,30 @@ fn decoded(files: Vec<AddedFile>) -> Result<Vec<(String, Vec<u8>)>, PluginError>
     files.collect()
 }
 
-fn pick(app: &AppHandle, source: &Source) -> Result<Option<Vec<BundleFile>>, PluginError> {
+/// Let the user pick a folder, or a file with one of the `extensions`. `None`
+/// if they cancel.
+fn pick_path(
+    app: &AppHandle,
+    source: Source,
+    kind: &str,
+    extensions: &[&str],
+) -> Result<Option<PathBuf>, PluginError> {
     let dialog = app.dialog().file();
     let picked = match source {
         Source::Folder => dialog.blocking_pick_folder(),
-        Source::File => dialog
-            .add_filter("Skill", &["zip", "skill", "md"])
-            .blocking_pick_file(),
+        Source::File => dialog.add_filter(kind, extensions).blocking_pick_file(),
     };
-    let Some(picked) = picked else {
-        return Ok(None);
-    };
-    let path = picked.into_path().map_err(|_| PluginError::Io)?;
-    read_skill(&path, source).map(Some)
+    let path = picked.map(|picked| picked.into_path());
+    path.transpose().map_err(|_| PluginError::Io)
+}
+
+fn pick(app: &AppHandle, source: Source) -> Result<Option<Vec<BundleFile>>, PluginError> {
+    let path = pick_path(app, source, "Skill", &["zip", "skill", "md"])?;
+    path.map(|path| read_skill(&path, source)).transpose()
 }
 
 /// The files of the skill at `path`. A whole plugin is refused as such.
-pub(super) fn read_skill(path: &Path, source: &Source) -> Result<Vec<BundleFile>, PluginError> {
+pub(super) fn read_skill(path: &Path, source: Source) -> Result<Vec<BundleFile>, PluginError> {
     let refused = || PluginError::PathInvalid {
         path: PLUGIN_JSON.to_owned(),
     };

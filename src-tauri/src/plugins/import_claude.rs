@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::folder::Edit;
+use super::folder::{Edit, SKILLS_DIR};
 use super::manifest::{ConnectorSpec, Manifest, OAuthSpec};
 use super::{MAX_CONNECTORS, MAX_SKILLS, PluginError, invalid};
 use crate::connectors::model::AuthKind;
@@ -16,7 +16,6 @@ use crate::skills::{BundleFile, SKILL_MD, SkillError, edit as skill, layout};
 
 pub(super) const CLAUDE_JSON: &str = ".claude-plugin/plugin.json";
 pub(super) const MCP_JSON: &str = ".mcp.json";
-pub(super) const SKILLS: &str = "skills";
 
 /// What a plugin can have and this app has not: how it is called here, the
 /// file or folder it is in, and its key in the manifest.
@@ -286,8 +285,8 @@ impl Converted {
     // ----------------------------------------------------------- skills --
 
     fn add_skills(&mut self, files: &[BundleFile], manifest: &Map<String, Value>, folder: &str) {
-        let mut roots = skills_under(files, SKILLS);
-        let has_folder = files.iter().any(|file| is_in(&file.path, SKILLS));
+        let mut roots = skills_under(files, SKILLS_DIR);
+        let has_folder = files.iter().any(|file| is_in(&file.path, SKILLS_DIR));
         if !has_folder && find(files, SKILL_MD).is_some() {
             roots.insert(String::new());
         }
@@ -377,19 +376,20 @@ impl Converted {
                 .is_ok_and(|text| ONLY_THERE.iter().any(|only| text.contains(only)))
         });
         let made = skill::from_import(kept, taken)?;
-        self.edit.set_skill(&made.name, made.files);
-        let skill = made.name.clone();
+        let name = made.name;
+        self.edit.set_skill(&name, made.files);
         if !described {
-            self.undescribed.push(made.name.clone());
+            self.undescribed.push(name.clone());
         }
         if !paths.is_empty() {
-            let skill = skill.clone();
+            let skill = name.clone();
             self.left_out.push(LeftOut::Files { skill, paths });
         }
         if needs_more {
+            let skill = name.clone();
             self.notices.push(Notice::SkillNeedsMore { skill });
         }
-        Ok(made.name)
+        Ok(name)
     }
 
     // --------------------------------------------------------- the rest --

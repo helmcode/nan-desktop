@@ -170,7 +170,7 @@ describe("importing a plugin", () => {
     await open({}, { plugins_import_pick: () => { throw error; } });
     click("Elegir zip");
     expect((await screen.findByRole("alert")).textContent).toBe(text);
-    expect(invokedWith("plugins_import_pick")).toEqual([{ request: { kind: "zip" } }]);
+    expect(invokedWith("plugins_import_pick")).toEqual([{ request: { source: "file" } }]);
     expect(button("Elegir zip").disabled).toBe(false);
   });
 

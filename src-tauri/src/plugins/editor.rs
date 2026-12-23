@@ -48,6 +48,21 @@ pub enum Owner {
     Draft { id: String },
 }
 
+impl Owner {
+    /// Of `plugin`, which is in `project` or in the app.
+    fn of(project: Option<String>, plugin: &Plugin) -> Self {
+        match project {
+            Some(project) => Self::Project {
+                project,
+                dir: plugin.sidecar.dir.clone(),
+            },
+            None => Self::App {
+                id: plugin.sidecar.id.clone(),
+            },
+        }
+    }
+}
+
 /// A plugin as its screen shows it. An empty draft has no `base`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
@@ -794,13 +809,7 @@ impl<'a> Editor<'a> {
             drafts::commit(&plugins, &draft, &name, &description, now_millis(), create)
         });
         let plugin = made.await?;
-        let owner = match project {
-            Some(project) => Owner::Project {
-                project,
-                dir: plugin.sidecar.dir.clone(),
-            },
-            None => Owner::App { id: id.to_owned() },
-        };
+        let owner = Owner::of(project, &plugin);
         self.run(&realm, &owner, None).await;
         // The plugin exists: a draft that stays is removed the next time.
         let (plugins, draft) = (folder(&realm), id.to_owned());
@@ -860,15 +869,7 @@ impl<'a> Editor<'a> {
         });
         let plugin = made.await?;
         imports.done(&id);
-        let owner = match project {
-            Some(project) => Owner::Project {
-                project,
-                dir: plugin.sidecar.dir.clone(),
-            },
-            None => Owner::App {
-                id: plugin.sidecar.id.clone(),
-            },
-        };
+        let owner = Owner::of(project, &plugin);
         self.run(&realm, &owner, None).await;
         Ok(self.view(owner, Some(plugin)).await)
     }

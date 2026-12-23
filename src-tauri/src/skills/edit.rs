@@ -104,11 +104,9 @@ pub(crate) fn adapt(
     folder: &str,
     description: Option<&str>,
 ) -> Result<Adapted, SkillError> {
+    let plain = text.trim_start_matches('\u{feff}');
     let (front, body) = match split_skill_md(text) {
-        Err(_) if !text.trim_start_matches('\u{feff}').starts_with("---") => (
-            String::new(),
-            text.trim_start_matches('\u{feff}').to_owned(),
-        ),
+        Err(_) if !plain.starts_with("---") => (String::new(), plain.to_owned()),
         split => split?,
     };
     let [name, own, when] = front_scalars(&front, ["name", "description", "when_to_use"])?;

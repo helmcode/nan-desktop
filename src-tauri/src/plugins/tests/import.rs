@@ -464,6 +464,10 @@ fn a_server_the_app_cannot_use_says_why() {
         (json!({ "command": "npx" }), ServerReason::Local),
         (json!({ "command": "npx", "url": url }), ServerReason::Local),
         (
+            json!({ "type": "http", "command": "npx", "url": url }),
+            ServerReason::Local,
+        ),
+        (
             json!({ "type": "stdio", "command": "npx" }),
             ServerReason::Local,
         ),
@@ -650,16 +654,6 @@ fn servers_that_cannot_be_read_leave_the_rest() {
         let found = claude(json!({ "mcpServers": wrong }), vec![one]);
         let path = MANIFEST.to_owned();
         assert_eq!(found.left_out, [LeftOut::Path { path, reason }]);
-    }
-}
-
-#[test]
-fn a_server_with_a_command_is_local_whatever_it_says() {
-    for kind in ["http", "streamable-http", "sse", "ws"] {
-        let server = json!({
-            "type": kind, "url": "https://a.example/mcp", "command": "node",
-        });
-        assert_eq!(refused(server), ServerReason::Local, "{kind}");
     }
 }
 

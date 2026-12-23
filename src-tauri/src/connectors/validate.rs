@@ -23,11 +23,9 @@ const RESERVED_HEADERS: [&str; 6] = [
     "last-event-id",
 ];
 
-/// Whether the app sets the header `name` itself.
+/// Whether the app sets the header `name`, in lowercase, itself.
 pub(crate) fn is_reserved_header(name: &str) -> bool {
-    RESERVED_HEADERS
-        .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    RESERVED_HEADERS.contains(&name)
 }
 
 /// One custom header row of the dialog.
@@ -216,7 +214,7 @@ fn check_header_name(name: &str, seen: &mut BTreeSet<String>) -> Result<(), &'st
     if HeaderName::from_bytes(name.as_bytes()).is_err() {
         return Err("invalid");
     }
-    if RESERVED_HEADERS.contains(&name) {
+    if is_reserved_header(name) {
         return Err("reserved");
     }
     if !seen.insert(name.to_owned()) {

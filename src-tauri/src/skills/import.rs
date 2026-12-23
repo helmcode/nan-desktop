@@ -56,10 +56,10 @@ const SKILL_ZIP: ZipLimits = ZipLimits {
     skip: layout::is_junk,
 };
 
-/// Add `bytes` to the running total, refusing to go over `max`.
-fn count(total: &mut usize, bytes: usize, max: usize) -> Result<(), SkillError> {
+/// Add `bytes` to the running total, refusing to go over the limit.
+fn count(total: &mut usize, bytes: usize) -> Result<(), SkillError> {
     *total = total.saturating_add(bytes);
-    if *total > max {
+    if *total > layout::MAX_SKILL_BYTES {
         return Err(SkillError::BundleTooLarge);
     }
     Ok(())
@@ -116,7 +116,7 @@ fn read_regular_file(path: &Path, rel: &str, total: &mut usize) -> Result<Vec<u8
         });
     };
     let bytes = read_capped(file, layout::MAX_BINARY_BYTES, rel)?;
-    count(total, bytes.len(), layout::MAX_SKILL_BYTES)?;
+    count(total, bytes.len())?;
     Ok(bytes)
 }
 
@@ -316,7 +316,7 @@ pub(crate) fn read_entries(
             }
             error => error,
         })?;
-        count(&mut total, bytes.len(), limits.total_bytes)?;
+        total += bytes.len();
         files.push(BundleFile { path, bytes });
     }
     Ok(files)

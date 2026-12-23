@@ -81,7 +81,7 @@ pub(super) fn read(path: &Path, is_folder: bool) -> Result<(Vec<BundleFile>, Str
         // These two are already part of the plugin.
         top = top_folder(paths).filter(|top| {
             let top = top.trim_end_matches('/');
-            top != claude::SKILLS && top != ".claude-plugin"
+            top != folder::SKILLS_DIR && top != ".claude-plugin"
         });
         top.clone()
     };
@@ -113,7 +113,7 @@ fn source_of(files: &[BundleFile]) -> Result<Source, PluginError> {
         Ok(manifest) => manifest.get("format").is_some(),
         Err(_) => !has(claude::CLAUDE_JSON),
     });
-    let skills = |file: &BundleFile| file.path.split('/').next() == Some(claude::SKILLS);
+    let skills = |file: &BundleFile| file.path.split('/').next() == Some(folder::SKILLS_DIR);
     if is_own {
         Ok(Source::Plugin)
     } else if has(claude::CLAUDE_JSON) || has(claude::MCP_JSON) || files.iter().any(skills) {
@@ -132,7 +132,7 @@ pub(super) fn is_plugin(has: impl Fn(&str) -> bool) -> bool {
     [PLUGIN_JSON, claude::CLAUDE_JSON, claude::MCP_JSON]
         .into_iter()
         .any(&has)
-        || (has(claude::SKILLS) && !has(SKILL_MD))
+        || (has(folder::SKILLS_DIR) && !has(SKILL_MD))
 }
 
 struct Waiting {

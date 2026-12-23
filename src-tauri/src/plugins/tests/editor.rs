@@ -824,7 +824,7 @@ fn a_whole_plugin_is_not_taken_for_a_skill() {
     let folder = tmp.path().join("folder");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("plugin.json"), "{}").unwrap();
-    assert_eq!(read_skill(&folder, &Source::Folder), refused);
+    assert_eq!(read_skill(&folder, Source::Folder), refused);
     for top in ["", "notes/"] {
         let path = tmp.path().join("plugin.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
@@ -834,6 +834,6 @@ fn a_whole_plugin_is_not_taken_for_a_skill() {
             zip.write_all(b"text").unwrap();
         }
         zip.finish().unwrap();
-        assert_eq!(read_skill(&path, &Source::File), refused);
+        assert_eq!(read_skill(&path, Source::File), refused);
     }
 }

@@ -328,7 +328,7 @@ const en = {
     vault: "The system keychain can't be opened, so credentials can't be read or saved.",
     notFound: "This plugin no longer exists.",
     wholePlugin: "This is a complete plugin. Import it from Plugins.",
-    path: (path: string) => `“${path}” can\'t be part of a plugin.`,
+    path: (path: string) => `“${path}” can't be part of a plugin.`,
     nameRequired: "Give the plugin a name.",
     nameLong: "The name can have at most 120 characters.",
     descriptionLong: "The description can have at most 1024 characters.",
