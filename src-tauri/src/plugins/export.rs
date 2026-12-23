@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
-use super::folder::{Audience, Contents, SKILLS_DIR};
+use super::folder::{Audience, Contents, SKILLS_DIR, split_skill_path};
 use super::manifest::PLUGIN_JSON;
 use super::{PluginError, invalid};
-use crate::skills::{BundleFile, export};
+use crate::skills::export::{self, SaveError};
+use crate::skills::{BundleFile, layout};
 
 /// An archive to save: `<name>.<kind>`, with `files` in the folder `name`.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,26 +42,24 @@ impl Archive {
 
     /// Write it where the user `picked`. `app_data` is the app's own folder.
     pub fn save(&self, app_data: &Path, picked: &Path) -> Result<(), PluginError> {
-        let refused = |code: String| match code.as_str() {
-            "destination" => invalid("destination", "refused"),
-            _ => PluginError::Io,
-        };
-        let bytes = export::compress(&self.name, &self.files).map_err(refused)?;
-        export::save(self.kind, app_data, picked, &bytes).map_err(refused)
+        let bytes = export::compress(&self.name, &self.files).map_err(|_| PluginError::Io)?;
+        export::save(self.kind, app_data, picked, &bytes).map_err(|err| match err {
+            SaveError::Refused => invalid("destination", "refused"),
+            SaveError::Failed => PluginError::Io,
+        })
     }
 }
 
 /// `contents` with only what the app uses and checks: `plugin.json` and the
 /// files of its skills that it can load.
 pub fn portable(contents: &Contents) -> Result<Contents, PluginError> {
-    let manifest = |file: &&BundleFile| file.path == PLUGIN_JSON;
-    let mut files: Vec<BundleFile> = contents.files().iter().filter(manifest).cloned().collect();
-    for skill in &contents.skills {
-        let own = contents.skill_files(&skill.name).into_iter();
-        files.extend(own.map(|file| BundleFile {
-            path: format!("{SKILLS_DIR}/{}/{}", skill.name, file.path),
-            ..file
-        }));
-    }
+    let used = |file: &&BundleFile| match split_skill_path(&file.path) {
+        Some((name, path)) => {
+            contents.skills.iter().any(|skill| skill.name == name)
+                && layout::check_path(path).is_ok()
+        }
+        None => file.path == PLUGIN_JSON,
+    };
+    let files = contents.files().iter().filter(used).cloned().collect();
     Contents::parse(files, Audience::Shared)
 }

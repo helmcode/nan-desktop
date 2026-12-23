@@ -239,6 +239,17 @@ impl Contents {
             .collect()
     }
 
+    /// The files of its skills that carry the quarantine mark in `skills`, the
+    /// folder that holds them on disk.
+    pub(super) fn quarantined(&self, skills: &Path) -> Vec<String> {
+        let marked = |path: &&String| {
+            split_skill_path(path)
+                .is_some_and(|(name, rest)| is_quarantined(&skills.join(name).join(rest)))
+        };
+        let paths = self.files.iter().map(|file| &file.path);
+        paths.filter(marked).cloned().collect()
+    }
+
     /// The files of the skill `name`, checked for other people.
     pub fn shared_skill(&self, name: &str) -> Result<Vec<BundleFile>, PluginError> {
         if !self.skills.iter().any(|skill| skill.name == name) {
@@ -346,13 +357,12 @@ fn read_skill(
         }
     }
     let extras = skill_md_extras(&text);
-    let title = extras.title.unwrap_or_else(|| name.to_owned());
     if audience == Audience::Shared {
         refuse_secret(&unescaped(&text), SKILL_MD)?;
     }
     Ok(SkillPiece {
         name: name.to_owned(),
-        title,
+        title: extras.title.unwrap_or_else(|| name.to_owned()),
         description,
         instructions: without_order_heading(&body).to_owned(),
         manual: extras.disable_model_invocation,

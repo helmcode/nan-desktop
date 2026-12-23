@@ -83,7 +83,7 @@ fn check_entries(dir: &Path, prefix: &str, files: &[BundleFile]) -> Result<(), S
     Ok(())
 }
 
-pub(super) fn validated_name(files: &[BundleFile]) -> Result<String, SkillError> {
+fn validated_name(files: &[BundleFile]) -> Result<String, SkillError> {
     manifest(files).map(|parsed| parsed.name)
 }
 

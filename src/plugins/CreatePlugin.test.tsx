@@ -65,6 +65,7 @@ describe("creating a plugin", () => {
     const core = fakeCore();
     await open();
     await writeSkill();
+    expect(screen.queryByRole("button", { name: /^Exportar/ })).toBeNull();
     await waitFor(() => expect(field("Nombre").value).toBe("Actas"));
     expect(field("Descripción (opcional)").value).toBe("Al acabar una reunión");
     expect(screen.getByText("Lo hemos tomado de la pieza que has añadido. Puedes cambiarlo.")).toBeTruthy();

@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use super::diff::{self, Review};
 use super::export::{self, Archive};
-use super::folder::{Edit, SKILLS_DIR, SkillPiece, split_skill_path};
+use super::folder::{Edit, SKILLS_DIR, SkillPiece};
 use super::import::{self, Imports, Preview, Session};
 use super::manifest::ConnectorSpec;
 use super::migrate::{self, Failed};
@@ -32,7 +32,7 @@ use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorView};
 use crate::connectors::secrets::{self, Secrets};
 use crate::connectors::validate::{self, Draft, Invalid};
 use crate::skills::context::PROJECT_PREFIX;
-use crate::skills::store::{FileEntry, Quarantine, is_quarantined, quarantined_paths};
+use crate::skills::store::{FileEntry, Quarantine, quarantined_paths};
 use crate::skills::{
     BundleFile, SKILL_MD, SkillError, SkillInput, edit as skill, layout, now_millis,
 };
@@ -954,12 +954,7 @@ impl<'a> Editor<'a> {
             let contents = export::portable(&plugin.contents)?;
             // What came from someone else stays marked in the copy.
             let skills = skills_dir(&at, &owner, now)?.ok_or(PluginError::NotFound)?;
-            let in_skills = |path: &String| {
-                split_skill_path(path)
-                    .is_some_and(|(name, path)| is_quarantined(&skills.join(name).join(path)))
-            };
-            let paths = contents.files().iter().map(|file| file.path.clone());
-            let marked: Vec<String> = paths.filter(in_skills).collect();
+            let marked = contents.quarantined(&skills);
             let place = Place::of(&at.dir, &into)?;
             project::create(
                 &at.dir,
@@ -971,8 +966,7 @@ impl<'a> Editor<'a> {
             )
         });
         let plugin = made.await?;
-        let dir = plugin.sidecar.dir.clone();
-        let owner = Owner::Project { project, dir };
+        let owner = Owner::of(Some(project), &plugin);
         self.run(&realm, &owner, None).await;
         Ok(self.view(owner, Some(plugin)).await)
     }

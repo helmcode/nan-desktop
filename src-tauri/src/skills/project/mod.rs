@@ -219,8 +219,8 @@ pub(crate) fn approval_id(project: &str, root: &Path, name: &str, files: &[Bundl
 }
 
 /// The approved version and its bytes are read together. A changed
-/// resource invalidates the approval for both loading and exporting.
-pub(super) fn approved_files(
+/// resource invalidates the approval.
+fn approved_files(
     conn: &Connection,
     project: &str,
     root: &Path,

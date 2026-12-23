@@ -139,20 +139,14 @@ fn a_skill_with_a_credential_is_not_exported() {
 }
 
 #[test]
-fn an_archive_is_not_saved_where_it_would_change_a_plugin_or_the_app() {
+fn an_archive_is_not_saved_where_it_would_change_a_plugin() {
     let made = Archive::of_plugin("kit", &built(sample())).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let app = dir.path().join("app");
     let inside = dir.path().join("web/.nan/plugins/kit");
-    std::fs::create_dir_all(&app).unwrap();
     std::fs::create_dir_all(&inside).unwrap();
+    let app = dir.path().join("app");
     let refused = Err(invalid("destination", "refused"));
-    let save = |path: &Path| made.save(&app, path);
-    assert_eq!(save(&inside.join("kit.zip")), refused);
-    assert_eq!(save(&app.join("kit.zip")), refused);
-    assert_eq!(save(&dir.path().join("kit.skill")), refused);
-    assert_eq!(save(&dir.path().join("web/kit")), Ok(()));
-    assert!(dir.path().join("web/kit.zip").is_file());
+    assert_eq!(made.save(&app, &inside.join("kit.zip")), refused);
 }
 
 #[test]
@@ -243,7 +237,8 @@ fn an_export_has_no_id_switch_or_credential() {
             .set_enabled(view.owner.clone(), false)
             .await
             .unwrap();
-        let files = saved(&archive(&app, &view, None).await.unwrap());
+        let made = archive(&app, &view, None).await.unwrap();
+        let files = saved(&made);
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["plugin.json", "skills/notes/SKILL.md"]);
         let personal = [
@@ -259,7 +254,6 @@ fn an_export_has_no_id_switch_or_credential() {
             }
         }
         // Importing it gives the same content, as another plugin.
-        let made = archive(&app, &view, None).await.unwrap();
         let (tmp, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let path = out.path().join("kit.zip");
         made.save(tmp.path(), &path).unwrap();
@@ -411,6 +405,10 @@ fn a_copy_is_refused_when_it_cannot_be_what_the_user_saw() {
         let view = with_both(&site.app, &server.url).await;
         let nowhere = copy(&site, &view, "loose").await;
         assert_eq!(nowhere.unwrap_err(), PluginError::NoFolder);
+        let draft = site.app.editor().open_draft().await.unwrap();
+        let draft = site.app.write(&draft, None, "Other").await;
+        let unfinished = copy(&site, &draft, "web").await;
+        assert_eq!(unfinished.unwrap_err(), PluginError::NotFound);
         let made = copy(&site, &view, "web").await.unwrap();
         site.app.write(&view, Some("notes"), "Better notes").await;
         let old = copy(&site, &view, "web").await;
@@ -472,6 +470,23 @@ fn what_came_from_someone_else_stays_marked_in_a_copy() {
         copy(&site, &view, "web").await.unwrap();
         let copied = site.dir("kit").join("skills/notes");
         assert!(is_quarantined(&copied.join("scripts/run.py")));
+        assert!(!is_quarantined(&copied.join("SKILL.md")));
+
+        // One that the project keeps as a skill has no `skills` of its own.
+        let own = site.root.join(".nan/skills/deploy");
+        std::fs::create_dir_all(own.join("references")).unwrap();
+        std::fs::write(own.join("SKILL.md"), skill_md("deploy")).unwrap();
+        let note = own.join("references/note.md");
+        std::fs::write(&note, "Note").unwrap();
+        xattr::set(&note, "com.apple.quarantine", value).unwrap();
+        let review = editor.review("web".into(), "deploy".into()).await.unwrap();
+        let approved = editor.approve("web".into(), "deploy".into(), review.sha256);
+        let approved = approved.await.unwrap();
+        assert!(approved.legacy);
+        let made = copy(&site, &approved, "web").await.unwrap();
+        let copied = site.dir(made.folder.as_deref().unwrap());
+        let copied = copied.join("skills/deploy");
+        assert!(is_quarantined(&copied.join("references/note.md")));
         assert!(!is_quarantined(&copied.join("SKILL.md")));
     });
 }

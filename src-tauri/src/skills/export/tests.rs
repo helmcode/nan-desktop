@@ -19,7 +19,7 @@ fn native_destination_never_overwrites_an_implicit_name_or_writes_inside_the_app
     );
     assert!(save("skill", dir.path(), &out.path().join("other.txt"), b"zip").is_err());
     let target = out.path().join("report");
-    save("skill", dir.path(), &target, b"zip")?;
+    assert_eq!(save("skill", dir.path(), &target, b"zip"), Ok(()));
     assert!(save("skill", dir.path(), &target, b"changed").is_err());
     assert_eq!(std::fs::read(target.with_extension("skill"))?, b"zip");
     Ok(())
@@ -47,7 +47,7 @@ fn export_never_places_an_archive_inside_an_installed_project_skill() -> Test {
     let target = folder.join("report.skill");
     assert_eq!(
         save("skill", &dir.path().join("app"), &target, b"zip"),
-        Err("destination".into())
+        Err(SaveError::Refused)
     );
     assert!(!target.exists());
     Ok(())

@@ -15,15 +15,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::folder::{
-    self, Audience, Contents, Edit, Leftover, SKILLS_DIR, SkillPiece, split_skill_path,
-};
+use super::folder::{self, Audience, Contents, Edit, Leftover, SKILLS_DIR, SkillPiece};
 use super::manifest::Manifest;
 use super::store::{self, Plugin, Prefs, RESERVED_DIR, Sidecar, State};
 use super::{PluginError, disk, invalid};
 use crate::connectors::model::ConnectorDef;
 use crate::skills::scope::Scope;
-use crate::skills::store::{Quarantine, is_quarantined};
+use crate::skills::store::Quarantine;
 use crate::skills::{
     BundleFile, SKILL_MD, hash_parts, is_valid_id, is_valid_name, layout, project as legacy,
 };
@@ -918,10 +916,7 @@ pub fn update(
     match origin {
         Origin::Plugins => folder::replace(&parent, dir, base, &contents, &marked, &by, approve)?,
         Origin::Skills => {
-            marked.extend(contents.files().iter().filter_map(|file| {
-                let (name, rest) = split_skill_path(&file.path)?;
-                is_quarantined(&skills.join(name).join(rest)).then(|| file.path.clone())
-            }));
+            marked.extend(contents.quarantined(&skills));
             let marked = Quarantine::Paths(&marked);
             let aside = folder::set_aside(&skills, dir, &by)?.ok_or(PluginError::Stale)?;
             let placed = match hash_in(origin, dir, aside.path()).as_deref() == Some(base) {
