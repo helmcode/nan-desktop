@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::folder::{self, Audience, Contents, Edit};
+use super::folder::{self, Audience, Contents, Edit, Leftover};
 use super::manifest::ConnectorSpec;
 use super::{PluginError, disk, invalid, project};
 use crate::connectors::model::ConnectorDef;
@@ -362,9 +362,17 @@ fn recover(plugins: &Path) -> Result<(), PluginError> {
         }
         let _ = disk::remove_file(&personal_path(plugins, &id, GONE)?);
     }
-    folder::recover(plugins, |dir| match &sidecars {
-        Ok(sidecars) => sidecars.iter().any(|sidecar| sidecar.dir == dir),
-        Err(_) => true,
+    folder::recover(plugins, |dir, _, _| {
+        // What took its place is in use: the edits above were finished.
+        let replaced = folder::is_there(&plugins.join(dir));
+        let owned = match &sidecars {
+            Ok(sidecars) => sidecars.iter().any(|sidecar| sidecar.dir == dir),
+            Err(_) => true,
+        };
+        match owned && !replaced {
+            true => Leftover::Restore,
+            false => Leftover::Remove,
+        }
     });
     Ok(())
 }
@@ -672,7 +680,7 @@ pub fn update(
     secure(&before, &after)?;
     let Plugin { sidecar, contents } = &after;
     transact(plugins, sidecar, Some(base), &contents.hash, || {
-        folder::replace(plugins, &sidecar.dir, base, contents, &marked, || {
+        folder::replace(plugins, &sidecar.dir, base, contents, &marked, "", || {
             write_sidecar(plugins, sidecar)
         })
     })?;
@@ -732,7 +740,7 @@ pub fn delete_with(
     let gone = personal_path(plugins, id, GONE)?;
     disk::rename(&kept, &gone)?;
     let aside = match &sidecar {
-        Some(sidecar) => folder::set_aside(plugins, &sidecar.dir),
+        Some(sidecar) => folder::set_aside(plugins, &sidecar.dir, ""),
         None => Ok(None),
     };
     let aside = aside.inspect_err(|_| {

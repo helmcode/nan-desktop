@@ -401,18 +401,21 @@ pub fn read_files(root: &Path) -> Result<Vec<BundleFile>, PluginError> {
 // ------------------------------------------------------------ writing --
 
 /// A hidden sibling for a write in progress, `.<kind>-<dir>.<uuid>`: `tmp`
-/// for a folder being built, `old` for one set aside.
+/// for a folder being built, `old` for one set aside. That one ends in who
+/// set it aside, if somebody else could find it.
 fn staging(parent: &Path, kind: &str, dir: &str) -> PathBuf {
     let unique = uuid::Uuid::new_v4().simple();
     parent.join(format!(".{kind}-{dir}.{unique}"))
 }
 
-/// The kind and the plugin folder in a staging folder's name.
-fn staging_parts(name: &str) -> Option<(&str, &str)> {
+/// The kind, the plugin folder and who set it aside, in a staging folder's
+/// name.
+fn staging_parts(name: &str) -> Option<(&str, &str, &str)> {
     let (kind, rest) = name.strip_prefix('.')?.split_once('-')?;
     let (dir, unique) = rest.split_once('.')?;
+    let (unique, by) = unique.split_once('-').unwrap_or((unique, ""));
     let known = matches!(kind, "tmp" | "old") && is_valid_name(dir) && is_valid_id(unique);
-    known.then_some((kind, dir))
+    known.then_some((kind, dir, by))
 }
 
 /// Whether something is at `path`, a dangling link included.
@@ -425,29 +428,56 @@ pub fn is_aside(parent: &Path, dir: &str) -> bool {
     std::fs::read_dir(parent).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             let name = entry.file_name();
-            name.to_str().and_then(staging_parts) == Some(("old", dir))
+            let parts = name.to_str().and_then(staging_parts);
+            parts.is_some_and(|(kind, of, _)| (kind, of) == ("old", dir))
         })
     })
 }
 
-/// Undo what an interrupted write left in `parent`: a folder set aside goes
-/// back if nothing took its place and `owned` still knows it. Everything else
-/// left over is removed. The caller holds the lock of `parent`, so no write
-/// is in progress.
-pub fn recover(parent: &Path, owned: impl Fn(&str) -> bool) {
+/// What to do with a plugin folder that a write left aside.
+pub enum Leftover {
+    /// Back to its place, instead of what is there.
+    Restore,
+    Remove,
+    Keep,
+}
+
+/// Undo what an interrupted write left in `parent`: `settle` says what
+/// happens to each folder set aside, given its name, who did it and where it
+/// is now.
+/// Everything else left over is removed. The caller holds the lock of
+/// `parent`, so no write is in progress.
+pub fn recover(parent: &Path, settle: impl Fn(&str, &str, &Path) -> Leftover) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some((kind, dir)) = name.to_str().and_then(staging_parts) else {
+        let Some((kind, dir, by)) = name.to_str().and_then(staging_parts) else {
             continue;
         };
-        let target = parent.join(dir);
-        if kind == "old" && !is_there(&target) && owned(dir) {
-            let _ = disk::rename(&entry.path(), &target);
-        } else {
+        if kind != "old" {
             let _ = disk::remove_dir_all(&entry.path());
+            continue;
+        }
+        let aside = Aside {
+            target: parent.join(dir),
+            old: entry.path(),
+            out: staging(parent, "tmp", dir),
+        };
+        match settle(dir, by, aside.path()) {
+            Leftover::Keep => {}
+            Leftover::Remove => {
+                aside.discard();
+            }
+            Leftover::Restore => match set_aside(parent, dir, by) {
+                Ok(Some(instead)) if disk::rename(&aside.old, &aside.target).is_ok() => {
+                    instead.discard();
+                }
+                Ok(Some(instead)) => instead.put_back(),
+                Ok(None) => aside.put_back(),
+                Err(_) => {}
+            },
         }
     }
 }
@@ -500,13 +530,14 @@ pub fn place(
 
 /// Replace `parent/dir`, whose content hash must still be `base`, then run
 /// `finish`. If anything fails, the previous folder goes back in place, or
-/// stays aside for [`recover`] if that fails too.
+/// stays aside for [`recover`] if that fails too, set aside `by`.
 pub fn replace(
     parent: &Path,
     dir: &str,
     base: &str,
     contents: &Contents,
     marked: &[String],
+    by: &str,
     finish: impl FnOnce() -> Result<(), PluginError>,
 ) -> Result<(), PluginError> {
     let target = parent.join(dir);
@@ -517,7 +548,7 @@ pub fn replace(
         .map(|file| file.path.clone())
         .collect();
     let tmp = build(parent, dir, contents, Quarantine::Paths(&marked))?;
-    let swapped = set_aside(parent, dir).and_then(|aside| {
+    let swapped = set_aside(parent, dir, by).and_then(|aside| {
         let aside = aside.ok_or(PluginError::Stale)?;
         // Checked on the folder already set aside, so an edit made outside
         // the app a moment before is never lost.
@@ -549,6 +580,7 @@ pub fn replace(
 pub struct Aside {
     target: PathBuf,
     old: PathBuf,
+    out: PathBuf,
 }
 
 impl Aside {
@@ -557,17 +589,29 @@ impl Aside {
         let _ = disk::rename(&self.old, &self.target);
     }
 
-    /// Whether it is gone. Otherwise [`recover`] removes it.
+    /// Where it is meanwhile.
+    pub fn path(&self) -> &Path {
+        &self.old
+    }
+
+    /// Whether it is gone. Otherwise [`recover`] settles it.
     pub fn discard(self) -> bool {
-        disk::remove_dir_all(&self.old).is_ok()
+        // Renamed first, so that one removed by halves never goes back.
+        disk::rename(&self.old, &self.out).is_ok() && disk::remove_dir_all(&self.out).is_ok()
     }
 }
 
 /// Take `parent/dir` out of its place in one step. `None` if it is not there.
-pub fn set_aside(parent: &Path, dir: &str) -> Result<Option<Aside>, PluginError> {
+/// `by` says who does it, in letters and digits, where several can write.
+pub fn set_aside(parent: &Path, dir: &str, by: &str) -> Result<Option<Aside>, PluginError> {
+    let mut old = staging(parent, "old", dir).into_os_string();
+    if !by.is_empty() {
+        old.push(format!("-{by}"));
+    }
     let aside = Aside {
         target: parent.join(dir),
-        old: staging(parent, "old", dir),
+        old: old.into(),
+        out: staging(parent, "tmp", dir),
     };
     match disk::rename(&aside.target, &aside.old) {
         Ok(()) => Ok(Some(aside)),

@@ -1,5 +1,5 @@
-//! Creating, editing and deleting the plugins of the app: the work behind the
-//! commands. A change goes to the plugin's folder first, then to the running
+//! Creating, editing and deleting plugins, of the app and of a project, and
+//! approving a project's: the work behind the commands. A change goes to the plugin's folder first, then to the running
 //! connectors, and last the credentials that it left without use are deleted.
 //!
 //! Locks are taken in this order: `editing`, the connector manager's own, the
@@ -11,8 +11,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
 
-use super::folder::{Edit, SkillPiece};
+use super::diff::{self, Review};
+use super::folder::{Edit, SKILLS_DIR, SkillPiece};
 use super::manifest::ConnectorSpec;
+use super::project::{self, Found, Origin, Place, Refused, Status};
 use super::runtime::connectors_of;
 use super::store::{self, ConnectorState, Plugin, SkillState, State, Unreadable};
 use super::{PluginError, drafts, migrate};
@@ -20,7 +22,7 @@ use crate::connectors::manager::{Manager, RealmRef, SaveRequest, Scope, TestResu
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorView};
 use crate::connectors::secrets::{self, Secrets};
 use crate::connectors::validate::{self, Draft, Invalid};
-use crate::skills::store::{FileEntry, quarantined_paths};
+use crate::skills::store::{FileEntry, Quarantine, quarantined_paths};
 use crate::skills::{
     BundleFile, SKILL_MD, SkillError, SkillInput, edit as skill, layout, now_millis,
 };
@@ -31,6 +33,8 @@ use crate::skills::{
 pub enum Owner {
     /// One of the app's.
     App { id: String },
+    /// One of a project's, by its folder name.
+    Project { project: String, dir: String },
     /// One that is being created.
     Draft { id: String },
 }
@@ -42,10 +46,15 @@ pub struct View {
     pub owner: Owner,
     /// What the next change has to say it was made on.
     pub base: Option<String>,
-    pub dir: Option<String>,
+    /// The name of its folder.
+    pub folder: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub enabled: bool,
+    /// Only [`Status::Approved`] ones work. The app's own always are.
+    pub approval: Status,
+    /// It is in the folder that older versions read, until it is edited.
+    pub legacy: bool,
     pub connectors: Vec<ConnectorView>,
     pub skills: Vec<SkillView>,
     pub created_at: i64,
@@ -79,6 +88,16 @@ impl From<SkillPiece> for SkillView {
 pub struct Listed {
     pub plugins: Vec<View>,
     pub unreadable: Vec<Unreadable>,
+}
+
+/// The plugins of one project, approved or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InProject {
+    pub project: String,
+    pub plugins: Vec<View>,
+    pub unreadable: Vec<Refused>,
+    /// Why its folder could not be read at all.
+    pub error: Option<PluginError>,
 }
 
 /// What came of adding or editing a connector.
@@ -148,8 +167,43 @@ fn folder(realm: &RealmRef) -> PathBuf {
 fn read(realm: &RealmRef, owner: &Owner, now: i64) -> Result<Option<Plugin>, PluginError> {
     match owner {
         Owner::App { id } => store::get(&folder(realm), id, now).map(Some),
+        Owner::Project { project, dir } => {
+            let place = Place::of(&realm.dir, project)?;
+            project::own(&realm.dir, &place, dir, now).map(|(_, plugin)| Some(plugin))
+        }
         Owner::Draft { id } => drafts::read(&folder(realm), id, now),
     }
+}
+
+/// A plugin to show, with whether it is approved and is in `.nan/skills`.
+type Shown = (Status, bool, Plugin);
+
+fn shown(found: Found, place: &Place, now: i64) -> Shown {
+    let legacy = found.origin == Origin::Skills;
+    (found.status, legacy, found.into_plugin(place, now))
+}
+
+/// The folder that has the skills of `owner`, if it is not empty.
+fn skills_dir(realm: &RealmRef, owner: &Owner, now: i64) -> Result<Option<PathBuf>, PluginError> {
+    let plugins = match owner {
+        Owner::App { .. } => folder(realm),
+        Owner::Project { project, dir } => {
+            let place = Place::of(&realm.dir, project)?;
+            return project::own(&realm.dir, &place, dir, now).map(|(skills, _)| Some(skills));
+        }
+        Owner::Draft { id } => drafts::dir_of(&folder(realm), id)?,
+    };
+    let plugin = read(realm, owner, now)?;
+    Ok(plugin.map(|plugin| plugins.join(plugin.sidecar.dir).join(SKILLS_DIR)))
+}
+
+/// The approved plugins of `project` as they are now. A folder that cannot be
+/// read has none.
+fn of_project(realm: &RealmRef, project: &str) -> Vec<Plugin> {
+    let read = Place::of(&realm.dir, project)
+        .and_then(|place| project::approved(&realm.dir, &place, now_millis()));
+    let (plugins, _) = read.unwrap_or_default();
+    plugins.into_iter().map(|(_, plugin)| plugin).collect()
 }
 
 /// Edit the plugin of `owner` as it was at `base`, or put the first piece in
@@ -165,6 +219,11 @@ fn edit(
     let plugins = folder(realm);
     let (dir, id) = match owner {
         Owner::App { id } => (plugins, id),
+        Owner::Project { project, dir } => {
+            let place = Place::of(&realm.dir, project)?;
+            let base = base.ok_or(PluginError::Stale)?;
+            return project::update(&realm.dir, &place, dir, base, now, change, secure);
+        }
         Owner::Draft { id } => {
             if base.is_none() {
                 return match drafts::read(&plugins, id, now)? {
@@ -181,11 +240,11 @@ fn edit(
     Ok((updated.before.sidecar.state.defs(), updated.after))
 }
 
-/// Put a skill in `edit`. `root` is the folder of the plugin on disk.
+/// Put a skill in `edit`. `skills` is the folder on disk of the ones it has.
 fn put_skill(
     edit: &mut Edit,
     state: &mut State,
-    root: Option<PathBuf>,
+    skills: Option<PathBuf>,
     change: SkillChange,
     now: i64,
 ) -> Result<(), PluginError> {
@@ -226,7 +285,7 @@ fn put_skill(
             skill::add_files(&mut made.files, added, layout::folder_for).map_err(report)?;
             if let Some(own) = own.filter(|own| *own != made.name) {
                 // Only the files that stay in their folder keep their mark.
-                if let Some(old) = root.map(|root| root.join(super::folder::SKILLS_DIR).join(own)) {
+                if let Some(old) = skills.map(|skills| skills.join(own)) {
                     let paths = made.files.iter().map(|file| file.path.as_str());
                     edit.mark(&made.name, quarantined_paths(&old, paths));
                 }
@@ -346,12 +405,23 @@ impl<'a> Editor<'a> {
     async fn run(self, realm: &RealmRef, owner: &Owner, plugin: Option<&Plugin>) {
         match owner {
             Owner::App { .. } => self.manager.reload(realm).await,
+            Owner::Project { project, .. } => self.run_project(realm, project).await,
             Owner::Draft { id } => {
                 let connectors = connectors_of(plugin);
                 let scope = Scope::Draft(id.clone());
                 self.manager.supply(realm, scope, connectors).await;
             }
         }
+    }
+
+    /// Have the manager run the connectors of the approved plugins of
+    /// `project`, as they are now.
+    async fn run_project(self, realm: &RealmRef, project: &str) {
+        let (at, of) = (realm.clone(), project.to_owned());
+        let read = blocking(move || Ok(connectors_of(&of_project(&at, &of))));
+        let connectors = read.await.unwrap_or_default();
+        let scope = Scope::Project(project.to_owned());
+        self.manager.supply(realm, scope, connectors).await;
     }
 
     /// Finish an edit that left `plugin`, which had the connectors `before`.
@@ -382,27 +452,31 @@ impl<'a> Editor<'a> {
             return View {
                 owner,
                 base: None,
-                dir: None,
+                folder: None,
                 name: String::new(),
                 description: None,
                 enabled: true,
+                approval: Status::Approved,
+                legacy: false,
                 connectors: Vec::new(),
                 skills: Vec::new(),
                 created_at: 0,
                 updated_at: 0,
             };
         };
-        let named = matches!(owner, Owner::App { .. });
+        let named = !matches!(owner, Owner::Draft { .. });
         View {
             owner,
             base: Some(contents.hash),
-            dir: Some(sidecar.dir),
+            folder: Some(sidecar.dir),
             name: match named {
                 true => contents.manifest.name,
                 false => String::new(),
             },
             description: contents.manifest.description,
             enabled: sidecar.state.enabled,
+            approval: Status::Approved,
+            legacy: false,
             connectors: self.manager.views(&connectors).await,
             skills: contents.skills.into_iter().map(SkillView::from).collect(),
             created_at: sidecar.state.created_at,
@@ -431,17 +505,120 @@ impl<'a> Editor<'a> {
         })
     }
 
-    /// The plugin or draft `owner`, which stops if it can no longer be read.
+    /// The plugins of each of `projects` that has a folder. The connectors of
+    /// the approved ones run, and the ones of the others stop.
+    pub async fn in_projects(self, projects: Vec<String>) -> Result<Vec<InProject>, PluginError> {
+        let (_editing, realm) = self.begin().await?;
+        let mut listed = Vec::new();
+        for project in projects {
+            let (at, of) = (realm.clone(), project.clone());
+            let read = blocking(move || {
+                let place = Place::of(&at.dir, &of)?;
+                let now = now_millis();
+                let (found, unreadable) = project::list(&at.dir, &place, now)?;
+                let plugins = found.into_iter().map(|found| shown(found, &place, now));
+                Ok((plugins.collect::<Vec<_>>(), unreadable))
+            });
+            let (found, unreadable, error) = match read.await {
+                Ok((found, unreadable)) => (found, unreadable, None),
+                Err(err) => (Vec::new(), Vec::new(), Some(err)),
+            };
+            let approved = found
+                .iter()
+                .filter(|(status, ..)| *status == Status::Approved);
+            let connectors = connectors_of(approved.map(|(.., plugin)| plugin));
+            let scope = Scope::Project(project.clone());
+            self.manager.supply(&realm, scope, connectors).await;
+            if error == Some(PluginError::NoFolder) {
+                continue;
+            }
+            let mut plugins = Vec::new();
+            for (approval, legacy, plugin) in found {
+                let owner = Owner::Project {
+                    project: project.clone(),
+                    dir: plugin.sidecar.dir.clone(),
+                };
+                plugins.push(View {
+                    approval,
+                    legacy,
+                    ..self.view(owner, Some(plugin)).await
+                });
+            }
+            listed.push(InProject {
+                project,
+                plugins,
+                unreadable,
+                error,
+            });
+        }
+        Ok(listed)
+    }
+
+    /// What the person has to see before approving the plugin `dir`.
+    pub async fn review(self, project: String, dir: String) -> Result<Review, PluginError> {
+        let (_editing, realm) = self.begin().await?;
+        blocking(move || {
+            let place = Place::of(&realm.dir, &project)?;
+            diff::review(&realm.dir, &place, &dir, now_millis())
+        })
+        .await
+    }
+
+    /// Approve the plugin `dir` with the files that `sha256` covers.
+    pub async fn approve(
+        self,
+        project: String,
+        dir: String,
+        sha256: String,
+    ) -> Result<View, PluginError> {
+        let (_editing, realm) = self.begin().await?;
+        let (at, name, folder) = (realm.clone(), project.clone(), dir.clone());
+        let approved = blocking(move || {
+            let place = Place::of(&at.dir, &name)?;
+            let before = project::connectors_of(&at.dir, &name, &folder).unwrap_or_default();
+            let now = now_millis();
+            project::approve(&at.dir, &place, &folder, &sha256, now)?;
+            let found = project::inspect(&at.dir, &place, &folder, now)?;
+            match shown(found, &place, now) {
+                (Status::Approved, legacy, plugin) => Ok((before, legacy, plugin)),
+                _ => Err(PluginError::Stale),
+            }
+        });
+        let (before, legacy, plugin) = approved.await?;
+        let owner = Owner::Project { project, dir };
+        self.settle(&realm, &owner, before, Some(&plugin)).await;
+        Ok(View {
+            legacy,
+            ..self.view(owner, Some(plugin)).await
+        })
+    }
+
+    /// The plugin or draft `owner`, which stops if it can no longer be read or
+    /// has to be reviewed.
     pub async fn get(self, owner: Owner) -> Result<View, PluginError> {
         let (_editing, realm) = self.begin().await?;
         let (at, of) = (realm.clone(), owner.clone());
-        match blocking(move || read(&at, &of, now_millis())).await {
-            Ok(plugin) => Ok(self.view(owner, plugin).await),
-            Err(err) => {
-                self.run(&realm, &owner, None).await;
-                Err(err)
-            }
+        let found = blocking(move || {
+            let now = now_millis();
+            let Owner::Project { project, dir } = &of else {
+                let plugin = read(&at, &of, now)?;
+                return Ok((Status::Approved, false, plugin));
+            };
+            let place = Place::of(&at.dir, project)?;
+            let found = project::inspect(&at.dir, &place, dir, now)?;
+            let (approval, legacy, plugin) = shown(found, &place, now);
+            Ok((approval, legacy, Some(plugin)))
+        });
+        let found = found.await;
+        if !matches!(found, Ok((Status::Approved, ..))) {
+            self.run(&realm, &owner, None).await;
         }
+        let (approval, legacy, plugin) = found?;
+        Ok(View {
+            approval,
+            legacy,
+            ..self.view(owner, plugin).await
+        })
     }
 
     /// Open an empty draft, making room for it if there are too many.
@@ -474,19 +651,35 @@ impl<'a> Editor<'a> {
     }
 
     /// Create the plugin that the draft `id` describes. It starts on, and its
-    /// connectors go on running.
+    /// connectors go on running. It goes to the folder of `project`, or to the
+    /// app without one.
     pub async fn commit_draft(
         self,
         id: &str,
         name: String,
         description: String,
+        project: Option<String>,
     ) -> Result<View, PluginError> {
         let (_editing, realm) = self.begin().await?;
-        let (plugins, draft) = (folder(&realm), id.to_owned());
-        let made =
-            blocking(move || drafts::commit(&plugins, &draft, &name, &description, now_millis()));
+        let (at, draft, into) = (realm.clone(), id.to_owned(), project.clone());
+        let made = blocking(move || {
+            let plugins = folder(&at);
+            let place = into.map(|project| Place::of(&at.dir, &project));
+            let place = place.transpose()?;
+            let create = |edit: Edit, state: State, marked: Quarantine<'_>| match &place {
+                Some(place) => project::create(&at.dir, place, &name, edit, state, marked),
+                None => store::create(&plugins, &draft, &name, &[], edit, state, marked),
+            };
+            drafts::commit(&plugins, &draft, &name, &description, now_millis(), create)
+        });
         let plugin = made.await?;
-        let owner = Owner::App { id: id.to_owned() };
+        let owner = match project {
+            Some(project) => Owner::Project {
+                project,
+                dir: plugin.sidecar.dir.clone(),
+            },
+            None => Owner::App { id: id.to_owned() },
+        };
         self.run(&realm, &owner, None).await;
         // The plugin exists: a draft that stays is removed the next time.
         let (plugins, draft) = (folder(&realm), id.to_owned());
@@ -500,13 +693,12 @@ impl<'a> Editor<'a> {
     /// Change the name and the description.
     pub async fn describe(
         self,
-        id: String,
+        owner: Owner,
         base: String,
         name: String,
         description: String,
     ) -> Result<View, PluginError> {
         let (_editing, realm) = self.begin().await?;
-        let owner = Owner::App { id };
         let of = owner.clone();
         let written = blocking(move || {
             let change = |edit: &mut Edit, _: &mut State| {
@@ -619,13 +811,9 @@ impl<'a> Editor<'a> {
         let of = owner.clone();
         let written = blocking(move || {
             let now = now_millis();
-            let plugins = match &of {
-                Owner::App { .. } => folder(&realm),
-                Owner::Draft { id } => drafts::dir_of(&folder(&realm), id)?,
-            };
-            let root = read(&realm, &of, now)?.map(|plugin| plugins.join(plugin.sidecar.dir));
+            let skills = skills_dir(&realm, &of, now)?;
             let change =
-                |edit: &mut Edit, state: &mut State| put_skill(edit, state, root, change, now);
+                |edit: &mut Edit, state: &mut State| put_skill(edit, state, skills, change, now);
             edit(&realm, &of, base.as_deref(), now, change, || Ok(()))
         });
         let (_, plugin) = written.await?;
@@ -663,26 +851,46 @@ impl<'a> Editor<'a> {
     }
 
     /// Turn a plugin on or off, with all its pieces.
-    pub async fn set_enabled(self, id: String, enabled: bool) -> Result<(), PluginError> {
+    pub async fn set_enabled(self, owner: Owner, enabled: bool) -> Result<(), PluginError> {
         let (_editing, realm) = self.begin().await?;
-        let plugins = folder(&realm);
-        blocking(move || store::update_state(&plugins, &id, |state| state.enabled = enabled))
-            .await?;
-        self.manager.reload(&realm).await;
+        let (at, of) = (realm.clone(), owner.clone());
+        blocking(move || {
+            let switch = |state: &mut State| state.enabled = enabled;
+            match &of {
+                Owner::App { id } => store::update_state(&folder(&at), id, switch).map(drop),
+                Owner::Project { project, dir } => {
+                    project::update_state(&at.dir, project, dir, switch).map(drop)
+                }
+                Owner::Draft { .. } => Err(PluginError::NotFound),
+            }
+        })
+        .await?;
+        self.run(&realm, &owner, None).await;
         Ok(())
     }
 
-    /// Delete a plugin, readable or not. Its connectors stop and their
-    /// credentials go first: if the vault refuses, the plugin stays.
-    pub async fn delete(self, id: String) -> Result<(), PluginError> {
+    /// Delete a plugin: readable or not if it is the app's, approved if it is
+    /// a project's, and then the one the person saw, with the hash `base`. Its
+    /// connectors stop and their credentials go first: if the vault refuses,
+    /// the plugin stays.
+    pub async fn delete(self, owner: Owner, base: Option<String>) -> Result<(), PluginError> {
         let (_editing, realm) = self.begin().await?;
-        let (plugins, of) = (folder(&realm), id.clone());
-        let had = blocking(move || store::stored_defs(&plugins, &of)).await?;
+        let (at, of, seen) = (realm.clone(), owner.clone(), base.clone());
+        let had = blocking(move || match &of {
+            Owner::App { id } => store::stored_defs(&folder(&at), id),
+            Owner::Project { .. } => {
+                let plugin = read(&at, &of, now_millis())?;
+                let plugin = plugin.filter(|plugin| seen.as_ref() == Some(&plugin.contents.hash));
+                Ok(plugin.ok_or(PluginError::Stale)?.sidecar.state.defs())
+            }
+            Owner::Draft { .. } => Err(PluginError::NotFound),
+        });
+        let had = had.await?;
         let ids: Vec<String> = had.iter().map(|def| def.id.clone()).collect();
         self.manager.stop(&realm, &ids).await;
-        let done = self.erase(&realm, id, had).await;
+        let done = self.erase(&realm, &owner, base, had).await;
         // What is still there goes on.
-        self.manager.reload(&realm).await;
+        self.run(&realm, &owner, None).await;
         self.sweep(&realm).await;
         done
     }
@@ -691,27 +899,48 @@ impl<'a> Editor<'a> {
     async fn erase(
         self,
         realm: &RealmRef,
-        id: String,
+        owner: &Owner,
+        base: Option<String>,
         had: Vec<ConnectorDef>,
     ) -> Result<(), PluginError> {
-        let (at, plugins) = (realm.dir.clone(), folder(realm));
+        let (at, of) = (realm.clone(), owner.clone());
         if had.is_empty() {
-            return blocking(move || {
-                store::delete_with(&plugins, &id, |_| migrate::delete_original(&at, &id))
-            })
-            .await;
+            return blocking(move || delete(&at, &of, base, |_| Ok(()))).await;
         }
-        let delete = move |secrets: &Secrets<'_>| {
-            store::delete_with(&plugins, &id, |defs| {
+        let work = move |secrets: &Secrets<'_>| {
+            delete(&at, &of, base, |defs| {
                 let forgotten = secrets.delete_every(defs);
-                forgotten.map_err(|_| PluginError::Vault)?;
-                // Without its credentials the plugin goes in any case.
-                let _ = migrate::delete_original(&at, &id);
-                Ok(())
+                forgotten.map_err(|_| PluginError::Vault)
             })
         };
-        let done = self.manager.delete_credentials(realm, &had, delete).await;
+        let done = self.manager.delete_credentials(realm, &had, work).await;
         done.map_err(|_| PluginError::Vault)?
+    }
+}
+
+/// Delete the plugin of `owner` with what `forget` deletes of its connectors:
+/// if it refuses, the plugin stays.
+fn delete(
+    realm: &RealmRef,
+    owner: &Owner,
+    base: Option<String>,
+    forget: impl FnOnce(&[ConnectorDef]) -> Result<(), PluginError>,
+) -> Result<(), PluginError> {
+    match owner {
+        Owner::App { id } => store::delete_with(&folder(realm), id, |defs| {
+            forget(defs)?;
+            match migrate::delete_original(&realm.dir, id) {
+                // Without its credentials the plugin goes in any case.
+                Err(err) if defs.is_empty() => Err(err),
+                _ => Ok(()),
+            }
+        }),
+        Owner::Project { project, dir } => {
+            let place = Place::of(&realm.dir, project)?;
+            let base = base.ok_or(PluginError::Stale)?;
+            project::delete(&realm.dir, &place, dir, &base, now_millis(), forget)
+        }
+        Owner::Draft { .. } => Err(PluginError::NotFound),
     }
 }
 

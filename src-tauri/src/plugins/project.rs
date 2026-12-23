@@ -6,18 +6,24 @@
 //! personal about it, is in `<realm>/plugins/.nan/projects/<state-id>/`:
 //! `state.json`, and in `approved/` a copy of the files, only to show later
 //! what changed. Nothing about it is written to the project.
+//!
+//! The app also writes plugins there: the ones the person creates, edits or
+//! deletes. What they write is approved for them, and for nobody else.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::folder::{self, Audience, Contents, SKILLS_DIR, SkillPiece};
+use super::folder::{
+    self, Audience, Contents, Edit, Leftover, SKILLS_DIR, SkillPiece, split_skill_path,
+};
 use super::manifest::Manifest;
-use super::store::{self, Plugin, RESERVED_DIR, Sidecar, State};
+use super::store::{self, Plugin, Prefs, RESERVED_DIR, Sidecar, State};
 use super::{PluginError, disk, invalid};
+use crate::connectors::model::ConnectorDef;
 use crate::skills::scope::Scope;
-use crate::skills::store::Quarantine;
+use crate::skills::store::{Quarantine, is_quarantined};
 use crate::skills::{
     BundleFile, SKILL_MD, hash_parts, is_valid_id, is_valid_name, layout, project as legacy,
 };
@@ -25,6 +31,10 @@ use crate::tools::grants;
 
 const STATE: &str = "state.json";
 const APPROVED: &str = "approved";
+/// The state of a plugin that is being deleted.
+const DELETED: &str = "deleted.json";
+/// From the folder of the plugins of an account to that of all the accounts.
+const ACCOUNTS_ABOVE: usize = 2;
 /// The most plugins never approved that are read in one project.
 pub const MAX_NEW: usize = 100;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -51,13 +61,28 @@ impl Place {
         let (conn, root) = scope
             .resolve(realm, profile)
             .map_err(|_| PluginError::NoFolder)?;
-        let project = scope.project_id.clone();
-        let legacy = legacy::approvals(&conn, &project, &root).map_err(|_| PluginError::Io)?;
-        Ok(Some(Self {
-            project,
+        Self::at(&conn, &scope.project_id, root).map(Some)
+    }
+
+    /// The folder of `project`, as the account of `realm` has it.
+    pub fn of(realm: &Path, project: &str) -> Result<Self, PluginError> {
+        let profiles = crate::profile::load_or_seed(crate::realm::root_of(realm));
+        let profiles = profiles.map_err(|_| PluginError::Io)?;
+        let (profile, _) = profiles.active_binding().ok_or(PluginError::NoFolder)?;
+        let conn = crate::chat_store::open_db(realm).map_err(|_| PluginError::Io)?;
+        let grant = crate::projects::resolve_folder(realm, &conn, profile, project)
+            .map_err(|_| PluginError::NoFolder)?
+            .ok_or(PluginError::NoFolder)?;
+        Self::at(&conn, project, grant.canonical_path)
+    }
+
+    fn at(conn: &rusqlite::Connection, project: &str, root: PathBuf) -> Result<Self, PluginError> {
+        let legacy = legacy::approvals(conn, project, &root).map_err(|_| PluginError::Io)?;
+        Ok(Self {
+            project: project.to_owned(),
             root,
             legacy,
-        }))
+        })
     }
 
     /// The SHA-256 that an approval of these files in the folder `dir` covers.
@@ -95,11 +120,28 @@ fn state_id(project: &str, dir: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Plugins,
-    /// `.nan/skills`, which the app reads and never writes.
+    /// `.nan/skills`. Older versions of the app read it too, so a plugin
+    /// leaves it only when the person edits or deletes it.
     Skills,
 }
 
 impl Origin {
+    /// The folder that has the plugin `dir`.
+    fn of(root: &Path, dir: &str) -> Self {
+        match folder::is_there(&Self::Plugins.parent(root).join(dir)) {
+            true => Self::Plugins,
+            false => Self::Skills,
+        }
+    }
+
+    /// Where the skills of the plugin `dir` are.
+    fn skills(self, root: &Path, dir: &str) -> PathBuf {
+        match self {
+            Self::Plugins => self.parent(root).join(dir).join(SKILLS_DIR),
+            Self::Skills => self.parent(root),
+        }
+    }
+
     fn parent(self, root: &Path) -> PathBuf {
         match self {
             Self::Plugins => root.join(".nan").join("plugins"),
@@ -158,19 +200,36 @@ impl Found {
         if self.status != Status::Approved {
             return None;
         }
-        let parent = self.origin.parent(&place.root);
-        let skills = match self.origin {
-            Origin::Plugins => parent.join(&self.dir).join(SKILLS_DIR),
-            Origin::Skills => parent,
-        };
-        let sidecar = Sidecar {
-            id: place.state_id(&self.dir),
-            dir: self.dir,
-            state: self.record?.state,
-        };
-        let contents = self.contents;
-        Some((skills, Plugin { sidecar, contents }))
+        let skills = self.origin.skills(&place.root, &self.dir);
+        Some((skills, self.into_plugin(place, 0)))
     }
+
+    /// The plugin as an approval would leave it, to show it. One that is not
+    /// approved must not run.
+    pub fn into_plugin(self, place: &Place, now: i64) -> Plugin {
+        let known = self.status == Status::Approved;
+        let state = match self.record {
+            Some(record) if known => record.state,
+            record => next_state(record.map(|record| record.state), &self.contents, now),
+        };
+        Plugin {
+            sidecar: Sidecar {
+                id: place.state_id(&self.dir),
+                dir: self.dir,
+                state,
+            },
+            contents: self.contents,
+        }
+    }
+}
+
+/// What is personal of a plugin once `contents` is approved.
+fn next_state(previous: Option<State>, contents: &Contents, now: i64) -> State {
+    let mut state = previous.unwrap_or_else(|| State::new(now));
+    state.prune(contents);
+    state.adopt(contents, now);
+    state.updated_at = now;
+    state
 }
 
 /// A plugin of the project that cannot be read.
@@ -254,7 +313,7 @@ fn as_plugin(name: &str, files: &[BundleFile]) -> Result<Contents, PluginError> 
     if !files.iter().any(|file| file.path == SKILL_MD) {
         return Err(PluginError::NotFound);
     }
-    let mut edit = folder::Edit::new(Manifest::new(name, None));
+    let mut edit = Edit::new(Manifest::new(name, None));
     edit.set_skill(name, files.to_vec());
     let plain = edit.clone().build(Audience::Shared)?;
     if let Some(SkillPiece {
@@ -269,11 +328,7 @@ fn as_plugin(name: &str, files: &[BundleFile]) -> Result<Contents, PluginError> 
 /// The plugin `dir`, read from the folder that has it.
 fn find(plugins: &Path, place: &Place, dir: &str, now: i64) -> Result<Found, PluginError> {
     check_dir(dir).map_err(|_| PluginError::NotFound)?;
-    let origin = match folder::is_there(&Origin::Plugins.parent(&place.root).join(dir)) {
-        true => Origin::Plugins,
-        false => Origin::Skills,
-    };
-    load(plugins, place, origin, dir, now)
+    load(plugins, place, Origin::of(&place.root, dir), dir, now)
 }
 
 fn load(
@@ -323,8 +378,11 @@ fn projects(plugins: &Path) -> PathBuf {
 }
 
 fn read_record(plugins: &Path, id: &str) -> Result<Record, PluginError> {
-    let path = projects(plugins).join(id).join(STATE);
-    let record: Record = store::read_json(&path, STATE)?;
+    let home = projects(plugins).join(id);
+    let record: Record = match store::read_json(&home.join(STATE), STATE) {
+        Err(PluginError::NotFound) => store::read_json(&home.join(DELETED), STATE)?,
+        read => read?,
+    };
     if state_id(&record.project, &record.dir) != id || !record.state.has_valid_ids() {
         return Err(invalid(STATE, "invalid"));
     }
@@ -358,9 +416,9 @@ fn keep(
         state,
     };
     let home = projects(plugins).join(place.state_id(dir));
-    folder::recover(&home, |_| false);
+    folder::recover(&home, |_, _, _| Leftover::Remove);
     store::remove_unfinished_files(&home);
-    if let Some(previous) = folder::set_aside(&home, APPROVED)? {
+    if let Some(previous) = folder::set_aside(&home, APPROVED, "")? {
         previous.discard();
     }
     let none = Quarantine::Paths(&[]);
@@ -433,7 +491,14 @@ fn remove_state(plugins: &Path, home: &Path, record: Option<Record>) -> Result<(
     if let Some(record) = record {
         store::note(plugins, &record.state, None)?;
     }
-    Ok(disk::remove_file(&home.join(STATE))?)
+    // The one in use goes last, since the other would take its place.
+    for file in [DELETED, STATE] {
+        match disk::remove_file(&home.join(file)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Remove the states of the plugins of `project`, which is no longer in the
@@ -549,6 +614,7 @@ fn scan(
     all: bool,
 ) -> Result<(Vec<Found>, Vec<Refused>), PluginError> {
     let _lock = store::open(plugins)?;
+    let _writing = recover(plugins, place)?;
     let mut found: Vec<Found> = Vec::new();
     let mut refused: Vec<Refused> = Vec::new();
     let mut new = 0;
@@ -623,10 +689,7 @@ pub fn approve(
         Some(record) if found.status == Status::Approved => return Ok(record),
         record => record.map(|record| record.state),
     };
-    let mut state = previous.clone().unwrap_or_else(|| State::new(now));
-    state.prune(&found.contents);
-    state.adopt(&found.contents, now);
-    state.updated_at = now;
+    let state = next_state(previous.clone(), &found.contents, now);
     if let Some(previous) = &previous {
         store::note(&plugins, previous, Some(&state))?;
     }
@@ -647,4 +710,326 @@ pub fn update_state(
     change(&mut record.state);
     write_record(&plugins, &record)?;
     Ok(record)
+}
+
+/// The lock that every account of the app takes to write in the folder of a
+/// project, which they can share. It goes after the one of `plugins`.
+fn lock_projects(plugins: &Path) -> Result<disk::Lock, PluginError> {
+    let accounts = plugins.ancestors().nth(ACCOUNTS_ABOVE);
+    disk::lock(accounts.ok_or(PluginError::Io)?)
+}
+
+/// Who writes the plugin `dir` of the project: the state that says what was
+/// saved. The folder can have others, of another project or account.
+fn author(plugins: &Path, place: &Place, dir: &str) -> String {
+    let id = place.state_id(dir);
+    let parts = [plugins.as_os_str().as_encoded_bytes(), id.as_bytes()];
+    let mut tag = hash_parts(parts);
+    tag.truncate(16);
+    tag
+}
+
+/// What to do with the folder `old` that a write of the plugin `dir` of
+/// `origin` left aside. If something took its place, only its author can tell
+/// whether that was saved, so the others leave it there.
+fn settle(
+    plugins: &Path,
+    place: &Place,
+    origin: Origin,
+    (dir, by, old): (&str, &str, &Path),
+) -> Leftover {
+    let there = [Origin::Plugins, origin]
+        .map(|origin| (origin, origin.parent(&place.root).join(dir)))
+        .into_iter()
+        .find(|(_, path)| folder::is_there(path));
+    let Some((now, path)) = there else {
+        return Leftover::Restore;
+    };
+    if by != author(plugins, place, dir) {
+        return Leftover::Keep;
+    }
+    let Ok(record) = read_record(plugins, &place.state_id(dir)) else {
+        return Leftover::Keep;
+    };
+    let approved = |origin: Origin, path: &Path| {
+        contents_in(origin, dir, path)
+            .is_some_and(|contents| place.sha256(dir, &contents) == record.approved.sha256)
+    };
+    if approved(now, &path) {
+        return Leftover::Remove;
+    }
+    if !approved(origin, old) {
+        return Leftover::Keep;
+    }
+    // An edit that moved a skill, and that was not saved.
+    if now != origin {
+        match folder::set_aside(&now.parent(&place.root), dir, by) {
+            Ok(Some(edit)) => edit.discard(),
+            Ok(None) => true,
+            Err(_) => return Leftover::Keep,
+        };
+    }
+    Leftover::Restore
+}
+
+/// The folder where the app writes the plugins of the project, with the lock
+/// to do it. What an interrupted write left there, or in the folder of the
+/// skills, is settled first. The caller holds the lock of `plugins`.
+fn recover(plugins: &Path, place: &Place) -> Result<(disk::Lock, PathBuf), PluginError> {
+    let lock = lock_projects(plugins)?;
+    let parent = Origin::Plugins.parent(&place.root);
+    grants::reject_symlink_components(&parent).map_err(|_| PluginError::PathInvalid {
+        path: ".nan".into(),
+    })?;
+    folder::recover(&parent, |dir, by, old| {
+        settle(plugins, place, Origin::Plugins, (dir, by, old))
+    });
+    let skills = Origin::Skills.parent(&place.root);
+    if grants::reject_symlink_components(&skills).is_ok() {
+        folder::recover(&skills, |dir, by, old| {
+            settle(plugins, place, Origin::Skills, (dir, by, old))
+        });
+    }
+    Ok((lock, parent))
+}
+
+/// Write the new plugin `edit`, called `name`, in the project. The person who
+/// creates it has approved it. `state` has its connectors.
+pub fn create(
+    realm: &Path,
+    place: &Place,
+    name: &str,
+    edit: Edit,
+    state: State,
+    marked: Quarantine<'_>,
+) -> Result<Plugin, PluginError> {
+    let plugins = store::dir_in(realm);
+    let _lock = store::open(&plugins)?;
+    let (_writing, parent) = recover(&plugins, place)?;
+    // The state of a plugin whose folder is away is not for another one.
+    let mut taken: Vec<String> = homes(&plugins)
+        .iter()
+        .filter_map(|(id, _)| read_record(&plugins, id).ok())
+        .filter(|record| record.project == place.project)
+        .map(|record| record.dir)
+        .collect();
+    for (name, _) in names(&place.root, Origin::Skills)? {
+        taken.push(name.to_ascii_lowercase());
+    }
+    let dir = store::free_dir(&parent, name, &taken);
+    let contents = edit.build(Audience::Shared)?;
+    let now = state.updated_at;
+    let state = next_state(Some(state), &contents, now);
+    folder::place(&parent, &dir, &contents, marked, || {
+        keep(&plugins, place, &dir, &contents, state.clone(), now).map(drop)
+    })?;
+    let sidecar = Sidecar {
+        id: place.state_id(&dir),
+        dir,
+        state,
+    };
+    Ok(Plugin { sidecar, contents })
+}
+
+/// The approved plugin `dir`, to change it, with the folder that has its
+/// skills. One that has to be reviewed first is [`PluginError::Stale`].
+pub fn own(
+    realm: &Path,
+    place: &Place,
+    dir: &str,
+    now: i64,
+) -> Result<(PathBuf, Plugin), PluginError> {
+    let found = inspect(realm, place, dir, now)?;
+    found.approved(place).ok_or(PluginError::Stale)
+}
+
+/// Edit the approved plugin `dir`, whose content hash must still be `base`,
+/// and approve the result. One in `.nan/skills` moves to `.nan/plugins`.
+/// `secure` stores the credentials before anything is written. Returns the
+/// connectors it had before too.
+pub fn update(
+    realm: &Path,
+    place: &Place,
+    dir: &str,
+    base: &str,
+    now: i64,
+    change: impl FnOnce(&mut Edit, &mut State) -> Result<(), PluginError>,
+    secure: impl FnOnce() -> Result<(), PluginError>,
+) -> Result<(Vec<ConnectorDef>, Plugin), PluginError> {
+    let plugins = store::dir_in(realm);
+    let _lock = store::open(&plugins)?;
+    let (_writing, parent) = recover(&plugins, place)?;
+    let found = find(&plugins, place, dir, now)?;
+    let origin = found.origin;
+    let (skills, before) = found.approved(place).ok_or(PluginError::Stale)?;
+    if before.contents.hash != base {
+        return Err(PluginError::Stale);
+    }
+    let mut edit = before.contents.edit();
+    let old = &before.sidecar.state;
+    let mut state = old.clone();
+    change(&mut edit, &mut state)?;
+    let mut marked = edit.marked().to_vec();
+    let contents = edit.build(Audience::Shared)?;
+    let state = next_state(Some(state), &contents, now);
+    store::note(&plugins, &state, Some(old))?;
+    store::note(&plugins, old, Some(&state))?;
+    secure()?;
+    let approve = || keep(&plugins, place, dir, &contents, state.clone(), now).map(drop);
+    let by = author(&plugins, place, dir);
+    match origin {
+        Origin::Plugins => folder::replace(&parent, dir, base, &contents, &marked, &by, approve)?,
+        Origin::Skills => {
+            marked.extend(contents.files().iter().filter_map(|file| {
+                let (name, rest) = split_skill_path(&file.path)?;
+                is_quarantined(&skills.join(name).join(rest)).then(|| file.path.clone())
+            }));
+            let marked = Quarantine::Paths(&marked);
+            let aside = folder::set_aside(&skills, dir, &by)?.ok_or(PluginError::Stale)?;
+            let placed = match hash_in(origin, dir, aside.path()).as_deref() == Some(base) {
+                true => folder::place(&parent, dir, &contents, marked, approve),
+                false => Err(PluginError::Stale),
+            };
+            match placed {
+                Ok(()) => aside.discard(),
+                Err(err) => {
+                    // If the new one could not be taken away, the skill waits
+                    // aside for [`settle`].
+                    if !folder::is_there(&parent.join(dir)) {
+                        aside.put_back();
+                    }
+                    return Err(err);
+                }
+            };
+        }
+    }
+    let after = Plugin {
+        sidecar: Sidecar {
+            state,
+            ..before.sidecar.clone()
+        },
+        contents,
+    };
+    Ok((before.sidecar.state.defs(), after))
+}
+
+/// The connectors that the person has of the plugin `dir`, approved or not.
+pub fn connectors_of(
+    realm: &Path,
+    project: &str,
+    dir: &str,
+) -> Result<Vec<ConnectorDef>, PluginError> {
+    let plugins = store::dir_in(realm);
+    let _lock = store::open(&plugins)?;
+    match read_record(&plugins, &state_id(project, dir)) {
+        Ok(record) => Ok(record.state.defs()),
+        Err(PluginError::NotFound) => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
+}
+
+/// The content hash of the plugin `dir` of `origin` whose folder is at `path`
+/// now. `None` if it cannot be read.
+fn hash_in(origin: Origin, dir: &str, path: &Path) -> Option<String> {
+    match origin {
+        Origin::Plugins => folder::hash_of(path),
+        Origin::Skills => Some(contents_in(origin, dir, path)?.hash),
+    }
+}
+
+/// The plugin `dir` of `origin` whose folder is at `path` now, if it can be
+/// read.
+fn contents_in(origin: Origin, dir: &str, path: &Path) -> Option<Contents> {
+    let files = folder::read_files(path).ok()?;
+    match origin {
+        Origin::Plugins => Contents::parse(files, Audience::Shared).ok(),
+        Origin::Skills => as_plugin(dir, &files).ok(),
+    }
+}
+
+/// Delete the approved plugin `dir`, whose content hash must still be `base`,
+/// from the project, for everyone, with what is personal of it and what
+/// `forget` deletes of its connectors, which is also noted for
+/// [`store::sweep`]. If anything fails, the plugin comes back as it was.
+pub fn delete(
+    realm: &Path,
+    place: &Place,
+    dir: &str,
+    base: &str,
+    now: i64,
+    forget: impl FnOnce(&[ConnectorDef]) -> Result<(), PluginError>,
+) -> Result<(), PluginError> {
+    let plugins = store::dir_in(realm);
+    let _lock = store::open(&plugins)?;
+    let _writing = recover(&plugins, place)?;
+    let found = find(&plugins, place, dir, now)?;
+    let Some(record) = found.record.filter(|_| {
+        // Not one that somebody changed, or put there, after the person saw it.
+        found.status == Status::Approved && found.contents.hash == base
+    }) else {
+        return Err(PluginError::Stale);
+    };
+    let parent = found.origin.parent(&place.root);
+    let aside = folder::set_aside(&parent, dir, &author(&plugins, place, dir))?
+        .ok_or(PluginError::NotFound)?;
+    let home = projects(&plugins).join(place.state_id(dir));
+    let (state, deleted) = (home.join(STATE), home.join(DELETED));
+    let erase = || {
+        if hash_in(found.origin, dir, aside.path()).as_deref() != Some(base) {
+            return Err(PluginError::Stale);
+        }
+        store::note(&plugins, &record.state, None)?;
+        // Renamed, so that bringing it back does not have to write it. If
+        // that fails too, [`read_record`] finds it with this name.
+        if state.exists() {
+            disk::rename(&state, &deleted)?;
+        }
+        forget(&record.state.defs()).inspect_err(|_| {
+            let _ = disk::rename(&deleted, &state);
+        })
+    };
+    if let Err(err) = erase() {
+        aside.put_back();
+        return Err(err);
+    }
+    // Its file first: without it, what is left is removed the next time.
+    let _ = disk::remove_file(&deleted);
+    aside.discard();
+    let _ = disk::remove_dir_all(&home);
+    Ok(())
+}
+
+/// The folder of the plugin `dir`, readable or not.
+pub fn folder_of(place: &Place, dir: &str) -> Result<PathBuf, PluginError> {
+    let mut parts = Path::new(dir).components();
+    let plain = matches!(parts.next(), Some(std::path::Component::Normal(_)));
+    let path = Origin::of(&place.root, dir).parent(&place.root).join(dir);
+    if !plain || parts.next().is_some() || !folder::is_there(&path) {
+        return Err(PluginError::NotFound);
+    }
+    grants::reject_symlink_components(&path)
+        .map_err(|_| PluginError::PathInvalid { path: dir.into() })?;
+    Ok(path)
+}
+
+/// Change the preferences of the connector `id` in the project plugin that
+/// has it. Returns whether one does.
+pub(super) fn update_prefs(
+    plugins: &Path,
+    id: &str,
+    change: impl FnOnce(&mut Prefs),
+) -> Result<bool, PluginError> {
+    let _lock = store::open(plugins)?;
+    for (home, _) in homes(plugins) {
+        let Ok(mut record) = read_record(plugins, &home) else {
+            continue;
+        };
+        let connectors = &mut record.state.connectors;
+        if let Some(state) = connectors.values_mut().find(|state| state.id == id) {
+            change(&mut state.prefs);
+            write_record(plugins, &record)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

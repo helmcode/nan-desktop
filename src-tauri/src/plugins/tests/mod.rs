@@ -2,6 +2,7 @@ mod diff;
 mod editor;
 pub mod fault;
 mod folder;
+mod in_project;
 mod manifest;
 mod migrate;
 mod project;

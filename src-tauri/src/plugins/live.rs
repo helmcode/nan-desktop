@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::runtime::Installed;
 use super::store::{self, Prefs};
-use super::{PluginError, drafts};
+use super::{PluginError, drafts, project};
 use crate::connectors::model::ConnectorsFile;
 
 /// The connectors of the plugins of the app in the folder `realm`.
@@ -17,7 +17,7 @@ pub fn load(realm: &Path) -> ConnectorsFile {
 }
 
 /// Store what the user chose for the connector `id`, as it is in `file`, in
-/// the plugin or the draft that has it. Fails when neither does: it was
+/// the plugin, of the app or of a project, or the draft that has it. Fails when none does: it was
 /// removed meanwhile.
 pub fn save(realm: &Path, id: &str, file: &ConnectorsFile) -> Result<(), String> {
     let find = || {
@@ -30,7 +30,9 @@ pub fn save(realm: &Path, id: &str, file: &ConnectorsFile) -> Result<(), String>
         if !plugins.is_dir() {
             return Err(PluginError::NotFound);
         }
-        if store::update_prefs(&plugins, id, change)? {
+        if store::update_prefs(&plugins, id, change)?
+            || project::update_prefs(&plugins, id, change)?
+        {
             return Ok(());
         }
         for draft in drafts::ids(&plugins) {

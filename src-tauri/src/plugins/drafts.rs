@@ -108,14 +108,15 @@ pub fn remove(plugins: &Path, id: &str, now: i64) -> Result<Vec<ConnectorDef>, P
     Ok(connectors)
 }
 
-/// Turn the draft `id` into the plugin `id`, with the same connectors. The
-/// draft stays for the caller to [`remove`].
+/// Have `create` make a plugin of the draft `id`, with the same connectors.
+/// The draft stays for the caller to [`remove`].
 pub fn commit(
     plugins: &Path,
     id: &str,
     name: &str,
     description: &str,
     now: i64,
+    create: impl FnOnce(Edit, State, Quarantine<'_>) -> Result<Plugin, PluginError>,
 ) -> Result<Plugin, PluginError> {
     let draft = read(plugins, id, now)?.ok_or_else(|| invalid("pieces", "required"))?;
     let root = dir_of(plugins, id)?.join(&draft.sidecar.dir);
@@ -128,6 +129,5 @@ pub fn commit(
         updated_at: now,
         ..draft.sidecar.state
     };
-    let marked = Quarantine::Paths(&marked);
-    store::create(plugins, id, name, &[], edit, state, marked)
+    create(edit, state, Quarantine::Paths(&marked))
 }

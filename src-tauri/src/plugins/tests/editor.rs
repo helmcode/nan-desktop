@@ -13,34 +13,35 @@ use crate::credentials::CredentialStore as _;
 use crate::plugins::commands::{Source, read_skill};
 use crate::plugins::editor::{ConnectorSaved, Editor, Owner, Piece, Plugins, SkillChange, View};
 use crate::plugins::{PluginError, drafts, store};
+use crate::skills::store::Quarantine;
 use crate::skills::{SkillInput, now_millis};
 
 /// The editor over a manager with a vault in memory.
-struct App {
-    h: Harness,
+pub struct App {
+    pub h: Harness,
     plugins: Plugins,
 }
 
 impl App {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             h: Harness::new(),
             plugins: Plugins::default(),
         }
     }
 
-    fn editor(&self) -> Editor<'_> {
+    pub fn editor(&self) -> Editor<'_> {
         Editor {
             manager: &self.h.manager,
             plugins: &self.plugins,
         }
     }
 
-    fn folder(&self) -> PathBuf {
+    pub fn folder(&self) -> PathBuf {
         store::dir_in(self.h.realm_a.path())
     }
 
-    async fn connect(&self, view: &View, draft: Draft) -> ConnectorSaved {
+    pub async fn connect(&self, view: &View, draft: Draft) -> ConnectorSaved {
         let request = SaveRequest {
             draft,
             force: false,
@@ -61,11 +62,11 @@ impl App {
     async fn commit(&self, view: &View, name: &str) -> View {
         let commit = self
             .editor()
-            .commit_draft(id(view), name.into(), String::new());
+            .commit_draft(id(view), name.into(), String::new(), None);
         commit.await.unwrap()
     }
 
-    async fn write(&self, view: &View, name: Option<&str>, title: &str) -> View {
+    pub async fn write(&self, view: &View, name: Option<&str>, title: &str) -> View {
         let change = form(name, title, &[], &[]);
         self.editor()
             .save_skill(view.owner.clone(), view.base.clone(), change)
@@ -77,7 +78,7 @@ impl App {
         self.editor().list().await.unwrap().plugins
     }
 
-    async fn wait_until(&self, wanted: Status) {
+    pub async fn wait_until(&self, wanted: Status) {
         self.h
             .wait_for(|s| s.connectors.len() == 1 && s.connectors[0].status == wanted)
             .await;
@@ -87,17 +88,18 @@ impl App {
 fn id(view: &View) -> &str {
     match &view.owner {
         Owner::App { id } | Owner::Draft { id } => id,
+        Owner::Project { .. } => panic!("in a project"),
     }
 }
 
-fn saved(outcome: ConnectorSaved) -> View {
+pub fn saved(outcome: ConnectorSaved) -> View {
     match outcome {
         ConnectorSaved::Saved { plugin, .. } => *plugin,
         other => panic!("not saved: {other:?}"),
     }
 }
 
-fn form(name: Option<&str>, title: &str, added: &[&str], removed: &[&str]) -> SkillChange {
+pub fn form(name: Option<&str>, title: &str, added: &[&str], removed: &[&str]) -> SkillChange {
     SkillChange::Form {
         name: name.map(str::to_owned),
         input: SkillInput {
@@ -114,11 +116,11 @@ fn form(name: Option<&str>, title: &str, added: &[&str], removed: &[&str]) -> Sk
     }
 }
 
-fn server() -> MockServer {
+pub fn server() -> MockServer {
     MockServer::start(MockConfig::new(MockMode::Streamable))
 }
 
-fn private(token: &str) -> MockServer {
+pub fn private(token: &str) -> MockServer {
     let value = format!("Bearer {token}");
     MockServer::start(MockConfig::new(MockMode::Streamable).require("authorization", &value))
 }
@@ -139,7 +141,7 @@ fn a_plugin_is_created_from_a_draft_and_its_connector_goes_on() {
         let sessions = server.received("initialize");
 
         let made = app.commit(&view, "Our docs").await;
-        assert_eq!(made.dir.as_deref(), Some("our-docs"));
+        assert_eq!(made.folder.as_deref(), Some("our-docs"));
         assert!(made.enabled);
         assert_eq!(made.connectors[0].id, view.connectors[0].id);
         assert_eq!(made.connectors[0].status, Status::Connected);
@@ -178,7 +180,7 @@ fn an_empty_draft_is_not_a_plugin() {
         let empty = app.editor().open_draft().await.unwrap();
         let commit = app
             .editor()
-            .commit_draft(id(&empty), "Empty".into(), String::new());
+            .commit_draft(id(&empty), "Empty".into(), String::new(), None);
         assert!(matches!(
             commit.await,
             Err(PluginError::Invalid {
@@ -265,7 +267,11 @@ fn a_crash_after_creating_the_plugin_keeps_its_credentials() {
         let empty = app.editor().open_draft().await.unwrap();
         app.connect(&empty, bearer("Docs", &server.url, "one"))
             .await;
-        drafts::commit(&app.folder(), id(&empty), "Docs", "", now_millis()).unwrap();
+        let (plugins, id) = (app.folder(), id(&empty));
+        let create = |edit, state, marked: Quarantine<'_>| {
+            store::create(&plugins, id, "Docs", &[], edit, state, marked)
+        };
+        drafts::commit(&plugins, id, "Docs", "", now_millis(), create).unwrap();
         app.plugins = Plugins::default();
         assert_eq!(app.listed().await.len(), 1);
         assert!(drafts::ids(&app.folder()).is_empty());
@@ -444,9 +450,12 @@ fn a_change_made_on_an_old_version_is_stale() {
             .editor()
             .save_connector(view.owner.clone(), view.base.clone(), request);
         assert_eq!(late.await, Err(PluginError::Stale));
-        let late =
-            app.editor()
-                .describe(id(&view).into(), view.base.unwrap(), "X".into(), "".into());
+        let late = app.editor().describe(
+            view.owner.clone(),
+            view.base.unwrap(),
+            "X".into(),
+            "".into(),
+        );
         assert_eq!(late.await, Err(PluginError::Stale));
     });
 }
@@ -515,13 +524,13 @@ fn a_plugin_that_is_off_has_no_sessions() {
         let view = app.plugin("Docs", draft("Docs", &server.url)).await;
         app.wait_until(Status::Connected).await;
         app.editor()
-            .set_enabled(id(&view).into(), false)
+            .set_enabled(view.owner.clone(), false)
             .await
             .unwrap();
         app.wait_until(Status::Off).await;
         assert!(!app.listed().await[0].enabled);
         app.editor()
-            .set_enabled(id(&view).into(), true)
+            .set_enabled(view.owner.clone(), true)
             .await
             .unwrap();
         app.wait_until(Status::Connected).await;
@@ -548,7 +557,7 @@ fn a_tool_switch_is_kept_in_the_plugin() {
         assert!(state.unwrap().prefs.disabled_tools.contains("search"));
         assert!(!app.listed().await[0].connectors[0].tools[0].enabled);
         app.editor()
-            .set_enabled(id(&view).into(), false)
+            .set_enabled(view.owner.clone(), false)
             .await
             .unwrap();
         app.wait_until(Status::Off).await;
@@ -566,7 +575,7 @@ fn a_plugin_whose_credentials_cannot_be_deleted_stays() {
         let view = app.plugin("Docs", bearer("Docs", &server.url, "one")).await;
         app.wait_until(Status::Connected).await;
         app.h.vault.set_failing_deletes(true);
-        let deleted = app.editor().delete(id(&view).into()).await;
+        let deleted = app.editor().delete(view.owner.clone(), None).await;
         assert_eq!(deleted, Err(PluginError::Vault));
         assert_eq!(app.listed().await.len(), 1);
         assert!(app.folder().join("docs/plugin.json").exists());
@@ -575,13 +584,13 @@ fn a_plugin_whose_credentials_cannot_be_deleted_stays() {
         app.wait_until(Status::Connected).await;
 
         app.h.vault.set_failing_deletes(false);
-        app.editor().delete(id(&view).into()).await.unwrap();
+        app.editor().delete(view.owner.clone(), None).await.unwrap();
         assert!(app.listed().await.is_empty());
         assert!(!app.folder().join("docs").exists());
         assert!(app.h.vault.is_empty());
         assert!(app.h.all().await.connectors.is_empty());
         assert_eq!(
-            app.editor().delete(id(&view).into()).await,
+            app.editor().delete(view.owner.clone(), None).await,
             Err(PluginError::NotFound)
         );
     });
@@ -597,13 +606,13 @@ fn deleting_revokes_an_authorization_only_when_the_vault_lets_it_go() {
         assert_eq!(done, Ok(AuthorizeOutcome::Authorized));
         app.wait_until(Status::Connected).await;
         app.h.vault.set_failing_deletes(true);
-        let deleted = app.editor().delete(id(&view).into()).await;
+        let deleted = app.editor().delete(view.owner.clone(), None).await;
         assert_eq!(deleted, Err(PluginError::Vault));
         assert!(auth.revocations().is_empty());
         app.wait_until(Status::Connected).await;
 
         app.h.vault.set_failing_deletes(false);
-        app.editor().delete(id(&view).into()).await.unwrap();
+        app.editor().delete(view.owner.clone(), None).await.unwrap();
         assert_eq!(auth.revocations().len(), 2);
         assert!(app.h.vault.is_empty());
     });
@@ -618,7 +627,7 @@ fn a_plugin_that_lost_a_credential_can_still_be_deleted() {
         let secret = format!("connector:realmA:{}:bearer", view.connectors[0].id);
         app.h.vault.delete(&secret).unwrap();
         assert_eq!(app.listed().await.len(), 1);
-        app.editor().delete(id(&view).into()).await.unwrap();
+        app.editor().delete(view.owner.clone(), None).await.unwrap();
         assert!(app.listed().await.is_empty());
     });
 }
@@ -654,7 +663,7 @@ fn an_unreadable_plugin_stops_is_listed_and_can_be_deleted() {
         assert!(app.h.all().await.connectors.is_empty(), "it goes on");
         std::fs::write(&manifest, good).unwrap();
         app.editor()
-            .set_enabled(id(&view).into(), true)
+            .set_enabled(view.owner.clone(), true)
             .await
             .unwrap();
         app.wait_until(Status::Connected).await;
@@ -663,7 +672,7 @@ fn an_unreadable_plugin_stops_is_listed_and_can_be_deleted() {
         assert!(app.h.all().await.connectors.is_empty(), "it goes on");
         assert!(listed.plugins.is_empty());
         assert_eq!(listed.unreadable[0].dir.as_deref(), Some("docs"));
-        app.editor().delete(id(&view).into()).await.unwrap();
+        app.editor().delete(view.owner.clone(), None).await.unwrap();
         assert!(app.editor().list().await.unwrap().unreadable.is_empty());
         assert!(app.h.vault.is_empty());
     });

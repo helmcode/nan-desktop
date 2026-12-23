@@ -10,10 +10,12 @@ use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager as _, State};
 use tauri_plugin_dialog::DialogExt;
 
+use super::diff::Review;
 use super::editor::{
-    ConnectorSaved, Editor, Listed, Owner, Piece, Plugins, SkillChange, View, blocking,
+    ConnectorSaved, Editor, InProject, Listed, Owner, Piece, Plugins, SkillChange, View, blocking,
 };
 use super::manifest::PLUGIN_JSON;
+use super::project::{self, Place};
 use super::{PluginError, invalid, store};
 use crate::connectors::manager::{Manager, SaveRequest};
 use crate::skills::{BundleFile, SkillInput, import};
@@ -54,15 +56,41 @@ pub struct ById {
 }
 
 #[derive(Deserialize)]
+pub struct ByOwner {
+    owner: Owner,
+}
+
+#[derive(Deserialize)]
+pub struct InProjects {
+    projects: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ToReview {
+    project: String,
+    dir: String,
+}
+
+#[derive(Deserialize)]
+pub struct Approve {
+    project: String,
+    dir: String,
+    /// Of the files that were on screen.
+    sha256: String,
+}
+
+#[derive(Deserialize)]
 pub struct Commit {
     id: String,
     name: String,
     description: String,
+    /// The app, without one.
+    project: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct Update {
-    id: String,
+    owner: Owner,
     base: String,
     name: String,
     description: String,
@@ -124,14 +152,58 @@ pub struct RemovePiece {
 }
 
 #[derive(Deserialize)]
+pub struct Delete {
+    owner: Owner,
+    /// The content hash on screen, which a project plugin must still have.
+    base: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct SetEnabled {
-    id: String,
+    owner: Owner,
     enabled: bool,
 }
 
 #[tauri::command]
 pub async fn plugins_list(manager: Running<'_>, plugins: Edits<'_>) -> Result<Listed, PluginError> {
     editor(&manager, &plugins).list().await
+}
+
+/// The plugins of the projects of the request that have a folder.
+#[tauri::command]
+pub async fn plugins_in_projects(
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: InProjects,
+) -> Result<Vec<InProject>, PluginError> {
+    let editor = editor(&manager, &plugins);
+    editor.in_projects(request.projects).await
+}
+
+#[tauri::command]
+pub async fn plugins_review(
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: ToReview,
+) -> Result<Review, PluginError> {
+    let editor = editor(&manager, &plugins);
+    editor.review(request.project, request.dir).await
+}
+
+#[tauri::command]
+pub async fn plugins_approve(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: Approve,
+) -> Result<View, PluginError> {
+    let Approve {
+        project,
+        dir,
+        sha256,
+    } = request;
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.approve(project, dir, sha256).await)
 }
 
 #[tauri::command]
@@ -171,9 +243,11 @@ pub async fn plugins_draft_commit(
         id,
         name,
         description,
+        project,
     } = request;
     let editor = editor(&manager, &plugins);
-    changed(&app, editor.commit_draft(&id, name, description).await)
+    let made = editor.commit_draft(&id, name, description, project).await;
+    changed(&app, made)
 }
 
 #[tauri::command]
@@ -184,13 +258,13 @@ pub async fn plugins_update(
     request: Update,
 ) -> Result<View, PluginError> {
     let Update {
-        id,
+        owner,
         base,
         name,
         description,
     } = request;
     let editor = editor(&manager, &plugins);
-    changed(&app, editor.describe(id, base, name, description).await)
+    changed(&app, editor.describe(owner, base, name, description).await)
 }
 
 #[tauri::command]
@@ -314,7 +388,10 @@ pub async fn plugins_set_enabled(
     request: SetEnabled,
 ) -> Result<(), PluginError> {
     let editor = editor(&manager, &plugins);
-    changed(&app, editor.set_enabled(request.id, request.enabled).await)
+    changed(
+        &app,
+        editor.set_enabled(request.owner, request.enabled).await,
+    )
 }
 
 #[tauri::command]
@@ -322,17 +399,24 @@ pub async fn plugins_delete(
     app: AppHandle,
     manager: Running<'_>,
     plugins: Edits<'_>,
-    request: ById,
+    request: Delete,
 ) -> Result<(), PluginError> {
-    changed(&app, editor(&manager, &plugins).delete(request.id).await)
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.delete(request.owner, request.base).await)
 }
 
 /// Show the folder of a plugin in the file manager.
 #[tauri::command]
-pub async fn plugins_reveal(app: AppHandle, request: ById) -> Result<(), PluginError> {
+pub async fn plugins_reveal(app: AppHandle, request: ByOwner) -> Result<(), PluginError> {
     let realm = crate::realm::active_dir(&app).map_err(|_| PluginError::NotFound)?;
     blocking(move || {
-        let folder = store::folder_of(&store::dir_in(&realm), &request.id)?;
+        let folder = match &request.owner {
+            Owner::App { id } => store::folder_of(&store::dir_in(&realm), id)?,
+            Owner::Project { project, dir } => {
+                project::folder_of(&Place::of(&realm, project)?, dir)?
+            }
+            Owner::Draft { .. } => return Err(PluginError::NotFound),
+        };
         crate::preview::os_reveal(&folder).map_err(|_| PluginError::Io)
     })
     .await

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{file, sample, skill_md};
-use crate::plugins::folder::{self, Audience, Contents, Edit};
+use crate::plugins::folder::{self, Audience, Contents, Edit, Leftover};
 use crate::plugins::manifest::Manifest;
 use crate::plugins::{MAX_PLUGIN_BYTES, PluginError};
 use crate::skills::BundleFile;
@@ -285,11 +285,11 @@ fn a_replacement_that_fails_leaves_the_previous_plugin() {
     edit.manifest.describe("Other", None);
     let next = edit.build(Audience::Own).unwrap();
 
-    let stale = folder::replace(tmp.path(), "p", "other hash", &next, &[], ok);
+    let stale = folder::replace(tmp.path(), "p", "other hash", &next, &[], "", ok);
     assert_eq!(stale, Err(PluginError::Stale));
     assert_eq!(read(tmp.path()).unwrap(), before);
 
-    let last = folder::replace(tmp.path(), "p", &before.hash, &next, &[], || {
+    let last = folder::replace(tmp.path(), "p", &before.hash, &next, &[], "", || {
         assert_eq!(read(tmp.path()).unwrap(), next);
         Err(PluginError::Io)
     });
@@ -297,7 +297,7 @@ fn a_replacement_that_fails_leaves_the_previous_plugin() {
     assert_eq!(read(tmp.path()).unwrap(), before);
     assert_eq!(names(tmp.path()), ["p"]);
 
-    folder::replace(tmp.path(), "p", &before.hash, &next, &[], ok).unwrap();
+    folder::replace(tmp.path(), "p", &before.hash, &next, &[], "", ok).unwrap();
     assert_eq!(read(tmp.path()).unwrap(), next);
     assert_eq!(names(tmp.path()), ["p"]);
 }
@@ -312,7 +312,7 @@ fn a_replacement_keeps_the_quarantine_of_the_files_that_had_it() {
     let mut edit = before.edit();
     edit.set_skill("mine", vec![file("SKILL.md", skill_md("mine"))]);
     let next = edit.build(Audience::Own).unwrap();
-    folder::replace(tmp.path(), "p", &before.hash, &next, &[], ok).unwrap();
+    folder::replace(tmp.path(), "p", &before.hash, &next, &[], "", ok).unwrap();
     let marked = |path: &str| is_quarantined(&tmp.path().join("p").join(path));
     assert!(marked("skills/triage/SKILL.md"));
     assert!(!marked("skills/mine/SKILL.md"));
@@ -346,7 +346,10 @@ fn recovery_puts_back_a_folder_set_aside_and_only_cleans_its_own() {
     ] {
         std::fs::create_dir(at(name)).unwrap();
     }
-    folder::recover(tmp.path(), |dir| dir == "p");
+    folder::recover(tmp.path(), |dir, _, _| match dir {
+        "p" => Leftover::Restore,
+        _ => Leftover::Remove,
+    });
     assert_eq!(read(tmp.path()).unwrap(), before);
     assert_eq!(names(tmp.path()), [".git", ".tmp-mine", "p"]);
 }

@@ -3,16 +3,45 @@ use std::path::{Path, PathBuf};
 use super::fault::{self, Fault};
 use super::{connector, file, sample, skill_md};
 use crate::plugins::PluginError;
-use crate::plugins::folder::{Audience, Edit};
+use crate::plugins::folder::{self, Audience, Edit};
 use crate::plugins::manifest::{ConnectorSpec, Manifest};
 use crate::plugins::project::{self, Found, Place, Record, Status};
-use crate::plugins::store::{self, Plugin};
+use crate::plugins::store::{self, Plugin, State};
 use crate::skills::BundleFile;
+use crate::skills::SkillError;
 use crate::skills::scope::Scope;
+use crate::skills::store::Quarantine;
 use crate::tools::grants::{self, Grant, GrantScope};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
-const PROFILE: &str = "nan";
+pub const PROFILE: &str = "nan";
+
+/// Make `folder` the one of the project `project` in the account of `realm`.
+pub fn link(realm: &Path, project: &str, folder: &Path) -> Scope {
+    let id = format!("grant-{project}");
+    let mut store = grants::load_or_seed(realm).unwrap();
+    store.grants.retain(|grant| grant.id != id);
+    store.grants.push(Grant {
+        id: id.clone(),
+        profile_id: PROFILE.into(),
+        canonical_path: folder.to_path_buf(),
+        granted_at: "2026-01-01".into(),
+        scope: GrantScope::Folder,
+    });
+    grants::save(realm, &store).unwrap();
+    let conn = crate::chat_store::open_db(realm).unwrap();
+    crate::projects::resolve_folder(realm, &conn, PROFILE, project).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO project_folders (profile_id, project_id, grant_id)
+         VALUES (?1, ?2, ?3)",
+        [PROFILE, project, &id],
+    )
+    .unwrap();
+    Scope {
+        project_id: project.into(),
+        grant_id: Some(id),
+    }
+}
 
 /// An account and, next to its data, the folder of one of its projects.
 pub struct Fixture {
@@ -49,29 +78,7 @@ impl Fixture {
 
     /// The scope of a chat in the project `project` with `folder` as its own.
     pub fn scope(&self, project: &str, folder: &Path) -> Scope {
-        let id = format!("grant-{project}");
-        let mut store = grants::load_or_seed(&self.realm).unwrap();
-        store.grants.retain(|grant| grant.id != id);
-        store.grants.push(Grant {
-            id: id.clone(),
-            profile_id: PROFILE.into(),
-            canonical_path: folder.to_path_buf(),
-            granted_at: "2026-01-01".into(),
-            scope: GrantScope::Folder,
-        });
-        grants::save(&self.realm, &store).unwrap();
-        let conn = crate::chat_store::open_db(&self.realm).unwrap();
-        crate::projects::resolve_folder(&self.realm, &conn, PROFILE, project).unwrap();
-        conn.execute(
-            "INSERT OR REPLACE INTO project_folders (profile_id, project_id, grant_id)
-             VALUES (?1, ?2, ?3)",
-            [PROFILE, project, &id],
-        )
-        .unwrap();
-        Scope {
-            project_id: project.into(),
-            grant_id: Some(id),
-        }
+        link(&self.realm, project, folder)
     }
 
     /// Put the plugin `edit` in the project, as another person would.
@@ -503,6 +510,504 @@ fn a_project_that_is_deleted_takes_only_its_own_states() {
     assert!(f.approved().is_empty());
     assert_eq!(project::approved(&f.realm, &other, 1).unwrap().0.len(), 1);
     assert!(f.dir("issues").join("plugin.json").is_file());
+}
+
+// ------------------------------------------------------------- by the app --
+
+fn create(f: &Fixture, name: &str, edit: Edit) -> Result<Plugin, PluginError> {
+    let none = Quarantine::Paths(&[]);
+    project::create(&f.realm, &f.place(), name, edit, State::new(5), none)
+}
+
+/// Rename the plugin `dir`, as it was at `base`.
+fn rename(f: &Fixture, place: &Place, dir: &str, base: &str) -> Result<Plugin, PluginError> {
+    let change = |edit: &mut Edit, _: &mut State| {
+        edit.manifest.describe("Renamed", None);
+        Ok(())
+    };
+    project::update(&f.realm, place, dir, base, 9, change, || Ok(())).map(|(_, plugin)| plugin)
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_plugin_made_here_is_approved_and_takes_no_used_name() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    legacy(&f, "docs-2", true);
+    // One whose folder is away: its state waits for it.
+    f.add("docs-3", sample());
+    let away = f.approve("docs-3");
+    std::fs::remove_dir_all(f.dir("docs-3")).unwrap();
+
+    let made = create(&f, "Docs", sample()).unwrap();
+    assert_eq!(made.sidecar.dir, "docs-4");
+    let found = f.find("docs-4");
+    assert_eq!(found.status, Status::Approved);
+    let record = found.record.unwrap();
+    assert!(record.state.enabled);
+    assert_eq!(record.state, made.sidecar.state);
+    assert_ne!(id_of(&record), id_of(&away));
+    assert!(project::approved_copy(&f.realm, &record).is_some());
+    // Nobody else has approved it.
+    let other = Fixture::new();
+    let place = Place {
+        root: f.root.clone(),
+        ..other.place()
+    };
+    let seen = project::inspect(&other.realm, &place, "docs-4", 1).unwrap();
+    assert_eq!(seen.status, Status::New);
+}
+
+#[test]
+fn a_plugin_with_a_secret_is_not_written_to_the_project() {
+    let f = Fixture::new();
+    let mut edit = sample();
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let text = format!("{}token {secret}\n", skill_md("triage"));
+    edit.set_skill("triage", vec![file("SKILL.md", text)]);
+    let made = create(&f, "Docs", edit);
+    assert!(
+        matches!(
+            made,
+            Err(PluginError::Skill {
+                error: SkillError::SecretDetected { .. },
+                ..
+            })
+        ),
+        "{made:?}"
+    );
+    assert!(entries(&f.root.join(".nan/plugins")).is_empty());
+}
+
+#[test]
+fn an_edit_approves_its_result_only_over_what_was_approved() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    let hash = f.find("docs").contents.hash;
+    assert_eq!(
+        rename(&f, &f.place(), "docs", &hash),
+        Err(PluginError::Stale),
+        "never approved"
+    );
+    let id = id_of(&f.approve("docs")).to_owned();
+    assert_eq!(
+        rename(&f, &f.place(), "docs", "old"),
+        Err(PluginError::Stale)
+    );
+    let edited = rename(&f, &f.place(), "docs", &hash).unwrap();
+    let found = f.find("docs");
+    assert_eq!(found.status, Status::Approved);
+    assert_eq!(found.contents, edited.contents);
+    assert_eq!(found.contents.manifest.name, "Renamed");
+    assert_eq!(id_of(found.record.as_ref().unwrap()), id);
+
+    std::fs::write(f.dir("docs").join("notes.md"), "x").unwrap();
+    let hash = f.find("docs").contents.hash;
+    assert_eq!(
+        rename(&f, &f.place(), "docs", &hash),
+        Err(PluginError::Stale),
+        "changed by someone else"
+    );
+    assert_eq!(f.status("docs"), Status::Changed);
+    assert!(f.dir("docs").join("notes.md").is_file());
+}
+
+#[test]
+fn an_edit_that_stops_half_way_loses_nothing() {
+    let start = || {
+        let f = Fixture::new();
+        f.add("docs", sample());
+        f.approve("docs");
+        let before = f.find("docs");
+        (f, before)
+    };
+    let count = {
+        let (f, before) = start();
+        let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
+        fault::with(Fault::Fails(usize::MAX, usize::MAX), edit).1
+    };
+    for at in 0..count {
+        for fault in [Fault::Fails(at, at), Fault::Dies(at)] {
+            let (f, before) = start();
+            let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
+            let (done, _) = fault::with(fault, edit);
+            // Opening the project again undoes what was left.
+            let (listed, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
+            assert_eq!((listed.len(), refused.len()), (1, 0), "{at}");
+            let after = &listed[0];
+            assert_eq!(entries(&f.root.join(".nan/plugins")), ["docs"], "{at}");
+            if after.contents == before.contents {
+                assert_eq!(after.status, Status::Approved, "{at}");
+                assert!(!matches!(done, Some(Ok(_))), "{at}");
+            } else {
+                assert_eq!(after.contents.manifest.name, "Renamed");
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_takes_the_folder_and_the_state_and_leaves_the_credentials_to_the_sweep() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    let base = f.find("docs").contents.hash;
+    let delete = || project::delete(&f.realm, &f.place(), "docs", &base, 1, |_| Ok(()));
+    assert_eq!(delete(), Err(PluginError::Stale), "never approved");
+    let id = id_of(&f.approve("docs")).to_owned();
+    std::fs::write(f.dir("docs").join("notes.md"), "x").unwrap();
+    assert_eq!(delete(), Err(PluginError::Stale), "not what was approved");
+    std::fs::remove_file(f.dir("docs").join("notes.md")).unwrap();
+    delete().unwrap();
+    assert!(entries(&f.root.join(".nan/plugins")).is_empty());
+    assert!(entries(&f.plugins().join(".nan/projects")).is_empty());
+    assert_eq!(f.swept(), [id]);
+    assert_eq!(delete(), Err(PluginError::NotFound));
+}
+
+#[test]
+fn a_deletion_whose_credentials_stay_brings_the_plugin_back_as_it_was() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    f.approve("docs");
+    let before = f.find("docs");
+    let refused = project::delete(
+        &f.realm,
+        &f.place(),
+        "docs",
+        &before.contents.hash,
+        1,
+        |defs| {
+            assert_eq!(defs.len(), 1);
+            Err(PluginError::Vault)
+        },
+    );
+    assert_eq!(refused, Err(PluginError::Vault));
+    assert_eq!(f.find("docs"), before);
+}
+
+#[test]
+fn a_deletion_that_stops_never_leaves_a_plugin_without_its_credentials() {
+    for step in 0.. {
+        let f = Fixture::new();
+        f.add("docs", sample());
+        f.approve("docs");
+        let base = f.find("docs").contents.hash;
+        let mut forgotten = false;
+        let (_, steps) = fault::with(Fault::Dies(step), || {
+            project::delete(&f.realm, &f.place(), "docs", &base, 1, |_| {
+                forgotten = true;
+                Ok(())
+            })
+        });
+        if steps <= step {
+            break;
+        }
+        // It is gone, or it is what the person had approved, whose connector
+        // says that its credentials are missing if they are.
+        let (listed, _) = project::list(&f.realm, &f.place(), 1).unwrap();
+        for one in &listed {
+            let whole = one.status == Status::Approved || forgotten;
+            assert!(whole && one.contents.hash == base, "{step}");
+        }
+    }
+}
+
+#[test]
+fn a_deletion_that_is_refused_and_cannot_be_undone_keeps_the_credentials() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    f.approve("docs");
+    let before = f.find("docs");
+    let refused = || {
+        let base = &before.contents.hash;
+        project::delete(&f.realm, &f.place(), "docs", base, 1, |_| {
+            // The state cannot go back to a name that is a folder.
+            std::fs::create_dir_all(f.state_file().join("x")).unwrap();
+            Err(PluginError::Vault)
+        })
+    };
+    assert_eq!(refused(), Err(PluginError::Vault));
+    std::fs::remove_dir_all(f.state_file()).unwrap();
+    assert!(f.swept().is_empty());
+    assert_eq!(f.find("docs"), before);
+    let base = &before.contents.hash;
+    project::delete(&f.realm, &f.place(), "docs", base, 1, |_| Ok(())).unwrap();
+    assert!(entries(&f.plugins().join(".nan/projects")).is_empty());
+}
+
+#[test]
+fn an_edit_that_fails_and_cannot_be_undone_never_loses_the_original() {
+    let start = || {
+        let f = Fixture::new();
+        f.add("docs", sample());
+        f.approve("docs");
+        let before = f.find("docs");
+        (f, before)
+    };
+    let mut undone = 0;
+    for first in 0.. {
+        let mut steps = first;
+        for second in first + 1.. {
+            let (f, before) = start();
+            let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
+            let (done, count) = fault::with(Fault::Fails(first, second), edit);
+            steps = count;
+            if count <= second {
+                break;
+            }
+            let (listed, _) = project::list(&f.realm, &f.place(), 1).unwrap();
+            assert_eq!(
+                entries(&f.root.join(".nan/plugins")),
+                ["docs"],
+                "{first} {second}"
+            );
+            let after = &listed[0];
+            if matches!(done, Some(Ok(_))) {
+                assert_eq!(after.contents.manifest.name, "Renamed", "{first} {second}");
+            } else {
+                assert_eq!(after.contents, before.contents, "{first} {second}");
+                undone += 1;
+            }
+        }
+        if steps <= first {
+            break;
+        }
+    }
+    assert!(undone > 0);
+}
+
+#[test]
+fn another_account_waits_for_an_edit_to_end() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    f.approve("docs");
+    let base = f.find("docs").contents.hash;
+    let (other, place) = (f.realm.with_file_name("other"), f.place());
+    let (send, listed) = std::sync::mpsc::channel();
+    let wait = std::time::Duration::from_millis(200);
+    let mut reader = None;
+    project::update(
+        &f.realm,
+        &f.place(),
+        "docs",
+        &base,
+        1,
+        |edit, _| {
+            edit.manifest.describe("Renamed", None);
+            Ok(())
+        },
+        || {
+            reader = Some(std::thread::spawn(move || {
+                let _ = send.send(project::list(&other, &place, 1));
+            }));
+            assert!(listed.recv_timeout(wait).is_err());
+            Ok(())
+        },
+    )
+    .unwrap();
+    let (found, _) = listed.recv().unwrap().unwrap();
+    assert_eq!(found[0].contents.manifest.name, "Renamed");
+    reader.unwrap().join().unwrap();
+}
+
+#[test]
+fn another_account_never_undoes_an_edit_that_was_saved() {
+    let mut left = 0;
+    for step in 0.. {
+        let f = Fixture::new();
+        f.add("docs", sample());
+        f.approve("docs");
+        let before = f.find("docs");
+        let other = f.realm.with_file_name("other");
+        project::list(&other, &f.place(), 1).unwrap();
+        project::approve(&other, &f.place(), "docs", &before.sha256, 1).unwrap();
+        let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
+        let (done, steps) = fault::with(Fault::Fails(step, step), edit);
+        if steps <= step {
+            break;
+        }
+        let parent = f.root.join(".nan/plugins");
+        let aside = entries(&parent).iter().any(|name| name.starts_with(".old"));
+        if matches!(done, Some(Ok(_))) && aside {
+            left += 1;
+            project::list(&other, &f.place(), 1).unwrap();
+            assert_eq!(entries(&parent).len(), 2, "{step}");
+            assert_eq!(f.find("docs").contents.manifest.name, "Renamed", "{step}");
+            assert_eq!(f.status("docs"), Status::Approved, "{step}");
+            project::list(&f.realm, &f.place(), 1).unwrap();
+            assert_eq!(entries(&parent), ["docs"], "{step}");
+        }
+    }
+    assert!(left > 0);
+}
+
+#[test]
+fn only_the_plugin_that_was_on_screen_is_deleted() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    f.approve("docs");
+    let seen = f.find("docs").contents.hash;
+    let delete = |base: &str| project::delete(&f.realm, &f.place(), "docs", base, 1, |_| Ok(()));
+    rename(&f, &f.place(), "docs", &seen).unwrap();
+    assert_eq!(delete(&seen), Err(PluginError::Stale));
+    assert_eq!(f.status("docs"), Status::Approved);
+    delete(&f.find("docs").contents.hash).unwrap();
+}
+
+#[test]
+fn a_deletion_brings_the_state_back_without_writing_it() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    f.approve("docs");
+    let before = f.find("docs");
+    let state = f.state_file();
+    let refused = project::delete(
+        &f.realm,
+        &f.place(),
+        "docs",
+        &before.contents.hash,
+        1,
+        |_| {
+            assert!(!state.exists() && state.with_file_name("deleted.json").exists());
+            Err(PluginError::Vault)
+        },
+    );
+    assert_eq!(refused, Err(PluginError::Vault));
+    assert_eq!(f.find("docs"), before);
+    assert!(!state.with_file_name("deleted.json").exists());
+}
+
+#[test]
+fn another_project_never_loses_a_plugin_that_was_being_edited() {
+    let f = Fixture::new();
+    f.add("docs", sample());
+    f.approve("docs");
+    let before = f.find("docs");
+    let parent = f.root.join(".nan/plugins");
+    folder::set_aside(&parent, "docs", "").unwrap().unwrap();
+    assert!(entries(&parent).iter().all(|name| name != "docs"));
+    let other = Place {
+        project: "p2".into(),
+        ..f.place()
+    };
+    let (listed, _) = project::list(&f.realm, &other, 1).unwrap();
+    assert_eq!(listed[0].status, Status::New);
+    assert_eq!(f.find("docs"), before);
+}
+
+#[test]
+fn the_folder_of_a_plugin_is_one_of_the_project() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.dir("broken")).unwrap();
+    let folder = |dir: &str| project::folder_of(&f.place(), dir);
+    assert_eq!(folder("broken"), Ok(f.dir("broken")));
+    for dir in ["..", "../plugins", "", ".", "/", "other", "broken/x"] {
+        assert_eq!(folder(dir), Err(PluginError::NotFound), "{dir}");
+    }
+}
+
+#[test]
+fn a_skill_of_the_project_moves_only_when_it_is_edited_or_deleted() {
+    let f = Fixture::new();
+    let place = legacy(&f, "deploy", false);
+    let found = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+    assert_eq!(found.status, Status::Approved);
+    let edited = rename(&f, &place, "deploy", &found.contents.hash).unwrap();
+    assert!(!edited.sidecar.state.enabled, "it keeps its switch");
+    assert!(!f.root.join(".nan/skills/deploy").exists());
+    let after = f.find("deploy");
+    assert_eq!(after.status, Status::Approved);
+    assert_eq!(after.origin, project::Origin::Plugins);
+    assert_eq!(after.contents.skills[0].name, "deploy");
+    assert_eq!(
+        std::fs::read_to_string(f.dir("deploy").join("skills/deploy/references/a.md")).unwrap(),
+        "A"
+    );
+
+    let place = legacy(&f, "ship", true);
+    let found = project::inspect(&f.realm, &place, "ship", 1).unwrap();
+    let base = &found.contents.hash;
+    project::delete(&f.realm, &place, "ship", base, 1, |_| Ok(())).unwrap();
+    assert!(!f.root.join(".nan/skills/ship").exists());
+}
+
+#[test]
+fn a_skill_that_changes_while_it_moves_stays_where_it_was() {
+    let f = Fixture::new();
+    let place = legacy(&f, "deploy", true);
+    let found = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+    let file = f.root.join(".nan/skills/deploy/references/a.md");
+    let moved = project::update(
+        &f.realm,
+        &place,
+        "deploy",
+        &found.contents.hash,
+        2,
+        |_, _| Ok(()),
+        || {
+            std::fs::write(&file, "B").unwrap();
+            Ok(())
+        },
+    );
+    assert_eq!(moved.map(drop), Err(PluginError::Stale));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "B");
+    assert!(!f.dir("deploy").exists());
+}
+
+#[test]
+fn a_skill_whose_move_is_interrupted_is_in_one_of_the_two_folders() {
+    for step in 0.. {
+        let f = Fixture::new();
+        let place = legacy(&f, "deploy", true);
+        let base = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+        let base = base.contents.hash;
+        let (_, steps) = fault::with(Fault::Dies(step), || rename(&f, &place, "deploy", &base));
+        if steps <= step {
+            break;
+        }
+        let (listed, refused) = project::list(&f.realm, &place, 1).unwrap();
+        assert_eq!((listed.len(), refused.len()), (1, 0), "{step}");
+        let left = [".nan/plugins", ".nan/skills"].map(|dir| entries(&f.root.join(dir)));
+        assert!(left.concat().iter().all(|name| name == "deploy"), "{step}");
+    }
+}
+
+#[test]
+fn a_skill_whose_move_fails_and_cannot_be_undone_is_still_the_approved_one() {
+    let mut undone = 0;
+    for first in 0.. {
+        let mut steps = first;
+        for second in first + 1.. {
+            let f = Fixture::new();
+            let place = legacy(&f, "deploy", true);
+            let before = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+            let edit = || rename(&f, &place, "deploy", &before.contents.hash);
+            let (done, count) = fault::with(Fault::Fails(first, second), edit);
+            steps = count;
+            if count <= second {
+                break;
+            }
+            project::list(&f.realm, &place, 1).unwrap();
+            let after = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+            assert_eq!(after.status, Status::Approved, "{first} {second}");
+            if matches!(done, Some(Err(_))) {
+                assert_eq!(after.contents, before.contents, "{first} {second}");
+                undone += 1;
+            }
+        }
+        if steps <= first {
+            break;
+        }
+    }
+    assert!(undone > 0);
 }
 
 // ---------------------------------------------------------- .nan/skills --
