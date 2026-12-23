@@ -23,6 +23,7 @@ use crate::connectors::manager::{Manager, RealmRef, SaveRequest, Scope, TestResu
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorView};
 use crate::connectors::secrets::{self, Secrets};
 use crate::connectors::validate::{self, Draft, Invalid};
+use crate::skills::context::PROJECT_PREFIX;
 use crate::skills::store::{FileEntry, Quarantine, quarantined_paths};
 use crate::skills::{
     BundleFile, SKILL_MD, SkillError, SkillInput, edit as skill, layout, now_millis,
@@ -64,6 +65,8 @@ pub struct View {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SkillView {
+    /// What a chat picks it by. One of a plugin that is not in use may have none.
+    pub id: Option<String>,
     pub name: String,
     pub title: String,
     pub description: String,
@@ -72,9 +75,10 @@ pub struct SkillView {
     pub files: Vec<FileEntry>,
 }
 
-impl From<SkillPiece> for SkillView {
-    fn from(piece: SkillPiece) -> Self {
+impl SkillView {
+    fn new(piece: SkillPiece, id: Option<String>) -> Self {
         Self {
+            id,
             name: piece.name,
             title: piece.title,
             description: piece.description,
@@ -466,6 +470,16 @@ impl<'a> Editor<'a> {
             };
         };
         let named = !matches!(owner, Owner::Draft { .. });
+        let prefix = match owner {
+            Owner::Project { .. } => PROJECT_PREFIX,
+            Owner::App { .. } | Owner::Draft { .. } => "",
+        };
+        let skills = contents.skills.into_iter().map(|piece| {
+            let state = sidecar.state.skills.get(&piece.name);
+            let id = state.map(|skill| format!("{prefix}{}", skill.id));
+            SkillView::new(piece, id)
+        });
+        let skills = skills.collect();
         View {
             owner,
             base: Some(contents.hash),
@@ -479,7 +493,7 @@ impl<'a> Editor<'a> {
             approval: Status::Approved,
             legacy: false,
             connectors: self.manager.views(&connectors).await,
-            skills: contents.skills.into_iter().map(SkillView::from).collect(),
+            skills,
             created_at: sidecar.state.created_at,
             updated_at: sidecar.state.updated_at,
         }

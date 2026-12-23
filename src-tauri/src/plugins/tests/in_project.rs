@@ -11,6 +11,7 @@ use crate::plugins::PluginError;
 use crate::plugins::editor::{InProject, Owner, View};
 use crate::plugins::folder::Audience;
 use crate::plugins::project::Status;
+use crate::plugins::runtime::{Installed, ReplyPlugins};
 use crate::profile::{self, BoundUser};
 
 /// The editor of an account with the projects `web`, which has a folder, and
@@ -202,6 +203,31 @@ fn a_project_plugin_is_edited_switched_and_deleted_like_the_others() {
         assert!(!site.dir("docs").exists());
         assert!(site.app.h.vault.is_empty());
         assert!(site.app.h.all().await.connectors.is_empty());
+    });
+}
+
+#[test]
+fn a_chat_can_pick_a_skill_by_the_id_that_its_screen_has() {
+    let site = Site::new();
+    run(async {
+        let editor = site.app.editor();
+        for project in [None, Some("web".to_owned())] {
+            let empty = editor.open_draft().await.unwrap();
+            let view = site.app.write(&empty, None, "Triage").await;
+            let Owner::Draft { id } = &view.owner else {
+                panic!("a draft");
+            };
+            let made = editor.commit_draft(id, "Notes".into(), String::new(), project.clone());
+            let id = made.await.unwrap().skills[0].id.clone().unwrap();
+
+            let realm = site.app.h.realm_a.path();
+            let there = project.and_then(|id| {
+                let scope = link(realm, &id, &site.root);
+                Installed::project(realm, PROFILE, &scope)
+            });
+            let reply = ReplyPlugins::of(&Installed::app(realm), there.as_ref());
+            assert_eq!(reply.pick(&id).unwrap().skill.title, "Triage");
+        }
     });
 }
 

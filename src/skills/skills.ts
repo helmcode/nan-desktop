@@ -29,6 +29,9 @@ export type Skill = {
   files?: SkillFileEntry[];
   /** Whether the model is told about the skill. */
   connected?: boolean;
+  /** The plugin it is part of. `title` is null when it would only repeat the
+   *  skill's. */
+  plugin?: { key: string; name: string; title: string | null };
   /** Entries of the folder that do not fit the layout: never read or shared. */
   ignored?: string[];
   /** A record the core could not move into a folder: served read-only. */
@@ -258,11 +261,11 @@ export function fold(text: string): string {
     .toLowerCase();
 }
 
-/** Skills whose title, description or name contain the query. */
+/** Skills whose title, description, name or plugin contain the query. */
 export function filterSkills(skills: readonly Skill[], query: string): Skill[] {
   const q = fold(query.trim());
   if (!q) return [...skills];
-  return skills.filter((skill) => [skill.title, skill.description, skill.name].some((field) => fold(field).includes(q)));
+  return skills.filter((skill) => [skill.title, skill.description, skill.name, skill.plugin?.name ?? ""].some((field) => fold(field).includes(q)));
 }
 
 // ------------------------------------------------------------ validation --

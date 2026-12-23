@@ -200,8 +200,13 @@ import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
 import { LeaveGuardContext } from "./plugins/leaveGuard";
+import { PluginsLink } from "./plugins/PluginsLink";
+import type { PluginRoute } from "./plugins/PluginScreen";
+import { PluginsSettings } from "./plugins/PluginsSettings";
 import { PluginsView } from "./plugins/PluginsView";
-import { usePluginStrings } from "./plugins/strings";
+import { sectionShown } from "./plugins/sections";
+import { PLUGINS_TITLE, usePluginStrings } from "./plugins/strings";
+import { useChatPlugins } from "./plugins/useChatPlugins";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SubagentActivity } from "./subagents/SubagentActivity";
 import { lastReplyId, RESULT_ROLE } from "./subagents/types";
@@ -302,6 +307,7 @@ const SETTINGS_SECTIONS: readonly SettingsPane[] = [
   "language",
   "skills",
   "connectors",
+  "plugins",
   "links",
 ];
 
@@ -324,6 +330,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
       return t.skills.title;
     case "connectors":
       return t.connectors.title;
+    case "plugins":
+      return PLUGINS_TITLE;
     case "links":
       return t.artifacts.links.title;
   }
@@ -347,6 +355,7 @@ function SettingsSectionIcon({ section }: { section: SettingsPane }) {
     case "skills":
       return <IconBolt size={16} />;
     case "connectors":
+    case "plugins":
       return <IconPlug size={16} />;
     case "links":
       return <IconShare size={16} />;
@@ -860,6 +869,8 @@ function ChatShell({
   }, [view]);
   // Which Settings section the surface shows (the sidebar picks it).
   const [settingsSection, setSettingsSection] = useState<SettingsPane>("account");
+  // What the Plugins view opens on; null is its list.
+  const [pluginRoute, setPluginRoute] = useState<PluginRoute | null>(null);
   // R19-A: "Retry" on the main surface's fallback re-mounts it.
   const [surfaceRetry, setSurfaceRetry] = useState(0);
   const [askComputerWide, setAskComputerWide] = useState(false);
@@ -1015,7 +1026,8 @@ function ChatShell({
   const grant = projectSpace.project?.folderGrantId;
   const grantId = grant && selectedFolders.includes(grant) ? grant : null;
   const projectSkills = useProjectSkills(projectId, grantId);
-  const localPicker = useMemo(() => [...projectSkills.skills, ...skills], [projectSkills.skills, skills]);
+  const inChat = useChatPlugins(PLUGINS_UI, projectSpace.project ?? null, grantId !== null);
+  const localPicker = useMemo(() => (PLUGINS_UI ? inChat.skills : [...projectSkills.skills, ...skills]), [inChat.skills, projectSkills.skills, skills]);
   const scopedTeam = useMemo(() => scopedTeamView(teamState.view, projectId), [teamState.view, projectId]);
   const pickerSkills = useMemo(() => [...localPicker, ...usableTeamSkills(scopedTeam)], [localPicker, scopedTeam]);
   const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
@@ -2430,6 +2442,10 @@ function ChatShell({
 
   // Settings opens on a section; `null` opens Account, which is what the
   // menu's own "Settings" entry means.
+  const openPlugins = useCallback((route: PluginRoute | null = null): void => {
+    setPluginRoute(route);
+    setView("plugins");
+  }, []);
   const openSettings = useCallback((target: SettingsSection): void => {
     setSettingsSection(target ?? "account");
     setView("settings");
@@ -2723,10 +2739,11 @@ function ChatShell({
 
   const openSkills = useCallback(
     (form: SkillFormDraft | null): void => {
+      if (PLUGINS_UI && !form) return openPlugins();
       setSkillForm(form);
       openSettings("skills");
     },
-    [openSettings],
+    [openPlugins, openSettings],
   );
 
   // Round 15 (F4): a settled "Save as skill" draft opens the save form once
@@ -3150,16 +3167,8 @@ function ChatShell({
                 </button>
               )}
               {PLUGINS_UI && (
-                <button
-                  type="button"
-                  className={`sidebar-link${view === "plugins" ? " active" : ""}`}
-                  aria-current={view === "plugins" ? "page" : undefined}
-                  title={sidebar.collapsed ? plugins.title : undefined}
-                  onClick={() => setView("plugins")}
-                >
-                  <IconPlug size={16} />
-                  <span className="sidebar-label">{plugins.title}</span>
-                </button>
+                <PluginsLink active={view === "plugins"} collapsed={sidebar.collapsed} toReview={inChat.toReview}
+                  onOpen={() => openPlugins()} />
               )}
               <button type="button"
                 className={`sidebar-link${view === "gallery" ? " active" : ""}`}
@@ -3185,7 +3194,7 @@ function ChatShell({
         </div>
         {view === "settings" ? (
           <nav className="settings-nav" aria-label={t.settings.sections} ref={settingsNavRef}>
-            {SETTINGS_SECTIONS.filter((section) => section !== "links" || artifactsOn).map((section) => (
+            {SETTINGS_SECTIONS.filter((section) => sectionShown(section, PLUGINS_UI) && (section !== "links" || artifactsOn)).map((section) => (
               <button
                 key={section}
                 type="button"
@@ -3382,7 +3391,7 @@ function ChatShell({
         <Gallery profileId={overview.active_profile} chats={conversations} onOpen={openResult}
           onVideo={openVideos} onClose={() => setView("chat")} />
       ) : view === "plugins" && overview.active_profile ? (
-        <PluginsView key={overview.active_profile} onClose={() => setView("chat")}
+        <PluginsView key={overview.active_profile} initial={pluginRoute} onClose={() => setView("chat")}
           onOpenProject={(id) => { setProjectPage(id); setView("projects"); }} />
       ) : view === "projects" && overview.active_profile ? (
         <Projects
@@ -3405,7 +3414,7 @@ function ChatShell({
           })}
           onFile={(path, id) => openResult(id, { kind: "file", ref: path })}
           onVideo={openVideos}
-          onOpenPlugins={() => setView("plugins")}
+          onOpenPlugins={() => openPlugins()}
           onClose={() => setView("chat")}
         />
       ) : view === "videos" ? null : view === "settings" ? (
@@ -3421,6 +3430,8 @@ function ChatShell({
               onNotice={artifactsNotice}
               onSignIn={onSignOut}
             />
+          ) : settingsSection === "plugins" ? (
+            <PluginsSettings onBack={leaveSettings} onOpen={() => openPlugins()} />
           ) : settingsSection === "connectors" ? (
             <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
@@ -3713,7 +3724,8 @@ function ChatShell({
                     hasSkills={pickerSkills.length > 0}
                     activeIndex={pickerActive}
                     onPick={activateSkill}
-                    onCreate={() => openSkills(emptyDraft())}
+                    onCreate={() => (PLUGINS_UI ? openPlugins({ kind: "create", project: null }) : openSkills(emptyDraft()))}
+                    createLabel={PLUGINS_UI ? plugins.create : undefined}
                   />
                 </div>
               )}
@@ -3877,6 +3889,7 @@ function ChatShell({
                   {!editingImage && (
                     <ComposerAddMenu
                       imageMode={imageMode}
+                      plugins={PLUGINS_UI ? { plugins: inChat, onOpen: openPlugins } : undefined}
                       skills={{
                         skills: localPicker,
                         onProjectConnected: projectSkills.approve,

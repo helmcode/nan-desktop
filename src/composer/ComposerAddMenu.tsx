@@ -1,7 +1,8 @@
 // The composer's "+" button. It opens a menu with "Upload image or file",
 // "View skills" (connect or disconnect skills), "Save as skill" (when the
 // chat has something to save), "Create an image" and, when available,
-// "Connectors". While the image mode is on, a chip next to the button
+// "Connectors". With plugins, "Plugins" is there instead of the skills and
+// the connectors. While the image mode is on, a chip next to the button
 // shows it and turns it off with one click. Arrow keys move
 // through the menu; Escape or a click outside closes it.
 
@@ -13,6 +14,7 @@ import { useOutsideClose } from "../intelligence/useOutsideClose";
 import { SkillsSubmenu, type SkillsMenu } from "../skills/SkillsSubmenu";
 import { AddConnectorFromMenu, ConnectorsSubmenu } from "../connectors/ConnectorsSubmenu";
 import type { ConnectorView } from "../connectors/types";
+import { PluginsSubmenu, type PluginsMenu } from "../plugins/PluginsSubmenu";
 import "./composer.css";
 
 export function ComposerAddMenu({
@@ -24,6 +26,7 @@ export function ComposerAddMenu({
   onSaveSkill,
   onToggleImage,
   onManageConnectors,
+  plugins,
 }: {
   /** The composer sends to the image generator. */
   imageMode: boolean;
@@ -39,6 +42,8 @@ export function ComposerAddMenu({
   onToggleImage: () => void;
   /** Opens Settings → Connectors; absent: the menu has no Connectors entry. */
   onManageConnectors?: () => void;
+  /** The Plugins submenu, which takes the place of those of skills and connectors. */
+  plugins?: PluginsMenu;
 }) {
   const t = useT();
   const s = t.composerAdd;
@@ -114,12 +119,20 @@ export function ComposerAddMenu({
             <IconPaperclip size={18} />
             <span>{s.upload}</span>
           </button>
-          <SkillsSubmenu
-            {...skills}
-            disabled={imageMode || uploadOnly}
-            onCreate={choose(skills.onCreate)}
-            onManage={choose(skills.onManage)}
-          />
+          {plugins ? (
+            <PluginsSubmenu
+              plugins={plugins.plugins}
+              disabled={imageMode || uploadOnly}
+              onOpen={(route) => choose(() => plugins.onOpen(route))()}
+            />
+          ) : (
+            <SkillsSubmenu
+              {...skills}
+              disabled={imageMode || uploadOnly}
+              onCreate={choose(skills.onCreate)}
+              onManage={choose(skills.onManage)}
+            />
+          )}
           {onSaveSkill && (
             <button
               type="button"
@@ -143,7 +156,7 @@ export function ComposerAddMenu({
             <IconImage size={18} />
             <span>{s.createImage}</span>
           </button>
-          {onManageConnectors && (
+          {onManageConnectors && !plugins && (
             <ConnectorsSubmenu
               onAdd={choose(() => setConnectorDialog({}))}
               onAuthorize={(connector) => choose(() => setConnectorDialog({ connector }))()}
