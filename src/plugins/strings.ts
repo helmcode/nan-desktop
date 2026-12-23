@@ -11,7 +11,8 @@ const en = {
   everywhere: "In the whole app",
   empty: "You have no plugins yet",
   emptyHint: "Connect a service you already use or create a plugin with your own instructions.",
-  created: (name: string) => `“${name}” is ready to use in your chats.`,
+  created: (name: string, project: string | null) =>
+    project === null ? `“${name}” is ready to use in your chats.` : `“${name}” is ready to use in the project “${project}”.`,
   pieces: (connectors: number, skills: number) =>
     [
       connectors > 0 && (connectors === 1 ? "1 connector" : `${connectors} connectors`),
@@ -24,6 +25,7 @@ const en = {
   authorizeOne: (name: string) => `Authorize ${name}`,
   status: {
     unreadable: "Can't be read",
+    review: "To review",
     off: "Off",
     authorize: (names: readonly string[]) =>
       names.length === 1 ? `${names[0]} needs authorization` : `${names.length} connectors need authorization`,
@@ -51,7 +53,62 @@ const en = {
     leaveBody: "The pieces you added will be lost.",
     leaveConfirm: "Leave",
   },
+  destination: {
+    title: "Where to install it",
+    app: "In the whole app",
+    appHint: "Available in all your chats",
+    project: "In a project",
+    projectHint: "It is saved in its folder and travels with it",
+    noProjects: "You have no projects yet",
+    pick: "Project",
+    choose: "Choose a project",
+    noFolder: "Choose a folder to add plugins",
+    shared:
+      "Anyone who shares the folder will get the plugin and will have to review it. Your credentials are not copied to it.",
+  },
+  project: {
+    title: "Plugins in this project",
+    add: "Add plugin",
+    open: "Open project",
+    openOne: (name: string) => `Open the project ${name}`,
+    failed: "The project's folder can't be read.",
+    everywhere: (count: number) =>
+      count === 1
+        ? "The plugin you have on in the whole app also works here."
+        : `The ${count} plugins you have on in the whole app also work here.`,
+  },
+  review: {
+    more: (count: number) => (count === 1 ? "Show 1 more line" : `Show ${count} more lines`),
+    action: "Review",
+    actionOne: (name: string) => `Review ${name}`,
+    title: (name: string) => `Review “${name}”`,
+    firstTime: "Someone added it to the project's folder. It won't work until you approve it.",
+    changed: "Someone changed it since you approved it. It won't work until you approve it again.",
+    connects: "It will connect to",
+    authorize: "You will have to authorize it",
+    instructions: "Instructions the app will be able to follow",
+    scripts: (count: number) => (count === 1 ? "It includes a script" : `It includes ${count} scripts`),
+    others: "Other files",
+    newAddress: "It now connects to another address",
+    before: "Before",
+    after: "Now",
+    whatChanged: "What changed",
+    unchanged: "Unchanged",
+    change: { new: "New", modified: "Modified", removed: "Removed" },
+    added: "Added: ",
+    taken: "Removed: ",
+    skipped: "Lines without changes",
+    size: (size: string) => `Its content can't be shown (${size})`,
+    sizes: (before: string, after: string) => `Its content can't be shown (${before} → ${after})`,
+    none: "none",
+    footer: "If someone changes the plugin, we'll ask you to review it again.",
+    notNow: "Not now",
+    approve: "Approve plugin",
+    approveChanges: "Approve changes",
+  },
   detail: {
+    leave: "Leave without saving?",
+    leaveBody: "The changes to the name and the description will be lost.",
     edit: "Edit",
     connectors: "Connectors",
     skills: "Skills",
@@ -66,7 +123,12 @@ const en = {
       ].filter(Boolean);
       return `This deletes ${parts.join(", and ")}. It can't be undone.`;
     },
+    /** Added for a plugin in a project. */
+    shared: "It will be deleted from the project's folder, also for anyone who shares it.",
     confirmLabel: "Delete",
+    move: "Edit this plugin?",
+    moveBody: "Anyone using an older version of NaN Desktop will stop seeing this skill.",
+    moveConfirm: "Edit",
   },
   piece: {
     connector: "Connector",
@@ -128,6 +190,8 @@ const en = {
     secret: (path: string) => `“${path}” seems to contain a password or a key. Remove it and try again.`,
     newer: "It was made with a newer version of the app. Update the app to use it.",
     readOnly: "The app does not have permission to write in the plugin's folder.",
+    projectReadOnly: "The project's folder can't be written to.",
+    noFolder: "The project's folder can't be found. Choose it again in the project.",
     missing: "Its folder is missing.",
     damaged: "Some of its files are damaged.",
   },
@@ -144,7 +208,8 @@ const es: typeof en = {
   everywhere: "En toda la app",
   empty: "Aún no tienes plugins",
   emptyHint: "Conecta un servicio que ya uses o crea un plugin con tus propias instrucciones.",
-  created: (name) => `«${name}» ya se puede usar en tus chats.`,
+  created: (name, project) =>
+    project === null ? `«${name}» ya se puede usar en tus chats.` : `«${name}» ya se puede usar en el proyecto «${project}».`,
   pieces: (connectors, skills) =>
     [
       connectors > 0 && (connectors === 1 ? "1 conector" : `${connectors} conectores`),
@@ -157,6 +222,7 @@ const es: typeof en = {
   authorizeOne: (name) => `Autorizar ${name}`,
   status: {
     unreadable: "No se puede leer",
+    review: "Por revisar",
     off: "Desactivado",
     authorize: (names) =>
       names.length === 1 ? `Falta autorizar ${names[0]}` : `Falta autorizar ${names.length} conectores`,
@@ -184,7 +250,62 @@ const es: typeof en = {
     leaveBody: "Se perderán las piezas que has añadido.",
     leaveConfirm: "Salir",
   },
+  destination: {
+    title: "Dónde se instala",
+    app: "En toda la app",
+    appHint: "Disponible en todos tus chats",
+    project: "En un proyecto",
+    projectHint: "Se guarda en su carpeta y viaja con ella",
+    noProjects: "Aún no tienes proyectos",
+    pick: "Proyecto",
+    choose: "Elige un proyecto",
+    noFolder: "Elige una carpeta para añadir plugins",
+    shared:
+      "Quien comparta la carpeta recibirá el plugin y tendrá que revisarlo. Tus credenciales no se copian en ella.",
+  },
+  project: {
+    title: "Plugins de este proyecto",
+    add: "Añadir plugin",
+    open: "Abrir proyecto",
+    openOne: (name) => `Abrir el proyecto ${name}`,
+    failed: "No se puede leer la carpeta del proyecto.",
+    everywhere: (count) =>
+      count === 1
+        ? "Aquí también funciona el plugin que tienes activo en toda la app."
+        : `Aquí también funcionan los ${count} plugins que tienes activos en toda la app.`,
+  },
+  review: {
+    more: (count) => (count === 1 ? "Mostrar 1 línea más" : `Mostrar ${count} líneas más`),
+    action: "Revisar",
+    actionOne: (name) => `Revisar ${name}`,
+    title: (name) => `Revisar «${name}»`,
+    firstTime: "Alguien lo ha añadido a la carpeta del proyecto. No funcionará hasta que lo apruebes.",
+    changed: "Alguien lo ha cambiado desde que lo aprobaste. No funcionará hasta que lo apruebes otra vez.",
+    connects: "Se conectará a",
+    authorize: "Tendrás que autorizarlo",
+    instructions: "Instrucciones que podrá seguir la app",
+    scripts: (count) => (count === 1 ? "Incluye un script" : `Incluye ${count} scripts`),
+    others: "Otros archivos",
+    newAddress: "Ahora se conecta a otra dirección",
+    before: "Antes",
+    after: "Ahora",
+    whatChanged: "Qué ha cambiado",
+    unchanged: "Sin cambios",
+    change: { new: "Nuevo", modified: "Modificado", removed: "Eliminado" },
+    added: "Añadido: ",
+    taken: "Quitado: ",
+    skipped: "Líneas sin cambios",
+    size: (size) => `No se puede mostrar su contenido (${size})`,
+    sizes: (before, after) => `No se puede mostrar su contenido (${before} → ${after})`,
+    none: "nada",
+    footer: "Si alguien cambia el plugin, te pediremos que lo revises otra vez.",
+    notNow: "Ahora no",
+    approve: "Aprobar plugin",
+    approveChanges: "Aprobar cambios",
+  },
   detail: {
+    leave: "¿Salir sin guardar?",
+    leaveBody: "Se perderán los cambios del nombre y la descripción.",
     edit: "Editar",
     connectors: "Conectores",
     skills: "Skills",
@@ -199,7 +320,11 @@ const es: typeof en = {
       const verb = connectors + skills === 1 ? "Se eliminará" : "Se eliminarán";
       return `${verb} ${parts.join(", y ")}. No se puede deshacer.`;
     },
+    shared: "Se borrará de la carpeta del proyecto, también para quien la comparta.",
     confirmLabel: "Eliminar",
+    move: "¿Editar este plugin?",
+    moveBody: "Quien use una versión anterior de NaN Desktop dejará de ver esta skill.",
+    moveConfirm: "Editar",
   },
   piece: {
     connector: "Conector",
@@ -261,6 +386,8 @@ const es: typeof en = {
     secret: (path) => `Parece que «${path}» contiene una contraseña o una clave. Quítala e inténtalo de nuevo.`,
     newer: "Se hizo con una versión más nueva de la app. Actualiza la app para usarlo.",
     readOnly: "La app no tiene permiso para escribir en la carpeta del plugin.",
+    projectReadOnly: "No se puede escribir en la carpeta del proyecto.",
+    noFolder: "No se encuentra la carpeta del proyecto. Vuelve a elegirla en el proyecto.",
     missing: "Falta su carpeta.",
     damaged: "Algunos de sus archivos están dañados.",
   },

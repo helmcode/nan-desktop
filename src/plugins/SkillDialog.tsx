@@ -8,7 +8,6 @@ import { IconFile, IconPlus, IconX } from "../icons";
 import { checkDraft, FOLDER_LIMITS, folderErrorText, skillErrorText } from "../skills/skills";
 import { Dialog } from "./Dialog";
 import { Editable } from "./Editable";
-import { pluginErrorText } from "./errors";
 import { usePluginStrings } from "./strings";
 import { Tabs } from "./Tabs";
 import type { AddedFile, SkillRequest, SkillView } from "./types";
@@ -16,12 +15,15 @@ import type { AddedFile, SkillRequest, SkillView } from "./types";
 export function SkillDialog({
   skill = null,
   onSave,
+  errorText,
   onClose,
 }: {
   /** The skill to edit; without it, the dialog adds one. */
   skill?: SkillView | null;
   /** Resolves to false when the user closed the file dialog. */
   onSave: (request: SkillRequest) => Promise<boolean>;
+  /** Why the core refused. */
+  errorText: (err: unknown) => string;
   onClose: () => void;
 }) {
   const t = useT();
@@ -46,7 +48,7 @@ export function SkillDialog({
     try {
       if (await onSave(request)) return onClose();
     } catch (err) {
-      setError(pluginErrorText(t, p, err));
+      setError(errorText(err));
     }
     setSaving(false);
   };

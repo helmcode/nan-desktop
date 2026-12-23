@@ -3,7 +3,18 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ConnectorSaved, Listed, Owner, PluginView, RemovePiece, SaveConnector, SaveSkill } from "./types";
+import type { Review } from "./review";
+import type {
+  ConnectorSaved,
+  Draft,
+  InProject,
+  Listed,
+  Owner,
+  PluginView,
+  RemovePiece,
+  SaveConnector,
+  SaveSkill,
+} from "./types";
 
 /** Emitted by the core whenever a plugin is created, changed or deleted. */
 export const PLUGINS_CHANGED_EVENT = "plugins://changed";
@@ -12,13 +23,28 @@ export function listPlugins(): Promise<Listed> {
   return invoke<Listed>("plugins_list");
 }
 
+/** The plugins of these projects. One without a folder is left out. */
+export function pluginsInProjects(projects: string[]): Promise<InProject[]> {
+  return invoke<InProject[]>("plugins_in_projects", { request: { projects } });
+}
+
+/** What the plugin `dir` of the project has, to approve it or not. */
+export function reviewPlugin(project: string, dir: string): Promise<Review> {
+  return invoke<Review>("plugins_review", { request: { project, dir } });
+}
+
+/** Approve the plugin with exactly the files that `sha256` covers. */
+export function approvePlugin(project: string, dir: string, sha256: string): Promise<PluginView> {
+  return invoke<PluginView>("plugins_approve", { request: { project, dir, sha256 } });
+}
+
 export function getPlugin(owner: Owner): Promise<PluginView> {
   return invoke<PluginView>("plugins_get", { owner });
 }
 
 /** Start creating a plugin. */
-export function openDraft(): Promise<PluginView> {
-  return invoke<PluginView>("plugins_draft_open");
+export function openDraft(): Promise<Draft> {
+  return invoke<Draft>("plugins_draft_open");
 }
 
 /** Forget a plugin being created, with its credentials. */
@@ -26,12 +52,18 @@ export function discardDraft(id: string): Promise<void> {
   return invoke<void>("plugins_draft_discard", { request: { id } });
 }
 
-export function commitDraft(id: string, name: string, description: string): Promise<PluginView> {
-  return invoke<PluginView>("plugins_draft_commit", { request: { id, name, description } });
+/** Create the plugin in the whole app, or in `project`. */
+export function commitDraft(request: {
+  id: string;
+  name: string;
+  description: string;
+  project: string | null;
+}): Promise<PluginView> {
+  return invoke<PluginView>("plugins_draft_commit", { request });
 }
 
 export function updatePlugin(request: {
-  id: string;
+  owner: Owner;
   base: string;
   name: string;
   description: string;
@@ -52,17 +84,19 @@ export function removePiece(request: RemovePiece): Promise<PluginView> {
   return invoke<PluginView>("plugins_piece_remove", { request });
 }
 
-export function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  return invoke<void>("plugins_set_enabled", { request: { id, enabled } });
+export function setPluginEnabled(owner: Owner, enabled: boolean): Promise<void> {
+  return invoke<void>("plugins_set_enabled", { request: { owner, enabled } });
 }
 
-export function deletePlugin(id: string): Promise<void> {
-  return invoke<void>("plugins_delete", { request: { id } });
+/** Delete the plugin, which must still have the content hash `base` if it is of
+ *  a project. */
+export function deletePlugin(owner: Owner, base: string | null): Promise<void> {
+  return invoke<void>("plugins_delete", { request: { owner, base } });
 }
 
 /** Show the plugin's folder in the file manager. */
-export function revealPlugin(id: string): Promise<void> {
-  return invoke<void>("plugins_reveal", { request: { id } });
+export function revealPlugin(owner: Owner): Promise<void> {
+  return invoke<void>("plugins_reveal", { request: { owner } });
 }
 
 export function onPluginsChanged(handler: () => void): Promise<UnlistenFn> {

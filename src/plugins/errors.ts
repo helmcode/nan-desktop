@@ -3,7 +3,7 @@
 import type { Strings } from "../i18n";
 import { folderErrorText } from "../skills/skills";
 import type { PluginStrings } from "./strings";
-import type { PluginError } from "./types";
+import type { Owner, PluginError } from "./types";
 
 function asPluginError(err: unknown): PluginError | null {
   if (typeof err !== "object" || err === null || !("code" in err)) return null;
@@ -28,7 +28,13 @@ function invalidText(e: PluginStrings["errors"], err: PluginError): string {
   }
 }
 
-export function pluginErrorText(t: Strings, p: PluginStrings, err: unknown): string {
+/** Whether the plugin is no longer the one that was on screen. */
+export function isStale(err: unknown): boolean {
+  return asPluginError(err)?.code === "stale";
+}
+
+/** `scope` is that of the plugin, once it is known. */
+export function pluginErrorText(t: Strings, p: PluginStrings, err: unknown, scope?: Owner["scope"]): string {
   const e = p.errors;
   const core = asPluginError(err);
   switch (core?.code) {
@@ -49,7 +55,9 @@ export function pluginErrorText(t: Strings, p: PluginStrings, err: unknown): str
     case "not_found":
       return e.notFound;
     case "read_only":
-      return e.readOnly;
+      return scope === "project" ? e.projectReadOnly : e.readOnly;
+    case "no_folder":
+      return e.noFolder;
     default:
       return e.generic;
   }

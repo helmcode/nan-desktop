@@ -9,7 +9,6 @@ import { checkForm, EMPTY_FORM, type ConnectorForm, type Invalid, type TestResul
 import { useT } from "../i18n";
 import { Dialog } from "./Dialog";
 import { Editable } from "./Editable";
-import { pluginErrorText } from "./errors";
 import { ServiceList } from "./ServiceList";
 import { usePluginStrings } from "./strings";
 import { Tabs } from "./Tabs";
@@ -24,6 +23,7 @@ export function ConnectorDialog({
   usedBy,
   onSave,
   onSaved,
+  errorText,
   onClose,
 }: {
   /** The connector to edit; without it, the dialog adds one. */
@@ -36,6 +36,8 @@ export function ConnectorDialog({
   usedBy: (url: string) => string | null;
   onSave: (form: ConnectorForm, force: boolean) => Promise<ConnectorSaved>;
   onSaved: (id: string, needsAuthorization: boolean) => void;
+  /** Why the core refused. */
+  errorText: (err: unknown) => string;
   onClose: () => void;
 }) {
   const t = useT();
@@ -94,7 +96,7 @@ export function ConnectorDialog({
 
   const failed = (() => {
     if (!failure) return needsClient && form === initial ? c.authorize.noRegistration : null;
-    if (failure.kind === "refused") return pluginErrorText(t, p, failure.error);
+    if (failure.kind === "refused") return errorText(failure.error);
     if (failure.test.state === "needs_authorization") return c.dialog.needsAuthorization;
     return failure.test.state === "failed" ? c.dialog.failed(c.reason[failure.test.reason]) : null;
   })();

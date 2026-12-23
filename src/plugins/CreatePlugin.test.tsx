@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
@@ -23,7 +23,7 @@ const submit = (name: string) => fireEvent.click(dialog().getByRole("button", { 
 async function open(): Promise<void> {
   render(
     <I18nProvider initial="es">
-      <PluginsView onClose={() => undefined} />
+      <PluginsView onClose={() => undefined} onOpenProject={() => undefined} />
     </I18nProvider>,
   );
   await screen.findByRole("heading", { name: /Aún no tienes plugins|En toda la app/ });
@@ -189,19 +189,35 @@ describe("creating a plugin", () => {
     await waitFor(() => expect(core.draft).toBeNull());
   });
 
+  it("stays on the screen while the plugin is being saved", async () => {
+    let finish = (_: PluginView): void => undefined;
+    fakeCore({}, { plugins_draft_commit: () => new Promise<PluginView>((done) => (finish = done)) });
+    await open();
+    await writeSkill();
+    await waitFor(() => expect(button("Crear plugin").disabled).toBe(false));
+    click("Crear plugin");
+    await waitFor(() => expect(invokedWith("plugins_draft_commit")).toHaveLength(1));
+    click("Volver");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Crear plugin" })).toBeTruthy();
+    await act(async () => finish(plugin()));
+    expect(screen.queryByRole("heading", { level: 1, name: "Crear plugin" })).toBeNull();
+  });
+
   it("discards every draft it opened except the created one", async () => {
     let next = 0;
     const discarded: unknown[] = [];
+    const draft = (n: number) => ({ ...plugin(), scope: "draft", id: `d${n}` });
     fakeCore({}, {
-      plugins_draft_open: () => plugin({ scope: "draft", id: `d${++next}` }),
-      plugins_get: () => plugin({ scope: "draft", id: `d${next}` }),
+      plugins_draft_open: () => draft(++next),
+      plugins_get: () => draft(next),
       plugins_draft_discard: (args) => void discarded.push(args?.request),
     });
     const { CreatePlugin } = await import("./CreatePlugin");
     const view = render(
       <StrictMode>
         <I18nProvider initial="es">
-          <CreatePlugin plugins={[]} onCreated={() => undefined} onCancel={() => undefined} />
+          <CreatePlugin plugins={[]} projects={[]} project={null} onCreated={() => undefined} onCancel={() => undefined} />
         </I18nProvider>
       </StrictMode>,
     );

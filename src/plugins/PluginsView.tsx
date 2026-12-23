@@ -1,31 +1,48 @@
-// The Plugins screen: the installed plugins, one of them, or creating one.
+// The Plugins screen: every installed plugin, one of them, or creating one.
 
-import { useContext, useState } from "react";
+import { useState } from "react";
 import "../connectors/connectors.css";
 import "../skills/skills.css";
-import { CreatePlugin } from "./CreatePlugin";
+import { useProjectLibrary } from "../projects/ProjectProvider";
+import type { Project } from "../projects/store";
 import { InstalledList } from "./InstalledList";
-import { LeaveGuardContext } from "./leaveGuard";
-import { PluginDetail } from "./PluginDetail";
+import { PluginScreen, type PluginRoute } from "./PluginScreen";
 import "./plugins.css";
 import { usePluginStrings } from "./strings";
+import { hasPlugins, projectOf, usable, type PluginView } from "./types";
 import { usePlugins } from "./usePlugins";
 
-type Route = { kind: "list"; created?: string } | { kind: "create" } | { kind: "detail"; id: string; authorize: string | null };
+const NO_PROJECTS: readonly Project[] = [];
 
-export function PluginsView({ onClose }: { onClose: () => void }) {
+export function PluginsView({ onClose, onOpenProject }: { onClose: () => void; onOpenProject: (id: string) => void }) {
   const p = usePluginStrings();
-  const guard = useContext(LeaveGuardContext);
-  const { value: listed, failed, refresh } = usePlugins();
-  const [route, setRoute] = useState<Route>({ kind: "list" });
-  const plugins = listed?.plugins ?? [];
-  const toList = (): void => setRoute({ kind: "list" });
+  const projects = useProjectLibrary()?.projects ?? NO_PROJECTS;
+  const { value: installed, failed, refresh } = usePlugins(projects);
+  const [route, setRoute] = useState<PluginRoute | null>(null);
+  const [created, setCreated] = useState<PluginView | null>(null);
+
+  if (route) {
+    return (
+      <PluginScreen
+        route={route}
+        plugins={installed ? usable(installed) : []}
+        projects={projects}
+        back={p.back}
+        onRoute={setRoute}
+        onDone={(plugin) => {
+          setRoute(null);
+          setCreated(plugin ?? null);
+          void refresh();
+        }}
+      />
+    );
+  }
+
   const create = (
-    <button type="button" className="btn btn-primary" onClick={() => setRoute({ kind: "create" })}>
+    <button type="button" className="btn btn-primary" onClick={() => setRoute({ kind: "create", project: null })}>
       {p.create}
     </button>
   );
-
   const list = () => {
     if (failed) {
       return (
@@ -41,8 +58,8 @@ export function PluginsView({ onClose }: { onClose: () => void }) {
         </>
       );
     }
-    if (!listed) return <p role="status">{p.loading}</p>;
-    if (listed.plugins.length + listed.unreadable.length === 0) {
+    if (!installed) return <p role="status">{p.loading}</p>;
+    if (installed.plugins.length + installed.unreadable.length === 0 && !installed.projects.some(hasPlugins)) {
       return (
         <div className="plugin-empty">
           <h2>{p.empty}</h2>
@@ -53,9 +70,11 @@ export function PluginsView({ onClose }: { onClose: () => void }) {
     }
     return (
       <InstalledList
-        listed={listed}
+        installed={installed}
+        projects={projects}
         refresh={refresh}
-        onOpen={(id, authorize) => setRoute({ kind: "detail", id, authorize })}
+        onRoute={setRoute}
+        onOpenProject={onOpenProject}
       />
     );
   };
@@ -64,41 +83,20 @@ export function PluginsView({ onClose }: { onClose: () => void }) {
     <section className="plugins">
       <div className="plugins-body">
         <div>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => (route.kind === "list" ? onClose() : guard.leave(toList))}
-          >
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
             {p.back}
           </button>
         </div>
-        {route.kind === "create" && (
-          <CreatePlugin
-            plugins={plugins}
-            onCancel={toList}
-            onCreated={(plugin) => {
-              setRoute({ kind: "list", created: plugin.name });
-              void refresh();
-            }}
-          />
+        <div className="plugin-head">
+          <h1>{p.title}</h1>
+          {create}
+        </div>
+        {created && (
+          <p className="skills-notice" role="status">
+            {p.created(created.name, projectOf(created, projects))}
+          </p>
         )}
-        {route.kind === "detail" && (
-          <PluginDetail key={route.id} id={route.id} plugins={plugins} authorize={route.authorize} onDeleted={toList} />
-        )}
-        {route.kind === "list" && (
-          <>
-            <div className="plugin-head">
-              <h1>{p.title}</h1>
-              {create}
-            </div>
-            {route.created !== undefined && (
-              <p className="skills-notice" role="status">
-                {p.created(route.created)}
-              </p>
-            )}
-            {list()}
-          </>
-        )}
+        {list()}
       </div>
     </section>
   );

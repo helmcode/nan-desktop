@@ -12,8 +12,8 @@ export interface PluginDraft {
   /** The draft could not be opened or read. */
   failed: boolean;
   refresh: () => Promise<void>;
-  /** Create the plugin. */
-  commit: (name: string, description: string) => Promise<PluginView>;
+  /** Create the plugin in the whole app, or in `project`. */
+  commit: (name: string, description: string, project: string | null) => Promise<PluginView>;
 }
 
 export function usePluginDraft(): PluginDraft {
@@ -36,8 +36,8 @@ export function usePluginDraft(): PluginDraft {
   const read = useMemo(() => (id === null ? null : () => getPlugin({ scope: "draft", id })), [id]);
   const { value, failed, refresh } = useFresh(read);
   const commit = useCallback(
-    (name: string, description: string) =>
-      id === null ? Promise.reject(new Error("no draft")) : commitDraft(id, name, description),
+    (name: string, description: string, project: string | null) =>
+      id === null ? Promise.reject(new Error("no draft")) : commitDraft({ id, name, description, project }),
     [id],
   );
   return { plugin: value, failed: failed || unopened, refresh, commit };

@@ -1,5 +1,7 @@
 // A value read from the core and read again whenever a plugin or a
-// connector changes. A read that ends after a newer one is dropped.
+// connector changes, and when the user comes back to the window: the files
+// of a project may have changed meanwhile. A read that ends after a newer
+// one is dropped.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onConnectorsChanged } from "../connectors/api";
@@ -33,10 +35,13 @@ export function useFresh<T>(read: (() => Promise<T>) | null): Fresh<T> {
   }, [read]);
 
   useEffect(() => {
-    void refresh();
-    const stops = [onPluginsChanged, onConnectorsChanged].map((on) => on(() => void refresh()));
+    const again = (): void => void refresh();
+    again();
+    window.addEventListener("focus", again);
+    const stops = [onPluginsChanged, onConnectorsChanged].map((on) => on(again));
     return () => {
       seq.current += 1;
+      window.removeEventListener("focus", again);
       for (const stop of stops) void stop.then((off) => off());
     };
   }, [refresh]);

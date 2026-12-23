@@ -1,0 +1,171 @@
+// The rows of installed plugins, of the app or of one project: what each
+// one is made of, its status and its switch. One that has to be approved
+// has "Review" instead, and one that cannot be read, only its folder or, if
+// it is the app's own, deleting it.
+
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { Switch } from "../components/Switch";
+import { ConnectorMark } from "../connectors/ConnectorMark";
+import { awaitsAuthorization } from "../connectors/types";
+import { useT } from "../i18n";
+import { IconPlug, IconWarning } from "../icons";
+import { ConfirmDialog } from "../video/ConfirmDialog";
+import { deletePlugin, revealPlugin, setPluginEnabled } from "./api";
+import { pluginErrorText, unreadableText } from "./errors";
+import type { PluginRoute } from "./PluginScreen";
+import { StatusText } from "./StatusText";
+import { usePluginStrings } from "./strings";
+import { keyOf, ownerOf, statusOf, type Owner, type PluginError, type PluginView } from "./types";
+
+export interface Damaged {
+  owner: Owner;
+  dir: string | null;
+  reason: PluginError;
+}
+
+export function PluginRows({
+  label,
+  plugins,
+  damaged,
+  refresh,
+  onRoute,
+}: {
+  label: string;
+  plugins: readonly PluginView[];
+  damaged: readonly Damaged[];
+  refresh: () => Promise<void>;
+  onRoute: (route: PluginRoute) => void;
+}) {
+  const t = useT();
+  const p = usePluginStrings();
+  const [failure, setFailure] = useState<{ error: unknown; scope: Owner["scope"] } | null>(null);
+  const [deleting, setDeleting] = useState<Damaged | null>(null);
+
+  const run = async ({ scope }: Owner, job: Promise<void>): Promise<void> => {
+    setFailure(null);
+    try {
+      await job;
+    } catch (error) {
+      setFailure({ error, scope });
+    }
+    await refresh();
+  };
+
+  const row = (plugin: PluginView) => {
+    const [first] = plugin.connectors;
+    const owner = ownerOf(plugin);
+    const status = statusOf(plugin);
+    const waiting = status?.kind === "authorize" ? plugin.connectors.find(awaitsAuthorization) : undefined;
+    const open = (authorize: string | null): void => onRoute({ kind: "detail", owner, authorize });
+    const review =
+      owner.scope === "project" && plugin.approval !== "approved"
+        ? (): void => onRoute({ kind: "review", project: owner.project, dir: owner.dir })
+        : null;
+    const text = review ? (plugin.approval === "new" ? p.review.firstTime : p.review.changed) : plugin.description;
+    return (
+      <li key={keyOf(owner)} className="plugin-row">
+        {first ? <ConnectorMark name={first.name} url={first.url} /> : <IconPlug size={20} />}
+        <div className="plugin-text">
+          {review ? (
+            <strong>{plugin.name}</strong>
+          ) : (
+            <button type="button" className="plugin-open" onClick={() => open(null)}>
+              {plugin.name}
+            </button>
+          )}
+          {text && <span className="skill-hint">{text}</span>}
+          <span className="plugin-facts">
+            <span>{p.pieces(plugin.connectors.length, plugin.skills.length)}</span>
+            {status && <StatusText status={status} />}
+          </span>
+        </div>
+        <div className="plugin-actions">
+          {waiting && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-label={p.authorizeOne(waiting.name)}
+              onClick={() => open(waiting.id)}
+            >
+              {p.authorize}
+            </button>
+          )}
+          {review ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-label={p.review.actionOne(plugin.name)}
+              onClick={review}
+            >
+              {p.review.action}
+            </button>
+          ) : (
+            <Switch
+              label={p.use(plugin.name)}
+              checked={plugin.enabled}
+              onChange={(enabled) => void run(owner, setPluginEnabled(owner, enabled))}
+            />
+          )}
+        </div>
+      </li>
+    );
+  };
+
+  const unreadable = (plugin: Damaged) => (
+    <li key={keyOf(plugin.owner)} className="plugin-row">
+      <IconWarning size={20} />
+      <div className="plugin-text">
+        <strong>{plugin.dir ?? p.unreadable.unnamed}</strong>
+        <StatusText status={{ kind: "unreadable" }} />
+        <span className="skill-hint">{unreadableText(p, plugin.reason)}</span>
+      </div>
+      <div className="plugin-actions">
+        {plugin.dir !== null && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => void run(plugin.owner, revealPlugin(plugin.owner))}
+          >
+            {p.unreadable.reveal}
+          </button>
+        )}
+        {plugin.owner.scope === "app" && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDeleting(plugin)}>
+            {p.unreadable.delete}
+          </button>
+        )}
+      </div>
+    </li>
+  );
+
+  return (
+    <>
+      {failure && (
+        <p className="inline-error" role="alert">
+          {pluginErrorText(t, p, failure.error, failure.scope)}
+        </p>
+      )}
+      {plugins.length + damaged.length > 0 && (
+        <ul className="plugin-list" aria-label={label}>
+          {plugins.map(row)}
+          {damaged.map(unreadable)}
+        </ul>
+      )}
+      {deleting &&
+        createPortal(
+          <ConfirmDialog
+            title={p.unreadable.confirm(deleting.dir ?? p.unreadable.unnamed)}
+            body={p.unreadable.body}
+            confirmLabel={p.unreadable.delete}
+            onCancel={() => setDeleting(null)}
+            onConfirm={() => {
+              setDeleting(null);
+              void run(deleting.owner, deletePlugin(deleting.owner, null));
+            }}
+          />,
+          document.body,
+        )}
+    </>
+  );
+}

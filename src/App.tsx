@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -199,7 +199,7 @@ import { useAutoGrow } from "./composer/useAutoGrow";
 import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
-import { LeaveGuardContext, leaveGuard } from "./plugins/leaveGuard";
+import { LeaveGuardContext } from "./plugins/leaveGuard";
 import { PluginsView } from "./plugins/PluginsView";
 import { usePluginStrings } from "./plugins/strings";
 import { RecentsSection } from "./sidebar/RecentsSection";
@@ -848,7 +848,7 @@ function ChatShell({
   const plugins = usePluginStrings();
   const [projectPage, setProjectPage] = useState<string>();
   const [view, showView] = useState<AppView>("chat");
-  const [pluginsGuard] = useState(leaveGuard);
+  const pluginsGuard = useContext(LeaveGuardContext);
   const setView = useCallback((next: AppView) => pluginsGuard.leave(() => showView(next)), [pluginsGuard]);
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
@@ -3382,9 +3382,8 @@ function ChatShell({
         <Gallery profileId={overview.active_profile} chats={conversations} onOpen={openResult}
           onVideo={openVideos} onClose={() => setView("chat")} />
       ) : view === "plugins" && overview.active_profile ? (
-        <LeaveGuardContext.Provider value={pluginsGuard}>
-          <PluginsView key={overview.active_profile} onClose={() => setView("chat")} />
-        </LeaveGuardContext.Provider>
+        <PluginsView key={overview.active_profile} onClose={() => setView("chat")}
+          onOpenProject={(id) => { setProjectPage(id); setView("projects"); }} />
       ) : view === "projects" && overview.active_profile ? (
         <Projects
           profileId={overview.active_profile}
@@ -3406,6 +3405,7 @@ function ChatShell({
           })}
           onFile={(path, id) => openResult(id, { kind: "file", ref: path })}
           onVideo={openVideos}
+          onOpenPlugins={() => setView("plugins")}
           onClose={() => setView("chat")}
         />
       ) : view === "videos" ? null : view === "settings" ? (

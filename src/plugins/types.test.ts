@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { connector } from "../connectors/testData";
 import { en } from "../i18n/en";
-import { plugin, skill } from "./testData";
-import { detailsFrom, NO_DETAILS, pluginUsing, statusOf } from "./types";
+import { plugin, projectPlugin, skill } from "./testData";
+import { countWorking, detailsFrom, NO_DETAILS, ownerOf, pluginUsing, statusOf, usable } from "./types";
 
 const about = en.connectors.catalog.about;
 const ready = connector();
@@ -13,6 +13,7 @@ const starting = connector({ id: "c4", name: "Linear", status: { state: "connect
 describe("statusOf", () => {
   it("shows the first state that needs attention", () => {
     const all = [ready, starting, broken, waiting];
+    expect(statusOf(projectPlugin({ approval: "new", enabled: false, connectors: all }))).toEqual({ kind: "review" });
     expect(statusOf(plugin({ enabled: false, connectors: all }))).toEqual({ kind: "off" });
     expect(statusOf(plugin({ connectors: all }))).toEqual({ kind: "authorize", names: ["GitHub"] });
     expect(statusOf(plugin({ connectors: [ready, starting, broken] }))).toEqual({ kind: "failed", names: ["Slack"] });
@@ -66,6 +67,22 @@ describe("pluginUsing", () => {
   });
 
   it("leaves out the plugin itself", () => {
-    expect(pluginUsing("https://docs.example/mcp", [notes], "p1")).toBeNull();
+    expect(pluginUsing("https://docs.example/mcp", [notes], ownerOf(notes))).toBeNull();
+  });
+});
+
+describe("the plugins that work", () => {
+  it("leaves out those of a project that are not approved", () => {
+    const [app, approved, waiting] = [plugin(), projectPlugin(), projectPlugin({ dir: "two", approval: "new" })];
+    const projects = [{ project: "web", plugins: [approved, waiting], unreadable: [], error: null }];
+    expect(usable({ plugins: [app], unreadable: [], projects })).toEqual([app, approved]);
+  });
+
+  it("counts those of the app that one of the project does not replace", () => {
+    const app = [plugin(), plugin({ id: "p2", folder: "docs" }), plugin({ id: "p3", folder: "old", enabled: false })];
+    expect(countWorking(app, [])).toBe(2);
+    expect(countWorking(app, [projectPlugin()])).toBe(1);
+    expect(countWorking(app, [projectPlugin({ enabled: false })])).toBe(2);
+    expect(countWorking(app, [projectPlugin({ approval: "changed" })])).toBe(2);
   });
 });

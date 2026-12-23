@@ -1,16 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connector } from "../connectors/testData";
 import { I18nProvider } from "../i18n";
+import { ProjectProvider } from "../projects/ProjectProvider";
+import { writeProjects } from "../projects/store";
 import { emit, invokedWith } from "../test/tauriMock";
 import { PLUGINS_CHANGED_EVENT } from "./api";
 import { fakeCore } from "./fakeCore";
 import { PluginsView } from "./PluginsView";
-import { plugin, skill } from "./testData";
+import { plugin, PROJECTS, projectPlugin, skill } from "./testData";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
 
+beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 const waiting = connector({ id: "gh", name: "GitHub", auth: "automatic", status: { state: "needs_authorization" } });
@@ -18,10 +21,12 @@ const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", {
 const click = (name: string) => fireEvent.click(button(name));
 const confirm = (name: string) => fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name }));
 
-function show(locale: "es" | "en" = "es", onClose = () => undefined): void {
+function show(locale: "es" | "en" = "es", onClose = () => undefined, onOpenProject = (_id: string) => undefined): void {
   render(
     <I18nProvider initial={locale}>
-      <PluginsView onClose={onClose} />
+      <ProjectProvider profileId="nan" realm="ana">
+        <PluginsView onClose={onClose} onOpenProject={onOpenProject} />
+      </ProjectProvider>
     </I18nProvider>,
   );
 }
@@ -60,6 +65,21 @@ describe("the installed plugins", () => {
     expect(await row("Old")).toContain("Desactivado");
   });
 
+  it("shows those of each project under its name", async () => {
+    writeProjects("nan", "ana", PROJECTS);
+    fakeCore({ plugins: [plugin(), projectPlugin({ name: "Deploys", approval: "changed" })] });
+    const onOpenProject = vi.fn();
+    show("es", undefined, onOpenProject);
+    const web = within(await screen.findByRole("region", { name: "Web" }));
+    expect(web.getByText("Deploys")).toBeTruthy();
+    expect(web.queryByText("Issues")).toBeNull();
+    expect(invokedWith("plugins_in_projects")[0]).toEqual({ request: { projects: ["web"] } });
+    click("Abrir el proyecto Web");
+    expect(onOpenProject).toHaveBeenCalledWith("web");
+    click("Revisar Deploys");
+    expect(await screen.findByRole("heading", { level: 1, name: "Revisar «Issues»" })).toBeTruthy();
+  });
+
   it("turns a plugin off with a switch that carries its name", async () => {
     const core = fakeCore({ plugins: [plugin()] });
     show();
@@ -93,7 +113,7 @@ describe("the installed plugins", () => {
     expect(row.getByText("Falta su carpeta.")).toBeTruthy();
     expect(row.queryByRole("switch")).toBeNull();
     fireEvent.click(row.getByRole("button", { name: "Mostrar en la carpeta" }));
-    expect(invokedWith("plugins_reveal")).toEqual([{ request: { id: "x" } }]);
+    expect(invokedWith("plugins_reveal")).toEqual([{ request: { owner: { scope: "app", id: "x" } } }]);
     fireEvent.click(row.getByRole("button", { name: "Eliminar" }));
     expect(core.unreadable).toHaveLength(1);
     confirm("Eliminar");
@@ -125,7 +145,7 @@ describe("an installed plugin", () => {
     click("Guardar");
     expect(await screen.findByRole("heading", { level: 1, name: "Tareas" })).toBeTruthy();
     expect(core.plugins[0].name).toBe("Tareas");
-    expect(invokedWith("plugins_update")[0]?.request).toMatchObject({ id: "p1", base: "b1", name: "Tareas" });
+    expect(invokedWith("plugins_update")[0]?.request).toMatchObject({ owner: { scope: "app", id: "p1" }, base: "b1", name: "Tareas" });
   });
 
   it("keeps what was typed when the plugin changed on disk", async () => {
@@ -236,6 +256,48 @@ describe("an installed plugin", () => {
     confirm("Eliminar");
     expect(await screen.findByText("Aún no tienes plugins")).toBeTruthy();
     expect(core.plugins).toEqual([]);
+  });
+
+  it("stays on the screen until it is deleted", async () => {
+    let finish = (_: unknown): void => undefined;
+    fakeCore({ plugins: [plugin()] }, { plugins_delete: () => new Promise((resolve) => (finish = resolve)) });
+    await openDetail();
+    const back = screen.getAllByRole("button")[0];
+    click("Eliminar plugin");
+    confirm("Eliminar");
+    fireEvent.click(back);
+    expect(back.isConnected).toBe(true);
+    await act(async () => finish(null));
+    expect(back.isConnected).toBe(false);
+  });
+
+  it("keeps what was typed while the plugin cannot be read", async () => {
+    const core = fakeCore({ plugins: [plugin()] });
+    await openDetail();
+    click("Editar");
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Tareas" } });
+    const before = core.plugins;
+    core.plugins = [];
+    act(() => emit(PLUGINS_CHANGED_EVENT, null));
+    expect((await screen.findByRole("alert")).textContent).toContain("No se puede abrir este plugin");
+    expect(screen.getByLabelText<HTMLInputElement>("Nombre").value).toBe("Tareas");
+    core.plugins = before;
+    act(() => emit(PLUGINS_CHANGED_EVENT, null));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByLabelText<HTMLInputElement>("Nombre").value).toBe("Tareas");
+  });
+
+  it("asks before leaving with the details half written", async () => {
+    fakeCore({ plugins: [plugin()] });
+    await openDetail();
+    click("Editar");
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Tareas" } });
+    click("Volver");
+    confirm("Cancelar");
+    expect(screen.getByLabelText<HTMLInputElement>("Nombre").value).toBe("Tareas");
+    click("Volver");
+    confirm("Salir");
+    expect(await screen.findByRole("button", { name: "Issues" })).toBeTruthy();
   });
 
   it("goes back to the list when it no longer exists", async () => {

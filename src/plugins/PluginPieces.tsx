@@ -15,7 +15,7 @@ import { pluginErrorText } from "./errors";
 import { SkillDialog } from "./SkillDialog";
 import { SkillPiece } from "./SkillPiece";
 import { usePluginStrings } from "./strings";
-import { pieceCount, pluginUsing, type Piece, type PluginView, type SkillView } from "./types";
+import { ownerOf, pieceCount, pluginUsing, type Piece, type PluginView, type SkillView } from "./types";
 import { usePieces } from "./usePieces";
 
 /** What a dialog is open for. `base` is the version of the plugin it shows,
@@ -30,6 +30,7 @@ export function PluginPieces({
   plugins,
   refresh,
   authorizeFirst = null,
+  agree = (edit) => edit(),
 }: {
   plugin: PluginView;
   /** The installed plugins, to tell when an address is repeated. */
@@ -37,6 +38,8 @@ export function PluginPieces({
   refresh: () => Promise<void>;
   /** The connector to authorize as soon as the screen opens. */
   authorizeFirst?: string | null;
+  /** Run what starts an edit, once the user agrees to its consequences. */
+  agree?: (edit: () => void) => void;
 }) {
   const t = useT();
   const p = usePluginStrings();
@@ -46,6 +49,7 @@ export function PluginPieces({
   /** The connector whose server asked for an OAuth client ID. */
   const [clientless, setClientless] = useState<string | null>(null);
   const { base } = plugin;
+  const errorText = (err: unknown): string => pluginErrorText(t, p, err, plugin.scope);
   const installed = plugin.scope !== "draft";
   const removable = !installed || pieceCount(plugin) > 1;
 
@@ -78,7 +82,7 @@ export function PluginPieces({
       onAuthorize={() => void authorize(connector.id)}
       onCancelAuthorization={pieces.cancelAuthorization}
       onChange={(change) => void pieces.change(change)}
-      onEdit={() => setOpen({ base, kind: "connector", edited: connector, needsClient: false })}
+      onEdit={() => agree(() => setOpen({ base, kind: "connector", edited: connector, needsClient: false }))}
       onRemove={removable ? () => remove({ kind: "connector", id: connector.id }, connector.name) : undefined}
     />
   ));
@@ -87,7 +91,7 @@ export function PluginPieces({
       key={skill.name}
       skill={skill}
       busy={pieces.busy}
-      onEdit={() => setOpen({ base, kind: "skill", edited: skill })}
+      onEdit={() => agree(() => setOpen({ base, kind: "skill", edited: skill }))}
       onRemove={removable ? () => remove({ kind: "skill", name: skill.name }, skill.title) : undefined}
     />
   ));
@@ -103,7 +107,9 @@ export function PluginPieces({
       className="btn btn-secondary btn-sm"
       disabled={pieces.busy}
       onClick={() =>
-        setOpen(kind === "skill" ? { base, kind, edited: null } : { base, kind, edited: null, needsClient: false })
+        agree(() =>
+          setOpen(kind === "skill" ? { base, kind, edited: null } : { base, kind, edited: null, needsClient: false }),
+        )
       }
     >
       <IconPlus size={14} />
@@ -140,7 +146,7 @@ export function PluginPieces({
       )}
       {pieces.error !== null && (
         <p className="inline-error" role="alert">
-          {pluginErrorText(t, p, pieces.error)}
+          {errorText(pieces.error)}
         </p>
       )}
       {open?.kind === "connector" && (
@@ -148,12 +154,13 @@ export function PluginPieces({
           initial={edited && formFor(edited)}
           needsClient={open.needsClient}
           others={plugin.connectors.filter((other) => other.id !== edited?.id).map((other) => other.name)}
-          usedBy={(url) => pluginUsing(url, plugins, plugin.id)}
+          usedBy={(url) => pluginUsing(url, plugins, ownerOf(plugin))}
           onSave={(form, force) => pieces.saveConnector(open.base, form, force)}
           onSaved={(id, needsAuthorization) => {
             setOpen(null);
             if (needsAuthorization) void authorize(id);
           }}
+          errorText={errorText}
           onClose={() => setOpen(null)}
         />
       )}
@@ -161,6 +168,7 @@ export function PluginPieces({
         <SkillDialog
           skill={open.edited}
           onSave={(skill) => pieces.saveSkill(open.base, skill)}
+          errorText={errorText}
           onClose={() => setOpen(null)}
         />
       )}

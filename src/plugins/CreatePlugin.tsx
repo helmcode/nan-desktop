@@ -1,22 +1,25 @@
-// Create a plugin: its name, its description and its pieces. Nothing is
-// installed until "Create plugin"; leaving with pieces added asks first.
+// Create a plugin: its name, its description, its pieces and where it is
+// installed. Nothing is installed until "Create plugin"; leaving with pieces added asks first.
 
-import { useCallback, useState, type FormEvent } from "react";
-import { createPortal } from "react-dom";
+import { useState, type FormEvent } from "react";
 import { useT } from "../i18n";
-import { ConfirmDialog } from "../video/ConfirmDialog";
+import type { Project } from "../projects/store";
+import { Destination, type Target } from "./Destination";
 import { DetailsFields } from "./DetailsFields";
 import { Editable } from "./Editable";
 import { pluginErrorText } from "./errors";
 import { PluginPieces } from "./PluginPieces";
+import { useLeaveDialog } from "./useLeaveDialog";
 import { usePluginStrings } from "./strings";
 import { pieceCount, type PluginView } from "./types";
-import { useAskToLeave } from "./useAskToLeave";
 import { useDetails } from "./useDetails";
 import { usePluginDraft, type PluginDraft } from "./usePluginDraft";
 
 interface Props {
   plugins: readonly PluginView[];
+  projects: readonly Project[];
+  /** The project it was opened from, if any. */
+  project: string | null;
   onCreated: (plugin: PluginView) => void;
   onCancel: () => void;
 }
@@ -45,6 +48,8 @@ export function CreatePlugin(props: Props) {
 
 function CreateForm({
   plugins,
+  projects,
+  project,
   draft,
   plugin,
   onCreated,
@@ -53,19 +58,19 @@ function CreateForm({
   const t = useT();
   const p = usePluginStrings();
   const { details, filled, set } = useDetails(plugin);
-  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const [target, setTarget] = useState<Target>(project === null ? { kind: "app" } : { kind: "project", project });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const empty = pieceCount(plugin) === 0;
-  const ask = useCallback((go: () => void) => setLeaving(() => go), []);
-  useAskToLeave(empty ? null : ask);
+  const [question, leave] = useLeaveDialog(!empty, saving, { title: p.form.leave, body: p.form.leaveBody });
 
   const create = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      onCreated(await draft.commit(details.name.value.trim(), details.description.value.trim()));
+      const [name, description] = [details.name.value.trim(), details.description.value.trim()];
+      onCreated(await draft.commit(name, description, target.kind === "app" ? null : target.project));
     } catch (err) {
       setError(err);
       setSaving(false);
@@ -83,10 +88,11 @@ function CreateForm({
       </form>
       <Editable disabled={saving}>
         <PluginPieces plugin={plugin} plugins={plugins} refresh={draft.refresh} />
+        <Destination target={target} projects={projects} onChange={setTarget} />
       </Editable>
       {error !== null && (
         <p className="inline-error" role="alert">
-          {pluginErrorText(t, p, error)}
+          {pluginErrorText(t, p, error, target.kind)}
         </p>
       )}
       <div className="plugin-actions plugin-form-actions">
@@ -94,7 +100,7 @@ function CreateForm({
           type="button"
           className="btn btn-ghost"
           disabled={saving}
-          onClick={() => (empty ? onCancel() : ask(onCancel))}
+          onClick={() => leave(onCancel)}
         >
           {p.form.cancel}
         </button>
@@ -102,25 +108,14 @@ function CreateForm({
           type="submit"
           form="plugin-create"
           className="btn btn-primary"
-          disabled={saving || empty || details.name.value.trim() === ""}
+          disabled={
+            saving || empty || details.name.value.trim() === "" || (target.kind === "project" && target.project === "")
+          }
         >
           {p.create}
         </button>
       </div>
-      {leaving &&
-        createPortal(
-          <ConfirmDialog
-            title={p.form.leave}
-            body={p.form.leaveBody}
-            confirmLabel={p.form.leaveConfirm}
-            onCancel={() => setLeaving(null)}
-            onConfirm={() => {
-              setLeaving(null);
-              leaving();
-            }}
-          />,
-          document.body,
-        )}
+      {question}
     </>
   );
 }

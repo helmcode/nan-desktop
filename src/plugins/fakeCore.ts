@@ -5,14 +5,19 @@ import { connector } from "../connectors/testData";
 import type { ConnectorStatus, DraftWire, TestResult } from "../connectors/types";
 import { emit, resetTauri } from "../test/tauriMock";
 import { PLUGINS_CHANGED_EVENT } from "./api";
-import { plugin, skill } from "./testData";
-import type { Owner, Piece, PluginView, SkillRequest, Unreadable } from "./types";
+import type { Review } from "./review";
+import { plugin, projectPlugin, review, skill } from "./testData";
+import { keyOf, ownerOf, type InProject, type Owner, type Piece, type PluginView, type SkillRequest, type Unreadable } from "./types";
 
 type Handler = (args: Record<string, unknown> | undefined) => unknown;
 
 export interface FakeCore {
+  /** Those of the app and of its projects. */
   plugins: PluginView[];
   unreadable: Unreadable[];
+  /** What is wrong in a project: a damaged plugin or its whole folder. */
+  damaged: Partial<InProject> & { project?: string };
+  review: Review;
   draft: PluginView | null;
   /** What connecting to a server gives. */
   test: TestResult;
@@ -20,6 +25,10 @@ export interface FakeCore {
 
 interface Request {
   id: string;
+  project: string | null;
+  projects: string[];
+  dir: string;
+  sha256: string;
   name: string;
   description: string;
   enabled: boolean;
@@ -36,42 +45,73 @@ function statusAfter(test: TestResult): ConnectorStatus {
 }
 
 export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string, Handler> = {}): FakeCore {
-  const core: FakeCore = { plugins: [], unreadable: [], draft: null, test: { state: "connected", tools: [] }, ...patch };
+  const core: FakeCore = {
+    plugins: [],
+    unreadable: [],
+    damaged: {},
+    review: review(),
+    draft: null,
+    test: { state: "connected", tools: [] },
+    ...patch,
+  };
   const asked = (args: Record<string, unknown> | undefined): Request => args?.request as Request;
+  const is = (owner: Owner) => (one: PluginView) => keyOf(ownerOf(one)) === keyOf(owner);
   const at = (owner: Owner): PluginView => {
-    const found = owner.scope === "draft" ? core.draft : core.plugins.find((one) => one.id === owner.id);
+    const found = owner.scope === "draft" ? core.draft : core.plugins.find(is(owner));
     if (!found) throw { code: "not_found" };
     return found;
   };
-  const put = (owner: Owner, change: Partial<PluginView>): PluginView => {
+  const put = (owner: Owner, change: Partial<Omit<PluginView, keyof Owner>>): PluginView => {
     const next: PluginView = { ...at(owner), ...change };
     if (owner.scope === "draft") core.draft = next;
-    else core.plugins = core.plugins.map((one) => (one.id === owner.id ? next : one));
+    else core.plugins = core.plugins.map((one) => (is(owner)(one) ? next : one));
     emit(PLUGINS_CHANGED_EVENT, null);
     return next;
   };
-  const app = (id: string): Owner => ({ scope: "app", id });
+  const without = (owner: Owner): void => {
+    core.plugins = core.plugins.filter((one) => !is(owner)(one));
+  };
 
   resetTauri({
-    plugins_list: () => ({ plugins: core.plugins, unreadable: core.unreadable }),
+    plugins_list: () => ({ plugins: core.plugins.filter((one) => one.scope === "app"), unreadable: core.unreadable }),
+    plugins_in_projects: (args) =>
+      asked(args).projects.map((project) => ({
+        project,
+        plugins: core.plugins.filter((one) => one.scope === "project" && one.project === project),
+        unreadable: [],
+        error: null,
+        ...(core.damaged.project === project ? core.damaged : {}),
+      })),
+    plugins_review: () => core.review,
+    plugins_approve: (args) => {
+      const { project, dir, sha256 } = asked(args);
+      if (sha256 !== core.review.sha256) throw { code: "stale" };
+      return put({ scope: "project", project: project ?? "", dir }, { approval: "approved" });
+    },
     plugins_get: (args) => at(args?.owner as Owner),
     plugins_draft_open: () => {
-      core.draft = plugin({ scope: "draft", id: "d1", name: "", description: null, connectors: [], skills: [] });
+      core.draft = {
+        ...plugin({ name: "", description: null, folder: null, connectors: [], skills: [] }),
+        scope: "draft",
+        id: "d1",
+      };
       return core.draft;
     },
     plugins_draft_discard: () => {
       core.draft = null;
     },
     plugins_draft_commit: (args) => {
-      const { id, name, description } = asked(args);
-      const made: PluginView = { ...at({ scope: "draft", id }), scope: "app", name, description };
+      const { id, name, description, project } = asked(args);
+      const { base, connectors, skills } = at({ scope: "draft", id });
+      const pieces = { base, name, description, connectors, skills };
+      const made = project === null ? plugin({ id, ...pieces }) : { ...projectPlugin({ dir: id, ...pieces }), project };
       core.plugins = [...core.plugins, made];
       core.draft = null;
       return made;
     },
     plugins_update: (args) => {
-      const { id, name, description } = asked(args);
-      return put(app(id), { name, description });
+      const { owner, name, description } = asked(args);
+      return put(owner, { name, description });
     },
     plugins_connector_save: (args) => {
       const { owner, draft, force } = asked(args);
@@ -105,13 +145,13 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
         : put(owner, { skills: skills.filter((one) => one.name !== piece.name) });
     },
     plugins_set_enabled: (args) => {
-      const { id, enabled } = asked(args);
-      put(app(id), { enabled });
+      const { owner, enabled } = asked(args);
+      put(owner, { enabled });
     },
     plugins_delete: (args) => {
-      const { id } = asked(args);
-      core.plugins = core.plugins.filter((one) => one.id !== id);
-      core.unreadable = core.unreadable.filter((one) => one.id !== id);
+      const { owner } = asked(args);
+      without(owner);
+      core.unreadable = core.unreadable.filter((one) => owner.scope !== "app" || one.id !== owner.id);
       emit(PLUGINS_CHANGED_EVENT, null);
     },
     plugins_reveal: () => undefined,

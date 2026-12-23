@@ -5,6 +5,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Switch } from "../components/Switch";
 import { useT } from "../i18n";
+import type { Project } from "../projects/store";
 import { ConfirmDialog } from "../video/ConfirmDialog";
 import { deletePlugin, getPlugin, setPluginEnabled, updatePlugin } from "./api";
 import { DetailsFields } from "./DetailsFields";
@@ -12,31 +13,48 @@ import { Editable } from "./Editable";
 import { pluginErrorText } from "./errors";
 import { PluginPieces } from "./PluginPieces";
 import { StatusText } from "./StatusText";
+import { useLeaveDialog } from "./useLeaveDialog";
 import { usePluginStrings } from "./strings";
-import { statusOf, type PluginView } from "./types";
+import { projectOf, statusOf, type Owner, type PluginView } from "./types";
 import { useFresh } from "./useFresh";
 
 export function PluginDetail({
-  id,
+  owner,
   plugins,
+  projects,
   authorize,
+  onReview,
   onDeleted,
 }: {
-  id: string;
+  /** The same object while the screen is open. */
+  owner: Owner;
   plugins: readonly PluginView[];
+  projects: readonly Project[];
   /** The connector to authorize on opening, if any. */
   authorize: string | null;
+  onReview: (project: string, dir: string) => void;
   onDeleted: () => void;
 }) {
   const t = useT();
   const p = usePluginStrings();
-  const { value: plugin, failed, refresh } = useFresh(useMemo(() => () => getPlugin({ scope: "app", id }), [id]));
+  const { value: plugin, failed, refresh } = useFresh(useMemo(() => () => getPlugin(owner), [owner]));
   const [editing, setEditing] = useState<{ base: string | null; name: string; description: string } | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  /** The version that the user was asked whether to delete. */
+  const [deleting, setDeleting] = useState<{ base: string | null } | null>(null);
+  /** The edit that waits for the user to agree to move the plugin. */
+  const [moving, setMoving] = useState<(() => void) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  /** Whether the plugin was shown whole. It stays so if it changes meanwhile,
+   *  which keeps what the user is writing. */
+  const [whole, setWhole] = useState(false);
+  if (plugin?.approval === "approved" && !whole) setWhole(true);
 
-  if (failed || !plugin) return <p role={failed ? "alert" : "status"}>{failed ? p.gone : p.loading}</p>;
+  const written =
+    editing !== null && (editing.name !== plugin?.name || editing.description !== (plugin.description ?? ""));
+  const [question, leave] = useLeaveDialog(written, busy, { title: p.detail.leave, body: p.detail.leaveBody });
+
+  if (!plugin || (failed && !whole)) return <p role={failed ? "alert" : "status"}>{failed ? p.gone : p.loading}</p>;
 
   /** Whether `job` went through. */
   const run = async (job: () => Promise<unknown>): Promise<boolean> => {
@@ -58,13 +76,52 @@ export function PluginDetail({
     if (!editing || editing.base === null) return;
     const { base } = editing;
     const details = { name: editing.name.trim(), description: editing.description.trim() };
-    if (await run(() => updatePlugin({ id, base, ...details }))) setEditing(null);
+    if (await run(() => updatePlugin({ owner, base, ...details }))) setEditing(null);
     await refresh();
   };
 
+  /** Run `edit`, which takes the plugin out of where older versions look. */
+  const agree = (edit: () => void): void => (plugin.legacy ? setMoving(() => edit) : edit());
+
   const status = statusOf(plugin);
+  const facts = (
+    <span className="plugin-facts">
+      <span>{projectOf(owner, projects) ?? p.everywhere}</span>
+      {status && <StatusText status={status} />}
+    </span>
+  );
+  const notice = plugin.approval !== "approved" && owner.scope === "project" && (
+    <>
+      <p className="plugin-notice" role="status">
+        {plugin.approval === "new" ? p.review.firstTime : p.review.changed}
+      </p>
+      <div className="plugin-actions">
+        <button type="button" className="btn btn-primary" onClick={() => leave(() => onReview(owner.project, owner.dir))}>
+          {p.review.action}
+        </button>
+      </div>
+    </>
+  );
+  if (notice && !whole) {
+    return (
+      <>
+        <header className="plugin-text">
+          <h1>{plugin.name}</h1>
+          {facts}
+        </header>
+        {notice}
+      </>
+    );
+  }
   return (
     <>
+      {question}
+      {failed && (
+        <p className="inline-error" role="alert">
+          {p.gone}
+        </p>
+      )}
+      {notice}
       {editing ? (
         <form className="plugin-section" onSubmit={(e) => void save(e)}>
           <h1>{plugin.name}</h1>
@@ -89,19 +146,18 @@ export function PluginDetail({
           <div className="plugin-text">
             <h1>{plugin.name}</h1>
             {plugin.description && <p>{plugin.description}</p>}
-            <span className="plugin-facts">
-              <span>{p.everywhere}</span>
-              {status && <StatusText status={status} />}
-            </span>
+            {facts}
           </div>
           <div className="plugin-actions">
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => {
-                const { base, name, description } = plugin;
-                setEditing({ base, name, description: description ?? "" });
-              }}
+              onClick={() =>
+                agree(() => {
+                  const { base, name, description } = plugin;
+                  setEditing({ base, name, description: description ?? "" });
+                })
+              }
             >
               {p.detail.edit}
             </button>
@@ -109,22 +165,22 @@ export function PluginDetail({
               label={p.use(plugin.name)}
               checked={plugin.enabled}
               disabled={busy}
-              onChange={(enabled) => void run(() => setPluginEnabled(id, enabled)).then(refresh)}
+              onChange={(enabled) => void run(() => setPluginEnabled(owner, enabled)).then(refresh)}
             />
           </div>
         </header>
       )}
       {error !== null && (
         <p className="inline-error" role="alert">
-          {pluginErrorText(t, p, error)}
+          {pluginErrorText(t, p, error, owner.scope)}
         </p>
       )}
       {/* A piece saved now would make the version being edited an old one. */}
       <Editable disabled={editing !== null}>
-        <PluginPieces plugin={plugin} plugins={plugins} refresh={refresh} authorizeFirst={authorize} />
+        <PluginPieces plugin={plugin} plugins={plugins} refresh={refresh} authorizeFirst={authorize} agree={agree} />
       </Editable>
       <div className="plugin-actions">
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDeleting(true)}>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDeleting({ base: plugin.base })}>
           {p.detail.delete}
         </button>
       </div>
@@ -132,12 +188,29 @@ export function PluginDetail({
         createPortal(
           <ConfirmDialog
             title={p.detail.confirm(plugin.name)}
-            body={p.detail.body(plugin.connectors.length, plugin.skills.length)}
+            body={[
+              p.detail.body(plugin.connectors.length, plugin.skills.length),
+              ...(owner.scope === "project" ? [p.detail.shared] : []),
+            ].join(" ")}
             confirmLabel={p.detail.confirmLabel}
-            onCancel={() => setDeleting(false)}
+            onCancel={() => setDeleting(null)}
             onConfirm={() => {
-              setDeleting(false);
-              void run(() => deletePlugin(id)).then((deleted) => deleted && onDeleted());
+              setDeleting(null);
+              void run(() => deletePlugin(owner, deleting.base)).then((deleted) => (deleted ? onDeleted() : refresh()));
+            }}
+          />,
+          document.body,
+        )}
+      {moving &&
+        createPortal(
+          <ConfirmDialog
+            title={p.detail.move}
+            body={p.detail.moveBody}
+            confirmLabel={p.detail.moveConfirm}
+            onCancel={() => setMoving(null)}
+            onConfirm={() => {
+              setMoving(null);
+              moving();
             }}
           />,
           document.body,

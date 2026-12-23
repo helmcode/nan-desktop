@@ -42,7 +42,7 @@ it("has no Plugins link while the flag is off", async () => {
 
 it("asks before leaving a plugin being created with pieces, from any link", async () => {
   flags.PLUGINS_UI = true;
-  const draft = plugin({ scope: "draft", id: "d1" });
+  const draft = { ...plugin(), scope: "draft" as const, id: "d1" };
   const core = fakeCore({ draft }, { ...app, plugins_draft_open: () => draft });
   show();
   fireEvent.click(await screen.findByRole("button", { name: "Plugins" }));

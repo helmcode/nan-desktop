@@ -5,8 +5,15 @@ import { catalogEntryFor, type CatalogKey } from "../connectors/catalog";
 import type { ConnectorView, DraftWire, Invalid, TestResult } from "../connectors/types";
 import type { SkillFileEntry } from "../skills/skills";
 
-/** An installed plugin, or one being created. */
-export type Owner = { scope: "app"; id: string } | { scope: "draft"; id: string };
+/** A plugin of the app, one of a project by its folder name, or one being
+ *  created. */
+export type Owner =
+  | { scope: "app"; id: string }
+  | { scope: "project"; project: string; dir: string }
+  | { scope: "draft"; id: string };
+
+/** Only the approved plugins of a project work. The app's always are. */
+export type Approval = "new" | "changed" | "approved";
 
 export interface SkillView {
   /** Its folder: unique in the plugin. */
@@ -22,15 +29,22 @@ export interface SkillView {
 export type PluginView = Owner & {
   /** The version of the files, to give back with a change. */
   base: string | null;
-  dir: string | null;
+  /** The name of its folder. */
+  folder: string | null;
   name: string;
   description: string | null;
   enabled: boolean;
+  approval: Approval;
+  /** In the folder that older versions read, until it is edited. */
+  legacy: boolean;
   connectors: ConnectorView[];
   skills: SkillView[];
   created_at: number;
   updated_at: number;
 };
+
+/** A plugin being created. */
+export type Draft = PluginView & { scope: "draft" };
 
 /** A refusal of the core. */
 export interface PluginError {
@@ -52,6 +66,20 @@ export interface Unreadable {
 export interface Listed {
   plugins: PluginView[];
   unreadable: Unreadable[];
+}
+
+/** The plugins of one project, approved or not. */
+export interface InProject {
+  project: string;
+  plugins: PluginView[];
+  unreadable: { dir: string; reason: PluginError }[];
+  /** Why the project's folder could not be read at all. */
+  error: PluginError | null;
+}
+
+/** Every plugin of the app and of its projects. */
+export interface Installed extends Listed {
+  projects: InProject[];
 }
 
 export type ConnectorSaved =
@@ -104,7 +132,39 @@ export const MAX_PLUGIN_NAME = 120;
 export const MAX_PLUGIN_DESCRIPTION = 1024;
 
 export function ownerOf(plugin: PluginView): Owner {
-  return { scope: plugin.scope, id: plugin.id };
+  if (plugin.scope !== "project") return { scope: plugin.scope, id: plugin.id };
+  const { scope, project, dir } = plugin;
+  return { scope, project, dir };
+}
+
+/** Tells an owner from any other. */
+export function keyOf(owner: Owner): string {
+  return JSON.stringify(owner.scope === "project" ? [owner.project, owner.dir] : [owner.id]);
+}
+
+/** Whether there is something to show of the project. */
+export function hasPlugins({ plugins, unreadable, error }: InProject): boolean {
+  return plugins.length + unreadable.length > 0 || error !== null;
+}
+
+/** The title of the project the plugin is in. Null for the whole app. */
+export function projectOf(plugin: Owner, projects: readonly { id: string; title: string }[]): string | null {
+  if (plugin.scope !== "project") return null;
+  return projects.find((project) => project.id === plugin.project)?.title ?? "";
+}
+
+/** The plugins that work or that the user can turn on. */
+export function usable(installed: Installed): PluginView[] {
+  const inProjects = installed.projects.flatMap((project) => project.plugins);
+  return [...installed.plugins, ...inProjects.filter((plugin) => plugin.approval === "approved")];
+}
+
+/** How many of the app's plugins work in the project. One of the project
+ *  that is on takes the place of the app's with the same folder name. */
+export function countWorking(app: readonly PluginView[], project: readonly PluginView[]): number {
+  const taken = project.filter((plugin) => plugin.enabled && plugin.approval === "approved");
+  const folders = new Set(taken.map((plugin) => plugin.folder));
+  return app.filter((plugin) => plugin.enabled && !folders.has(plugin.folder)).length;
 }
 
 export function pieceCount(plugin: PluginView): number {
@@ -112,6 +172,7 @@ export function pieceCount(plugin: PluginView): number {
 }
 
 export type PluginStatus =
+  | { kind: "review" }
   | { kind: "off" }
   | { kind: "authorize"; names: string[] }
   | { kind: "failed"; names: string[] }
@@ -121,6 +182,7 @@ export type PluginStatus =
 /** What the plugin says about itself: the first of these that is true of
  *  any of its connectors. One with only skills has nothing to say. */
 export function statusOf(plugin: PluginView): PluginStatus | null {
+  if (plugin.approval !== "approved") return { kind: "review" };
   if (!plugin.enabled) return { kind: "off" };
   if (plugin.connectors.length === 0) return null;
   const named = (state: string): string[] =>
@@ -144,11 +206,11 @@ function normalized(url: string): string | null {
 }
 
 /** The name of a plugin other than `except` that uses the address `url`. */
-export function pluginUsing(url: string, plugins: readonly PluginView[], except: string): string | null {
+export function pluginUsing(url: string, plugins: readonly PluginView[], except: Owner): string | null {
   const wanted = normalized(url);
   if (wanted === null) return null;
   const uses = (plugin: PluginView): boolean =>
-    plugin.id !== except && plugin.connectors.some((connector) => normalized(connector.url) === wanted);
+    keyOf(ownerOf(plugin)) !== keyOf(except) && plugin.connectors.some((connector) => normalized(connector.url) === wanted);
   return plugins.find(uses)?.name ?? null;
 }
 
