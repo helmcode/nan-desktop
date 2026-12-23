@@ -1,8 +1,7 @@
 // Asks before losing what the user wrote on a screen of a plugin.
 
 import { useCallback, useState, type ReactElement } from "react";
-import { createPortal } from "react-dom";
-import { ConfirmDialog } from "../video/ConfirmDialog";
+import { Confirm } from "./Confirm";
 import { usePluginStrings } from "./strings";
 import { useAskToLeave } from "./useAskToLeave";
 
@@ -21,20 +20,17 @@ export function useLeaveDialog(
   const ask = useCallback((go: () => void) => setLeaving(() => go), []);
   const guard = busy ? stay : work ? ask : null;
   useAskToLeave(guard);
-  const dialog =
-    leaving &&
-    createPortal(
-      <ConfirmDialog
-        title={title}
-        body={body}
-        confirmLabel={p.form.leaveConfirm}
-        onCancel={() => setLeaving(null)}
-        onConfirm={() => {
-          setLeaving(null);
-          leaving();
-        }}
-      />,
-      document.body,
-    );
+  const dialog = leaving && (
+    <Confirm
+      title={title}
+      body={body}
+      confirmLabel={p.form.leaveConfirm}
+      onCancel={() => setLeaving(null)}
+      onConfirm={() => {
+        setLeaving(null);
+        leaving();
+      }}
+    />
+  );
   return [dialog, guard ?? ((go) => go())];
 }

@@ -3,12 +3,11 @@
 // two sections.
 
 import { useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { formFor, type ConnectorView } from "../connectors/types";
 import { useStartOnce } from "../connectors/useStartOnce";
 import { useT } from "../i18n";
 import { IconPlus } from "../icons";
-import { ConfirmDialog } from "../video/ConfirmDialog";
+import { Confirm } from "./Confirm";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { ConnectorPiece } from "./ConnectorPiece";
 import { pluginErrorText } from "./errors";
@@ -172,20 +171,18 @@ export function PluginPieces({
           onClose={() => setOpen(null)}
         />
       )}
-      {removing &&
-        createPortal(
-          <ConfirmDialog
-            title={p.piece.removeTitle(removing.name)}
-            body={removing.piece.kind === "connector" ? p.piece.removeConnector : p.piece.removeSkill}
-            confirmLabel={p.piece.removeConfirm}
-            onCancel={() => setRemoving(null)}
-            onConfirm={() => {
-              setRemoving(null);
-              void pieces.remove(removing.base, removing.piece);
-            }}
-          />,
-          document.body,
-        )}
+      {removing && (
+        <Confirm
+          title={p.piece.removeTitle(removing.name)}
+          body={removing.piece.kind === "connector" ? p.piece.removeConnector : p.piece.removeSkill}
+          confirmLabel={p.piece.removeConfirm}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            setRemoving(null);
+            void pieces.remove(removing.base, removing.piece);
+          }}
+        />
+      )}
     </>
   );
 }

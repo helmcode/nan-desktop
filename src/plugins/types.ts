@@ -147,10 +147,15 @@ export function hasPlugins({ plugins, unreadable, error }: InProject): boolean {
   return plugins.length + unreadable.length > 0 || error !== null;
 }
 
+type Titled = readonly { id: string; title: string }[];
+
+export function titleOf(id: string, projects: Titled): string {
+  return projects.find((project) => project.id === id)?.title ?? "";
+}
+
 /** The title of the project the plugin is in. Null for the whole app. */
-export function projectOf(plugin: Owner, projects: readonly { id: string; title: string }[]): string | null {
-  if (plugin.scope !== "project") return null;
-  return projects.find((project) => project.id === plugin.project)?.title ?? "";
+export function projectOf(plugin: Owner, projects: Titled): string | null {
+  return plugin.scope === "project" ? titleOf(plugin.project, projects) : null;
 }
 
 /** The plugins that work or that the user can turn on. */

@@ -6,7 +6,7 @@ import { ConnectorMark } from "../connectors/ConnectorMark";
 import { awaitsAuthorization, type Change, type ConnectorView } from "../connectors/types";
 import { authorizeMessage, type AuthorizeState } from "../connectors/useAuthorize";
 import { useT } from "../i18n";
-import { IconPencil, IconTrash } from "../icons";
+import { PieceActions } from "./PieceActions";
 import { usePluginStrings } from "./strings";
 
 export function ConnectorPiece({
@@ -77,28 +77,7 @@ export function ConnectorPiece({
               {p.authorize}
             </button>
           )}
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={p.piece.edit(name)}
-            title={p.piece.edit(name)}
-            disabled={busy}
-            onClick={onEdit}
-          >
-            <IconPencil size={16} />
-          </button>
-          {onRemove && (
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={p.piece.remove(name)}
-              title={p.piece.remove(name)}
-              disabled={busy}
-              onClick={onRemove}
-            >
-              <IconTrash size={16} />
-            </button>
-          )}
+          <PieceActions name={name} busy={busy} onEdit={onEdit} onRemove={onRemove} />
         </div>
       </div>
       {waiting && (

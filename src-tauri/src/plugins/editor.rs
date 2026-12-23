@@ -1,6 +1,7 @@
 //! Creating, editing and deleting plugins, of the app and of a project, and
-//! approving a project's: the work behind the commands. A change goes to the plugin's folder first, then to the running
-//! connectors, and last the credentials that it left without use are deleted.
+//! approving a project's: the work behind the commands. A change goes to the
+//! plugin's folder first, then to the running connectors, and last the
+//! credentials that it left without use are deleted.
 //!
 //! Locks are taken in this order: `editing`, the connector manager's own, the
 //! one of the plugins folder. Nothing waits for the network or for the user
@@ -575,7 +576,7 @@ impl<'a> Editor<'a> {
         let (at, name, folder) = (realm.clone(), project.clone(), dir.clone());
         let approved = blocking(move || {
             let place = Place::of(&at.dir, &name)?;
-            let before = project::connectors_of(&at.dir, &name, &folder).unwrap_or_default();
+            let before = project::stored_defs(&at.dir, &name, &folder).unwrap_or_default();
             let now = now_millis();
             project::approve(&at.dir, &place, &folder, &sha256, now)?;
             let found = project::inspect(&at.dir, &place, &folder, now)?;

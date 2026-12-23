@@ -6,7 +6,7 @@ import type { PluginRoute } from "./PluginScreen";
 import { PluginRows } from "./PluginRows";
 import { ProjectRows } from "./ProjectRows";
 import { usePluginStrings } from "./strings";
-import { hasPlugins, type Installed } from "./types";
+import { hasPlugins, titleOf, type Installed } from "./types";
 
 export function InstalledList({
   installed,
@@ -37,7 +37,7 @@ export function InstalledList({
         </section>
       )}
       {installed.projects.filter(hasPlugins).map((listed) => {
-        const title = projects.find((project) => project.id === listed.project)?.title ?? "";
+        const title = titleOf(listed.project, projects);
         return (
           <section key={listed.project} className="plugin-section" aria-label={title}>
             <div className="plugin-head">

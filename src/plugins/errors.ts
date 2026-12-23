@@ -3,7 +3,7 @@
 import type { Strings } from "../i18n";
 import { folderErrorText } from "../skills/skills";
 import type { PluginStrings } from "./strings";
-import type { Owner, PluginError } from "./types";
+import type { Approval, Owner, PluginError } from "./types";
 
 function asPluginError(err: unknown): PluginError | null {
   if (typeof err !== "object" || err === null || !("code" in err)) return null;
@@ -26,6 +26,11 @@ function invalidText(e: PluginStrings["errors"], err: PluginError): string {
     default:
       return e.generic;
   }
+}
+
+/** Why a plugin of a project has to be reviewed. */
+export function reviewReason(p: PluginStrings, approval: Approval): string {
+  return approval === "changed" ? p.review.changed : p.review.firstTime;
 }
 
 /** Whether the plugin is no longer the one that was on screen. */

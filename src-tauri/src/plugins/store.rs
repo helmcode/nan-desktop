@@ -140,6 +140,13 @@ impl State {
         }
     }
 
+    /// The preferences of the connector `id`, if it is one of the plugin's.
+    pub(super) fn prefs_of(&mut self, id: &str) -> Option<&mut Prefs> {
+        let mut connectors = self.connectors.values_mut();
+        let state = connectors.find(|state| state.id == id)?;
+        Some(&mut state.prefs)
+    }
+
     /// Follow `contents`: a piece without an id gets one, and so does a
     /// connector whose stored credentials are not for its definition.
     /// Returns whether anything changed.
@@ -491,9 +498,8 @@ pub(super) fn update_prefs(
         let Ok(mut sidecar) = read_sidecar(plugins, &plugin) else {
             continue;
         };
-        let connectors = &mut sidecar.state.connectors;
-        if let Some(state) = connectors.values_mut().find(|state| state.id == id) {
-            change(&mut state.prefs);
+        if let Some(prefs) = sidecar.state.prefs_of(id) {
+            change(prefs);
             write_sidecar(plugins, &sidecar)?;
             return Ok(true);
         }

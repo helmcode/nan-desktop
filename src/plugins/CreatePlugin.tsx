@@ -1,5 +1,6 @@
 // Create a plugin: its name, its description, its pieces and where it is
-// installed. Nothing is installed until "Create plugin"; leaving with pieces added asks first.
+// installed. Nothing is installed until "Create plugin"; leaving with pieces
+// added asks first.
 
 import { useState, type FormEvent } from "react";
 import { useT } from "../i18n";

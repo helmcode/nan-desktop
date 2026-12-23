@@ -1,6 +1,7 @@
 // A skill of a plugin: when to use it, its files and its actions.
 
-import { IconBook, IconPencil, IconTrash } from "../icons";
+import { IconBook } from "../icons";
+import { PieceActions } from "./PieceActions";
 import { usePluginStrings } from "./strings";
 import type { SkillView } from "./types";
 
@@ -27,28 +28,7 @@ export function SkillPiece({
           <span className="skill-hint">{skill.description}</span>
         </div>
         <div className="plugin-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={s.edit(skill.title)}
-            title={s.edit(skill.title)}
-            disabled={busy}
-            onClick={onEdit}
-          >
-            <IconPencil size={16} />
-          </button>
-          {onRemove && (
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={s.remove(skill.title)}
-              title={s.remove(skill.title)}
-              disabled={busy}
-              onClick={onRemove}
-            >
-              <IconTrash size={16} />
-            </button>
-          )}
+          <PieceActions name={skill.title} busy={busy} onEdit={onEdit} onRemove={onRemove} />
         </div>
       </div>
     </li>

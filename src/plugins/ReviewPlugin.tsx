@@ -3,7 +3,7 @@
 // is drawn other than as plain text, and it does not work until approved.
 
 import { useT } from "../i18n";
-import { pluginErrorText } from "./errors";
+import { pluginErrorText, reviewReason } from "./errors";
 import { ChangesToReview, WholePlugin } from "./ReviewParts";
 import { usePluginStrings } from "./strings";
 import type { PluginView } from "./types";
@@ -39,7 +39,7 @@ export function ReviewPlugin({
     <>
       <h1>{s.title(review.name)}</h1>
       {review.description && <p>{review.description}</p>}
-      <p className="plugin-notice">{review.status === "changed" ? s.changed : s.firstTime}</p>
+      <p className="plugin-notice">{reviewReason(p, review.status)}</p>
       {review.changes ? <ChangesToReview review={review} changes={review.changes} /> : <WholePlugin review={review} />}
       <p>{s.footer}</p>
       {refusal}

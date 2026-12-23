@@ -2,15 +2,14 @@
 // deleting it. Every change is saved on its own.
 
 import { useMemo, useState, type FormEvent } from "react";
-import { createPortal } from "react-dom";
 import { Switch } from "../components/Switch";
 import { useT } from "../i18n";
 import type { Project } from "../projects/store";
-import { ConfirmDialog } from "../video/ConfirmDialog";
 import { deletePlugin, getPlugin, setPluginEnabled, updatePlugin } from "./api";
+import { Confirm } from "./Confirm";
 import { DetailsFields } from "./DetailsFields";
 import { Editable } from "./Editable";
-import { pluginErrorText } from "./errors";
+import { pluginErrorText, reviewReason } from "./errors";
 import { PluginPieces } from "./PluginPieces";
 import { StatusText } from "./StatusText";
 import { useLeaveDialog } from "./useLeaveDialog";
@@ -93,7 +92,7 @@ export function PluginDetail({
   const notice = plugin.approval !== "approved" && owner.scope === "project" && (
     <>
       <p className="plugin-notice" role="status">
-        {plugin.approval === "new" ? p.review.firstTime : p.review.changed}
+        {reviewReason(p, plugin.approval)}
       </p>
       <div className="plugin-actions">
         <button type="button" className="btn btn-primary" onClick={() => leave(() => onReview(owner.project, owner.dir))}>
@@ -184,37 +183,33 @@ export function PluginDetail({
           {p.detail.delete}
         </button>
       </div>
-      {deleting &&
-        createPortal(
-          <ConfirmDialog
-            title={p.detail.confirm(plugin.name)}
-            body={[
-              p.detail.body(plugin.connectors.length, plugin.skills.length),
-              ...(owner.scope === "project" ? [p.detail.shared] : []),
-            ].join(" ")}
-            confirmLabel={p.detail.confirmLabel}
-            onCancel={() => setDeleting(null)}
-            onConfirm={() => {
-              setDeleting(null);
-              void run(() => deletePlugin(owner, deleting.base)).then((deleted) => (deleted ? onDeleted() : refresh()));
-            }}
-          />,
-          document.body,
-        )}
-      {moving &&
-        createPortal(
-          <ConfirmDialog
-            title={p.detail.move}
-            body={p.detail.moveBody}
-            confirmLabel={p.detail.moveConfirm}
-            onCancel={() => setMoving(null)}
-            onConfirm={() => {
-              setMoving(null);
-              moving();
-            }}
-          />,
-          document.body,
-        )}
+      {deleting && (
+        <Confirm
+          title={p.detail.confirm(plugin.name)}
+          body={[
+            p.detail.body(plugin.connectors.length, plugin.skills.length),
+            ...(owner.scope === "project" ? [p.detail.shared] : []),
+          ].join(" ")}
+          confirmLabel={p.detail.confirmLabel}
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => {
+            setDeleting(null);
+            void run(() => deletePlugin(owner, deleting.base)).then((deleted) => (deleted ? onDeleted() : refresh()));
+          }}
+        />
+      )}
+      {moving && (
+        <Confirm
+          title={p.detail.move}
+          body={p.detail.moveBody}
+          confirmLabel={p.detail.moveConfirm}
+          onCancel={() => setMoving(null)}
+          onConfirm={() => {
+            setMoving(null);
+            moving();
+          }}
+        />
+      )}
     </>
   );
 }

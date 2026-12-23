@@ -43,6 +43,11 @@ pub fn link(realm: &Path, project: &str, folder: &Path) -> Scope {
     }
 }
 
+/// The folder of the account of `user` in the app data folder `root`.
+fn account(root: &Path, user: &str) -> PathBuf {
+    crate::realm::realm_dir(root, &crate::realm::realm_hash(user))
+}
+
 /// An account and, next to its data, the folder of one of its projects.
 pub struct Fixture {
     _tmp: tempfile::TempDir,
@@ -54,7 +59,7 @@ impl Fixture {
     pub fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        let (realm, root) = (base.join("app"), base.join("web"));
+        let (realm, root) = (account(&base.join("app"), "ana"), base.join("web"));
         std::fs::create_dir_all(&realm).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         Self {
@@ -62,6 +67,11 @@ impl Fixture {
             realm,
             root,
         }
+    }
+
+    /// Another account of the same app.
+    fn other(&self) -> PathBuf {
+        account(crate::realm::root_of(&self.realm), "eva")
     }
 
     pub fn plugins(&self) -> PathBuf {
@@ -109,6 +119,15 @@ impl Fixture {
     pub fn approved(&self) -> Vec<Plugin> {
         let (plugins, _) = project::approved(&self.realm, &self.place(), 1).unwrap();
         plugins.into_iter().map(|(_, plugin)| plugin).collect()
+    }
+
+    /// One with the approved plugin `docs`, and that plugin.
+    pub fn with_docs() -> (Self, Found) {
+        let f = Self::new();
+        f.add("docs", sample());
+        f.approve("docs");
+        let docs = f.find("docs");
+        (f, docs)
     }
 
     fn state_file(&self) -> PathBuf {
@@ -537,6 +556,21 @@ fn entries(dir: &Path) -> Vec<String> {
     names
 }
 
+/// Run `work` with every two of its steps failing. It returns how many it had.
+fn each_two_faults(mut work: impl FnMut(Fault) -> usize) {
+    for first in 0.. {
+        for second in first + 1.. {
+            let steps = work(Fault::Fails(first, second));
+            if steps <= first {
+                return;
+            }
+            if steps <= second {
+                break;
+            }
+        }
+    }
+}
+
 #[test]
 fn a_plugin_made_here_is_approved_and_takes_no_used_name() {
     let f = Fixture::new();
@@ -622,21 +656,14 @@ fn an_edit_approves_its_result_only_over_what_was_approved() {
 
 #[test]
 fn an_edit_that_stops_half_way_loses_nothing() {
-    let start = || {
-        let f = Fixture::new();
-        f.add("docs", sample());
-        f.approve("docs");
-        let before = f.find("docs");
-        (f, before)
-    };
     let count = {
-        let (f, before) = start();
+        let (f, before) = Fixture::with_docs();
         let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
         fault::with(Fault::Fails(usize::MAX, usize::MAX), edit).1
     };
     for at in 0..count {
         for fault in [Fault::Fails(at, at), Fault::Dies(at)] {
-            let (f, before) = start();
+            let (f, before) = Fixture::with_docs();
             let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
             let (done, _) = fault::with(fault, edit);
             // Opening the project again undoes what was left.
@@ -678,6 +705,7 @@ fn a_deletion_whose_credentials_stay_brings_the_plugin_back_as_it_was() {
     f.add("docs", sample());
     f.approve("docs");
     let before = f.find("docs");
+    let state = f.state_file();
     let refused = project::delete(
         &f.realm,
         &f.place(),
@@ -686,11 +714,13 @@ fn a_deletion_whose_credentials_stay_brings_the_plugin_back_as_it_was() {
         1,
         |defs| {
             assert_eq!(defs.len(), 1);
+            assert!(!state.exists() && state.with_file_name("deleted.json").exists());
             Err(PluginError::Vault)
         },
     );
     assert_eq!(refused, Err(PluginError::Vault));
     assert_eq!(f.find("docs"), before);
+    assert!(!state.with_file_name("deleted.json").exists());
 }
 
 #[test]
@@ -712,7 +742,10 @@ fn a_deletion_that_stops_never_leaves_a_plugin_without_its_credentials() {
         }
         // It is gone, or it is what the person had approved, whose connector
         // says that its credentials are missing if they are.
+        let used = f.approved().len();
         let (listed, _) = project::list(&f.realm, &f.place(), 1).unwrap();
+        let approved = listed.iter().filter(|one| one.status == Status::Approved);
+        assert_eq!(used, approved.count(), "{step}");
         for one in &listed {
             let whole = one.status == Status::Approved || forgotten;
             assert!(whole && one.contents.hash == base, "{step}");
@@ -745,42 +778,22 @@ fn a_deletion_that_is_refused_and_cannot_be_undone_keeps_the_credentials() {
 
 #[test]
 fn an_edit_that_fails_and_cannot_be_undone_never_loses_the_original() {
-    let start = || {
-        let f = Fixture::new();
-        f.add("docs", sample());
-        f.approve("docs");
-        let before = f.find("docs");
-        (f, before)
-    };
     let mut undone = 0;
-    for first in 0.. {
-        let mut steps = first;
-        for second in first + 1.. {
-            let (f, before) = start();
-            let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
-            let (done, count) = fault::with(Fault::Fails(first, second), edit);
-            steps = count;
-            if count <= second {
-                break;
-            }
-            let (listed, _) = project::list(&f.realm, &f.place(), 1).unwrap();
-            assert_eq!(
-                entries(&f.root.join(".nan/plugins")),
-                ["docs"],
-                "{first} {second}"
-            );
-            let after = &listed[0];
-            if matches!(done, Some(Ok(_))) {
-                assert_eq!(after.contents.manifest.name, "Renamed", "{first} {second}");
-            } else {
-                assert_eq!(after.contents, before.contents, "{first} {second}");
-                undone += 1;
-            }
+    each_two_faults(|fault| {
+        let (f, before) = Fixture::with_docs();
+        let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
+        let (done, steps) = fault::with(fault, edit);
+        let (listed, _) = project::list(&f.realm, &f.place(), 1).unwrap();
+        assert_eq!(entries(&f.root.join(".nan/plugins")), ["docs"], "{fault:?}");
+        let after = &listed[0];
+        if matches!(done, Some(Ok(_))) {
+            assert_eq!(after.contents.manifest.name, "Renamed", "{fault:?}");
+        } else {
+            assert_eq!(after.contents, before.contents, "{fault:?}");
+            undone += 1;
         }
-        if steps <= first {
-            break;
-        }
-    }
+        steps
+    });
     assert!(undone > 0);
 }
 
@@ -790,7 +803,7 @@ fn another_account_waits_for_an_edit_to_end() {
     f.add("docs", sample());
     f.approve("docs");
     let base = f.find("docs").contents.hash;
-    let (other, place) = (f.realm.with_file_name("other"), f.place());
+    let (other, place) = (f.other(), f.place());
     let (send, listed) = std::sync::mpsc::channel();
     let wait = std::time::Duration::from_millis(200);
     let mut reader = None;
@@ -826,7 +839,7 @@ fn another_account_never_undoes_an_edit_that_was_saved() {
         f.add("docs", sample());
         f.approve("docs");
         let before = f.find("docs");
-        let other = f.realm.with_file_name("other");
+        let other = f.other();
         project::list(&other, &f.place(), 1).unwrap();
         project::approve(&other, &f.place(), "docs", &before.sha256, 1).unwrap();
         let edit = || rename(&f, &f.place(), "docs", &before.contents.hash);
@@ -860,29 +873,6 @@ fn only_the_plugin_that_was_on_screen_is_deleted() {
     assert_eq!(delete(&seen), Err(PluginError::Stale));
     assert_eq!(f.status("docs"), Status::Approved);
     delete(&f.find("docs").contents.hash).unwrap();
-}
-
-#[test]
-fn a_deletion_brings_the_state_back_without_writing_it() {
-    let f = Fixture::new();
-    f.add("docs", sample());
-    f.approve("docs");
-    let before = f.find("docs");
-    let state = f.state_file();
-    let refused = project::delete(
-        &f.realm,
-        &f.place(),
-        "docs",
-        &before.contents.hash,
-        1,
-        |_| {
-            assert!(!state.exists() && state.with_file_name("deleted.json").exists());
-            Err(PluginError::Vault)
-        },
-    );
-    assert_eq!(refused, Err(PluginError::Vault));
-    assert_eq!(f.find("docs"), before);
-    assert!(!state.with_file_name("deleted.json").exists());
 }
 
 #[test]
@@ -983,30 +973,21 @@ fn a_skill_whose_move_is_interrupted_is_in_one_of_the_two_folders() {
 #[test]
 fn a_skill_whose_move_fails_and_cannot_be_undone_is_still_the_approved_one() {
     let mut undone = 0;
-    for first in 0.. {
-        let mut steps = first;
-        for second in first + 1.. {
-            let f = Fixture::new();
-            let place = legacy(&f, "deploy", true);
-            let before = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
-            let edit = || rename(&f, &place, "deploy", &before.contents.hash);
-            let (done, count) = fault::with(Fault::Fails(first, second), edit);
-            steps = count;
-            if count <= second {
-                break;
-            }
-            project::list(&f.realm, &place, 1).unwrap();
-            let after = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
-            assert_eq!(after.status, Status::Approved, "{first} {second}");
-            if matches!(done, Some(Err(_))) {
-                assert_eq!(after.contents, before.contents, "{first} {second}");
-                undone += 1;
-            }
+    each_two_faults(|fault| {
+        let f = Fixture::new();
+        let place = legacy(&f, "deploy", true);
+        let before = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+        let edit = || rename(&f, &place, "deploy", &before.contents.hash);
+        let (done, steps) = fault::with(fault, edit);
+        project::list(&f.realm, &place, 1).unwrap();
+        let after = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+        assert_eq!(after.status, Status::Approved, "{fault:?}");
+        if matches!(done, Some(Err(_))) {
+            assert_eq!(after.contents, before.contents, "{fault:?}");
+            undone += 1;
         }
-        if steps <= first {
-            break;
-        }
-    }
+        steps
+    });
     assert!(undone > 0);
 }
 

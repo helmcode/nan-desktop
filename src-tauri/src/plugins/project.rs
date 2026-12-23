@@ -33,8 +33,6 @@ const STATE: &str = "state.json";
 const APPROVED: &str = "approved";
 /// The state of a plugin that is being deleted.
 const DELETED: &str = "deleted.json";
-/// From the folder of the plugins of an account to that of all the accounts.
-const ACCOUNTS_ABOVE: usize = 2;
 /// The most plugins never approved that are read in one project.
 pub const MAX_NEW: usize = 100;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -148,6 +146,15 @@ impl Origin {
             Self::Skills => legacy::skills_dir(root),
         }
     }
+
+    /// The same, if there is no link on the way.
+    fn checked_parent(self, root: &Path) -> Result<PathBuf, PluginError> {
+        let parent = self.parent(root);
+        grants::reject_symlink_components(&parent).map_err(|_| PluginError::PathInvalid {
+            path: ".nan".into(),
+        })?;
+        Ok(parent)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,10 +264,7 @@ type Name = (String, Result<(), PluginError>);
 
 /// The names in the folder of `origin`, sorted.
 fn names(root: &Path, origin: Origin) -> Result<Vec<Name>, PluginError> {
-    let parent = origin.parent(root);
-    grants::reject_symlink_components(&parent).map_err(|_| PluginError::PathInvalid {
-        path: ".nan".into(),
-    })?;
+    let parent = origin.checked_parent(root)?;
     let entries = match std::fs::read_dir(&parent) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -377,10 +381,16 @@ fn projects(plugins: &Path) -> PathBuf {
     plugins.join(store::SIDECAR_DIR).join("projects")
 }
 
-fn read_record(plugins: &Path, id: &str) -> Result<Record, PluginError> {
+/// Where the state `id` is, and where a deletion that did not end leaves it.
+fn state_files(plugins: &Path, id: &str) -> [PathBuf; 2] {
     let home = projects(plugins).join(id);
-    let record: Record = match store::read_json(&home.join(STATE), STATE) {
-        Err(PluginError::NotFound) => store::read_json(&home.join(DELETED), STATE)?,
+    [STATE, DELETED].map(|name| home.join(name))
+}
+
+fn read_record(plugins: &Path, id: &str) -> Result<Record, PluginError> {
+    let [state, deleted] = state_files(plugins, id);
+    let record: Record = match store::read_json(&state, STATE) {
+        Err(PluginError::NotFound) => store::read_json(&deleted, STATE)?,
         read => read?,
     };
     if state_id(&record.project, &record.dir) != id || !record.state.has_valid_ids() {
@@ -579,8 +589,8 @@ pub fn approved(
 
 /// Whether the plugin `dir` was ever approved, with these files or others.
 fn was_approved(plugins: &Path, place: &Place, dir: &str) -> bool {
-    let home = projects(plugins).join(place.state_id(dir));
-    place.legacy.contains_key(dir) || home.join(STATE).exists()
+    let states = state_files(plugins, &place.state_id(dir));
+    place.legacy.contains_key(dir) || states.iter().any(|state| state.exists())
 }
 
 /// The approved plugin `dir` as it is now, with the folder that has its
@@ -591,11 +601,8 @@ pub fn get(
     dir: &str,
     now: i64,
 ) -> Result<(PathBuf, Plugin), PluginError> {
-    let plugins = store::dir_in(realm);
-    let _lock = store::open(&plugins)?;
-    find(&plugins, place, dir, now)?
-        .approved(place)
-        .ok_or(PluginError::NotFound)
+    let found = inspect(realm, place, dir, now)?;
+    found.approved(place).ok_or(PluginError::NotFound)
 }
 
 /// The plugin `dir`, approved or not, for the person to review.
@@ -715,8 +722,8 @@ pub fn update_state(
 /// The lock that every account of the app takes to write in the folder of a
 /// project, which they can share. It goes after the one of `plugins`.
 fn lock_projects(plugins: &Path) -> Result<disk::Lock, PluginError> {
-    let accounts = plugins.ancestors().nth(ACCOUNTS_ABOVE);
-    disk::lock(accounts.ok_or(PluginError::Io)?)
+    let realm = plugins.parent().ok_or(PluginError::Io)?;
+    disk::lock(crate::realm::root_of(realm))
 }
 
 /// Who writes the plugin `dir` of the project: the state that says what was
@@ -736,7 +743,9 @@ fn settle(
     plugins: &Path,
     place: &Place,
     origin: Origin,
-    (dir, by, old): (&str, &str, &Path),
+    dir: &str,
+    by: &str,
+    old: &Path,
 ) -> Leftover {
     let there = [Origin::Plugins, origin]
         .map(|origin| (origin, origin.parent(&place.root).join(dir)))
@@ -777,17 +786,13 @@ fn settle(
 /// skills, is settled first. The caller holds the lock of `plugins`.
 fn recover(plugins: &Path, place: &Place) -> Result<(disk::Lock, PathBuf), PluginError> {
     let lock = lock_projects(plugins)?;
-    let parent = Origin::Plugins.parent(&place.root);
-    grants::reject_symlink_components(&parent).map_err(|_| PluginError::PathInvalid {
-        path: ".nan".into(),
-    })?;
+    let parent = Origin::Plugins.checked_parent(&place.root)?;
     folder::recover(&parent, |dir, by, old| {
-        settle(plugins, place, Origin::Plugins, (dir, by, old))
+        settle(plugins, place, Origin::Plugins, dir, by, old)
     });
-    let skills = Origin::Skills.parent(&place.root);
-    if grants::reject_symlink_components(&skills).is_ok() {
+    if let Ok(skills) = Origin::Skills.checked_parent(&place.root) {
         folder::recover(&skills, |dir, by, old| {
-            settle(plugins, place, Origin::Skills, (dir, by, old))
+            settle(plugins, place, Origin::Skills, dir, by, old)
         });
     }
     Ok((lock, parent))
@@ -914,7 +919,7 @@ pub fn update(
 }
 
 /// The connectors that the person has of the plugin `dir`, approved or not.
-pub fn connectors_of(
+pub fn stored_defs(
     realm: &Path,
     project: &str,
     dir: &str,
@@ -972,8 +977,8 @@ pub fn delete(
     let parent = found.origin.parent(&place.root);
     let aside = folder::set_aside(&parent, dir, &author(&plugins, place, dir))?
         .ok_or(PluginError::NotFound)?;
-    let home = projects(&plugins).join(place.state_id(dir));
-    let (state, deleted) = (home.join(STATE), home.join(DELETED));
+    let id = place.state_id(dir);
+    let [state, deleted] = state_files(&plugins, &id);
     let erase = || {
         if hash_in(found.origin, dir, aside.path()).as_deref() != Some(base) {
             return Err(PluginError::Stale);
@@ -995,7 +1000,7 @@ pub fn delete(
     // Its file first: without it, what is left is removed the next time.
     let _ = disk::remove_file(&deleted);
     aside.discard();
-    let _ = disk::remove_dir_all(&home);
+    let _ = disk::remove_dir_all(&projects(&plugins).join(id));
     Ok(())
 }
 
@@ -1024,9 +1029,8 @@ pub(super) fn update_prefs(
         let Ok(mut record) = read_record(plugins, &home) else {
             continue;
         };
-        let connectors = &mut record.state.connectors;
-        if let Some(state) = connectors.values_mut().find(|state| state.id == id) {
-            change(&mut state.prefs);
+        if let Some(prefs) = record.state.prefs_of(id) {
+            change(prefs);
             write_record(plugins, &record)?;
             return Ok(true);
         }

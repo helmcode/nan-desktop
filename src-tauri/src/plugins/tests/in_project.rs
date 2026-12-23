@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::editor::{App, form, private, saved, server};
+use super::editor::{App, form, id, private, saved, server};
 use super::project::{PROFILE, link};
 use super::sample;
 use crate::connectors::manager::Change;
@@ -56,12 +56,9 @@ impl Site {
     async fn plugin(&self, draft: crate::connectors::validate::Draft) -> View {
         let empty = self.app.editor().open_draft().await.unwrap();
         let view = saved(self.app.connect(&empty, draft).await);
-        let Owner::Draft { id } = &view.owner else {
-            panic!("a draft");
-        };
         let web = Some("web".to_owned());
         let editor = self.app.editor();
-        let made = editor.commit_draft(id, "Docs".into(), String::new(), web);
+        let made = editor.commit_draft(id(&view), "Docs".into(), String::new(), web);
         made.await.unwrap()
     }
 
@@ -103,12 +100,9 @@ fn a_project_without_a_folder_is_no_destination() {
     run(async {
         let empty = site.app.editor().open_draft().await.unwrap();
         let view = saved(site.app.connect(&empty, draft("Docs", &server.url)).await);
-        let Owner::Draft { id } = &view.owner else {
-            panic!("a draft");
-        };
         let editor = site.app.editor();
         let loose = Some("loose".to_owned());
-        let made = editor.commit_draft(id, "Docs".into(), String::new(), loose);
+        let made = editor.commit_draft(id(&view), "Docs".into(), String::new(), loose);
         assert_eq!(made.await, Err(PluginError::NoFolder));
         assert!(editor.get(view.owner.clone()).await.is_ok(), "it stays");
     });

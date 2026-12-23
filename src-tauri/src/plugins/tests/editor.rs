@@ -85,7 +85,7 @@ impl App {
     }
 }
 
-fn id(view: &View) -> &str {
+pub fn id(view: &View) -> &str {
     match &view.owner {
         Owner::App { id } | Owner::Draft { id } => id,
         Owner::Project { .. } => panic!("in a project"),

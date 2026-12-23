@@ -4,15 +4,14 @@
 // it is the app's own, deleting it.
 
 import { useState } from "react";
-import { createPortal } from "react-dom";
 import { Switch } from "../components/Switch";
 import { ConnectorMark } from "../connectors/ConnectorMark";
 import { awaitsAuthorization } from "../connectors/types";
 import { useT } from "../i18n";
 import { IconPlug, IconWarning } from "../icons";
-import { ConfirmDialog } from "../video/ConfirmDialog";
 import { deletePlugin, revealPlugin, setPluginEnabled } from "./api";
-import { pluginErrorText, unreadableText } from "./errors";
+import { Confirm } from "./Confirm";
+import { pluginErrorText, reviewReason, unreadableText } from "./errors";
 import type { PluginRoute } from "./PluginScreen";
 import { StatusText } from "./StatusText";
 import { usePluginStrings } from "./strings";
@@ -62,7 +61,7 @@ export function PluginRows({
       owner.scope === "project" && plugin.approval !== "approved"
         ? (): void => onRoute({ kind: "review", project: owner.project, dir: owner.dir })
         : null;
-    const text = review ? (plugin.approval === "new" ? p.review.firstTime : p.review.changed) : plugin.description;
+    const text = review ? (reviewReason(p, plugin.approval)) : plugin.description;
     return (
       <li key={keyOf(owner)} className="plugin-row">
         {first ? <ConnectorMark name={first.name} url={first.url} /> : <IconPlug size={20} />}
@@ -152,20 +151,18 @@ export function PluginRows({
           {damaged.map(unreadable)}
         </ul>
       )}
-      {deleting &&
-        createPortal(
-          <ConfirmDialog
-            title={p.unreadable.confirm(deleting.dir ?? p.unreadable.unnamed)}
-            body={p.unreadable.body}
-            confirmLabel={p.unreadable.delete}
-            onCancel={() => setDeleting(null)}
-            onConfirm={() => {
-              setDeleting(null);
-              void run(deleting.owner, deletePlugin(deleting.owner, null));
-            }}
-          />,
-          document.body,
-        )}
+      {deleting && (
+        <Confirm
+          title={p.unreadable.confirm(deleting.dir ?? p.unreadable.unnamed)}
+          body={p.unreadable.body}
+          confirmLabel={p.unreadable.delete}
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => {
+            setDeleting(null);
+            void run(deleting.owner, deletePlugin(deleting.owner, null));
+          }}
+        />
+      )}
     </>
   );
 }

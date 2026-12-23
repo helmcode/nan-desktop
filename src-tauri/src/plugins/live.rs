@@ -17,8 +17,8 @@ pub fn load(realm: &Path) -> ConnectorsFile {
 }
 
 /// Store what the user chose for the connector `id`, as it is in `file`, in
-/// the plugin, of the app or of a project, or the draft that has it. Fails when none does: it was
-/// removed meanwhile.
+/// the plugin, of the app or of a project, or the draft that has it. Fails
+/// when none does: it was removed meanwhile.
 pub fn save(realm: &Path, id: &str, file: &ConnectorsFile) -> Result<(), String> {
     let find = || {
         let prefs = file.prefs.get(id).ok_or(PluginError::NotFound)?;

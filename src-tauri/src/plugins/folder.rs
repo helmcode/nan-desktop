@@ -400,12 +400,16 @@ pub fn read_files(root: &Path) -> Result<Vec<BundleFile>, PluginError> {
 
 // ------------------------------------------------------------ writing --
 
-/// A hidden sibling for a write in progress, `.<kind>-<dir>.<uuid>`: `tmp`
-/// for a folder being built, `old` for one set aside. That one ends in who
-/// set it aside, if somebody else could find it.
-fn staging(parent: &Path, kind: &str, dir: &str) -> PathBuf {
+/// A hidden sibling for a write in progress, `.<kind>-<dir>.<uuid>[-<by>]`:
+/// `tmp` for a folder being built, `old` for one set aside. `by` is who writes
+/// it, if somebody else could find it.
+fn staging(parent: &Path, kind: &str, dir: &str, by: &str) -> PathBuf {
     let unique = uuid::Uuid::new_v4().simple();
-    parent.join(format!(".{kind}-{dir}.{unique}"))
+    let by = match by {
+        "" => String::new(),
+        by => format!("-{by}"),
+    };
+    parent.join(format!(".{kind}-{dir}.{unique}{by}"))
 }
 
 /// The kind, the plugin folder and who set it aside, in a staging folder's
@@ -444,8 +448,7 @@ pub enum Leftover {
 
 /// Undo what an interrupted write left in `parent`: `settle` says what
 /// happens to each folder set aside, given its name, who did it and where it
-/// is now.
-/// Everything else left over is removed. The caller holds the lock of
+/// is now. Everything else left over is removed. The caller holds the lock of
 /// `parent`, so no write is in progress.
 pub fn recover(parent: &Path, settle: impl Fn(&str, &str, &Path) -> Leftover) {
     let Ok(entries) = std::fs::read_dir(parent) else {
@@ -463,7 +466,7 @@ pub fn recover(parent: &Path, settle: impl Fn(&str, &str, &Path) -> Leftover) {
         let aside = Aside {
             target: parent.join(dir),
             old: entry.path(),
-            out: staging(parent, "tmp", dir),
+            out: staging(parent, "tmp", dir, ""),
         };
         match settle(dir, by, aside.path()) {
             Leftover::Keep => {}
@@ -492,7 +495,7 @@ fn build(
         return Err(invalid("dir", "invalid"));
     }
     std::fs::create_dir_all(parent)?;
-    let tmp = staging(parent, "tmp", dir);
+    let tmp = staging(parent, "tmp", dir, "");
     if let Err(err) = disk::write_tree(&tmp, &contents.files, quarantine) {
         let _ = disk::remove_dir_all(&tmp);
         return Err(err.into());
@@ -604,14 +607,10 @@ impl Aside {
 /// Take `parent/dir` out of its place in one step. `None` if it is not there.
 /// `by` says who does it, in letters and digits, where several can write.
 pub fn set_aside(parent: &Path, dir: &str, by: &str) -> Result<Option<Aside>, PluginError> {
-    let mut old = staging(parent, "old", dir).into_os_string();
-    if !by.is_empty() {
-        old.push(format!("-{by}"));
-    }
     let aside = Aside {
         target: parent.join(dir),
-        old: old.into(),
-        out: staging(parent, "tmp", dir),
+        old: staging(parent, "old", dir, by),
+        out: staging(parent, "tmp", dir, ""),
     };
     match disk::rename(&aside.target, &aside.old) {
         Ok(()) => Ok(Some(aside)),

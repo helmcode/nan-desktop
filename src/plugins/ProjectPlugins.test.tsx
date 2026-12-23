@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import { Projects } from "../projects/Projects";
-import { readProjects, writeProjects } from "../projects/store";
+import { writeProjects } from "../projects/store";
 import { invokedWith } from "../test/tauriMock";
 import { fakeCore, type FakeCore } from "./fakeCore";
 import { plugin, PROJECTS, projectPlugin, skill } from "./testData";
@@ -173,12 +173,15 @@ describe("the plugins of a project", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Revisar «Issues»" })).toBeTruthy();
   });
 
-  it("leaves the project page as it was with Escape only when no plugin is open", async () => {
+  it("leaves the project page with Escape only when no plugin is open", async () => {
     show({ plugins: [projectPlugin()] });
     fireEvent.click(await screen.findByRole("button", { name: "Issues" }));
     await screen.findByRole("heading", { level: 1, name: "Issues" });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByRole("heading", { level: 1, name: "Issues" })).toBeTruthy();
-    expect(readProjects("nan", "ana")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: PROJECTS[0].title }));
+    await screen.findByRole("button", { name: "Issues" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Issues" })).toBeNull();
   });
 });
