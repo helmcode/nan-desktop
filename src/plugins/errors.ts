@@ -1,5 +1,6 @@
 // The text for a refusal of the plugin commands.
 
+import type { TestResult } from "../connectors/types";
 import type { Strings } from "../i18n";
 import { folderErrorText } from "../skills/skills";
 import type { PluginStrings } from "./strings";
@@ -74,4 +75,11 @@ export function unreadableText(p: PluginStrings, reason: PluginError): string {
   const cause = reason.code === "unreadable" ? asPluginError(reason.reason) : reason;
   if (cause?.code === "newer_format") return e.newer;
   return cause?.code === "missing_folder" ? e.missing : e.damaged;
+}
+
+/** Why the core could not connect to a service, or `null` if it could. */
+export function testFailureText(t: Strings, test: TestResult): string | null {
+  const c = t.connectors;
+  if (test.state === "needs_authorization") return c.dialog.needsAuthorization;
+  return test.state === "failed" ? c.dialog.failed(c.reason[test.reason]) : null;
 }

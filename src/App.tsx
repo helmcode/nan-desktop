@@ -2440,12 +2440,12 @@ function ChatShell({
     [workspace],
   );
 
-  // Settings opens on a section; `null` opens Account, which is what the
-  // menu's own "Settings" entry means.
   const openPlugins = useCallback((route: PluginRoute | null = null): void => {
     setPluginRoute(route);
     setView("plugins");
   }, []);
+  // Settings opens on a section; `null` opens Account, which is what the
+  // menu's own "Settings" entry means.
   const openSettings = useCallback((target: SettingsSection): void => {
     setSettingsSection(target ?? "account");
     setView("settings");

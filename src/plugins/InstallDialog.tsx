@@ -10,7 +10,7 @@ import { formsOf, install, type AvailablePlugin } from "./available";
 import { Destination, type Target } from "./Destination";
 import { Dialog } from "./Dialog";
 import { Editable } from "./Editable";
-import { pluginErrorText } from "./errors";
+import { pluginErrorText, testFailureText } from "./errors";
 import { usePluginStrings } from "./strings";
 import type { PluginView } from "./types";
 
@@ -77,13 +77,11 @@ export function InstallDialog({
 
   const failed = (() => {
     if (failure?.kind === "refused") return pluginErrorText(t, p, failure.error, target.kind);
-    if (failure?.kind !== "test") return null;
-    const { test } = failure;
-    return test.state === "failed" ? c.dialog.failed(c.reason[test.reason]) : c.dialog.needsAuthorization;
+    return failure?.kind === "test" ? testFailureText(t, failure.test) : null;
   })();
 
   return (
-    <Dialog title={p.available.title(plugin.name)} busy={saving} onClose={onClose}>
+    <Dialog title={p.available.installOne(plugin.name)} busy={saving} onClose={onClose}>
       <form className="connector-form" onSubmit={onSubmit} noValidate>
         <Editable disabled={saving}>
           {forms.map(

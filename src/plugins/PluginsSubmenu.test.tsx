@@ -72,6 +72,9 @@ it("leads to creating one and to all of them", async () => {
   expect(await screen.findByText("Aún no tienes plugins")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "Crear plugin" }));
   expect(onOpen).toHaveBeenLastCalledWith({ kind: "create", project: null });
+  await open(onOpen);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Gestionar plugins" }));
+  expect(onOpen).toHaveBeenLastCalledWith(null);
 });
 
 it("says that they could not be read", async () => {

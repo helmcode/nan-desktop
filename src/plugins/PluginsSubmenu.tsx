@@ -4,7 +4,7 @@
 // instead of the switch.
 
 import { useState } from "react";
-import { Submenu, SubmenuAction, SubmenuNote, SubmenuSeparator, SubmenuSwitch } from "../composer/Submenu";
+import { Submenu, SubmenuAction, SubmenuLink, SubmenuNote, SubmenuSeparator, SubmenuSwitch } from "../composer/Submenu";
 import { ConnectorMark } from "../connectors/ConnectorMark";
 import { useT } from "../i18n";
 import { IconGear, IconPlug, IconPlus } from "../icons";
@@ -68,22 +68,16 @@ function PluginList({ plugins, onOpen, focusFirst }: PluginsMenu & { focusFirst:
     if (plugin.scope === "project" && plugin.approval !== "approved") {
       const { project: id, dir } = plugin;
       return (
-        <button
+        <SubmenuLink
           key={key}
-          type="button"
-          role="menuitem"
-          className="composer-add-item submenu-switch-item"
-          aria-label={p.review.actionOne(plugin.name)}
+          icon={icon}
+          label={plugin.name}
+          detail={p.status.review}
+          aside={p.review.action}
+          name={p.review.actionOne(plugin.name)}
           autoFocus={autoFocus}
           onClick={() => onOpen({ kind: "review", project: id, dir })}
-        >
-          {icon}
-          <span className="submenu-grow submenu-text">
-            <span className="submenu-label">{plugin.name}</span>
-            <span className="submenu-detail">{p.status.review}</span>
-          </span>
-          <span className="submenu-aside">{p.review.action}</span>
-        </button>
+        />
       );
     }
     return (

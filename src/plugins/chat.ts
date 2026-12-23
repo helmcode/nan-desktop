@@ -4,7 +4,8 @@
 import type { Skill } from "../skills/skills";
 import { keyOf, ownerOf, takenBy, workingIn, type Installed, type PluginView } from "./types";
 
-/** With more active tools than these, the model starts picking worse. */
+/** With more active tools than these, the model starts picking worse: the
+ *  `TOOL_WARNING_LIMIT` of the core. */
 export const TOOL_WARNING_LIMIT = 40;
 
 export interface ChatPlugins {

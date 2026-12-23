@@ -21,7 +21,6 @@ const en = {
   available: {
     see: "See available plugins",
     list: { title: "Available plugins", search: "Search plugins", noMatch: "No plugin matches your search." },
-    title: (name: string) => `Install ${name}`,
     install: "Install",
     installOne: (name: string) => `Install ${name}`,
     installInProject: "Install in a project",
@@ -246,7 +245,6 @@ const es: typeof en = {
       search: "Buscar plugins",
       noMatch: "Ningún plugin coincide con tu búsqueda.",
     },
-    title: (name) => `Instalar ${name}`,
     install: "Instalar",
     installOne: (name) => `Instalar ${name}`,
     installInProject: "Instalar en un proyecto",
