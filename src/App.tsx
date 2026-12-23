@@ -2914,9 +2914,14 @@ function ChatShell({
   /// "Use" on a team skill (its bundle is already cached by the view).
   const activateTeamSkill = useCallback((meta: TeamMeta): void => activateSkill(teamAsSkill(meta)), [activateSkill]);
 
-  // Opening the Skills section refreshes the team library (a 304 when quiet).
+  const team = teamProfile
+    ? { activeProjectId: projectId, profileId: teamProfile, sharing: skillsSharing, state: teamState, onState: setTeamState,
+        onRetry: () => void syncTeamLibrary(), onUse: activateTeamSkill, onSignIn: onSignOut }
+    : null;
+
+  // Opening Plugins or the Skills section refreshes the team library (a 304 when quiet).
   useEffect(() => {
-    if (view === "settings" && settingsSection === "skills") void syncTeamLibrary();
+    if (view === "plugins" || (view === "settings" && settingsSection === "skills")) void syncTeamLibrary();
   }, [view, settingsSection, syncTeamLibrary]);
 
   /// Composer keys while the skill picker is open: arrows move, Enter picks,
@@ -3391,7 +3396,7 @@ function ChatShell({
         <Gallery profileId={overview.active_profile} chats={conversations} onOpen={openResult}
           onVideo={openVideos} onClose={() => setView("chat")} />
       ) : view === "plugins" && overview.active_profile ? (
-        <PluginsView key={overview.active_profile} initial={pluginRoute} onClose={() => setView("chat")}
+        <PluginsView key={overview.active_profile} initial={pluginRoute} team={team} onClose={() => setView("chat")}
           onOpenProject={(id) => { setProjectPage(id); setView("projects"); }} />
       ) : view === "projects" && overview.active_profile ? (
         <Projects
@@ -3448,20 +3453,7 @@ function ChatShell({
               onDeleted={onSkillDeleted}
               onUse={activateSkill}
               onBack={leaveSettings}
-              team={
-                teamProfile
-                  ? {
-                      activeProjectId: projectId,
-                      profileId: teamProfile,
-                      sharing: skillsSharing,
-                      state: teamState,
-                      onState: setTeamState,
-                      onRetry: () => void syncTeamLibrary(),
-                      onUse: activateTeamSkill,
-                      onSignIn: onSignOut,
-                    }
-                  : null
-              }
+              team={team}
             />
           ) : (
             <Settings
@@ -3889,7 +3881,7 @@ function ChatShell({
                   {!editingImage && (
                     <ComposerAddMenu
                       imageMode={imageMode}
-                      plugins={PLUGINS_UI ? { plugins: inChat, onOpen: openPlugins } : undefined}
+                      plugins={PLUGINS_UI ? { plugins: inChat, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setConnectedLocally } : undefined}
                       skills={{
                         skills: localPicker,
                         onProjectConnected: projectSkills.approve,

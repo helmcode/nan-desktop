@@ -4,9 +4,10 @@
 // form (name, what it is for, instructions) plus optional reference files;
 // the user never sees the generated SKILL.md or its frontmatter.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import "./skills.css";
 import { ScopePicker, ScopeLabel, useScopeStrings, type SkillScope } from "./ScopePicker";
+import { useDialogFocus } from "../components/useDialogFocus";
 import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
@@ -64,6 +65,8 @@ import {
   type TeamMeta,
   type TeamProblem,
   type TeamSkill,
+  type CacheView,
+  type LocalBundle,
   type TeamState,
 } from "./team";
 
@@ -75,7 +78,7 @@ export type TeamProps = {
    *  disabled (with the reason) when it is off, and absent while unknown. */
   sharing: boolean | null;
   state: TeamState;
-  onState: (state: TeamState) => void;
+  onState: Dispatch<SetStateAction<TeamState>>;
   onRetry: () => void;
   /** Turn a team skill on in the chat (it is put in use and its bundle
    *  cached first). */
@@ -109,7 +112,7 @@ type Tab = "mine" | "team";
 
 /** What the share dialog does: a first share, a new version, or only who
  *  can see it (people sharing: same bundle, new recipients). */
-type ShareMode = "share" | "reshare" | "people";
+export type ShareMode = "share" | "reshare" | "people";
 
 /** Pause after the last keystroke before searching the server's members. */
 const PEOPLE_SEARCH_DELAY_MS = 250;
@@ -523,7 +526,7 @@ export function SkillsView({
 // ------------------------------------------------------------- sharing --
 
 /** A recipient as listed: the name, or the id when the server sent none. */
-function recipientLabel(recipient: Recipient): string {
+export function recipientLabel(recipient: Recipient): string {
   return recipient.name.trim() || recipient.user_id;
 }
 
@@ -752,11 +755,12 @@ type PeopleSource =
  * server lists the members (`GET /api/skills/people`); an older server
  * answers 404 and the dialog stays the org share it always was.
  */
-function ShareDialog({
+export function ShareDialog({
   skill,
   mode,
   current,
   team,
+  plugin,
   onCancel,
   onShared,
 }: {
@@ -765,6 +769,12 @@ function ShareDialog({
   /** The skill's share state when the dialog opened (its audience and recipients). */
   current: ShareState;
   team: TeamProps;
+  /** The skill is that of a plugin: what is sent, and what to do with the
+   *  answer. The dialog then keeps the focus, and stays while it is sent. */
+  plugin?: {
+    bundleOf: (name?: string) => Promise<LocalBundle>;
+    onView: (done: CacheView, row: TeamMeta) => void;
+  };
   onCancel: () => void;
   onShared: (title: string, target: ShareTarget | null) => void;
 }) {
@@ -797,6 +807,7 @@ function ShareDialog({
   const chipsRef = useRef<HTMLUListElement | null>(null);
   // Bumped by "Try again" after the member list failed to load.
   const [attempt, setAttempt] = useState(0);
+  const dialog = useDialogFocus<HTMLDivElement>(cancelRef, busy);
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
@@ -834,9 +845,13 @@ function ShareDialog({
   }, [searchServer, trimmed, team.profileId]);
   // Round 14 (B1): the dialog is the innermost surface and consumes Esc
   // (round 14 review F2: only the innermost one).
+  const sending = plugin !== undefined && busy;
+  const cancel = (): void => {
+    if (!sending) onCancel();
+  };
   useEscape(true, (e) => {
     e.preventDefault();
-    onCancel();
+    cancel();
   });
 
   // The choice is offered unless the server has no per-person sharing (a
@@ -869,10 +884,11 @@ function ShareDialog({
     setBusy(true);
     setFailure(null);
     const link = team.state.view.links[skill.id] ?? null;
-    const result = await shareSkill(team.profileId, skill, link, team.state.view.skills, target);
+    const result = await shareSkill(team.profileId, skill, link, team.state.view.skills, target, plugin?.bundleOf);
     setBusy(false);
     if (result.ok) {
-      team.onState({ ...team.state, view: result.view });
+      if (plugin) plugin.onView(result.view, result.meta);
+      else team.onState({ ...team.state, view: result.view });
       onShared(skill.title, target);
       return;
     }
@@ -923,8 +939,9 @@ function ShareDialog({
   const action = busy ? s.sharing : mode === "people" ? s.save : mode === "reshare" ? s.reshare : s.confirm;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={onCancel}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={cancel}>
       <div
+        ref={plugin && dialog}
         className="modal share-dialog"
         role="dialog"
         aria-modal="true"
@@ -1064,7 +1081,7 @@ function ShareDialog({
           )
         )}
         <div className="modal-actions">
-          <button ref={cancelRef} type="button" className="btn btn-ghost" onClick={onCancel}>
+          <button ref={cancelRef} type="button" className="btn btn-ghost" disabled={sending} onClick={cancel}>
             {t.skills.cancel}
           </button>
           <button
@@ -1083,7 +1100,7 @@ function ShareDialog({
 
 // ---------------------------------------------------------- the library --
 
-function formatDate(value: string, locale: string): string {
+export function formatDate(value: string, locale: string): string {
   if (!value) return "";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(locale);

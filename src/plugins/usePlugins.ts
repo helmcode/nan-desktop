@@ -28,7 +28,7 @@ export function usePlugins(projects: readonly Project[] | null): Plugins {
       return { installed: { ...app, projects: inProjects }, folders };
     };
   }, [wanted]);
-  const { value, failed, refresh } = useFresh(read);
+  const { value, ...state } = useFresh(read);
   // Until the next read ends, without those of the folder that a project had.
   const current = useMemo(() => {
     if (!value || wanted === null) return { value: null, complete: false };
@@ -40,5 +40,5 @@ export function usePlugins(projects: readonly Project[] | null): Plugins {
       complete: Object.keys(now).every(isRead),
     };
   }, [value, wanted]);
-  return { ...current, failed, refresh };
+  return { ...state, ...current };
 }

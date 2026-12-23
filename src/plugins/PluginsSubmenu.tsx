@@ -8,12 +8,16 @@ import { Submenu, SubmenuAction, SubmenuLink, SubmenuNote, SubmenuSeparator, Sub
 import { ConnectorMark } from "../connectors/ConnectorMark";
 import { useT } from "../i18n";
 import { IconGear, IconPlug, IconPlus } from "../icons";
+import { setSkillConnected } from "../skills/api";
+import { isTeamConnected } from "../skills/connected";
+import { TEAM_PREFIX, usableTeamSkills, type CacheView } from "../skills/team";
 import { setPluginEnabled } from "./api";
 import { TOOL_WARNING_LIMIT } from "./chat";
 import { pluginErrorText } from "./errors";
 import type { PluginRoute } from "./PluginScreen";
 import { statusText } from "./StatusText";
 import { usePluginStrings } from "./strings";
+import { useTeamWork, workOn } from "./teamWork";
 import { keyOf, ownerOf, statusOf, type Owner, type PluginView } from "./types";
 import type { InChat } from "./useChatPlugins";
 
@@ -21,6 +25,10 @@ export interface PluginsMenu {
   plugins: InChat;
   /** Open the Plugins screen, or one inside it. */
   onOpen: (route: PluginRoute | null) => void;
+  /** The team's library as the chat sees it. */
+  team: CacheView;
+  /** The switch of one of the team changed. `id` is what a chat picks it by. */
+  onTeamEnabled: (id: string, enabled: boolean) => void;
 }
 
 export function PluginsSubmenu({ disabled, ...menu }: PluginsMenu & { disabled: boolean }) {
@@ -32,14 +40,21 @@ export function PluginsSubmenu({ disabled, ...menu }: PluginsMenu & { disabled: 
   );
 }
 
-function PluginList({ plugins, onOpen, focusFirst }: PluginsMenu & { focusFirst: boolean }) {
+function PluginList({ plugins, team, onTeamEnabled, onOpen, focusFirst }: PluginsMenu & { focusFirst: boolean }) {
   const t = useT();
   const p = usePluginStrings();
   const m = p.menu;
   const { project, app, taken, projectTitle, state, tools, refresh } = plugins;
   const [busy, setBusy] = useState<string | null>(null);
+  const { working } = useTeamWork();
   const [failure, setFailure] = useState<{ error: unknown; scope: Owner["scope"] } | null>(null);
   const [first] = [...project, ...app];
+  // The core uses the copy of the user instead of the one they shared.
+  const own = new Set(app.flatMap(({ skills }) => skills.map(({ id }) => id && team.links[id]?.remote_id)));
+  const ofTeam = usableTeamSkills(team)
+    .map(({ id, title }) => ({ id, title, teamId: id.slice(TEAM_PREFIX.length) }))
+    .filter(({ teamId }) => !own.has(teamId));
+  const empty = !first && ofTeam.length === 0;
 
   const toggle = async (plugin: PluginView): Promise<void> => {
     const owner = ownerOf(plugin);
@@ -52,6 +67,18 @@ function PluginList({ plugins, onOpen, focusFirst }: PluginsMenu & { focusFirst:
     }
     await refresh();
     setBusy(null);
+  };
+
+  const toggleTeam = async (id: string, enabled: boolean): Promise<void> => {
+    await workOn(id.slice(TEAM_PREFIX.length), async () => {
+      setFailure(null);
+      try {
+        await setSkillConnected(id, enabled);
+        onTeamEnabled(id, enabled);
+      } catch (error) {
+        setFailure({ error, scope: "app" });
+      }
+    });
   };
 
   const detail = (plugin: PluginView): string | null => {
@@ -106,10 +133,30 @@ function PluginList({ plugins, onOpen, focusFirst }: PluginsMenu & { focusFirst:
     <>
       {state === "loading" && <SubmenuNote>{p.loading}</SubmenuNote>}
       {state === "failed" && <SubmenuNote>{p.loadFailed}</SubmenuNote>}
-      {state === "ready" && !first && <SubmenuNote>{p.empty}</SubmenuNote>}
+      {state === "ready" && empty && <SubmenuNote>{p.empty}</SubmenuNote>}
       {failure && <SubmenuNote warning>{pluginErrorText(t, p, failure.error, failure.scope)}</SubmenuNote>}
       {group(m.project, project)}
       {group(m.app, app)}
+      {ofTeam.length > 0 && (
+        <div role="group" aria-label={p.team.title} className="submenu-group">
+          <p aria-hidden="true">{p.team.title}</p>
+          {ofTeam.map(({ id, title, teamId }, index) => {
+            const on = isTeamConnected(team, teamId);
+            return (
+              <SubmenuSwitch
+                key={id}
+                icon={<IconPlug size={18} />}
+                label={title}
+                detail={null}
+                on={on}
+                busy={working.has(teamId)}
+                autoFocus={focusFirst && !first && index === 0}
+                onClick={() => void toggleTeam(id, !on)}
+              />
+            );
+          })}
+        </div>
+      )}
       {tools > TOOL_WARNING_LIMIT && (
         <SubmenuNote warning>{t.connectors.toolWarning(tools, TOOL_WARNING_LIMIT)}</SubmenuNote>
       )}
@@ -117,7 +164,7 @@ function PluginList({ plugins, onOpen, focusFirst }: PluginsMenu & { focusFirst:
       <SubmenuAction
         icon={<IconPlus size={18} />}
         label={p.create}
-        autoFocus={focusFirst && !first}
+        autoFocus={focusFirst && empty}
         onClick={() => onOpen({ kind: "create", project: null })}
       />
       <SubmenuAction icon={<IconGear size={18} />} label={m.manage} onClick={() => onOpen(null)} />

@@ -139,6 +139,11 @@ export function ownerOf(plugin: PluginView): Owner {
   return { scope, project, dir };
 }
 
+/** The id of a plugin of the app, else null. */
+export function appIdOf(plugin: PluginView): string | null {
+  return plugin.scope === "app" ? plugin.id : null;
+}
+
 /** Tells an owner from any other. */
 export function keyOf(owner: Owner): string {
   return JSON.stringify(owner.scope === "project" ? [owner.project, owner.dir] : [owner.id]);

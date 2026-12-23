@@ -2,29 +2,45 @@
 // that has any.
 
 import type { Project } from "../projects/store";
+import type { TeamProps } from "../skills/SkillsView";
 import type { PluginRoute } from "./PluginScreen";
 import { PluginRows } from "./PluginRows";
 import { ProjectRows } from "./ProjectRows";
 import { usePluginStrings } from "./strings";
-import { hasPlugins, titleOf, type Installed } from "./types";
+import { TeamRows, type InUse } from "./TeamRows";
+import { TeamWording } from "./teamWording";
+import { hasPlugins, type Installed } from "./types";
 
 export function InstalledList({
   installed,
   projects,
+  team,
   refresh,
   onRoute,
   onOpenProject,
 }: {
   installed: Installed;
   projects: readonly Project[];
+  /** The plugins of the team in use. */
+  team: { props: TeamProps; rows: readonly InUse[] } | null;
   refresh: () => Promise<void>;
   onRoute: (route: PluginRoute) => void;
   onOpenProject: (id: string) => void;
 }) {
   const p = usePluginStrings();
+  /** Those in use in the project, or in the whole app with null. */
+  const ofTeam = (project: string | null): InUse[] =>
+    (team?.rows ?? []).filter(({ use }) => (project === null ? !use.projects : use.projects?.includes(project)));
+  const teamRows = (rows: readonly InUse[]) =>
+    team && (
+      <TeamWording>
+        <TeamRows team={team.props} rows={rows} onRoute={onRoute} />
+      </TeamWording>
+    );
+  const everywhere = ofTeam(null);
   return (
     <>
-      {installed.plugins.length + installed.unreadable.length > 0 && (
+      {installed.plugins.length + installed.unreadable.length + everywhere.length > 0 && (
         <section className="plugin-section" aria-label={p.everywhere}>
           <h2>{p.everywhere}</h2>
           <PluginRows
@@ -34,24 +50,28 @@ export function InstalledList({
             refresh={refresh}
             onRoute={onRoute}
           />
+          {teamRows(everywhere)}
         </section>
       )}
-      {installed.projects.filter(hasPlugins).map((listed) => {
-        const title = titleOf(listed.project, projects);
+      {projects.map(({ id, title }) => {
+        const listed = installed.projects.find((one) => one.project === id && hasPlugins(one));
+        const rows = ofTeam(id);
+        if (!listed && rows.length === 0) return null;
         return (
-          <section key={listed.project} className="plugin-section" aria-label={title}>
+          <section key={id} className="plugin-section" aria-label={title}>
             <div className="plugin-head">
               <h2>{title}</h2>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
                 aria-label={p.project.openOne(title)}
-                onClick={() => onOpenProject(listed.project)}
+                onClick={() => onOpenProject(id)}
               >
                 {p.project.open}
               </button>
             </div>
-            <ProjectRows label={title} listed={listed} refresh={refresh} onRoute={onRoute} />
+            {listed && <ProjectRows label={title} listed={listed} refresh={refresh} onRoute={onRoute} />}
+            {teamRows(rows)}
           </section>
         );
       })}

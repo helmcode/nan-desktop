@@ -121,7 +121,7 @@ export function ComposerAddMenu({
           </button>
           {plugins ? (
             <PluginsSubmenu
-              plugins={plugins.plugins}
+              {...plugins}
               disabled={imageMode || uploadOnly}
               onOpen={(route) => choose(() => plugins.onOpen(route))()}
             />

@@ -2,6 +2,7 @@
 
 import { connector } from "../connectors/testData";
 import type { Project } from "../projects/store";
+import { EMPTY_VIEW, type CacheView, type TeamMeta } from "../skills/team";
 import type { Review } from "./review";
 import type { Owner, PluginView, SkillView } from "./types";
 
@@ -62,4 +63,28 @@ export function review(patch: Partial<Review> = {}): Review {
     changes: null,
     ...patch,
   };
+}
+
+/** A row of the team library, approved for everyone. */
+export function teamRow(patch: Partial<TeamMeta> = {}): TeamMeta {
+  return {
+    id: "t1",
+    name: "releases",
+    title: "Releases",
+    description: "How we publish a release",
+    status: "approved",
+    featured: false,
+    author_name: "Ana",
+    updated_at: "2026-10-01T10:00:00Z",
+    bundle_bytes: 100,
+    approved_sha256: "sha",
+    ...patch,
+  };
+}
+
+/** The library with `skills`, all of them on disk, and what the user does
+ *  with them. */
+export function teamView(skills: TeamMeta[], patch: Partial<CacheView> = {}): CacheView {
+  const cached = Object.fromEntries(skills.map((row) => [row.id, row.updated_at]));
+  return { ...EMPTY_VIEW, skills, cached, ...patch };
 }

@@ -6,12 +6,16 @@ import "../connectors/connectors.css";
 import "../skills/skills.css";
 import { useProjectLibrary } from "../projects/ProjectProvider";
 import type { Project } from "../projects/store";
+import type { TeamProps } from "../skills/SkillsView";
 import { AvailableList } from "./AvailableList";
 import { InstalledList } from "./InstalledList";
 import { PluginScreen, type PluginRoute } from "./PluginScreen";
 import "./plugins.css";
 import { usePluginStrings } from "./strings";
 import { Tabs } from "./Tabs";
+import { inUse } from "./teamAdapter";
+import { TeamList } from "./TeamList";
+import { TeamWording } from "./teamWording";
 import { hasPlugins, projectOf, usable, type PluginView } from "./types";
 import { usePlugins } from "./usePlugins";
 
@@ -19,11 +23,14 @@ const NO_PROJECTS: readonly Project[] = [];
 
 export function PluginsView({
   initial = null,
+  team = null,
   onClose,
   onOpenProject,
 }: {
   /** The screen to start on; without it, the list. */
   initial?: PluginRoute | null;
+  /** The team's library; without it there is no Team tab. */
+  team?: TeamProps | null;
   onClose: () => void;
   onOpenProject: (id: string) => void;
 }) {
@@ -31,7 +38,7 @@ export function PluginsView({
   const projects = useProjectLibrary()?.projects ?? NO_PROJECTS;
   const { value: installed, failed, refresh } = usePlugins(projects);
   const [route, setRoute] = useState(initial);
-  const [tab, setTab] = useState<"installed" | "available">("installed");
+  const [tab, setTab] = useState<"installed" | "available" | "team">("installed");
   const [created, setCreated] = useState<PluginView | null>(null);
 
   if (route) {
@@ -40,6 +47,7 @@ export function PluginsView({
         route={route}
         plugins={installed ? usable(installed) : []}
         projects={projects}
+        team={team}
         back={p.back}
         onRoute={setRoute}
         onDone={(plugin) => {
@@ -72,7 +80,9 @@ export function PluginsView({
       );
     }
     if (!installed) return <p role="status">{p.loading}</p>;
-    if (installed.plugins.length + installed.unreadable.length === 0 && !installed.projects.some(hasPlugins)) {
+    const fromTeam = team ? inUse(team.state.view, installed.plugins) : [];
+    const none = installed.plugins.length + installed.unreadable.length + fromTeam.length === 0;
+    if (none && !installed.projects.some(hasPlugins)) {
       return (
         <div className="plugin-empty">
           <h2>{p.empty}</h2>
@@ -90,6 +100,7 @@ export function PluginsView({
       <InstalledList
         installed={installed}
         projects={projects}
+        team={team && { props: team, rows: fromTeam }}
         refresh={refresh}
         onRoute={setRoute}
         onOpenProject={onOpenProject}
@@ -119,11 +130,16 @@ export function PluginsView({
           tabs={[
             { key: "installed", text: p.tabs.installed },
             { key: "available", text: p.tabs.available },
+            ...(team ? [{ key: "team" as const, text: p.team.tab }] : []),
           ]}
           active={tab}
           onPick={setTab}
         >
-          {tab === "installed" ? (
+          {tab === "team" && team ? (
+            <TeamWording>
+              <TeamList team={team} plugins={installed?.plugins ?? []} projects={projects} onRoute={setRoute} />
+            </TeamWording>
+          ) : tab !== "available" ? (
             list()
           ) : (
             <AvailableList

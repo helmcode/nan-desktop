@@ -3,9 +3,7 @@
 import { useCallback, useState, type ReactElement } from "react";
 import { Confirm } from "./Confirm";
 import { usePluginStrings } from "./strings";
-import { useAskToLeave } from "./useAskToLeave";
-
-const stay = (): void => undefined;
+import { stay, useAskToLeave } from "./useAskToLeave";
 
 /** While there is `work` to lose, leaving asks first; while it is `busy`,
  *  the screen stays. Returns the question, if it is being asked, and what

@@ -408,3 +408,33 @@
   border-radius: 50%;
   background-color: var(--accent);
 }
+
+/* The plugins of the team. */
+
+.plugin-check {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.plugin-check input {
+  accent-color: var(--accent);
+}
+
+.plugin-reading {
+  max-height: 360px;
+  padding: 14px 16px;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.plugin-names {
+  padding-left: 20px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

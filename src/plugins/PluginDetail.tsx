@@ -5,6 +5,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Switch } from "../components/Switch";
 import { useT } from "../i18n";
 import type { Project } from "../projects/store";
+import type { TeamProps } from "../skills/SkillsView";
 import { deletePlugin, getPlugin, setPluginEnabled, updatePlugin } from "./api";
 import { Confirm } from "./Confirm";
 import { DetailsFields } from "./DetailsFields";
@@ -14,6 +15,8 @@ import { PluginPieces } from "./PluginPieces";
 import { StatusText } from "./StatusText";
 import { useLeaveDialog } from "./useLeaveDialog";
 import { usePluginStrings } from "./strings";
+import { TeamShare } from "./TeamShare";
+import { TeamWording } from "./teamWording";
 import { projectOf, statusOf, type Owner, type PluginView } from "./types";
 import { useFresh } from "./useFresh";
 
@@ -21,6 +24,7 @@ export function PluginDetail({
   owner,
   plugins,
   projects,
+  team,
   authorize,
   onReview,
   onDeleted,
@@ -29,6 +33,8 @@ export function PluginDetail({
   owner: Owner;
   plugins: readonly PluginView[];
   projects: readonly Project[];
+  /** The team's library, if the user has one here. */
+  team: TeamProps | null;
   /** The connector to authorize on opening, if any. */
   authorize: string | null;
   onReview: (project: string, dir: string) => void;
@@ -178,6 +184,11 @@ export function PluginDetail({
       <Editable disabled={editing !== null}>
         <PluginPieces plugin={plugin} plugins={plugins} refresh={refresh} authorizeFirst={authorize} agree={agree} />
       </Editable>
+      {team && !editing && (
+        <TeamWording>
+          <TeamShare team={team} plugin={plugin} reread={refresh} />
+        </TeamWording>
+      )}
       <div className="plugin-actions">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDeleting({ base: plugin.base })}>
           {p.detail.delete}

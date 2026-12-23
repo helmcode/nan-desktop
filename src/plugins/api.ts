@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { LocalBundle } from "../skills/team";
 import type { Review } from "./review";
 import type {
   ConnectorSaved,
@@ -10,6 +11,7 @@ import type {
   InProject,
   Listed,
   Owner,
+  PluginError,
   PluginView,
   RemovePiece,
   SaveConnector,
@@ -36,6 +38,21 @@ export function reviewPlugin(project: string, dir: string): Promise<Review> {
 /** Approve the plugin with exactly the files that `sha256` covers. */
 export function approvePlugin(project: string, dir: string, sha256: string): Promise<PluginView> {
   return invoke<PluginView>("plugins_approve", { request: { project, dir, sha256 } });
+}
+
+/** What sharing the plugin `id` of the app with the team sends. Refused if
+ *  its files are no longer those of `base`. */
+export async function shareBundle(id: string | null, base: string | null, name?: string): Promise<LocalBundle> {
+  if (id === null) throw { code: "not_found" };
+  try {
+    return await invoke<LocalBundle>("plugins_share_bundle", {
+      request: { id, base, name: name ?? null },
+    });
+  } catch (error) {
+    // The dialog knows the refusals of a skill.
+    const { code, error: ofSkill } = error as PluginError;
+    throw code === "skill" ? ofSkill : error;
+  }
 }
 
 export function getPlugin(owner: Owner): Promise<PluginView> {

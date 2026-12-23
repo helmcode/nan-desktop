@@ -1039,6 +1039,26 @@ describe("Team library errors", () => {
   });
 });
 
+describe("Share with my team: while it is sent", () => {
+  it("the dialog can be closed", async () => {
+    const { core } = setup({ sharing: true, skills: [weekly()] });
+    const real = core.handlers.skills_team_request;
+    core.handlers.skills_team_request = (args) => (args?.method === "POST" ? new Promise(() => undefined) : real(args));
+    renderApp();
+    await openSkills();
+    fireEvent.click(await screen.findByRole("button", { name: 'Share "Weekly report" with my team' }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Share" }));
+    });
+    expect(dialog.queryByTestId("share-problem")).toBeNull();
+    const cancel = dialog.getByRole<HTMLButtonElement>("button", { name: "Cancel" });
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("Share with my team: failures say what went wrong (round 16, P3)", () => {
   async function shareAndFail(opts: Setup, locale: Locale = "en"): Promise<HTMLElement> {
     setup({ sharing: true, skills: [weekly()], ...opts });

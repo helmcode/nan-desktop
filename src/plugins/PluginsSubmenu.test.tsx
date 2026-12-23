@@ -4,22 +4,29 @@ import { afterEach, expect, it, vi } from "vitest";
 import { connector } from "../connectors/testData";
 import { ComposerAddMenu } from "../composer/ComposerAddMenu";
 import { I18nProvider } from "../i18n";
+import { EMPTY_VIEW, type CacheView } from "../skills/team";
 import { invokedWith } from "../test/tauriMock";
 import { fakeCore } from "./fakeCore";
 import type { PluginRoute } from "./PluginScreen";
-import { plugin, projectPlugin, PROJECTS } from "./testData";
+import { plugin, projectPlugin, PROJECTS, skill, teamRow, teamView } from "./testData";
 import { useChatPlugins } from "./useChatPlugins";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
 afterEach(cleanup);
 
-function Menu({ onOpen }: { onOpen: (route: PluginRoute | null) => void }) {
+interface MenuProps {
+  onOpen: (route: PluginRoute | null) => void;
+  team?: CacheView;
+  onTeamEnabled?: (id: string, enabled: boolean) => void;
+}
+
+function Menu({ onOpen, team = EMPTY_VIEW, onTeamEnabled = () => undefined }: MenuProps) {
   const plugins = useChatPlugins(true, PROJECTS[0], true);
   return (
     <ComposerAddMenu
       imageMode={false}
-      plugins={{ plugins, onOpen }}
+      plugins={{ plugins, onOpen, team, onTeamEnabled }}
       onUpload={() => undefined}
       onSaveSkill={() => undefined}
       onToggleImage={() => undefined}
@@ -27,10 +34,10 @@ function Menu({ onOpen }: { onOpen: (route: PluginRoute | null) => void }) {
   );
 }
 
-async function open(onOpen = vi.fn()) {
+async function open(onOpen = vi.fn(), rest: Omit<MenuProps, "onOpen"> = {}) {
   render(
     <I18nProvider initial="es">
-      <Menu onOpen={onOpen} />
+      <Menu onOpen={onOpen} {...rest} />
     </I18nProvider>,
   );
   fireEvent.click(screen.getAllByRole("button")[0]);
@@ -88,4 +95,23 @@ it("says why a switch could not change", async () => {
   await open();
   fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Issues/ }));
   expect(await screen.findByText("El plugin ha cambiado. Revísalo otra vez.")).toBeTruthy();
+});
+
+it("lists those of the team in use, without the ones the user has installed", async () => {
+  fakeCore({ plugins: [plugin({ name: "Mine", skills: [skill({ id: "mine" })] })] }, { skills_set_connected: () => undefined });
+  const rows = [teamRow(), teamRow({ id: "t2", title: "Mine too", mine: true }), teamRow({ id: "t3", title: "Unused" })];
+  const onTeamEnabled = vi.fn();
+  await open(undefined, {
+    team: teamView(rows, {
+      adopted: ["t1", "t2"],
+      links: { mine: { remote_id: "t2", sha: "x", local_updated_at: 1 } },
+    }),
+    onTeamEnabled,
+  });
+  await screen.findByRole("menuitemcheckbox", { name: /Mine/ });
+  const team = within(screen.getByRole("group", { name: "Equipo" }));
+  expect(team.getAllByRole("menuitemcheckbox")).toHaveLength(1);
+  fireEvent.click(team.getByRole("menuitemcheckbox", { name: /Releases/ }));
+  await waitFor(() => expect(onTeamEnabled).toHaveBeenCalledWith("team:t1", false));
+  expect(invokedWith("skills_set_connected")).toEqual([{ request: { id: "team:t1", connected: false } }]);
 });

@@ -11,6 +11,8 @@ export interface Fresh<T> {
   value: T | null;
   /** The last read failed. */
   failed: boolean;
+  /** Why, or null. */
+  error: unknown;
   refresh: () => Promise<void>;
 }
 
@@ -18,7 +20,7 @@ export interface Fresh<T> {
  *  there is nothing to read yet. */
 export function useFresh<T>(read: (() => Promise<T>) | null): Fresh<T> {
   const [value, setValue] = useState<T | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<unknown>(null);
   const seq = useRef(0);
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -28,9 +30,9 @@ export function useFresh<T>(read: (() => Promise<T>) | null): Fresh<T> {
       const next = await read();
       if (ticket !== seq.current) return;
       setValue(next);
-      setFailed(false);
-    } catch {
-      if (ticket === seq.current) setFailed(true);
+      setError(null);
+    } catch (err) {
+      if (ticket === seq.current) setError(err ?? new Error());
     }
   }, [read]);
 
@@ -47,5 +49,5 @@ export function useFresh<T>(read: (() => Promise<T>) | null): Fresh<T> {
     };
   }, [read, refresh]);
 
-  return { value, failed, refresh };
+  return { value, failed: error !== null, error, refresh };
 }

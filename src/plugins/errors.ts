@@ -34,9 +34,14 @@ export function reviewReason(p: PluginStrings, approval: Approval): string {
   return approval === "changed" ? p.review.changed : p.review.firstTime;
 }
 
+/** The code of a refusal of the core. */
+export function errorCode(err: unknown): string | null {
+  return asPluginError(err)?.code ?? null;
+}
+
 /** Whether the plugin is no longer the one that was on screen. */
 export function isStale(err: unknown): boolean {
-  return asPluginError(err)?.code === "stale";
+  return errorCode(err) === "stale";
 }
 
 /** `scope` is that of the plugin, once it is known. */

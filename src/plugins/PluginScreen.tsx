@@ -6,6 +6,7 @@ import { useContext } from "react";
 import "../connectors/connectors.css";
 import "../skills/skills.css";
 import type { Project } from "../projects/store";
+import type { TeamProps } from "../skills/SkillsView";
 import { AvailableList } from "./AvailableList";
 import { CreatePlugin } from "./CreatePlugin";
 import { LeaveGuardContext } from "./leaveGuard";
@@ -13,6 +14,8 @@ import { PluginDetail } from "./PluginDetail";
 import "./plugins.css";
 import { ReviewPlugin } from "./ReviewPlugin";
 import { usePluginStrings } from "./strings";
+import { TeamDetail } from "./TeamDetail";
+import { TeamWording } from "./teamWording";
 import { keyOf, ownerOf, type Owner, type PluginView } from "./types";
 
 export type PluginRoute =
@@ -20,12 +23,15 @@ export type PluginRoute =
   /** What can be installed in `project`. */
   | { kind: "available"; project: string }
   | { kind: "detail"; owner: Owner; authorize: string | null }
-  | { kind: "review"; project: string; dir: string };
+  | { kind: "review"; project: string; dir: string }
+  /** One of the team's library. */
+  | { kind: "team"; id: string };
 
 export function PluginScreen({
   route,
   plugins,
   projects,
+  team = null,
   back,
   onRoute,
   onDone,
@@ -34,6 +40,8 @@ export function PluginScreen({
   /** The plugins in use, to tell when an address is repeated. */
   plugins: readonly PluginView[];
   projects: readonly Project[];
+  /** The team's library, if the user has one here. */
+  team?: TeamProps | null;
   /** Where it goes back to. */
   back: string;
   onRoute: (route: PluginRoute) => void;
@@ -72,10 +80,23 @@ export function PluginScreen({
             owner={route.owner}
             plugins={plugins}
             projects={projects}
+            team={team}
             authorize={route.authorize}
             onReview={(project, dir) => onRoute({ kind: "review", project, dir })}
             onDeleted={leave}
           />
+        )}
+        {route.kind === "team" && team && (
+          <TeamWording>
+            <TeamDetail
+              key={route.id}
+              id={route.id}
+              team={team}
+              plugins={plugins}
+              projects={projects}
+              onRoute={onRoute}
+            />
+          </TeamWording>
         )}
         {route.kind === "review" && (
           <ReviewPlugin
