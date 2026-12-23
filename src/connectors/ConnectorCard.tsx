@@ -38,6 +38,7 @@ export function ConnectorCard({
     switch (status.state) {
       case "off":
         return c.status.off;
+      case "idle":
       case "connecting":
         return c.status.connecting;
       case "connected":

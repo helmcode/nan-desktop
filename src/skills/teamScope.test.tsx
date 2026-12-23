@@ -7,7 +7,7 @@ import { writeProjects } from "../projects/store";
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { meta, wireSkill } from "../test/teamMock";
 import { SkillsView } from "./SkillsView";
-import { EMPTY_VIEW, scopedTeamView, usableTeamSkills, type CacheView } from "./team";
+import { EMPTY_VIEW, pickableTeamSkills, scopedTeamView, usableTeamSkills, type CacheView } from "./team";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 
@@ -49,6 +49,12 @@ function setup(
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const use = 'Use "Report" in the chat';
 const change = 'Change scope for "Report"';
+
+it("offers a chat only the skills that are on", () => {
+  const view = { ...assigned, project_ids: {}, adopted: [report.id] };
+  expect(pickableTeamSkills(view).map(({ title }) => title)).toEqual([report.title]);
+  expect(pickableTeamSkills({ ...view, disconnected: [report.id] })).toEqual([]);
+});
 
 it("scopes adopted IDs for the composer without hiding library entries or promoting invalid assignments", () => {
   const view = {

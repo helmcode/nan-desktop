@@ -8,11 +8,14 @@ import type { SkillView } from "./types";
 export function SkillPiece({
   skill,
   busy,
+  onUse,
   onEdit,
   onRemove,
 }: {
   skill: SkillView;
   busy: boolean;
+  /** Not given while it can't be used in a chat. */
+  onUse?: () => void;
   onEdit: () => void;
   /** Not given for the only piece of an installed plugin. */
   onRemove?: () => void;
@@ -28,6 +31,11 @@ export function SkillPiece({
           <span className="skill-hint">{skill.description}</span>
         </div>
         <div className="plugin-actions">
+          {onUse && (
+            <button type="button" className="btn btn-ghost btn-sm" aria-label={s.useOne(skill.title)} onClick={onUse}>
+              {s.use}
+            </button>
+          )}
           <PieceActions name={skill.title} busy={busy} onEdit={onEdit} onRemove={onRemove} />
         </div>
       </div>

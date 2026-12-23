@@ -17,6 +17,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { startUsingTeamSkill as cacheAndStartUsing } from "./api";
+import { isTeamConnected } from "./connected";
 import { createSkill, fold, type ReferenceFile, type Skill } from "./skills";
 
 /** The only tenant with orgs (and so with a team library). */
@@ -994,12 +995,16 @@ export function scopedTeamView(view: CacheView, projectId: string | null): Cache
   return { ...view, adopted };
 }
 
-/** Team skills in use with a cached bundle, as activatable entries for the
- *  pill and the picker's team section. */
+/** Team skills in use with a cached bundle, on or off. */
 export function usableTeamSkills(view: CacheView): Skill[] {
   return teamLibrary(view)
     .filter((meta) => isAdopted(view, meta.id) && meta.id in view.cached)
     .map((meta) => teamAsSkill(meta));
+}
+
+/** The ones that a chat can use now: the ones that are on. */
+export function pickableTeamSkills(view: CacheView): Skill[] {
+  return usableTeamSkills(view).filter(({ id }) => isTeamConnected(view, id.slice(TEAM_PREFIX.length)));
 }
 
 export function teamAsSkill(meta: TeamMeta): Skill {

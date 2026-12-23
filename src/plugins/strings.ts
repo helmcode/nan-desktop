@@ -13,6 +13,7 @@ const en = {
   gone: "This plugin can't be opened. It may have been deleted.",
   tryAgain: "Try again",
   everywhere: "In the whole app",
+  migrated: "Your connectors and skills are now plugins. They keep working the same.",
   empty: "You have no plugins yet",
   emptyHint: "Connect a service you already use or create a plugin with your own instructions.",
   created: (name: string, project: string | null) =>
@@ -27,6 +28,12 @@ const en = {
     installOneInProject: (name: string) => `Install ${name} in a project`,
     installing: "Installing…",
     installed: "Installed",
+  },
+  chat: {
+    install: "Install",
+    installOne: (name: string) => `Install the skill ${name}`,
+    dismiss: "Dismiss",
+    save: "Save as plugin",
   },
   menu: {
     project: "This project",
@@ -62,6 +69,7 @@ const en = {
   },
   unreadable: {
     unnamed: "Plugin without a folder",
+    unnamedPiece: { connector: "Connector without a name", skill: "Skill without a name" },
     reveal: "Show in folder",
     delete: "Delete",
     confirm: (name: string) => `Delete “${name}”?`,
@@ -78,6 +86,7 @@ const en = {
     leave: "Leave without creating the plugin?",
     leaveBody: "The pieces you added will be lost.",
     leaveConfirm: "Leave",
+    chatSkillGone: "The skill of the chat has changed or is no longer there. You can add it from its files.",
   },
   destination: {
     title: "Where to install it",
@@ -159,6 +168,8 @@ const en = {
   piece: {
     connector: "Connector",
     skill: (files: number) => (files === 0 ? "Skill" : files === 1 ? "Skill · 1 file" : `Skill · ${files} files`),
+    use: "Use in a chat",
+    useOne: (name: string) => `Use ${name} in a chat`,
     edit: (name: string) => `Edit ${name}`,
     remove: (name: string) => `Remove ${name}`,
     removeTitle: (name: string) => `Remove “${name}” from the plugin?`,
@@ -281,6 +292,7 @@ const es: typeof en = {
   gone: "No se puede abrir este plugin. Puede que se haya eliminado.",
   tryAgain: "Reintentar",
   everywhere: "En toda la app",
+  migrated: "Tus conectores y skills ahora son plugins. Siguen funcionando igual.",
   empty: "Aún no tienes plugins",
   emptyHint: "Conecta un servicio que ya uses o crea un plugin con tus propias instrucciones.",
   created: (name, project) =>
@@ -299,6 +311,12 @@ const es: typeof en = {
     installOneInProject: (name) => `Instalar ${name} en un proyecto`,
     installing: "Instalando…",
     installed: "Instalado",
+  },
+  chat: {
+    install: "Instalar",
+    installOne: (name) => `Instalar la skill ${name}`,
+    dismiss: "Descartar",
+    save: "Guardar como plugin",
   },
   menu: {
     project: "Este proyecto",
@@ -334,6 +352,7 @@ const es: typeof en = {
   },
   unreadable: {
     unnamed: "Plugin sin carpeta",
+    unnamedPiece: { connector: "Conector sin nombre", skill: "Skill sin nombre" },
     reveal: "Mostrar en la carpeta",
     delete: "Eliminar",
     confirm: (name) => `¿Eliminar «${name}»?`,
@@ -350,6 +369,7 @@ const es: typeof en = {
     leave: "¿Salir sin crear el plugin?",
     leaveBody: "Se perderán las piezas que has añadido.",
     leaveConfirm: "Salir",
+    chatSkillGone: "La skill del chat ha cambiado o ya no está. Puedes añadirla desde sus archivos.",
   },
   destination: {
     title: "Dónde se instala",
@@ -430,6 +450,8 @@ const es: typeof en = {
   piece: {
     connector: "Conector",
     skill: (files) => (files === 0 ? "Skill" : files === 1 ? "Skill · 1 archivo" : `Skill · ${files} archivos`),
+    use: "Usar en un chat",
+    useOne: (name) => `Usar ${name} en un chat`,
     edit: (name) => `Editar ${name}`,
     remove: (name) => `Quitar ${name}`,
     removeTitle: (name) => `¿Quitar «${name}» del plugin?`,

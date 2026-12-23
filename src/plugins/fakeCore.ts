@@ -7,7 +7,7 @@ import { emit, resetTauri } from "../test/tauriMock";
 import { PLUGINS_CHANGED_EVENT } from "./api";
 import type { Review } from "./review";
 import { plugin, projectPlugin, review, skill } from "./testData";
-import { keyOf, ownerOf, type InProject, type Owner, type Piece, type PluginView, type SkillRequest, type Unreadable } from "./types";
+import { keyOf, ownerOf, type InProject, type Owner, type Piece, type PluginView, type SkillRequest, type Unmigrated, type Unreadable } from "./types";
 
 type Handler = (args: Record<string, unknown> | undefined) => unknown;
 
@@ -15,6 +15,8 @@ export interface FakeCore {
   /** Those of the app and of its projects. */
   plugins: PluginView[];
   unreadable: Unreadable[];
+  failed: Unmigrated[];
+  migrated: boolean;
   /** What is wrong in a project: a damaged plugin or its whole folder. */
   damaged: Partial<InProject> & { project?: string };
   review: Review;
@@ -48,6 +50,8 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
   const core: FakeCore = {
     plugins: [],
     unreadable: [],
+    failed: [],
+    migrated: false,
     damaged: {},
     review: review(),
     draft: null,
@@ -72,8 +76,13 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
     core.plugins = core.plugins.filter((one) => !is(owner)(one));
   };
 
+  let drafts = 0;
+
   resetTauri({
-    plugins_list: () => ({ plugins: core.plugins.filter((one) => one.scope === "app"), unreadable: core.unreadable }),
+    plugins_list: () => {
+      const { plugins, unreadable, failed, migrated } = core;
+      return { plugins: plugins.filter((one) => one.scope === "app"), unreadable, failed, migrated };
+    },
     plugins_in_projects: (args) =>
       asked(args).projects.map((project) => ({
         project,
@@ -93,12 +102,12 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
       core.draft = {
         ...plugin({ name: "", description: null, folder: null, connectors: [], skills: [] }),
         scope: "draft",
-        id: "d1",
+        id: `d${++drafts}`,
       };
       return core.draft;
     },
-    plugins_draft_discard: () => {
-      core.draft = null;
+    plugins_draft_discard: (args) => {
+      if (core.draft?.scope === "draft" && core.draft.id === (args?.request as Request).id) core.draft = null;
     },
     plugins_draft_commit: (args) => {
       const { id, name, description, project } = asked(args);
@@ -131,7 +140,7 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
     },
     plugins_skill_save: (args) => {
       const { owner, skill: asks } = asked(args);
-      if (asks.kind === "pick") return put(owner, { skills: [...at(owner).skills, skill({ name: "picked", title: "Picked" })] });
+      if (asks.kind !== "form") return put(owner, { skills: [...at(owner).skills, skill({ name: "picked", title: "Picked" })] });
       const name = asks.name ?? "written";
       const { title, description, instructions } = asks;
       const others = at(owner).skills.filter((one) => one.name !== name);

@@ -9,7 +9,7 @@ import type { Project } from "../projects/store";
 import type { TeamProps } from "../skills/SkillsView";
 import { AvailableList } from "./AvailableList";
 import { InstalledList } from "./InstalledList";
-import { PluginScreen, type PluginRoute } from "./PluginScreen";
+import { PluginScreen, type PluginRoute, type UseInChat } from "./PluginScreen";
 import "./plugins.css";
 import { usePluginStrings } from "./strings";
 import { Tabs } from "./Tabs";
@@ -17,6 +17,7 @@ import { inUse } from "./teamAdapter";
 import { TeamList } from "./TeamList";
 import { TeamWording } from "./teamWording";
 import { hasPlugins, projectOf, usable, type PluginView } from "./types";
+import { useMigratedNotice } from "./useMigratedNotice";
 import { usePlugins } from "./usePlugins";
 
 const NO_PROJECTS: readonly Project[] = [];
@@ -24,6 +25,8 @@ const NO_PROJECTS: readonly Project[] = [];
 export function PluginsView({
   initial = null,
   team = null,
+  onUse,
+  onTextUsed,
   onClose,
   onOpenProject,
 }: {
@@ -31,6 +34,9 @@ export function PluginsView({
   initial?: PluginRoute | null;
   /** The team's library; without it there is no Team tab. */
   team?: TeamProps | null;
+  onUse: UseInChat;
+  /** A plugin was created with the text of a chat. */
+  onTextUsed: () => void;
   onClose: () => void;
   onOpenProject: (id: string) => void;
 }) {
@@ -40,6 +46,7 @@ export function PluginsView({
   const [route, setRoute] = useState(initial);
   const [tab, setTab] = useState<"installed" | "available" | "team">("installed");
   const [created, setCreated] = useState<PluginView | null>(null);
+  const migrated = useMigratedNotice(route === null && !!installed?.migrated);
 
   if (route) {
     return (
@@ -50,7 +57,9 @@ export function PluginsView({
         team={team}
         back={p.back}
         onRoute={setRoute}
+        onUse={(plugin, skill) => onUse(skill, projects.find(({ id }) => plugin.scope === "project" && id === plugin.project) ?? null)}
         onDone={(plugin) => {
+          if (plugin && route.kind === "create" && route.seed?.kind === "text") onTextUsed();
           setRoute(null);
           setCreated(plugin ?? null);
           void refresh();
@@ -81,7 +90,7 @@ export function PluginsView({
     }
     if (!installed) return <p role="status">{p.loading}</p>;
     const fromTeam = team ? inUse(team.state.view, installed.plugins) : [];
-    const none = installed.plugins.length + installed.unreadable.length + fromTeam.length === 0;
+    const none = installed.plugins.length + installed.unreadable.length + installed.failed.length + fromTeam.length === 0;
     if (none && !installed.projects.some(hasPlugins)) {
       return (
         <div className="plugin-empty">
@@ -120,6 +129,11 @@ export function PluginsView({
           <h1>{p.title}</h1>
           {create}
         </div>
+        {migrated && (
+          <p className="skills-notice" role="status">
+            {p.migrated}
+          </p>
+        )}
         {created && (
           <p className="skills-notice" role="status">
             {p.created(created.name, projectOf(created, projects))}

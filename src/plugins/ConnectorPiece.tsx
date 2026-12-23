@@ -60,10 +60,12 @@ export function ConnectorPiece({
           <strong>{name}</strong>
           {!installed && <span className="skill-hint">{p.piece.connector}</span>}
           <code className="plugin-url">{connector.url}</code>
-          <span className="plugin-status" data-status={status.state} role="status">
-            <span className="plugin-status-dot" aria-hidden="true" />
-            {texts[status.state]}
-          </span>
+          {status.state !== "idle" && (
+            <span className="plugin-status" data-status={status.state} role="status">
+              <span className="plugin-status-dot" aria-hidden="true" />
+              {texts[status.state]}
+            </span>
+          )}
           {status.state === "error" && <span className="skill-hint">{c.reason[status.reason]}</span>}
         </div>
         <div className="plugin-actions">

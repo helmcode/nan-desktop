@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-// Local skills (T14/S1) over the mocked Tauri IPC: the Skills view (empty
-// state, create, edit, delete), the composer's "Skills" option in the + menu and "/"
-// picker, the "Using: ..." pill (on/off changes the NEXT chat_send), "Save as
-// skill" preloading the chat's first message, and the size cap.
+// Skills in the chat (T14/S1) over the mocked Tauri IPC: the "/" picker, the
+// "Using: ..." pill (on/off changes the NEXT chat_send) and "Save as plugin".
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { emit, invokedWith, resetTauri } from "./test/tauriMock";
+import { emit, invokedWith } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
@@ -13,7 +11,9 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import { openAddMenu, openSkillPicker } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
-import type { Skill, SkillInput } from "./skills/skills";
+import { fakeCore } from "./plugins/fakeCore";
+import { plugin, skill } from "./plugins/testData";
+import type { PluginView, SkillView } from "./plugins/types";
 import type { ChatMessageRow } from "./types";
 
 const ID_A = "0123456789abcdef0123456789abcdef";
@@ -33,15 +33,12 @@ function row(id: number, role: string, content: string): ChatMessageRow {
   };
 }
 
-function skill(id: string, title: string, description: string, instructions = `${title} steps`): Skill {
-  return { id, name: "x", title, description, instructions, references: [], created_at: 1, updated_at: 1 };
+function mine(id: string, title: string, description: string): SkillView {
+  return skill({ id, name: title.toLowerCase(), title, description });
 }
 
-/// Chat handlers plus an in-memory skills store behind the four commands.
-function handlers(initial: Skill[], messages: ChatMessageRow[] = [row(1, "user", "Summarize my notes weekly")]) {
-  let store = [...initial];
-  let next = 0;
-  let input: SkillInput;
+/// The chat's handlers next to a core whose plugins have the given skills.
+function handlers(skills: SkillView[], messages: ChatMessageRow[] = [row(1, "user", "Summarize my notes weekly")]) {
   return {
     profiles_load: () => ({
       profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: "sk-…abcd" }],
@@ -54,28 +51,12 @@ function handlers(initial: Skill[], messages: ChatMessageRow[] = [row(1, "user",
     tools_grant_list: () => [],
     tts_stop: () => undefined,
     chat_send: () => undefined,
-    skills_list: () => store,
-    skills_prepare_install: (args: Record<string, unknown> | undefined) => {
-      input = (args?.request as { input: SkillInput }).input;
-      return { ...input, draft_id: "draft", name: "weekly", connected: true, files: [] };
-    },
-    skills_confirm_install: () => {
-      next += 1;
-      const created = skill(`${"c".repeat(31)}${next}`, input.title.trim(), input.description.trim(), input.instructions);
-      store = [created, ...store];
-      return created;
-    },
-    skills_update: (args: Record<string, unknown> | undefined) => {
-      const input = args?.input as SkillInput;
-      const updated = skill(String(args?.id), input.title.trim(), input.description.trim(), input.instructions);
-      store = store.map((s) => (s.id === updated.id ? updated : s));
-      return updated;
-    },
-    skills_delete: (args: Record<string, unknown> | undefined) => {
-      store = store.filter((s) => s.id !== args?.id);
-      return undefined;
-    },
+    plugins: skills.length > 0 ? [plugin({ name: "Mine", connectors: [], skills })] : [],
   };
+}
+
+function start({ plugins, ...app }: Record<string, unknown> & { plugins: PluginView[] }): FakeCore {
+  return fakeCore({ plugins }, app as Parameters<typeof fakeCore>[1]);
 }
 
 function renderApp(locale: Locale = "en") {
@@ -84,15 +65,6 @@ function renderApp(locale: Locale = "en") {
       <App />
     </I18nProvider>,
   );
-}
-
-/// Round 14 (S2): the Skills view is a Settings section now, so the way in
-/// is the account menu and then the section list (no left-rail entry).
-async function openSkills(settings = "Settings", skills = "Skills"): Promise<void> {
-  fireEvent.click(await screen.findByRole("button", { name: /Account menu|Menú de la cuenta/ }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: settings }));
-  fireEvent.click(await screen.findByRole("button", { name: skills }));
-  await screen.findByRole("heading", { name: skills, level: 1 });
 }
 
 async function composer(): Promise<HTMLElement> {
@@ -114,7 +86,7 @@ describe("The update button (round 14/S1)", () => {
   const newerVersion = () => ({ version: "0.2.3", current_version: "0.2.2" });
 
   it("lives in the account section while a newer version exists, even after the banner is dismissed", async () => {
-    resetTauri({ ...handlers([]), update_check: newerVersion, update_install: () => undefined });
+    start({ ...handlers([]), update_check: newerVersion, update_install: () => undefined });
     renderApp();
     // The banner offers the update first; dismissing it must not hide it.
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
@@ -128,7 +100,7 @@ describe("The update button (round 14/S1)", () => {
   });
 
   it("is hidden on the latest version", async () => {
-    resetTauri({ ...handlers([]), update_check: () => null });
+    start({ ...handlers([]), update_check: () => null });
     renderApp();
     await waitFor(() => expect(invokedWith("update_check").length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
@@ -137,7 +109,7 @@ describe("The update button (round 14/S1)", () => {
   });
 
   it("is hidden while the updater cannot check", async () => {
-    resetTauri({
+    start({
       ...handlers([]),
       update_check: () => {
         throw new Error("no release feed");
@@ -151,192 +123,9 @@ describe("The update button (round 14/S1)", () => {
   });
 });
 
-describe("Skills view", () => {
-  it("opens from the Settings section list, inside Settings, with a way to create one", async () => {
-    resetTauri(handlers([]));
-    renderApp();
-    await openSkills();
-    // Inside Settings: the section list replaced the conversation sidebar.
-    const nav = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(within(nav).getByRole("button", { name: "Skills" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.queryByRole("navigation", { name: "History" })).toBeNull();
-    expect(screen.getByText("You have no skills yet")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Create a skill" })).toBeTruthy();
-  });
-
-  it("creates a skill from the three fields; the user never sees frontmatter", async () => {
-    resetTauri(handlers([]));
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: "Create a skill" }));
-    expect(screen.queryByText(/name:|description:|---/)).toBeNull();
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Weekly report" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "What it is for" }), {
-      target: { value: "Writes the weekly report" },
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Use bullets." } });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
-    });
-    expect(invokedWith("skills_confirm_install")).toEqual([]);
-    expect(invokedWith("skills_prepare_install")[0]?.request).toEqual({
-      source: "form",
-      input: {
-        title: "Weekly report",
-        description: "Writes the weekly report",
-        instructions: "Use bullets.",
-        references: [],
-      },
-    });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Install" })); });
-    expect(invokedWith("skills_confirm_install")).toEqual([{ request: {
-      draft_id: "draft", project: null, rename: null, replace_id: null, connected: true,
-    } }]);
-    expect(await screen.findByText("Weekly report")).toBeTruthy();
-    expect(screen.getByText("Writes the weekly report")).toBeTruthy();
-  });
-
-  it("warns about a duplicate global name without assuming a destination", async () => {
-    resetTauri(handlers([skill("a".repeat(32), "Weekly report", "Writes it")]));
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: "New skill" }));
-    const name = screen.getByRole("textbox", { name: "Name" });
-    fireEvent.change(name, { target: { value: "weekly  report" } });
-    const hint = screen.getByText(/already have a skill with this name/);
-    // D8: described to the input, not a live region announced per keystroke.
-    expect(hint.getAttribute("role")).toBeNull();
-    expect(hint.closest("[role=status],[aria-live]")).toBeNull();
-    expect(hint.textContent).toBe('You already have a skill with this name. Review the destination before installing.');
-    expect(name.getAttribute("aria-describedby")).toBe(hint.id);
-    fireEvent.change(name, { target: { value: "Monthly report" } });
-    expect(screen.queryByText(/already have a skill with this name/)).toBeNull();
-    expect(name.getAttribute("aria-describedby")).toBeNull();
-  });
-
-  it("round 15 (F2): editing a skill never shows the duplicate-name hint", async () => {
-    resetTauri(
-      handlers([skill("a".repeat(32), "Weekly report", "Writes it"), skill("b".repeat(32), "Weekly report 2", "Other")]),
-    );
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: 'Edit skill "Weekly report 2"' }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Weekly report" } });
-    expect(screen.queryByText(/already have a skill with this name/)).toBeNull();
-  });
-
-  it("round 15 (F2): speaks Spanish: the duplicate-name hint", async () => {
-    resetTauri(handlers([skill("a".repeat(32), "Informe", "Hace informes")]));
-    renderApp("es");
-    await openSkills("Ajustes", "Skills");
-    fireEvent.click(await screen.findByRole("button", { name: "Nueva skill" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Nombre" }), { target: { value: "Informe" } });
-    expect(screen.getByText("Ya tienes una skill con este nombre. Revisa el destino antes de instalarla.")).toBeTruthy();
-  });
-
-  it("asks for the missing fields before saving", async () => {
-    resetTauri(handlers([]));
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: "Create a skill" }));
-    fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Give the skill a name.");
-    expect(invokedWith("skills_prepare_install")).toEqual([]);
-  });
-
-  it("rejects 100 KiB of instructions without calling the core", async () => {
-    resetTauri(handlers([]));
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: "Create a skill" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Big" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "What it is for" }), { target: { value: "Too big" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), {
-      target: { value: "a".repeat(100 * 1024) },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("The instructions are too long (64 KB at most).");
-    expect(invokedWith("skills_prepare_install")).toEqual([]);
-  });
-
-  it("shows the core's refusal when it rejects the bundle", async () => {
-    const table = handlers([]);
-    resetTauri({
-      ...table,
-      skills_prepare_install: () => {
-        throw { code: "bundle_too_large" };
-      },
-    });
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: "Create a skill" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "X" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "What it is for" }), { target: { value: "Y" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Z" } });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
-    });
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The skill is too large with its files (256 KB at most).",
-    );
-  });
-
-  it("edits (regenerates) and deletes with a second click", async () => {
-    resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: 'Edit skill "Tone"' }));
-    expect(await screen.findByRole("heading", { name: "Edit skill" })).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe("Tone steps");
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Tone v2" } });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
-    });
-    expect(invokedWith("skills_update")).toEqual([
-      { id: ID_A, input: { title: "Tone v2", description: "Formal tone", instructions: "Tone steps", references: [] } },
-    ]);
-    expect(await screen.findByText("Tone v2")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: 'Delete skill "Tone v2"' }));
-    expect(invokedWith("skills_delete")).toEqual([]);
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: 'Click again to delete "Tone v2" forever' }));
-    });
-    expect(invokedWith("skills_delete")).toEqual([{ id: ID_A }]);
-    expect(await screen.findByText("You have no skills yet")).toBeTruthy();
-  });
-
-  it("is translated to Spanish", async () => {
-    resetTauri(handlers([]));
-    renderApp("es");
-    await openSkills("Ajustes", "Skills");
-    expect(await screen.findByText("Todavía no tienes skills")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Crear una skill" }));
-    expect(screen.getByRole("textbox", { name: "Para qué sirve" })).toBeTruthy();
-  });
-});
-
-describe("Using a skill in the chat", () => {
-  it("View skills in the + menu switches a skill off and on, and Manage skills opens Skills", async () => {
-    resetTauri({ ...handlers([skill(ID_A, "Tone", "Formal tone")]), skills_set_connected: () => null });
-    renderApp();
-    await screen.findByText("Summarize my notes weekly");
-    const entry = within(openAddMenu()).getByRole("menuitem", { name: "View skills" });
-    fireEvent.mouseEnter(entry.parentElement as HTMLElement);
-    const tone = screen.getByRole("menuitemcheckbox", { name: /Tone/ });
-    expect(tone.getAttribute("aria-checked")).toBe("true");
-    await act(async () => {
-      fireEvent.click(tone);
-    });
-    expect(invokedWith("skills_set_connected")).toEqual([{ request: { id: ID_A, connected: false } }]);
-    expect(screen.getByRole("menuitemcheckbox", { name: /Tone/ }).getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Manage skills" }));
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
-  });
-
+describe("Skills in the composer", () => {
   it("typing / lists the skills; picking one shows the pill and sends its id", async () => {
-    resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Report", "Weekly report")]));
+    start(handlers([mine(ID_A, "Tone", "Formal tone"), mine(ID_B, "Report", "Weekly report")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     openSkillPicker();
@@ -358,7 +147,7 @@ describe("Using a skill in the chat", () => {
   });
 
   it("turning the pill off removes the skill from the NEXT message", async () => {
-    resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
+    start(handlers([mine(ID_A, "Tone", "Formal tone")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     openSkillPicker();
@@ -383,7 +172,7 @@ describe("Using a skill in the chat", () => {
   });
 
   it("typing / opens the picker, filters it and Enter picks without sending", async () => {
-    resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Revisión", "Code review")]));
+    start(handlers([mine(ID_A, "Tone", "Formal tone"), mine(ID_B, "Revisión", "Code review")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     const box = await composer();
@@ -401,7 +190,7 @@ describe("Using a skill in the chat", () => {
   });
 
   it("arrow keys move the highlight and Escape closes the / picker", async () => {
-    resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Report", "Weekly report")]));
+    start(handlers([mine(ID_A, "Tone", "Formal tone"), mine(ID_B, "Report", "Weekly report")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     const box = await composer();
@@ -417,31 +206,9 @@ describe("Using a skill in the chat", () => {
     expect(screen.queryByText(/Using:/)).toBeNull();
   });
 
-  it("a / with no skills offers to create one", async () => {
-    resetTauri(handlers([]));
-    renderApp();
-    await screen.findByText("Summarize my notes weekly");
-    fireEvent.change(await composer(), { target: { value: "/" } });
-    expect(await screen.findByText("You have no skills yet.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Create a skill" }));
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
-  });
-
-  it("Use in chat from the list turns it on and returns to the chat", async () => {
-    resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
-    renderApp();
-    await openSkills();
-    fireEvent.click(await screen.findByRole("button", { name: 'Use "Tone" in the chat' }));
-    expect(await screen.findByText("Using: Tone")).toBeTruthy();
-    // Using it leaves Settings: the chat is back, section list and all gone.
-    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
-    expect(screen.getByRole("navigation", { name: "History" })).toBeTruthy();
-    expect(await composer()).toBeTruthy();
-  });
-
   it("a skill deleted elsewhere is turned off and nothing is sent twice", async () => {
-    const table = handlers([skill(ID_A, "Tone", "Formal tone")]);
-    resetTauri({
+    const table = handlers([mine(ID_A, "Tone", "Formal tone")]);
+    start({
       ...table,
       chat_send: () => {
         throw "skill:NotFound";
@@ -460,7 +227,7 @@ describe("Using a skill in the chat", () => {
   });
 });
 
-describe("Save as skill", () => {
+describe("Save as plugin", () => {
   const chatRows = () => [row(1, "assistant", "Hi"), row(2, "user", "Summarize my notes weekly"), row(3, "user", "later")];
   const distilled = {
     title: "Weekly notes summary",
@@ -472,12 +239,12 @@ describe("Save as skill", () => {
     await screen.findByText("Summarize my notes weekly");
     openAddMenu("Add files and more");
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Save as plugin" }));
     });
   }
 
   it("round 15 (F4): keeps distilled drafts in chat and opens the editor only on request", async () => {
-    resetTauri(handlers([], chatRows()));
+    const core = start(handlers([], chatRows()));
     renderApp();
     const box = await composer();
     fireEvent.change(box, { target: { value: "half-typed idea" } });
@@ -487,35 +254,41 @@ describe("Save as skill", () => {
     expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 7, content: "Save this conversation as a reusable skill." });
     expect((box as HTMLTextAreaElement).value).toBe("half-typed idea");
     // While the turn runs nothing opens and the button cannot be pressed again.
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
     const menu = openAddMenu();
-    expect((within(menu).getByRole("menuitem", { name: "Save as skill" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: "Save as plugin" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(window, { key: "Escape" });
 
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    await screen.findByRole("button", { name: "Review and install" });
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
     expect(
-      screen.getByText("The AI summarized this conversation as a skill. Review and adjust the text before saving."),
+      await screen.findByText("The AI summarized this conversation as a skill. Review and adjust the text before saving."),
     ).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe(distilled.title);
-    expect((screen.getByRole("textbox", { name: "What it is for" }) as HTMLInputElement).value).toBe(distilled.description);
-    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe(distilled.instructions);
-    // Nothing is saved until the user does.
-    expect(invokedWith("skills_prepare_install")).toEqual([]);
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
-    });
-    expect(invokedWith("skills_prepare_install")[0]?.request).toEqual({ source: "form", input: { ...distilled, references: [] } });
+    // Nothing is created until the user asks for it.
+    expect(invokedWith("plugins_draft_open")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: `Install the skill ${distilled.title}` }));
+
+    expect(await screen.findByRole("heading", { name: "Create plugin" })).toBeTruthy();
+    expect(await screen.findByText(distilled.title)).toBeTruthy();
+    expect(core.draft?.skills).toMatchObject([distilled]);
+    expect(invokedWith("plugins_commit")).toEqual([]);
+    // Going back keeps the offer, and creating the plugin takes it away.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+    fireEvent.click(await screen.findByRole("button", { name: `Install the skill ${distilled.title}` }));
+    await screen.findByText(distilled.title);
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Weekly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create plugin" }));
+    await screen.findByRole("switch", { name: "Use Weekly" });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await composer();
+    expect(screen.queryByText(distilled.title)).toBeNull();
   });
 
   it("R19-A: a malformed distilled draft cannot crash the window; the template opens instead", async () => {
-    resetTauri(handlers([], chatRows()));
+    start(handlers([], chatRows()));
     renderApp();
     await clickSave();
     await act(async () =>
@@ -524,7 +297,7 @@ describe("Save as skill", () => {
     await act(async () => emit("chat://skill_draft", { conversation_id: 7 }));
     await act(async () => emit("chat://skill_draft", null));
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Add skill to the plugin" })).toBeTruthy();
     expect(
       screen.getByText("We could not summarize this chat, so we copied its start. Review it before saving."),
     ).toBeTruthy();
@@ -532,45 +305,39 @@ describe("Save as skill", () => {
   });
 
   it("round 15 (F4): without a tool call the deterministic template is the fallback", async () => {
-    resetTauri(handlers([], chatRows()));
+    const core = start(handlers([], chatRows()));
     renderApp();
     await clickSave();
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
-    // The form lives in the Skills section of the Settings surface (round 14).
-    const nav = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(within(nav).getByRole("button", { name: "Skills" }).getAttribute("aria-current")).toBe("page");
+    expect(await screen.findByRole("heading", { name: "Add skill to the plugin" })).toBeTruthy();
     expect(
       screen.getByText("We could not summarize this chat, so we copied its start. Review it before saving."),
     ).toBeTruthy();
     expect(screen.queryByText("We copied the start of this chat. Review the text before saving.")).toBeNull();
     const instructions = screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement;
     expect(instructions.value).toBe("Summarize my notes weekly");
-    expect(invokedWith("skills_prepare_install")).toEqual([]);
+    expect(invokedWith("plugins_skill_save")).toEqual([]);
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Weekly" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "What it is for" }), { target: { value: "Weekly notes" } });
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Weekly" } });
+    fireEvent.change(dialog.getByRole("textbox", { name: /^When to use it/ }), { target: { value: "Weekly notes" } });
     fireEvent.change(instructions, { target: { value: "Summarize my notes weekly, in bullets." } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Add skill" }));
     });
-    expect(invokedWith("skills_prepare_install")[0]?.request).toEqual({
-      source: "form",
-      input: {
-        title: "Weekly",
-        description: "Weekly notes",
-        instructions: "Summarize my notes weekly, in bullets.",
-        references: [],
-      },
-    });
+    await waitFor(() =>
+      expect(core.draft?.skills).toMatchObject([
+        { title: "Weekly", description: "Weekly notes", instructions: "Summarize my notes weekly, in bullets." },
+      ]),
+    );
   });
 
   it("round 15 (F4): a failed turn and an unsendable request both fall back to the template", async () => {
-    resetTauri(handlers([], chatRows()));
+    start(handlers([], chatRows()));
     renderApp();
     await clickSave();
     await act(async () => emit("chat://error", { conversation_id: 7, kind: "network" }));
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Add skill to the plugin" })).toBeTruthy();
     expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe(
       "Summarize my notes weekly",
     );
@@ -579,7 +346,7 @@ describe("Save as skill", () => {
     ).toBeTruthy();
     cleanup();
 
-    resetTauri({
+    start({
       ...handlers([], chatRows()),
       chat_send: () => {
         throw "offline";
@@ -587,7 +354,7 @@ describe("Save as skill", () => {
     });
     renderApp();
     await clickSave();
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Add skill to the plugin" })).toBeTruthy();
     expect(
       screen.getByText("We could not summarize this chat, so we copied its start. Review it before saving."),
     ).toBeTruthy();
@@ -595,47 +362,59 @@ describe("Save as skill", () => {
   });
 
   it("round 15 (F4): a suggested draft stays in chat until the user decides to install it", async () => {
-    resetTauri(handlers([], chatRows()));
+    start(handlers([], chatRows()));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     await sendMessage("thanks");
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
 
     await sendMessage("guarda esto como skill");
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     expect(await screen.findByText(distilled.title)).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
     expect(screen.getByText("The assistant suggests saving this skill. Review it before saving.")).toBeTruthy();
     expect(
       screen.queryByText("The AI summarized this conversation as a skill. Review and adjust the text before saving."),
     ).toBeNull();
-    expect(invokedWith("skills_prepare_install")).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Review and install" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Install and use here" }));
-    await waitFor(() => expect(invokedWith("skills_confirm_install")).toHaveLength(1));
-    expect(invokedWith("skills_confirm_install")[0]).toMatchObject({request:{conversation_id:7,connected:false}});
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(distilled.title)).toBeNull();
+    expect(invokedWith("plugins_draft_open")).toEqual([]);
     expect(invokedWith("chat_send")).toHaveLength(2);
   });
 
   it("offers the reviewed manifest when resources were written before the file chip limit", async () => {
     const paths = ["assets/a.svg","assets/b.svg","assets/c.svg","SKILL.md"].map(name => "/work/demo/" + name);
-    resetTauri({ ...handlers([], [row(1,"user","Create a skill"), {
+    start({ ...handlers([], [row(1,"user","Create a skill"), {
       ...row(2,"assistant","Ready"), artifacts: paths.map(path => ({ path, kind: "file" as const })),
     }]), skills_chat_candidates: () => [{ message_id:2, path:paths[3], resources:paths }] });
     renderApp();
-    const button = await screen.findByRole("button", { name: "Review and install" });
-    expect(screen.getByText("demo/SKILL.md")).toBeTruthy();
+    const button = await screen.findByRole("button", { name: "Install the skill demo/SKILL.md" });
     expect(screen.queryByText("a.svg")).toBeNull();
     fireEvent.click(button);
-    await waitFor(() => expect(invokedWith("skills_prepare_install")[0]).toEqual({
-      request: {source:"chat",conversation_id:7,message_id:2,path:paths[3]},
+    await waitFor(() => expect(invokedWith("plugins_skill_save")[0]).toMatchObject({
+      request: { owner: { scope: "draft" }, skill: { kind: "chat", conversation_id: 7, message_id: 2, path: paths[3] } },
     }));
+    expect(await screen.findByText("Pieces")).toBeTruthy();
   });
 
-  it("round 15 (D1): Stop cancels Save as skill: no form, no jump to Settings", async () => {
-    resetTauri(handlers([], chatRows()));
+  it("says that the skill of the chat is no longer the one it offered", async () => {
+    const path = "/work/demo/SKILL.md";
+    start({ ...handlers([], [row(1, "user", "Create a skill"), {
+      ...row(2, "assistant", "Ready"), artifacts: [{ path, kind: "file" as const }],
+    }]), skills_chat_candidates: () => [{ message_id: 2, path, resources: [path] }],
+      plugins_skill_save: () => { throw { code: "not_found" }; } });
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "Install the skill demo/SKILL.md" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The skill of the chat has changed or is no longer there. You can add it from its files.",
+    );
+    expect(screen.getByRole("textbox", { name: "Name" })).toBeTruthy();
+  });
+
+  it("round 15 (D1): Stop cancels Save as plugin: no form, no jump to Plugins", async () => {
+    start(handlers([], chatRows()));
     renderApp();
     await clickSave();
     expect(invokedWith("chat_send")).toHaveLength(1);
@@ -645,23 +424,23 @@ describe("Save as skill", () => {
     // Let the finish path reload the rows and settle.
     await waitFor(() => expect(invokedWith("messages_list").length).toBeGreaterThan(1));
     await act(async () => {});
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
-    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
+    expect(screen.queryByText("Pieces")).toBeNull();
     expect(screen.getByRole("navigation", { name: "History" })).toBeTruthy();
     // The next plain turn does not resurrect the cancelled ask either.
     await sendMessage("thanks");
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     await act(async () => {});
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
   });
 
   it("round 15 (D3/D4): speaks Spanish: the fallback and the proposal hints", async () => {
-    resetTauri(handlers([], chatRows()));
+    start(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
     openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como plugin" }));
     });
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     expect(
@@ -669,10 +448,10 @@ describe("Save as skill", () => {
     ).toBeTruthy();
     cleanup();
 
-    resetTauri(handlers([], chatRows()));
+    start(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
-    // The model calls the tool on its own (no Save as skill press).
+    // The model calls the tool on its own (no Save as plugin press).
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     expect(
@@ -681,12 +460,12 @@ describe("Save as skill", () => {
   });
 
   it("round 15 (F4): speaks Spanish: the request and the review hint", async () => {
-    resetTauri(handlers([], chatRows()));
+    start(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
     openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como plugin" }));
     });
     expect(invokedWith("chat_send")[0]).toMatchObject({ content: "Guarda esta conversación como una skill reutilizable." });
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
@@ -697,10 +476,10 @@ describe("Save as skill", () => {
   });
 
   it("is not offered on an empty chat", async () => {
-    resetTauri({ ...handlers([], []), conversation_list: () => [] });
+    start({ ...handlers([], []), conversation_list: () => [] });
     renderApp();
     await composer();
-    expect(screen.queryByRole("button", { name: "Save as skill" })).toBeNull();
-    expect(within(openAddMenu()).queryByRole("menuitem", { name: "Save as skill" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save as plugin" })).toBeNull();
+    expect(within(openAddMenu()).queryByRole("menuitem", { name: "Save as plugin" })).toBeNull();
   });
 });

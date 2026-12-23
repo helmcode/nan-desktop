@@ -6,8 +6,6 @@ import { I18nProvider } from "../i18n";
 import { ProjectSkillReview } from "./ProjectSkillReview";
 import { useProjectSkills, type ProjectSkill } from "./useProjectSkills";
 import { SkillPicker } from "./SkillPicker";
-import { SkillsSubmenu } from "./SkillsSubmenu";
-import { EMPTY_VIEW } from "./team";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 
@@ -81,24 +79,16 @@ it("offers retry after a list failure and keeps a refused skill out of the appro
   expect(screen.queryByRole("switch")).toBeNull();
 });
 
-it("distinguishes a global and project skill with the same name in both chat menus", async () => {
+it("distinguishes a global and project skill with the same name in the picker", async () => {
   resetTauri();
   const items = [{ ...draft, id: "global" }, { ...draft, approved: true, connected: false }];
   const pick = vi.fn();
-  const change = vi.fn().mockResolvedValue(undefined);
   render(<I18nProvider initial="es">
     <SkillPicker items={items} hasSkills activeIndex={0} onCreate={vi.fn()} onPick={pick} />
-    <SkillsSubmenu skills={items} team={EMPTY_VIEW} onConnected={vi.fn()} onProjectConnected={change}
-      onCreate={vi.fn()} onManage={vi.fn()} disabled={false} />
   </I18nProvider>);
   expect(screen.getByRole("option", { name: /Global/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("option", { name: /Proyecto/ }));
   expect(pick).toHaveBeenCalledWith(items[1]);
-  fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "Ver skills" }).parentElement!);
-  expect(screen.getByRole("menuitemcheckbox", { name: /Global/ })).toBeTruthy();
-  await act(async () => fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Proyecto/ })));
-  expect(change).toHaveBeenCalledWith(draft.id, true);
-  expect(invokedWith("skills_set_connected")).toEqual([]);
 });
 
 it("keeps a skill that requests manual use disconnected on first approval", async () => {

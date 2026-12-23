@@ -15,7 +15,7 @@ export interface InChat extends ChatPlugins {
   refresh: () => Promise<void>;
 }
 
-const NOTHING = { plugins: [], unreadable: [], projects: [] };
+const NOTHING = { plugins: [], unreadable: [], failed: [], migrated: false, projects: [] };
 
 /** While not `on`, nothing is read. `usesFolder` says whether the chat has the
  *  folder of its project selected. */

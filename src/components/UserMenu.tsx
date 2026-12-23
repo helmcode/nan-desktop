@@ -23,8 +23,6 @@ export type SettingsPane =
   | "browser"
   | "memory"
   | "language"
-  | "skills"
-  | "connectors"
   | "plugins"
   | "links";
 
@@ -33,7 +31,7 @@ export type SettingsSection = SettingsPane | null;
 
 /** What an account-menu entry asks for: one of the sections it names, or
  *  null for Account. */
-export type SettingsTarget = Exclude<SettingsPane, "skills" | "connectors" | "plugins"> | null;
+export type SettingsTarget = Exclude<SettingsPane, "plugins"> | null;
 
 /** The newer version the updater found: the same check the banner reads. */
 export type UserMenuUpdate = {

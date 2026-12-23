@@ -8,11 +8,11 @@ import type { Project } from "../projects/store";
 import { Destination, type Target } from "./Destination";
 import { DetailsFields } from "./DetailsFields";
 import { Editable } from "./Editable";
-import { pluginErrorText } from "./errors";
 import { PluginPieces } from "./PluginPieces";
 import { useLeaveDialog } from "./useLeaveDialog";
 import { usePluginStrings } from "./strings";
-import { pieceCount, type PluginView } from "./types";
+import { errorCode, pluginErrorText } from "./errors";
+import { pieceCount, type PluginView, type Seed } from "./types";
 import { useDetails } from "./useDetails";
 import { usePluginDraft, type PluginDraft } from "./usePluginDraft";
 
@@ -21,13 +21,15 @@ interface Props {
   projects: readonly Project[];
   /** The project it was opened from, if any. */
   project: string | null;
+  /** The skill it starts with, if any. */
+  seed: Seed | null;
   onCreated: (plugin: PluginView) => void;
   onCancel: () => void;
 }
 
 export function CreatePlugin(props: Props) {
   const p = usePluginStrings();
-  const draft = usePluginDraft();
+  const draft = usePluginDraft(props.seed);
   return (
     <>
       <h1>{p.create}</h1>
@@ -51,6 +53,7 @@ function CreateForm({
   plugins,
   projects,
   project,
+  seed,
   draft,
   plugin,
   onCreated,
@@ -63,6 +66,11 @@ function CreateForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const empty = pieceCount(plugin) === 0;
+  const { unseeded } = draft;
+  /** The text of a chat that the user has to complete or correct. */
+  const text = unseeded && seed?.kind === "text" ? { ...seed, error: unseeded.error } : null;
+  /** The skill of the chat that could not be added. */
+  const missing = unseeded !== null && seed?.kind === "chat" && empty;
   const [question, leave] = useLeaveDialog(!empty, saving, { title: p.form.leave, body: p.form.leaveBody });
 
   const create = async (e: FormEvent): Promise<void> => {
@@ -88,7 +96,14 @@ function CreateForm({
         {filled && <p className="skill-hint">{p.form.filled}</p>}
       </form>
       <Editable disabled={saving}>
-        <PluginPieces plugin={plugin} plugins={plugins} refresh={draft.refresh} />
+        {missing && (
+          <p className="inline-error" role="alert">
+            {errorCode(unseeded.error) === "not_found"
+              ? p.form.chatSkillGone
+              : pluginErrorText(t, p, unseeded.error, "draft")}
+          </p>
+        )}
+        <PluginPieces plugin={plugin} plugins={plugins} refresh={draft.refresh} text={text} />
         <Destination target={target} projects={projects} onChange={setTarget} />
       </Editable>
       {error !== null && (

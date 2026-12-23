@@ -120,12 +120,38 @@ describe("the installed plugins", () => {
     await waitFor(() => expect(core.unreadable).toEqual([]));
   });
 
+  it("says once that the connectors and skills are plugins now", async () => {
+    fakeCore({ plugins: [plugin()], migrated: true });
+    show();
+    const notice = "Tus conectores y skills ahora son plugins. Siguen funcionando igual.";
+    expect(await screen.findByText(notice)).toBeTruthy();
+    cleanup();
+    show();
+    await screen.findByRole("button", { name: "Issues" });
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it("lists what could not become a plugin, with the reason", async () => {
+    fakeCore({
+      failed: [
+        { piece: "connector", id: "c1", name: "Linear", reason: { code: "vault" } },
+        { piece: "skill", id: "s1", name: null, reason: { code: "io" } },
+      ],
+    });
+    show();
+    const rows = within(await screen.findByRole("list", { name: "En toda la app" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Linear");
+    expect(rows[0].textContent).toContain("llavero");
+    expect(within(rows[1]).queryByRole("button")).toBeNull();
+  });
+
   it("can try again when the plugins do not load", async () => {
     let broken = true;
     fakeCore({}, {
       plugins_list: () => {
         if (broken) throw { code: "io" };
-        return { plugins: [plugin()], unreadable: [] };
+        return { plugins: [plugin()], unreadable: [], failed: [], migrated: false, projects: [] };
       },
     });
     show();

@@ -9,6 +9,8 @@ export type FailReason = "unreachable" | "credentials_rejected" | "not_mcp" | "m
 
 export type ConnectorStatus =
   | { state: "off" }
+  /** On, in a project that is not in use. */
+  | { state: "idle" }
   | { state: "connecting" }
   | { state: "connected" }
   | { state: "needs_authorization" }

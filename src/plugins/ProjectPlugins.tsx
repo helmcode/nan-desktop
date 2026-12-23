@@ -5,10 +5,11 @@ import { useMemo, useState } from "react";
 import { IconPlus } from "../icons";
 import type { Project } from "../projects/store";
 import { AddPlugin } from "./AddPlugin";
-import { PluginScreen, type PluginRoute } from "./PluginScreen";
+import { PluginScreen, type PluginRoute, type UseSkill } from "./PluginScreen";
 import { ProjectRows } from "./ProjectRows";
 import { usePluginStrings } from "./strings";
 import { projectOf, usable, workingIn, type PluginView } from "./types";
+import { useOnScreen } from "./useOnScreen";
 import { usePlugins } from "./usePlugins";
 
 /** The screen `route`, opened from the page of `project`. */
@@ -17,12 +18,14 @@ export function ProjectPluginScreen({
   project,
   projects,
   onRoute,
+  onUse,
   onDone,
 }: {
   route: PluginRoute;
   project: Project;
   projects: readonly Project[];
   onRoute: (route: PluginRoute) => void;
+  onUse: UseSkill;
   onDone: (created?: PluginView) => void;
 }) {
   const { value: installed } = usePlugins(projects);
@@ -33,6 +36,7 @@ export function ProjectPluginScreen({
       projects={projects}
       back={project.title}
       onRoute={onRoute}
+      onUse={onUse}
       onDone={onDone}
     />
   );
@@ -55,6 +59,7 @@ export function ProjectPlugins({
 }) {
   const p = usePluginStrings();
   const s = p.project;
+  useOnScreen(project);
   const [adding, setAdding] = useState(false);
   const { value: installed, failed, refresh } = usePlugins(useMemo(() => [project], [project]));
   const listed = installed?.projects.find((one) => one.project === project.id);

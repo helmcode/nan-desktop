@@ -3,11 +3,10 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { ProjectProvider, useProjectLibrary } from "./ProjectProvider";
 import { messageFiles, messageImages } from "./media";
 import { useEscape } from "../escapeLayers";
-import { PLUGINS_UI } from "../flags";
 import { useT } from "../i18n";
 import { IconArrowLeft, IconFolder, IconPlus, IconX } from "../icons";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
-import type { PluginRoute } from "../plugins/PluginScreen";
+import type { PluginRoute, UseInChat } from "../plugins/PluginScreen";
 import { ProjectPlugins, ProjectPluginScreen } from "../plugins/ProjectPlugins";
 import type { PluginView } from "../plugins/types";
 import type { ChatMessageRow, ConversationView, GrantView } from "../types";
@@ -32,6 +31,7 @@ type Props = {
   folderError?: boolean;
   onNewChat?: (project: Project) => void;
   onOpenPlugins?: () => void;
+  onUseSkill?: UseInChat;
   onChat: (id: number, project: Project) => void;
   onClose: () => void;
 };
@@ -107,7 +107,7 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile, onClose,
-  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins }: Props) {
+  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill = () => undefined }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const { projects, save } = useProjectLibrary()!;
@@ -193,7 +193,7 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
     !project?.links.some(link => link.kind === picker && link.id === item.id)) : [];
 
   if (project && plugin) return <ProjectPluginScreen route={plugin} project={project} projects={projects}
-    onRoute={setPlugin} onDone={created => { setPlugin(null); setCreatedPlugin(created ?? null); }} />;
+    onRoute={setPlugin} onUse={(_, skill) => onUseSkill(skill, project)} onDone={created => { setPlugin(null); setCreatedPlugin(created ?? null); }} />;
 
   return <section className="projects" aria-label={s.title} aria-busy={saving} inert={saving}>
     <div className="projects-body">
@@ -269,7 +269,7 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
             {!choices.length && <p role="status">{media.loading(picker) ? s.loading : s.none[picker]}</p>}
           </div>
         </div>}
-        {PLUGINS_UI && !action && <ProjectPlugins project={project} projects={projects} created={createdPlugin}
+        {!action && <ProjectPlugins project={project} projects={projects} created={createdPlugin}
           onRoute={setPlugin} onOpenAll={onOpenPlugins} />}
         {!project.links.length && !action && <p>{s.hint}</p>}
         <div>

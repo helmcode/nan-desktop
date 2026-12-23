@@ -21,6 +21,12 @@ describe("statusOf", () => {
     expect(statusOf(plugin({ connectors: [ready] }))).toEqual({ kind: "connected" });
   });
 
+  it("says nothing about a connector that does not run because its project is not in use", () => {
+    const idle = connector({ id: "c5", name: "Jira", status: { state: "idle" } });
+    expect(statusOf(plugin({ connectors: [idle] }))).toBeNull();
+    expect(statusOf(plugin({ enabled: false, connectors: [idle] }))).toEqual({ kind: "off" });
+  });
+
   it("says nothing about a plugin with only skills, unless it is off", () => {
     expect(statusOf(plugin({ connectors: [] }))).toBeNull();
     expect(statusOf(plugin({ connectors: [], enabled: false }))).toEqual({ kind: "off" });

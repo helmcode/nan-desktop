@@ -14,12 +14,19 @@ import { PluginDetail } from "./PluginDetail";
 import "./plugins.css";
 import { ReviewPlugin } from "./ReviewPlugin";
 import { usePluginStrings } from "./strings";
+import { useOnScreen } from "./useOnScreen";
 import { TeamDetail } from "./TeamDetail";
 import { TeamWording } from "./teamWording";
-import { keyOf, ownerOf, type Owner, type PluginView } from "./types";
+import { keyOf, ownerOf, type Owner, type PluginView, type Seed } from "./types";
+
+/** Use a skill, by its id, in a new chat of the project or outside them. */
+export type UseInChat = (skill: string, project: Project | null) => void;
+
+/** Use the skill `id` of the plugin in a new chat. */
+export type UseSkill = (plugin: PluginView, id: string) => void;
 
 export type PluginRoute =
-  | { kind: "create"; project: string | null }
+  | { kind: "create"; project: string | null; seed?: Seed }
   /** What can be installed in `project`. */
   | { kind: "available"; project: string }
   | { kind: "detail"; owner: Owner; authorize: string | null }
@@ -34,6 +41,7 @@ export function PluginScreen({
   team = null,
   back,
   onRoute,
+  onUse,
   onDone,
 }: {
   route: PluginRoute;
@@ -45,12 +53,16 @@ export function PluginScreen({
   /** Where it goes back to. */
   back: string;
   onRoute: (route: PluginRoute) => void;
+  onUse: UseSkill;
   /** Go back, with the plugin that was created, if any. */
   onDone: (created?: PluginView) => void;
 }) {
   const p = usePluginStrings();
   const guard = useContext(LeaveGuardContext);
   const leave = (): void => onDone();
+  const owner = route.kind === "detail" ? route.owner : null;
+  const project = owner?.scope === "project" ? owner.project : null;
+  useOnScreen(projects.find(({ id }) => id === project) ?? null);
   return (
     <section className="plugins">
       <div className="plugins-body">
@@ -64,6 +76,7 @@ export function PluginScreen({
             plugins={plugins}
             projects={projects}
             project={route.project}
+            seed={route.seed ?? null}
             onCancel={leave}
             onCreated={onDone}
           />
@@ -82,6 +95,7 @@ export function PluginScreen({
             projects={projects}
             team={team}
             authorize={route.authorize}
+            onUse={onUse}
             onReview={(project, dir) => onRoute({ kind: "review", project, dir })}
             onDeleted={leave}
           />

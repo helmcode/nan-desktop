@@ -5,9 +5,8 @@ import App from "./App";
 import { I18nProvider } from "./i18n";
 import { fakeCore } from "./plugins/fakeCore";
 import { plugin } from "./plugins/testData";
+import { invokedWith } from "./test/tauriMock";
 
-const flags = vi.hoisted(() => ({ PLUGINS_UI: true, VOICE_UI: false }));
-vi.mock("./flags", () => flags);
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
@@ -23,7 +22,6 @@ const app = {
   models_list: () => ["deepseek-v4-flash"],
   tools_grant_list: () => [],
   tts_stop: () => undefined,
-  skills_list: () => [],
   video_list: () => [],
 };
 const show = () => render(<I18nProvider initial="es"><App /></I18nProvider>);
@@ -37,16 +35,7 @@ async function openSettings() {
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
-it("has no Plugins link while the flag is off", async () => {
-  flags.PLUGINS_UI = false;
-  fakeCore({}, app);
-  show();
-  expect(await screen.findByRole("button", { name: "Proyectos" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Plugins" })).toBeNull();
-});
-
 it("asks before leaving a plugin being created with pieces, from any link", async () => {
-  flags.PLUGINS_UI = true;
   const draft = { ...plugin(), scope: "draft" as const, id: "d1" };
   const core = fakeCore({ draft }, { ...app, plugins_draft_open: () => draft });
   show();
@@ -63,7 +52,6 @@ it("asks before leaving a plugin being created with pieces, from any link", asyn
 });
 
 it("has one section in Settings instead of Skills and Connectors, that leads to Plugins", async () => {
-  flags.PLUGINS_UI = true;
   fakeCore({ plugins: [plugin()] }, app);
   show();
   await openSettings();
@@ -76,19 +64,7 @@ it("has one section in Settings instead of Skills and Connectors, that leads to 
   expect(await screen.findByRole("switch", { name: "Usar Issues" })).toBeTruthy();
 });
 
-it("keeps Skills and Connectors in Settings while the flag is off", async () => {
-  flags.PLUGINS_UI = false;
-  fakeCore({}, app);
-  show();
-  await openSettings();
-  const sections = within(screen.getByRole("navigation", { name: "Secciones de ajustes" }));
-  expect(sections.getByRole("button", { name: "Skills" })).toBeTruthy();
-  expect(sections.getByRole("button", { name: "Conectores" })).toBeTruthy();
-  expect(sections.queryByRole("button", { name: "Plugins" })).toBeNull();
-});
-
 it("picks the skills of the plugins with a slash", async () => {
-  flags.PLUGINS_UI = true;
   fakeCore({ plugins: [plugin()] }, app);
   show();
   const composer = await screen.findByRole("textbox");
@@ -98,10 +74,28 @@ it("picks the skills of the plugins with a slash", async () => {
 });
 
 it("creates a plugin from the slash when there is nothing to pick", async () => {
-  flags.PLUGINS_UI = true;
   fakeCore({}, app);
   show();
   fireEvent.change(await screen.findByRole("textbox"), { target: { value: "/" } });
   click("Crear plugin");
   expect(await screen.findByText("Piezas")).toBeTruthy();
+});
+
+it("uses a skill of a plugin in a new chat", async () => {
+  fakeCore({ plugins: [plugin()] }, app);
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Plugins" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Issues/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Usar Minutes en un chat" }));
+  expect(await screen.findByText("Usando: Minutes")).toBeTruthy();
+});
+
+it("tells the core what the servers of the catalog are for, and that no project is open", async () => {
+  fakeCore({}, app);
+  show();
+  await waitFor(() => expect(invokedWith("plugins_describe")).toHaveLength(1));
+  expect(invokedWith("plugins_describe")[0]).toMatchObject({
+    request: { descriptions: { "https://mcp.linear.app/mcp": expect.any(String) } },
+  });
+  await waitFor(() => expect(invokedWith("plugins_show_projects")).toEqual([{ request: { projects: [] } }]));
 });

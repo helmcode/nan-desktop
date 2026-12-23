@@ -10,16 +10,22 @@ import { Dialog } from "./Dialog";
 import { Editable } from "./Editable";
 import { usePluginStrings } from "./strings";
 import { Tabs } from "./Tabs";
-import type { AddedFile, SkillRequest, SkillView } from "./types";
+import type { AddedFile, SkillRequest, SkillText, SkillView } from "./types";
+
+/** The text of a skill to add, and why it could not be added, if it was tried. */
+export type UnsavedText = SkillText & { error: unknown };
 
 export function SkillDialog({
   skill = null,
+  text,
   onSave,
   errorText,
   onClose,
 }: {
   /** The skill to edit; without it, the dialog adds one. */
   skill?: SkillView | null;
+  /** What the skill to add starts with. */
+  text?: UnsavedText;
   /** Resolves to false when the user closed the file dialog. */
   onSave: (request: SkillRequest) => Promise<boolean>;
   /** Why the core refused. */
@@ -30,12 +36,13 @@ export function SkillDialog({
   const p = usePluginStrings();
   const s = p.skill;
   const [tab, setTab] = useState<"write" | "import">("write");
-  const [title, setTitle] = useState(skill?.title ?? "");
-  const [description, setDescription] = useState(skill?.description ?? "");
-  const [instructions, setInstructions] = useState(skill?.instructions ?? "");
+  const start = skill ?? text;
+  const [title, setTitle] = useState(start?.title ?? "");
+  const [description, setDescription] = useState(start?.description ?? "");
+  const [instructions, setInstructions] = useState(start?.instructions ?? "");
   const [added, setAdded] = useState<AddedFile[]>([]);
   const [removed, setRemoved] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(text && text.error !== null ? errorText(text.error) : null);
   const [saving, setSaving] = useState(false);
   /** Files that were picked and are still being read. */
   const [reading, setReading] = useState(false);
@@ -102,6 +109,7 @@ export function SkillDialog({
 
   const write = (
     <form className="connector-form" onSubmit={onSubmit} noValidate>
+      {text?.hint && <p className="skill-hint">{text.hint}</p>}
       <Editable disabled={saving}>
         <label className="artifact-field">
           <span className="artifact-label">{s.name}</span>

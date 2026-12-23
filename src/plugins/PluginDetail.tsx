@@ -17,7 +17,8 @@ import { useLeaveDialog } from "./useLeaveDialog";
 import { usePluginStrings } from "./strings";
 import { TeamShare } from "./TeamShare";
 import { TeamWording } from "./teamWording";
-import { projectOf, statusOf, type Owner, type PluginView } from "./types";
+import type { UseSkill } from "./PluginScreen";
+import { projectOf, replacedIn, statusOf, works, type Owner, type PluginView } from "./types";
 import { useFresh } from "./useFresh";
 
 export function PluginDetail({
@@ -26,6 +27,7 @@ export function PluginDetail({
   projects,
   team,
   authorize,
+  onUse,
   onReview,
   onDeleted,
 }: {
@@ -37,6 +39,7 @@ export function PluginDetail({
   team: TeamProps | null;
   /** The connector to authorize on opening, if any. */
   authorize: string | null;
+  onUse: UseSkill;
   onReview: (project: string, dir: string) => void;
   onDeleted: () => void;
 }) {
@@ -90,10 +93,17 @@ export function PluginDetail({
 
   const status = statusOf(plugin);
   const facts = (
-    <span className="plugin-facts">
-      <span>{projectOf(owner, projects) ?? p.everywhere}</span>
-      {status && <StatusText status={status} />}
-    </span>
+    <>
+      <span className="plugin-facts">
+        <span>{projectOf(owner, projects) ?? p.everywhere}</span>
+        {status && <StatusText status={status} />}
+      </span>
+      {replacedIn(plugin, plugins, projects).map((title) => (
+        <span key={title} className="skill-hint">
+          {p.menu.taken(title)}
+        </span>
+      ))}
+    </>
   );
   const notice = plugin.approval !== "approved" && owner.scope === "project" && (
     <>
@@ -182,7 +192,14 @@ export function PluginDetail({
       )}
       {/* A piece saved now would make the version being edited an old one. */}
       <Editable disabled={editing !== null}>
-        <PluginPieces plugin={plugin} plugins={plugins} refresh={refresh} authorizeFirst={authorize} agree={agree} />
+        <PluginPieces
+          plugin={plugin}
+          plugins={plugins}
+          refresh={refresh}
+          authorizeFirst={authorize}
+          agree={agree}
+          onUse={works(plugin) ? (skill) => onUse(plugin, skill) : undefined}
+        />
       </Editable>
       {team && !editing && (
         <TeamWording>

@@ -116,6 +116,22 @@ export function revealPlugin(owner: Owner): Promise<void> {
   return invoke<void>("plugins_reveal", { request: { owner } });
 }
 
+/** Say what the servers of the catalog are for, by address: the descriptions
+ *  of the plugins made of older connectors. */
+export function describeServers(descriptions: Record<string, string>): Promise<void> {
+  return invoke<void>("plugins_describe", { request: { descriptions } });
+}
+
+/** Keep the connectors of `projects`, the ones on screen, running. */
+export function showProjects(projects: string[]): Promise<void> {
+  return invoke<void>("plugins_show_projects", { request: { projects } });
+}
+
+/** Forget what the app knows of the plugins of a project deleted from it. */
+export function forgetProject(project: string): Promise<void> {
+  return invoke<void>("plugins_forget_project", { request: { project } });
+}
+
 export function onPluginsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen(PLUGINS_CHANGED_EVENT, () => handler());
 }

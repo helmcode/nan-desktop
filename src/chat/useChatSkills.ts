@@ -1,30 +1,23 @@
-import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessageRow } from "../types";
 import { listChatCandidates, type ChatCandidate } from "../skills/api";
 import type { SkillFormDraft } from "../skills/SkillsView";
-import type { Skill } from "../skills/skills";
 
 type Drafts = Map<number, SkillFormDraft>;
 type Options = {
   messages: ChatMessageRow[];
   activeConvId: number | null;
-  activeConvRef: RefObject<number | null>;
   streamingActive: boolean;
-  projectId: string | null;
-  grantId: string | null;
-  activeSkill: Skill | null | undefined;
   readySkillDrafts: Drafts;
   setReadySkillDrafts: Dispatch<SetStateAction<Drafts>>;
-  installed: (skill: Skill, destination: string | null, use: boolean) => void;
 };
 
+/** The skills that the open chat offers: the ones its replies wrote to files
+ *  and the one that the model wrote with `save_chat_as_skill`. */
 export function useChatSkills({
-  messages, activeConvId: id, activeConvRef, streamingActive, projectId, grantId,
-  activeSkill, readySkillDrafts, setReadySkillDrafts, installed,
+  messages, activeConvId: id, streamingActive, readySkillDrafts, setReadySkillDrafts,
 }: Options) {
   const [results, setResults] = useState<{ id: number; items: ChatCandidate[] }>();
-  const current = useRef(activeSkill?.id);
-  current.current = activeSkill?.id;
   useEffect(() => {
     if (id === null || !messages.some(m => m.artifacts?.some(a => a.kind === "file"))) {
       setResults(undefined);
@@ -50,13 +43,6 @@ export function useChatSkills({
         next.delete(id);
         return next;
       });
-    },
-    chatProps: id === null ? null : {
-      conversationId: id, activeProjectId: projectId, selectedGrantId: grantId,
-      activeSkillTitle: activeSkill?.title ?? null,
-      onInstalled(skill: Skill, destination: string | null, use: boolean) {
-        installed(skill, destination, use && activeConvRef.current === id && current.current === activeSkill?.id);
-      },
     },
   };
 }

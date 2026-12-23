@@ -15,7 +15,7 @@ import { pluginErrorText, reviewReason, unreadableText } from "./errors";
 import type { PluginRoute } from "./PluginScreen";
 import { StatusText } from "./StatusText";
 import { usePluginStrings } from "./strings";
-import { keyOf, ownerOf, statusOf, type Owner, type PluginError, type PluginView } from "./types";
+import { keyOf, ownerOf, statusOf, type Owner, type PluginError, type PluginView, type Unmigrated } from "./types";
 
 export interface Damaged {
   owner: Owner;
@@ -27,12 +27,15 @@ export function PluginRows({
   label,
   plugins,
   damaged,
+  failed = [],
   refresh,
   onRoute,
 }: {
   label: string;
   plugins: readonly PluginView[];
   damaged: readonly Damaged[];
+  /** The pieces of older versions that are not plugins yet. */
+  failed?: readonly Unmigrated[];
   refresh: () => Promise<void>;
   onRoute: (route: PluginRoute) => void;
 }) {
@@ -111,14 +114,19 @@ export function PluginRows({
     );
   };
 
-  const unreadable = (plugin: Damaged) => (
-    <li key={keyOf(plugin.owner)} className="plugin-row">
+  const why = (name: string, reason: string) => (
+    <>
       <IconWarning size={20} />
       <div className="plugin-text">
-        <strong>{plugin.dir ?? p.unreadable.unnamed}</strong>
+        <strong>{name}</strong>
         <StatusText status={{ kind: "unreadable" }} />
-        <span className="skill-hint">{unreadableText(p, plugin.reason)}</span>
+        <span className="skill-hint">{reason}</span>
       </div>
+    </>
+  );
+  const unreadable = (plugin: Damaged) => (
+    <li key={keyOf(plugin.owner)} className="plugin-row">
+      {why(plugin.dir ?? p.unreadable.unnamed, unreadableText(p, plugin.reason))}
       <div className="plugin-actions">
         {plugin.dir !== null && (
           <button
@@ -145,10 +153,18 @@ export function PluginRows({
           {pluginErrorText(t, p, failure.error, failure.scope)}
         </p>
       )}
-      {plugins.length + damaged.length > 0 && (
+      {plugins.length + damaged.length + failed.length > 0 && (
         <ul className="plugin-list" aria-label={label}>
           {plugins.map(row)}
           {damaged.map(unreadable)}
+          {failed.map(({ piece, id, name, reason }) => (
+            <li key={`${piece}:${id}:${name ?? ""}`} className="plugin-row">
+              {why(
+                name ?? p.unreadable.unnamedPiece[piece],
+                reason.code === "unreadable" ? unreadableText(p, reason) : pluginErrorText(t, p, reason, "app"),
+              )}
+            </li>
+          ))}
         </ul>
       )}
       {deleting && (

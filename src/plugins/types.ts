@@ -65,9 +65,21 @@ export interface Unreadable {
   reason: PluginError;
 }
 
+/** A connector or a skill of an older version that is not a plugin yet. The
+ *  core tries again the next time it starts. */
+export interface Unmigrated {
+  piece: "connector" | "skill";
+  id: string;
+  name: string | null;
+  reason: PluginError;
+}
+
 export interface Listed {
   plugins: PluginView[];
   unreadable: Unreadable[];
+  failed: Unmigrated[];
+  /** Whether some were connectors and skills of older versions. */
+  migrated: boolean;
 }
 
 /** The plugins of one project, approved or not. */
@@ -114,7 +126,29 @@ export type SkillRequest =
       added: AddedFile[];
       removed: string[];
     }
-  | { kind: "pick"; source: "folder" | "file" };
+  | { kind: "pick"; source: "folder" | "file" }
+  | ChatSkill;
+
+/** The skill that a card of a chat offers. */
+export interface ChatSkill {
+  kind: "chat";
+  conversation_id: number;
+  message_id: number;
+  path: string;
+}
+
+/** The text of a skill written in a chat. */
+export interface SkillText {
+  kind: "text";
+  title: string;
+  description: string;
+  instructions: string;
+  /** What the user should know about it, if anything. */
+  hint: string | null;
+}
+
+/** The skill that a plugin being created starts with. */
+export type Seed = ChatSkill | SkillText;
 
 export interface SaveSkill {
   owner: Owner;
@@ -182,6 +216,14 @@ export function takenBy(project: readonly PluginView[]): Set<string | null> {
   return new Set(project.filter(works).map((plugin) => plugin.folder));
 }
 
+/** The titles of the projects where one of their own takes the place of
+ *  `plugin`, of the app. */
+export function replacedIn(plugin: PluginView, all: readonly PluginView[], projects: Titled): string[] {
+  if (plugin.scope !== "app") return [];
+  const there = (id: string) => all.filter((other) => other.scope === "project" && other.project === id);
+  return projects.filter(({ id }) => takenBy(there(id)).has(plugin.folder)).map(({ title }) => title);
+}
+
 /** The plugins of the app that work in the project. */
 export function workingIn(app: readonly PluginView[], project: readonly PluginView[]): PluginView[] {
   const taken = takenBy(project);
@@ -201,7 +243,8 @@ export type PluginStatus =
   | { kind: "connected" };
 
 /** What the plugin says about itself: the first of these that is true of
- *  any of its connectors. One with only skills has nothing to say. */
+ *  any of its connectors. One with only skills, or in a project that is not
+ *  in use, has nothing to say. */
 export function statusOf(plugin: PluginView): PluginStatus | null {
   if (plugin.approval !== "approved") return { kind: "review" };
   if (!plugin.enabled) return { kind: "off" };
@@ -212,6 +255,7 @@ export function statusOf(plugin: PluginView): PluginStatus | null {
   if (waiting.length > 0) return { kind: "authorize", names: waiting };
   const failed = named("error");
   if (failed.length > 0) return { kind: "failed", names: failed };
+  if (named("idle").length > 0) return null;
   if (named("connected").length < plugin.connectors.length) return { kind: "connecting" };
   return { kind: "connected" };
 }

@@ -11,7 +11,7 @@ import { Confirm } from "./Confirm";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { ConnectorPiece } from "./ConnectorPiece";
 import { pluginErrorText } from "./errors";
-import { SkillDialog } from "./SkillDialog";
+import { SkillDialog, type UnsavedText } from "./SkillDialog";
 import { SkillPiece } from "./SkillPiece";
 import { usePluginStrings } from "./strings";
 import { ownerOf, pieceCount, pluginUsing, type Piece, type PluginView, type SkillView } from "./types";
@@ -21,7 +21,7 @@ import { usePieces } from "./usePieces";
  *  which stays the same if the plugin changes meanwhile. */
 type Open = { base: string | null } & (
   | { kind: "connector"; edited: ConnectorView | null; needsClient: boolean }
-  | { kind: "skill"; edited: SkillView | null }
+  | { kind: "skill"; edited: SkillView | null; text?: UnsavedText }
 );
 
 export function PluginPieces({
@@ -30,6 +30,8 @@ export function PluginPieces({
   refresh,
   authorizeFirst = null,
   agree = (edit) => edit(),
+  text = null,
+  onUse,
 }: {
   plugin: PluginView;
   /** The installed plugins, to tell when an address is repeated. */
@@ -39,11 +41,15 @@ export function PluginPieces({
   authorizeFirst?: string | null;
   /** Run what starts an edit, once the user agrees to its consequences. */
   agree?: (edit: () => void) => void;
+  /** A skill to finish as soon as the screen opens. */
+  text?: UnsavedText | null;
+  /** Use a skill, by its id, in a new chat. Not given while it can't be. */
+  onUse?: (skill: string) => void;
 }) {
   const t = useT();
   const p = usePluginStrings();
   const pieces = usePieces(plugin, refresh);
-  const [open, setOpen] = useState<Open | null>(null);
+  const [open, setOpen] = useState<Open | null>(() => text && { base: plugin.base, kind: "skill", edited: null, text });
   const [removing, setRemoving] = useState<{ base: string | null; piece: Piece; name: string } | null>(null);
   /** The connector whose server asked for an OAuth client ID. */
   const [clientless, setClientless] = useState<string | null>(null);
@@ -90,6 +96,7 @@ export function PluginPieces({
       key={skill.name}
       skill={skill}
       busy={pieces.busy}
+      onUse={onUse && skill.id !== null ? onUse.bind(null, skill.id) : undefined}
       onEdit={() => agree(() => setOpen({ base, kind: "skill", edited: skill }))}
       onRemove={removable ? () => remove({ kind: "skill", name: skill.name }, skill.title) : undefined}
     />
@@ -166,6 +173,7 @@ export function PluginPieces({
       {open?.kind === "skill" && (
         <SkillDialog
           skill={open.edited}
+          text={open.text}
           onSave={(skill) => pieces.saveSkill(open.base, skill)}
           errorText={errorText}
           onClose={() => setOpen(null)}

@@ -39,15 +39,17 @@ export function InstalledList({
       </TeamWording>
     );
   const everywhere = ofTeam(null);
+  const { plugins, unreadable, failed } = installed;
   return (
     <>
-      {installed.plugins.length + installed.unreadable.length + everywhere.length > 0 && (
+      {plugins.length + unreadable.length + failed.length + everywhere.length > 0 && (
         <section className="plugin-section" aria-label={p.everywhere}>
           <h2>{p.everywhere}</h2>
           <PluginRows
             label={p.everywhere}
-            plugins={installed.plugins}
-            damaged={installed.unreadable.map(({ id, dir, reason }) => ({ owner: { scope: "app", id }, dir, reason }))}
+            plugins={plugins}
+            damaged={unreadable.map(({ id, dir, reason }) => ({ owner: { scope: "app", id }, dir, reason }))}
+            failed={failed}
             refresh={refresh}
             onRoute={onRoute}
           />
