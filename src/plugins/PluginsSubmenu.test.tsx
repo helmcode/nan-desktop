@@ -22,7 +22,7 @@ interface MenuProps {
 }
 
 function Menu({ onOpen, team = EMPTY_VIEW, onTeamEnabled = () => undefined }: MenuProps) {
-  const plugins = useChatPlugins(true, PROJECTS[0], true);
+  const plugins = useChatPlugins(PROJECTS[0], true);
   return (
     <ComposerAddMenu
       imageMode={false}

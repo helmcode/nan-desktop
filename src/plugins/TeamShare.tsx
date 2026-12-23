@@ -3,8 +3,9 @@
 
 import { useId, useState } from "react";
 import { useT } from "../i18n";
-import { ShareDialog, shareFailureText, type ShareMode, type TeamProps } from "../skills/SkillsView";
+import { shareFailureText, type TeamProps } from "../skills/teamText";
 import { errorCode } from "./errors";
+import { ShareDialog, type ShareMode } from "./ShareDialog";
 import { usePluginStrings } from "./strings";
 import { sharedText, stillUsedText } from "./TeamParts";
 import { withShared } from "./teamState";
@@ -101,11 +102,10 @@ export function TeamShare({
           mode={sharing.mode}
           current={sharing.state}
           team={team}
-          plugin={{
-            bundleOf: sharing.bundleOf,
-            onView: (done, row) =>
-              answer(team.state.view, (view) => withShared(view, done, sharing.skill.id, row)),
-          }}
+          bundleOf={sharing.bundleOf}
+          onView={(done, row) =>
+            answer(team.state.view, (view) => withShared(view, done, sharing.skill.id, row))
+          }
           onCancel={() => setSharing(null)}
           onShared={(title, chosen) => {
             // Without a choice, it goes to those who had it.

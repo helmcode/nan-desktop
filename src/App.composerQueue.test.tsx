@@ -572,7 +572,6 @@ describe("queue lifetime", () => {
       device_logout: () => {
         signedIn = false;
       },
-      skills_list: () => [],
     });
     renderApp("en");
     await screen.findByText("hola");

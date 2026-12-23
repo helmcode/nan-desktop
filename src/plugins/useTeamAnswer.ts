@@ -1,7 +1,7 @@
 // Putting an answer of the core into the library of the team.
 
 import { useCallback, useLayoutEffect, useRef } from "react";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import type { CacheView } from "../skills/team";
 import { isReread } from "./teamState";
 

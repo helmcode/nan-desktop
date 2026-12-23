@@ -63,7 +63,7 @@ export function SkillDialog({
   const onSubmit = (e: FormEvent): void => {
     e.preventDefault();
     if (reading) return;
-    const problem = checkDraft({ title, description, instructions, references: [] });
+    const problem = checkDraft({ title, description, instructions });
     if (problem) return setError(skillErrorText(t, problem));
     void save({ kind: "form", name: skill?.name ?? null, title, description, instructions, added, removed });
   };

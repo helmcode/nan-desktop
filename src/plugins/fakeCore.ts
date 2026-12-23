@@ -187,7 +187,7 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
       emit(PLUGINS_CHANGED_EVENT, null);
     },
     plugins_reveal: () => undefined,
-    connectors_change: () => ({ connectors: [], enabled_tools: 0, tool_warning_limit: 40 }),
+    connectors_change: () => undefined,
     connectors_authorize: () => ({ result: "authorized" }),
     connectors_authorize_cancel: () => undefined,
     ...handlers,

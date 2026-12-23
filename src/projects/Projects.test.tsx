@@ -40,7 +40,6 @@ beforeEach(() => {
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     video_list: () => [{ id: "v1", title: "Ad" }],
   });
 });

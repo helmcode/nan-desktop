@@ -3,11 +3,9 @@ import {
   checkForm,
   EMPTY_FORM,
   formFor,
-  overToolLimit,
   sameOrigin,
   toDraft,
   type ConnectorView,
-  type Snapshot,
 } from "./types";
 
 const view: ConnectorView = {
@@ -15,7 +13,6 @@ const view: ConnectorView = {
   name: "Docs",
   url: "https://docs.example/mcp",
   origin: "mine",
-  owner: true,
   auth: "headers",
   header_names: ["X-Api-Key"],
   oauth: {},
@@ -163,17 +160,5 @@ describe("sameOrigin", () => {
     expect(sameOrigin("https://a.example", "https://a.example:8443")).toBe(false);
     expect(sameOrigin("https://a.example", "https://b.example")).toBe(false);
     expect(sameOrigin("https://a.example", "not a url")).toBe(false);
-  });
-});
-
-describe("overToolLimit", () => {
-  it("warns only above the limit", () => {
-    const snapshot: Snapshot = {
-      connectors: [],
-      enabled_tools: 40,
-      tool_warning_limit: 40,
-    };
-    expect(overToolLimit(snapshot)).toBe(false);
-    expect(overToolLimit({ ...snapshot, enabled_tools: 41 })).toBe(true);
   });
 });

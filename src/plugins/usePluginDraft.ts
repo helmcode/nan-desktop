@@ -28,7 +28,7 @@ export interface PluginDraft {
 function requestOf(seed: Seed): SkillRequest | null {
   if (seed.kind === "chat") return seed;
   const { title, description, instructions } = seed;
-  if (checkDraft({ title, description, instructions, references: [] })) return null;
+  if (checkDraft({ title, description, instructions })) return null;
   return { kind: "form", name: null, title, description, instructions, added: [], removed: [] };
 }
 

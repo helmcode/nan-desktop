@@ -6,7 +6,7 @@ import "../connectors/connectors.css";
 import "../skills/skills.css";
 import { useProjectLibrary } from "../projects/ProjectProvider";
 import type { Project } from "../projects/store";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import { AvailableList } from "./AvailableList";
 import { InstalledList } from "./InstalledList";
 import { PluginScreen, type PluginRoute, type UseInChat } from "./PluginScreen";

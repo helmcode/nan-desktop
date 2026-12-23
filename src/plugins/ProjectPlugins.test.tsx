@@ -7,7 +7,6 @@ import { invokedWith } from "../test/tauriMock";
 import { fakeCore, type FakeCore } from "./fakeCore";
 import { plugin, PROJECTS, projectPlugin, skill } from "./testData";
 
-vi.mock("../flags", () => ({ PLUGINS_UI: true, VOICE_UI: false }));
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
 

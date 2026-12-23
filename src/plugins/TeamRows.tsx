@@ -1,7 +1,7 @@
 // The plugins of the team that the user has in use, among the installed.
 
 import { Switch } from "../components/Switch";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings } from "./strings";
 import type { InUse } from "./teamAdapter";

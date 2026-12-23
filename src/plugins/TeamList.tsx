@@ -3,7 +3,7 @@
 
 import { useT } from "../i18n";
 import type { Project } from "../projects/store";
-import { teamProblemText, type TeamProps } from "../skills/SkillsView";
+import { teamProblemText, type TeamProps } from "../skills/teamText";
 import { isServed } from "../skills/team";
 import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings } from "./strings";

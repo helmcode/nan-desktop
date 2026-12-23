@@ -42,6 +42,9 @@ import {
   teamLibrary,
   usableTeamSkills,
   type CacheView,
+  type ShareLink,
+  type ShareTarget,
+  type TeamMeta,
 } from "./team";
 
 const P = "helmcode";
@@ -66,13 +69,14 @@ function local(patch: Partial<Skill> = {}): Skill {
 
 type SentBody = { name: string; title: string; files: Array<{ path: string; content: string }> };
 
-/** The core's skills_bundle with its optional frontmatter `name` override. */
-function bundleHonoringName(skills: () => Skill[]) {
-  return (args?: Record<string, unknown>) => {
-    const skill = skills().find((s) => s.id === args?.id);
-    if (!skill) throw { code: "not_found" };
-    return localBundleOf(typeof args?.name === "string" ? { ...skill, name: args.name } : skill);
-  };
+/** Shares `skill`, whose files carry the name they are asked for. */
+function share(skill: Skill, link: ShareLink | null, rows: TeamMeta[] = [], target: ShareTarget | null = null) {
+  return shareSkill(P, skill, link, rows, target, async (name) => localBundleOf({ ...skill, name: name ?? skill.name }));
+}
+
+/** The files of `skill` under the name they are asked for. */
+function bundleFor(skill: Skill) {
+  return async (name: string) => localBundleOf({ ...skill, name });
 }
 
 /** A route table: list replies in order, bundles by id. */
@@ -385,10 +389,9 @@ describe("shareSkill", () => {
       api([], (req) =>
         req.method === "POST" ? { status: 201, body: { skill: meta("sk_new", { status: "pending" }) } } : null,
       ),
-      () => [skill],
     );
     resetTauri(core.handlers);
-    const result = await shareSkill(P, skill, null);
+    const result = await share(skill, null);
     expect(result.ok).toBe(true);
     const post = core.requests.find((r) => r.method === "POST");
     expect(post?.path).toBe("/api/skills");
@@ -416,10 +419,9 @@ describe("shareSkill", () => {
       api([], (req) =>
         req.method === "PUT" ? { status: 200, body: { skill: meta("sk_1", { status: "pending" }) } } : null,
       ),
-      () => [skill],
     );
     resetTauri(core.handlers);
-    const result = await shareSkill(P, skill, { remote_id: "sk_1", sha: "old", local_updated_at: 10 });
+    const result = await share(skill, { remote_id: "sk_1", sha: "old", local_updated_at: 10 });
     expect(result.ok).toBe(true);
     expect(core.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["PUT /api/skills/sk_1"]);
     expect(core.state.links[LOCAL].local_updated_at).toBe(20);
@@ -432,21 +434,18 @@ describe("shareSkill", () => {
     // in the SKILL.md frontmatter, with the new title.
     const first = local();
     const row = meta("0b6c2f7e-1d1a-4c55-9a38-1f0a2b3c4d5e", { name: "weekly-report", status: "pending" });
-    let skills: Skill[] = [first];
     const core = fakeTeamCore(
       api([], (req) =>
         req.method === "POST" ? { status: 201, body: { skill: row } } : req.method === "PUT" ? { status: 200, body: { skill: row } } : null,
       ),
-      () => skills,
     );
-    resetTauri({ ...core.handlers, skills_bundle: bundleHonoringName(() => skills) });
-    expect((await shareSkill(P, first, null)).ok).toBe(true);
+    resetTauri(core.handlers);
+    expect((await share(first, null)).ok).toBe(true);
     const link = core.state.links[LOCAL];
     expect(link.remote_name).toBe("weekly-report");
 
     const edited = local({ name: "weekly-report-v2", title: "Weekly report v2", updated_at: 30 });
-    skills = [edited];
-    const result = await shareSkill(P, edited, link);
+    const result = await share(edited, link);
     expect(result.ok).toBe(true);
     const put = core.requests.find((r) => r.method === "PUT");
     expect(put?.path).toBe(`/api/skills/${row.id}`);
@@ -463,11 +462,10 @@ describe("shareSkill", () => {
     const row = meta("0b6c2f7e-1d1a-4c55-9a38-1f0a2b3c4d5e", { name: "weekly-report", status: "approved" });
     const core = fakeTeamCore(
       api([], (req) => (req.method === "PUT" ? { status: 200, body: { skill: { ...row, status: "pending" } } } : null)),
-      () => [edited],
     );
-    resetTauri({ ...core.handlers, skills_bundle: bundleHonoringName(() => [edited]) });
+    resetTauri(core.handlers);
     const legacy = { remote_id: row.id, sha: "old", local_updated_at: 10 };
-    expect((await shareSkill(P, edited, legacy, [row])).ok).toBe(true);
+    expect((await share(edited, legacy, [row])).ok).toBe(true);
     const sent = core.requests.find((r) => r.method === "PUT")?.body as SentBody;
     expect(sent.name).toBe("weekly-report");
     expect(sent.files[0].content.startsWith("---\nname: weekly-report\n")).toBe(true);
@@ -487,10 +485,9 @@ describe("shareSkill", () => {
     const skill = local({ name: "weekly-report-v2", title: "Weekly report v2", updated_at: 20 });
     const core = fakeTeamCore(
       api([], (req) => (req.method === "PUT" ? { status: 200, body: { skill: meta("sk_1", { status: "pending" }) } } : null)),
-      () => [skill],
     );
-    resetTauri({ ...core.handlers, skills_bundle: bundleHonoringName(() => [skill]) });
-    await shareSkill(P, skill, { remote_id: "sk_1", remote_name: "weekly-report", sha: "old", local_updated_at: 10 });
+    resetTauri(core.handlers);
+    await share(skill, { remote_id: "sk_1", remote_name: "weekly-report", sha: "old", local_updated_at: 10 });
     const sent = core.requests.find((r) => r.method === "PUT")?.body as SentBody;
     expect(Object.keys(sent).sort()).toEqual(["files", "name", "title"]);
     expect(sent).toEqual({
@@ -510,11 +507,9 @@ describe("shareSkill", () => {
             ? { status: 201, body: { skill: meta("sk_2", { status: "pending" }) } }
             : null,
       ),
-      () => [skill],
     );
     resetTauri(core.handlers);
-    resetTauri({ ...core.handlers, skills_bundle: bundleHonoringName(() => [skill]) });
-    const result = await shareSkill(P, skill, { remote_id: "sk_gone", remote_name: "weekly-report-old", sha: "s", local_updated_at: 1 });
+    const result = await share(skill, { remote_id: "sk_gone", remote_name: "weekly-report-old", sha: "s", local_updated_at: 1 });
     expect(result.ok).toBe(true);
     expect(core.state.links[LOCAL].remote_id).toBe("sk_2");
     // QA2: the POST after the 404 sends the same {name, title, files} as the PUT.
@@ -537,9 +532,9 @@ describe("shareSkill", () => {
       [401, "expired"],
     ] as const) {
       const skill = local();
-      const core = fakeTeamCore(api([], () => ({ status })), () => [skill]);
+      const core = fakeTeamCore(api([], () => ({ status })));
       resetTauri(core.handlers);
-      expect(await shareSkill(P, skill, null)).toMatchObject({ ok: false, problem, reason: null });
+      expect(await share(skill, null)).toMatchObject({ ok: false, problem, reason: null });
       expect(core.state.links).toEqual({});
     }
   });
@@ -706,15 +701,10 @@ describe("derived state", () => {
   });
 
   it("round 16: a skill the core refuses to bundle never reaches the network and says why", async () => {
-    const skill = local();
-    const core = fakeTeamCore(api([]), () => [skill]);
-    resetTauri({
-      ...core.handlers,
-      skills_bundle: () => {
-        throw { code: "secret_detected", path: "references/a.txt" };
-      },
-    });
-    expect(await shareSkill(P, skill, null)).toEqual({
+    const core = fakeTeamCore(api([]));
+    resetTauri(core.handlers);
+    const refused = () => Promise.reject({ code: "secret_detected", path: "references/a.txt" });
+    expect(await shareSkill(P, local(), null, [], null, refused)).toEqual({
       ok: false,
       problem: "invalid",
       reason: { code: "secret_detected", path: "references/a.txt" },
@@ -943,10 +933,9 @@ describe("share with people: the publish body", () => {
           ? { status: 201, body: { skill: meta("sk_p", { audience: "people", recipients: [{ user_id: "u1", name: "Ana" }] }) } }
           : null,
       ),
-      () => [skill],
     );
     resetTauri(core.handlers);
-    const result = await shareSkill(P, skill, null, [], { audience: "people", recipients: ["u1"] });
+    const result = await share(skill, null, [], { audience: "people", recipients: ["u1"] });
     expect(result.ok).toBe(true);
     const sent = core.requests.find((r) => r.method === "POST")?.body as Record<string, unknown>;
     expect(Object.keys(sent).sort()).toEqual(["audience", "files", "name", "recipients", "title"]);
@@ -958,32 +947,19 @@ describe("share with people: the publish body", () => {
 describe("bug fix: editing your own team skill", () => {
   const row = meta("sk_brand", { name: "brand-kit", title: "Brand Kit", mine: true });
 
-  it("with a linked local copy, returns it and creates nothing", async () => {
-    const skill = local();
-    const v: CacheView = { ...EMPTY_VIEW, skills: [row], links: { [LOCAL]: { remote_id: "sk_brand", sha: "s", local_updated_at: 10 } } };
-    const core = fakeTeamCore(api([]));
-    resetTauri({ ...core.handlers, skills_create: () => { throw new Error("must not create"); } });
-    const result = await ownTeamSkillForEdit(P, row, [skill], v);
-    expect(result).toEqual({ ok: true, skill, view: v, created: false });
-  });
-
-  it("a link whose local skill is gone does not count: the bundle becomes a new local copy LINKED to the row", async () => {
+  it("the approved files become a new copy linked to the row, under the row's name", async () => {
     const created = local({ id: "c".repeat(32), name: "brand-kit-2", title: "Brand Kit", updated_at: 77 });
-    const core = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]), () => [created]);
-    resetTauri({
-      ...core.handlers,
-      skills_create: () => created,
-      skills_bundle: bundleHonoringName(() => [created]),
-    });
+    const core = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]));
+    resetTauri(core.handlers);
     await syncTeam(P);
-    const v: CacheView = { ...(await syncTeam(P)).view };
-    v.links = { ["d".repeat(32)]: { remote_id: "sk_brand", sha: "s", local_updated_at: 1 } };
-    const result = await ownTeamSkillForEdit(P, row, [], v);
+    const create = vi.fn(async () => created);
+    const bundle = vi.fn(async (name: string) => localBundleOf({ ...created, name }));
+    const result = await ownTeamSkillForEdit(P, row, create, bundle);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.created).toBe(true);
     expect(result.skill).toBe(created);
     // The reshare later sends the ROW's slug, never the copy's own one.
+    expect(bundle).toHaveBeenCalledWith("brand-kit");
     expect(core.state.links[created.id]).toEqual({
       remote_id: "sk_brand",
       remote_name: "brand-kit",
@@ -1002,14 +978,13 @@ describe("bug fix: editing your own team skill", () => {
       const body = wireSkill(pending, "New text");
       body.bundle!.files[1].content = "Updated";
       return { status: 200, body: { ...body, version: "pending" } };
-    }), () => [created]);
+    }));
     core.state.adopted = [row.id];
     const parse = vi.fn(() => created);
-    const create = vi.fn(() => created);
-    core.state.adopted = [row.id];
-    resetTauri({ ...core.handlers, skills_team_parse_draft: parse, skills_create: create });
-    const { view } = await syncTeam(P);
-    const result = await ownTeamSkillForEdit(P, pending, [], view);
+    const create = vi.fn(async () => created);
+    resetTauri({ ...core.handlers, skills_team_parse_draft: parse });
+    await syncTeam(P);
+    const result = await ownTeamSkillForEdit(P, pending, create, bundleFor(created));
     expect(result.ok).toBe(true);
     expect(parse).toHaveBeenCalledWith(expect.objectContaining({
       skill: expect.objectContaining({ files: [
@@ -1017,9 +992,9 @@ describe("bug fix: editing your own team skill", () => {
         { path: "references/notes.md", content: "Updated" },
       ] }),
     }));
-    expect(create).toHaveBeenCalledWith({ input: expect.objectContaining({
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
       instructions: "New text", references: created.references,
-    }) });
+    }));
     expect(core.state.bundles[row.id].instructions).toBe("Old text");
     expect(core.state.links[created.id].remote_id).toBe(row.id);
   });
@@ -1031,8 +1006,8 @@ describe("bug fix: editing your own team skill", () => {
   ] as const)("never edits an old copy if the pending revision is unavailable (%s)", async (reply, problem) => {
     const core = fakeTeamCore(() => reply);
     const create = vi.fn();
-    resetTauri({ ...core.handlers, skills_create: create });
-    const result = await ownTeamSkillForEdit(P, { ...row, status: "pending" }, [], EMPTY_VIEW);
+    resetTauri(core.handlers);
+    const result = await ownTeamSkillForEdit(P, { ...row, status: "pending" }, create, bundleFor(local()));
     expect(result).toEqual({ ok: false, problem });
     expect(core.requests[0].path).toBe("/api/skills/sk_brand?version=pending");
     expect(create).not.toHaveBeenCalled();
@@ -1040,10 +1015,10 @@ describe("bug fix: editing your own team skill", () => {
 
   it("a bundle that cannot load reports the problem and creates nothing", async () => {
     const core = fakeTeamCore(() => ({ status: 429 }));
-    let creates = 0;
-    resetTauri({ ...core.handlers, skills_create: () => { creates += 1; return local(); } });
-    expect(await ownTeamSkillForEdit(P, row, [], EMPTY_VIEW)).toEqual({ ok: false, problem: "rate_limited" });
-    expect(creates).toBe(0);
+    const create = vi.fn();
+    resetTauri(core.handlers);
+    expect(await ownTeamSkillForEdit(P, row, create, bundleFor(local()))).toEqual({ ok: false, problem: "rate_limited" });
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -1089,21 +1064,16 @@ describe("review fixes", () => {
   it("ownTeamSkillForEdit: a refused create or a failed link is reported", async () => {
     const row = meta("sk_brand", { name: "brand-kit", mine: true });
     const core = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]));
-    resetTauri({ ...core.handlers, skills_create: () => { throw { code: "too_many_files" }; } });
+    resetTauri(core.handlers);
     await syncTeam(P);
-    expect(await ownTeamSkillForEdit(P, row, [], (await syncTeam(P)).view)).toEqual({
+    const refused = () => Promise.reject({ code: "too_many_files" });
+    expect(await ownTeamSkillForEdit(P, row, refused, bundleFor(local()))).toEqual({
       ok: false,
       error: { code: "too_many_files" },
     });
 
     const created = local({ id: "c".repeat(32) });
-    const core2 = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]), () => [created]);
-    resetTauri({
-      ...core2.handlers,
-      skills_create: () => created,
-      skills_team_link: () => { throw { code: "io" }; },
-    });
-    const v = (await syncTeam(P)).view;
-    expect(await ownTeamSkillForEdit(P, row, [], v)).toEqual({ ok: false, problem: "generic" });
+    resetTauri({ ...core.handlers, skills_team_link: () => { throw { code: "io" }; } });
+    expect(await ownTeamSkillForEdit(P, row, async () => created, bundleFor(created))).toEqual({ ok: false, problem: "generic" });
   });
 });

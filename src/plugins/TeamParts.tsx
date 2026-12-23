@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useI18n, useT } from "../i18n";
 import { IconPlug } from "../icons";
-import { formatDate, recipientLabel, teamProblemText, type TeamProps } from "../skills/SkillsView";
+import { formatDate, recipientLabel, teamProblemText, type TeamProps } from "../skills/teamText";
 import { isServed, type TeamMeta, type TeamProblem } from "../skills/team";
 import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings, type PluginStrings } from "./strings";

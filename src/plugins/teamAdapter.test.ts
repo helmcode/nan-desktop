@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STRINGS, type Locale } from "../i18n";
-import { shareFailureText } from "../skills/SkillsView";
+import { shareFailureText } from "../skills/teamText";
 import { fromOthers, inUse, sharedByUser, sourceOf, usageOf } from "./teamAdapter";
 import { teamWording } from "./teamWording";
 import { plugin, skill, teamRow, teamView } from "./testData";

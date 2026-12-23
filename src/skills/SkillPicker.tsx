@@ -4,8 +4,6 @@
 
 import { useT } from "../i18n";
 import { IconBolt, IconPlus } from "../icons";
-import { isTeamSkillId } from "./team";
-import { isProjectSkill, useProjectSkillStrings } from "./projectStrings";
 import type { Skill } from "./skills";
 
 export type SkillPickerProps = {
@@ -17,9 +15,8 @@ export type SkillPickerProps = {
   activeIndex: number;
   onPick: (skill: Skill) => void;
   onCreate: () => void;
-  /** What the button for the user without skills says, in place of its usual
-   *  text and introduction. */
-  createLabel?: string;
+  /** What the button for the user without skills says. */
+  createLabel: string;
 };
 
 interface Group {
@@ -43,8 +40,6 @@ function grouped(items: readonly Skill[]): Group[] {
 export function SkillPicker({ items, hasSkills, activeIndex, onPick, onCreate, createLabel }: SkillPickerProps) {
   const t = useT();
   const s = t.skills;
-  const labels = useProjectSkillStrings();
-  const mixed = items.some((skill) => isProjectSkill(skill) && !skill.plugin);
   const option = (skill: Skill) => {
     const active = items[activeIndex] === skill;
     return (
@@ -63,11 +58,6 @@ export function SkillPicker({ items, hasSkills, activeIndex, onPick, onCreate, c
           <span className="skill-option-title">{skill.title}</span>
           <span className="skill-option-description">{skill.description}</span>
         </span>
-        {mixed && (
-          <span className="skill-badge">
-            {isTeamSkillId(skill.id) ? s.team.tabTeam : isProjectSkill(skill) ? labels.project : labels.global}
-          </span>
-        )}
       </li>
     );
   };
@@ -97,13 +87,10 @@ export function SkillPicker({ items, hasSkills, activeIndex, onPick, onCreate, c
         <p className="skill-picker-empty">{hasSkills ? s.pickerNoMatch : s.pickerEmpty}</p>
       )}
       {!hasSkills && (
-        <>
-          {!createLabel && <p className="skill-picker-empty">{s.intro}</p>}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onCreate}>
-            <IconPlus size={14} />
-            {createLabel ?? s.pickerCreate}
-          </button>
-        </>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCreate}>
+          <IconPlus size={14} />
+          {createLabel}
+        </button>
       )}
     </div>
   );

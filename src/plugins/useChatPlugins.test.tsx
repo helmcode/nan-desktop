@@ -25,7 +25,7 @@ it("leaves out those of the folder that the project had", async () => {
     () => new Promise((resolve) => (answer = resolve)),
   ];
   fakeCore({ plugins: [app] }, { plugins_in_projects: () => reads.shift()?.() });
-  const { result, rerender } = renderHook(({ folderGrantId }) => useChatPlugins(true, { ...web, folderGrantId }, true), {
+  const { result, rerender } = renderHook(({ folderGrantId }) => useChatPlugins({ ...web, folderGrantId }, true), {
     initialProps: { folderGrantId: "g1" },
   });
   const picked = () => result.current.skills.map((one) => one.id);
@@ -41,7 +41,7 @@ it("waits for those of the project before offering the ones of the app", async (
   let answer = (_: unknown): void => undefined;
   fakeCore({ plugins: [app] }, { plugins_in_projects: () => new Promise((resolve) => (answer = resolve)) });
   const start: { project: Project | null; usesFolder: boolean } = { project: null, usesFolder: false };
-  const { result, rerender } = renderHook(({ project, usesFolder }) => useChatPlugins(true, project, usesFolder), {
+  const { result, rerender } = renderHook(({ project, usesFolder }) => useChatPlugins(project, usesFolder), {
     initialProps: start,
   });
   const picked = () => result.current.skills.map((one) => one.id);
@@ -65,7 +65,7 @@ it("offers none while they cannot be read again", async () => {
     },
   });
   core.plugins = [app];
-  const { result } = renderHook(() => useChatPlugins(true, null, false));
+  const { result } = renderHook(() => useChatPlugins(null, false));
   await waitFor(() => expect(result.current.skills).toHaveLength(1));
   broken = true;
   await act(async () => emit(PLUGINS_CHANGED_EVENT, null));

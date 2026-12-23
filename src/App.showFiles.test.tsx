@@ -35,7 +35,6 @@ function setup(content: string, artifacts?: Artifact[]) {
       { id: "g1", canonical_path: "/Users/ana", granted_at: "", profile_id: "nan", scope: "folder" },
     ],
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 401, body: null }),
   });
   render(

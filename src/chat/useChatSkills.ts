@@ -1,7 +1,7 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessageRow } from "../types";
 import { listChatCandidates, type ChatCandidate } from "../skills/api";
-import type { SkillFormDraft } from "../skills/SkillsView";
+import type { SkillFormDraft } from "../skills/chatDraft";
 
 type Drafts = Map<number, SkillFormDraft>;
 type Options = {

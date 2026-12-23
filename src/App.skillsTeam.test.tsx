@@ -133,7 +133,7 @@ function setup(opts: Setup = {}) {
     }
     return { status: 500 };
   };
-  const core = fakeTeamCore(route, () => store);
+  const core = fakeTeamCore(route);
   Object.assign(core.state.links, opts.links ?? {});
   core.state.adopted = [...(opts.adopted ?? [])];
   fakeCore({ plugins: (opts.skills ?? []).map(pluginOf) }, {

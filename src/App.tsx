@@ -119,7 +119,7 @@ import { useImageEdit } from "./imageEdit/useImageEdit";
 import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
 import { useChatSkills } from "./chat/useChatSkills";
-import { reviewHintFor, type SkillFormDraft } from "./skills/SkillsView";
+import { reviewHintFor, type SkillFormDraft } from "./skills/chatDraft";
 import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
 import { useConnectorCalls } from "./connectors/useConnectorCalls";
 import { McpAppPanel } from "./connectors/apps/McpAppPanel";
@@ -135,11 +135,9 @@ import {
   isTeamSkillId,
   planNextSync,
   syncTeam,
-  teamAsSkill,
   TEAM_PREFIX,
   scopedTeamView,
   pickableTeamSkills,
-  type TeamMeta,
   type TeamState,
 } from "./skills/team";
 import { forgetTeamProject } from "./skills/api";
@@ -1007,7 +1005,7 @@ function ChatShell({
   const projectId = projectSpace.project?.id ?? null;
   const grant = projectSpace.project?.folderGrantId;
   const grantId = grant && selectedFolders.includes(grant) ? grant : null;
-  const inChat = useChatPlugins(true, projectSpace.project ?? null, grantId !== null);
+  const inChat = useChatPlugins(projectSpace.project ?? null, grantId !== null);
   useTellCore(projectSpace.project ?? null);
   const scopedTeam = useMemo(() => scopedTeamView(teamState.view, projectId), [teamState.view, projectId]);
   const pickerSkills = useMemo(() => [...inChat.skills, ...pickableTeamSkills(scopedTeam)], [inChat.skills, scopedTeam]);
@@ -1336,7 +1334,7 @@ function ChatShell({
   // shows its result.
 
   // Team library (S4): one sync now, then again when the previous round is
-  // due, and whenever the Skills view opens. ETag-conditional, so a quiet
+  // due, and whenever the Plugins view opens. ETag-conditional, so a quiet
   // sync is a 304. The cached copy shows first (offline "Use" keeps working).
   // Round 14/S3: a round stopped by a rate limit or an expired session left
   // the rows listed with no bundles on disk, so it retries in a minute
@@ -2445,7 +2443,7 @@ function ChatShell({
   // unmounted while Settings is open (its state lives here, so the open
   // conversation and the composer survive), hence the focus comes back in an
   // effect once it is mounted again: the entry point is the composer, the
-  // same as when the Skills view returned to the chat.
+  // same as when the Plugins view returns to the chat.
   const focusChatOnReturn = useRef(false);
   const settingsNavRef = useRef<HTMLElement | null>(null);
   const leaveSettings = useCallback((): void => {
@@ -2852,12 +2850,9 @@ function ChatShell({
     composerRef.current?.focus();
   }, []);
 
-  /// "Use" on a team skill (its bundle is already cached by the view).
-  const activateTeamSkill = useCallback((meta: TeamMeta): void => activateSkill(teamAsSkill(meta)), [activateSkill]);
-
   const team = teamProfile
-    ? { activeProjectId: projectId, profileId: teamProfile, sharing: skillsSharing, state: teamState, onState: setTeamState,
-        onRetry: () => void syncTeamLibrary(), onUse: activateTeamSkill, onSignIn: onSignOut }
+    ? { profileId: teamProfile, sharing: skillsSharing, state: teamState, onState: setTeamState,
+        onRetry: () => void syncTeamLibrary(), onSignIn: onSignOut }
     : null;
 
   /** Use a skill of a plugin in a new chat. */

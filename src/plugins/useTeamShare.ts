@@ -1,7 +1,7 @@
 // What the user can do to share an installed plugin with the team.
 
 import { useCallback, useMemo } from "react";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import type { Skill } from "../skills/skills";
 import { isServed, remoteNameFor, shareStateFor, type LocalBundle, type ShareState } from "../skills/team";
 import { shareBundle } from "./api";

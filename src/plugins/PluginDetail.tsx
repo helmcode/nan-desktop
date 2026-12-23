@@ -5,7 +5,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Switch } from "../components/Switch";
 import { useT } from "../i18n";
 import type { Project } from "../projects/store";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import { deletePlugin, getPlugin, setPluginEnabled, updatePlugin } from "./api";
 import { Confirm } from "./Confirm";
 import { CopyDialog } from "./CopyDialog";

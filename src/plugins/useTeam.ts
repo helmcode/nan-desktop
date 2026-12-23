@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { setSkillConnected, stopUsingTeamSkill } from "../skills/api";
 import { withTeamConnected } from "../skills/connected";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import { problemForError, startUsingTeamSkill, TEAM_PREFIX, type CacheView, type TeamProblem } from "../skills/team";
 import { withUseOf } from "./teamState";
 import { forgetProblem, reportProblem, useTeamWork, workOn } from "./teamWork";

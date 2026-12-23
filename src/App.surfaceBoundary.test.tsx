@@ -79,7 +79,6 @@ function setup(): void {
     preview_read_file: () => ({ base64: "JVBERi0=" }),
     tts_stop: () => undefined,
     chat_send: () => undefined,
-    skills_list: () => [],
   });
   // The real app runs under the root boundary (main.tsx -> startApp): if the
   // surface boundary let the error through, its recovery screen would show.

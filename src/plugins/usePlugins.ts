@@ -14,13 +14,11 @@ export interface Plugins extends Fresh<Installed> {
   complete: boolean;
 }
 
-/** With null, nothing is read. */
-export function usePlugins(projects: readonly Project[] | null): Plugins {
-  const wanted =
-    projects &&
-    JSON.stringify(Object.fromEntries(projects.flatMap((one) => (one.folderGrantId ? [[one.id, one.folderGrantId]] : []))));
+export function usePlugins(projects: readonly Project[]): Plugins {
+  const wanted = JSON.stringify(
+    Object.fromEntries(projects.flatMap((one) => (one.folderGrantId ? [[one.id, one.folderGrantId]] : []))),
+  );
   const read = useMemo(() => {
-    if (wanted === null) return null;
     return async (): Promise<{ installed: Installed; folders: Folders }> => {
       const folders: Folders = JSON.parse(wanted);
       const ids = Object.keys(folders);
@@ -31,7 +29,7 @@ export function usePlugins(projects: readonly Project[] | null): Plugins {
   const { value, ...state } = useFresh(read);
   // Until the next read ends, without those of the folder that a project had.
   const current = useMemo(() => {
-    if (!value || wanted === null) return { value: null, complete: false };
+    if (!value) return { value: null, complete: false };
     const now: Folders = JSON.parse(wanted);
     const { installed, folders } = value;
     const isRead = (project: string) => folders[project] === now[project];

@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { useT } from "../i18n";
 import type { Project } from "../projects/store";
-import { teamProblemText } from "../skills/SkillsView";
+import { teamProblemText } from "../skills/teamText";
 import { Dialog } from "./Dialog";
 import { Editable } from "./Editable";
 import { usePluginStrings } from "./strings";

@@ -53,7 +53,6 @@ function signedOutCore({
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     update_check: check,
     update_install: () => undefined,
   });

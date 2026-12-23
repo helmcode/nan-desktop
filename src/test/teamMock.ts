@@ -98,7 +98,7 @@ function body(md: string): string {
   return md.slice(end + 5).trim();
 }
 
-export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => []) {
+export function fakeTeamCore(api: ApiRoute) {
   const state = {
     etag: null as string | null,
     skills: [] as TeamMeta[],
@@ -196,11 +196,6 @@ export function fakeTeamCore(api: ApiRoute, localSkills: () => Skill[] = () => [
       if (link) state.links[localId] = link;
       else delete state.links[localId];
       return view();
-    },
-    skills_bundle: (args: Args) => {
-      const skill = localSkills().find((s) => s.id === args?.id);
-      if (!skill) throw { code: "not_found" };
-      return localBundleOf(skill);
     },
   };
 

@@ -6,7 +6,7 @@ import { useContext } from "react";
 import "../connectors/connectors.css";
 import "../skills/skills.css";
 import type { Project } from "../projects/store";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import { AvailableList } from "./AvailableList";
 import { CreatePlugin } from "./CreatePlugin";
 import { ImportPlugin } from "./ImportPlugin";

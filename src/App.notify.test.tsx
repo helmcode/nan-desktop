@@ -31,7 +31,6 @@ function setup(profile: "nan" | "helmcode", notify: Record<string, (args: Record
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
     ...notify,
   });
@@ -167,7 +166,6 @@ describe("notifications in the shell", () => {
       models_list: () => ["deepseek-v4-flash"],
       tools_grant_list: () => [],
       tts_stop: () => undefined,
-      skills_list: () => [],
       artifacts_request: () => ({ status: 404, body: {} }),
       device_login_start: () => undefined,
       device_logout: () => {

@@ -1198,11 +1198,6 @@ button:disabled {
   font-weight: 500;
 }
 
-.empty-hint {
-  color: var(--text-2);
-  font-size: 0.93rem;
-}
-
 .msg {
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -3191,35 +3186,6 @@ button:disabled {
 
 /* ---- skills (T14/S1) --------------------------------------------------- */
 
-.skills-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  padding: 1rem 0 0.75rem;
-}
-
-.skills-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 3rem 1rem;
-  text-align: center;
-  color: var(--text-2);
-}
-
-.skill-card {
-  align-items: center;
-}
-
-.skill-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
 .skill-title {
   font-weight: 500;
 }
@@ -3230,19 +3196,6 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.skill-form {
-  display: flex;
-  flex-direction: column;
-  gap: 1.1rem;
-  padding: 1rem 0 0;
-}
-
-.skill-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
 }
 
 .skill-label {
@@ -3268,21 +3221,6 @@ button:disabled {
 .text-input:focus-visible {
   outline: none;
   border-color: rgba(129, 140, 248, 0.55);
-}
-
-.skill-instructions {
-  min-height: 12rem;
-  resize: vertical;
-  font-family: var(--mono);
-  font-size: 0.88rem;
-}
-
-.skill-review-hint {
-  padding: 0.7rem 0.9rem;
-  color: var(--warn);
-  background-color: var(--warn-soft);
-  border-radius: var(--radius-sm);
-  font-size: 0.9rem;
 }
 
 .skill-files {
@@ -3311,12 +3249,6 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.skill-form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
 }
 
 .skill-pill-row,
@@ -3465,30 +3397,6 @@ button:disabled {
   vertical-align: middle;
 }
 
-.skill-badge-pending,
-.skill-badge-featured {
-  border-color: transparent;
-  background-color: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.skill-badge-approved {
-  color: var(--text);
-}
-
-.skill-badge-rejected,
-.skill-badge-hidden {
-  border-color: transparent;
-  background-color: var(--warn-soft);
-  color: var(--warn);
-}
-
-.skill-share-note,
-.skill-provenance {
-  color: var(--text-3);
-  font-size: 0.8rem;
-}
-
 /* Round 16 (UX): the diagnostic "Detail:" under a share error is secondary. */
 .share-problem-detail {
   color: var(--text-3);
@@ -3537,24 +3445,13 @@ button:disabled {
   background-color: var(--surface-2);
 }
 
-.share-preview-body,
-.team-skill-body {
+.share-preview-body {
   margin-top: 0.5rem;
 }
 
 .share-warning {
   color: var(--warn);
   font-size: 0.86rem;
-}
-
-.team-skill-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.team-skill-detail .grant-actions {
-  margin-top: 0.5rem;
 }
 
 

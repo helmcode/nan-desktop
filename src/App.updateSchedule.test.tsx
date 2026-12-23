@@ -27,7 +27,6 @@ function setup(check: () => unknown): void {
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     tools_settings_get: () => ({ tools_allow_run_command: true }),
     memory_settings_get: () => ({ mode: "remote" }),
     app_info: () => ({ version: "0.2.8" }),

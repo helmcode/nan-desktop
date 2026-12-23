@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Switch } from "../components/Switch";
 import { useT } from "../i18n";
 import type { Project } from "../projects/store";
-import { teamProblemText, type TeamProps } from "../skills/SkillsView";
+import { teamProblemText, type TeamProps } from "../skills/teamText";
 import type { Skill } from "../skills/skills";
 import { isServed, ownTeamSkillForEdit, type LocalBundle, type TeamSkill } from "../skills/team";
 import { deletePlugin, listPlugins, shareBundle } from "./api";
@@ -78,9 +78,9 @@ export function TeamDetail({
       copy = await copyToApp(latest);
       return asSkill(copy, copy.skills[0]);
     };
-    const bundleOf = (_: Skill, name: string): Promise<LocalBundle> =>
+    const bundleOf = (name: string): Promise<LocalBundle> =>
       copy ? shareBundle(appIdOf(copy), copy.base, name) : Promise.reject(new Error());
-    const done = await ownTeamSkillForEdit(profileId, meta, [], view, create, bundleOf);
+    const done = await ownTeamSkillForEdit(profileId, meta, create, bundleOf);
     if (done.ok && copy) {
       onState((prev) => ({ ...prev, view: withLinkOf(prev.view, done.view, done.skill.id) }));
       return copy;

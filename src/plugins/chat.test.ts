@@ -42,7 +42,7 @@ describe("the plugins of a chat", () => {
 
   it("can pick by hand a skill that the app does not use by itself", () => {
     const [one] = chatPlugins(installed([plugin({ skills: [skill({ manual: true })] })]), null, false).skills;
-    expect(one).toMatchObject({ id: "s1", connected: false });
+    expect(one).toMatchObject({ id: "s1", title: "Minutes" });
   });
 
   it("finds a skill by the name of its plugin, and says it only when it adds something", () => {

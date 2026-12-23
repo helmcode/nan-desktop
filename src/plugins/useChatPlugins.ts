@@ -17,10 +17,10 @@ export interface InChat extends ChatPlugins {
 
 const NOTHING = { plugins: [], unreadable: [], failed: [], migrated: false, projects: [] };
 
-/** While not `on`, nothing is read. `usesFolder` says whether the chat has the
- *  folder of its project selected. */
-export function useChatPlugins(on: boolean, project: Project | null, usesFolder: boolean): InChat {
-  const read = usePlugins(useMemo(() => (on ? (project ? [project] : []) : null), [on, project]));
+/** `usesFolder` says whether the chat has the folder of its project
+ *  selected. */
+export function useChatPlugins(project: Project | null, usesFolder: boolean): InChat {
+  const read = usePlugins(useMemo(() => (project ? [project] : []), [project]));
   const { failed, refresh } = read;
   const value = read.complete || !usesFolder ? read.value : null;
   const id = project?.id ?? null;

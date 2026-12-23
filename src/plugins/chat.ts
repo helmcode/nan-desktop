@@ -25,14 +25,13 @@ function skillsOf(plugin: PluginView): Skill[] {
   const { name, skills } = plugin;
   const title = skills.length === 1 && skills[0].title === name ? null : name;
   const group = { key: keyOf(ownerOf(plugin)), name, title };
-  return skills.flatMap(({ id, manual, ...skill }) =>
+  return skills.flatMap(({ id, ...skill }) =>
     id === null
       ? []
       : [
           {
             ...skill,
             id,
-            connected: !manual,
             references: [],
             created_at: plugin.created_at,
             updated_at: plugin.updated_at,

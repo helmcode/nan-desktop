@@ -7,7 +7,7 @@ import { connector } from "../connectors/testData";
 import { I18nProvider } from "../i18n";
 import { ProjectProvider } from "../projects/ProjectProvider";
 import { writeProjects } from "../projects/store";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import type { CacheView, TeamMeta, TeamProblem } from "../skills/team";
 import { invokedWith, type Handler } from "../test/tauriMock";
 import { fakeCore, type FakeCore } from "./fakeCore";
@@ -114,7 +114,7 @@ interface ScreenProps {
 function Screen({ start, sharing, synced, read }: ScreenProps) {
   const [state, setState] = useState(start);
   const nothing = (): void => undefined;
-  const team = { profileId: "nan", sharing, state, onState: setState, onRetry: () => setState({ view: read(), problem: null }), onUse: nothing, onSignIn: nothing };
+  const team = { profileId: "nan", sharing, state, onState: setState, onRetry: () => setState({ view: read(), problem: null }), onSignIn: nothing };
   return (
     <>
       {synced && (
@@ -372,7 +372,20 @@ describe("the detail of a plugin of the team", () => {
     expect(invokedWith("plugins_draft_discard")).toHaveLength(1);
   });
 
-  it("opens for editing the plugin the user shares, or makes it", async () => {
+  it("opens for editing the plugin the user shares", async () => {
+    const own = plugin({ connectors: [], skills: [skill()] });
+    const links = { [own.skills[0].id as string]: { remote_id: "t1", sha: "x", local_updated_at: 1 } };
+    show({ core: { plugins: [own] }, view: teamView([teamRow({ mine: true })], { links }) });
+    await openTab();
+    await click("Releases");
+    await click("Editar");
+    expect(await screen.findByRole("heading", { level: 1, name: "Issues" })).toBeTruthy();
+    await screen.findByRole("button", { name: "Eliminar plugin" });
+    expect(invokedWith("plugins_draft_open")).toHaveLength(0);
+    expect(invokedWith("skills_team_link")).toHaveLength(0);
+  });
+
+  it("makes for editing the plugin the user shares and no longer has", async () => {
     show({ view: teamView([teamRow({ mine: true })]) });
     await openTab();
     await click("Releases");

@@ -2,7 +2,7 @@
 // that has any.
 
 import type { Project } from "../projects/store";
-import type { TeamProps } from "../skills/SkillsView";
+import type { TeamProps } from "../skills/teamText";
 import type { PluginRoute } from "./PluginScreen";
 import { PluginRows } from "./PluginRows";
 import { ProjectRows } from "./ProjectRows";
