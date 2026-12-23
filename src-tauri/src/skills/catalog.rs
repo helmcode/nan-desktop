@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
-use super::context::{ActiveSkill, attribute, neutralize_delimiters};
+use super::context::{ActiveSkill, PROJECT_PREFIX, attribute, neutralize_delimiters};
 use super::store::{self, FileEntry, LocalSkill};
 use super::team::{self as skills_team, TEAM_PREFIX};
 use super::{MAX_DESCRIPTION_CHARS, REFERENCES_DIR, SkillError, one_line, skills_dir_in};
@@ -435,7 +435,7 @@ pub fn forced_scoped(
     id: &str,
     scope: Option<&super::scope::Scope>,
 ) -> Result<ActiveSkill, String> {
-    if !id.starts_with("project:") {
+    if !id.starts_with(PROJECT_PREFIX) {
         if let Some(remote) = id.strip_prefix(TEAM_PREFIX) {
             let project = scope.map(|s| s.project_id.as_str());
             if !team_dir(realm_dir, profile_id)

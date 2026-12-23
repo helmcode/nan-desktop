@@ -139,6 +139,9 @@ pub struct PluginSource {
     pub dir: String,
 }
 
+/// What the id of a project's skill starts with.
+pub const PROJECT_PREFIX: &str = "project:";
+
 /// A skill as the context sees it: its text, its provenance, its key, its
 /// folder (none for a team bundle or a single-file record) and the index of
 /// its files other than SKILL.md.
@@ -148,10 +151,10 @@ pub struct ActiveSkill {
     /// The provenance of a skill shared by the user's team; `None` for a
     /// local skill.
     pub team: Option<TeamSource>,
-    /// `None` for a team skill and for one in the skills store.
+    /// `None` for a skill that is not part of a plugin.
     pub plugin: Option<PluginSource>,
-    /// The catalog key: the name of a local skill, `team:<name>` for a
-    /// team one.
+    /// The catalog key: the name of a local skill, `<plugin folder>:<name>`
+    /// for one of a plugin that shares it, `team:<name>` for a team one.
     pub key: String,
     pub dir: Option<PathBuf>,
     pub files: Vec<FileEntry>,
@@ -235,7 +238,7 @@ impl ActiveSkill {
     }
 
     pub fn is_project(&self) -> bool {
-        !self.is_team() && self.skill.id.starts_with("project:")
+        !self.is_team() && self.skill.id.starts_with(PROJECT_PREFIX)
     }
 
     pub fn origin(&self) -> &'static str {

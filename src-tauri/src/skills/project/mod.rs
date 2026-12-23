@@ -7,8 +7,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{
-    BundleFile, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, SKILL_MD, Skill, hash_parts, import,
-    is_valid_name, layout, parse_skill_md_strict, refuse_secret,
+    BundleFile, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, SKILL_MD, Skill,
+    context::PROJECT_PREFIX,
+    hash_parts, import, is_valid_name, layout, parse_skill_md_strict, refuse_secret,
     store::{FileEntry, LocalSkill, skill_md_extras},
     to_nfc, without_order_heading,
 };
@@ -49,7 +50,10 @@ pub(super) fn identity(project: &str, root: &Path, name: &str, files: &[BundleFi
     let files = files
         .iter()
         .flat_map(|file| [file.path.as_bytes(), &file.bytes]);
-    format!("project:{}", hash_parts(place.into_iter().chain(files)))
+    format!(
+        "{PROJECT_PREFIX}{}",
+        hash_parts(place.into_iter().chain(files))
+    )
 }
 
 /// Never follow a symlink in the project prefix, skill folder or resources.

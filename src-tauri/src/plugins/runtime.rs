@@ -14,13 +14,10 @@ use super::PluginError;
 use super::folder::{SKILLS_DIR, SkillPiece};
 use super::store::{self, Plugin};
 use crate::skills::catalog::{self, Candidate, Catalog, TeamRead};
-use crate::skills::context::{ActiveSkill, PluginSource};
+use crate::skills::context::{ActiveSkill, PROJECT_PREFIX, PluginSource};
 use crate::skills::scope::Scope;
 use crate::skills::session::ReplySkills;
 use crate::skills::{Skill, now_millis};
-
-/// What the id of a project plugin's skill starts with in a reply.
-const PROJECT_PREFIX: &str = "project:";
 
 /// Plugins of one place, read once.
 pub struct Installed<'a> {
