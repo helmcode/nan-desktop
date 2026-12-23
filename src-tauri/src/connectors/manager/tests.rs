@@ -9,6 +9,7 @@ use crate::permissions::Risk;
 
 mod apps;
 mod authorization;
+mod sets;
 
 const FAST: Backoff = Backoff {
     initial: Duration::from_millis(20),
@@ -16,12 +17,16 @@ const FAST: Backoff = Backoff {
     error_after: 3,
 };
 
+type Hook = Arc<StdMutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 struct Harness {
     manager: Manager,
     vault: &'static MemoryStore,
     active: Arc<StdMutex<Option<RealmRef>>>,
     notified: Arc<AtomicUsize>,
     browser: FakeBrowser,
+    /// Runs once, after the active realm is read and before it is used.
+    after_realm: Hook,
     realm_a: tempfile::TempDir,
     realm_b: tempfile::TempDir,
 }
@@ -43,10 +48,20 @@ impl Harness {
         let realm_source = Arc::clone(&active);
         let counter = Arc::clone(&notified);
         let browser = FakeBrowser::new(Follow::Redirects);
+        let after_realm = Hook::default();
+        let hook = Arc::clone(&after_realm);
         let manager = Manager::new(Deps {
             http,
             vault: Box::new(move || Ok(vault as &'static dyn CredentialStore)),
-            realm: Box::new(move || realm_source.lock().unwrap().clone()),
+            realm: Box::new(move || {
+                let realm = realm_source.lock().unwrap().clone();
+                if let Some(hook) = hook.lock().unwrap().take() {
+                    hook();
+                }
+                realm
+            }),
+            load: Box::new(|realm| store::load(&realm.dir)),
+            save: Box::new(|realm, _, file| store::save(&realm.dir, file)),
             notify: Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
@@ -59,16 +74,21 @@ impl Harness {
             active,
             notified,
             browser,
+            after_realm,
             realm_a,
             realm_b,
         }
     }
 
-    fn use_realm_b(&self) {
-        *self.active.lock().unwrap() = Some(RealmRef {
+    fn realm_b(&self) -> RealmRef {
+        RealmRef {
             hash: "realmB".into(),
             dir: self.realm_b.path().to_path_buf(),
-        });
+        }
+    }
+
+    fn use_realm_b(&self) {
+        *self.active.lock().unwrap() = Some(self.realm_b());
     }
 
     fn use_realm_a(&self) {

@@ -134,7 +134,7 @@ impl Manager {
         drop(state);
         if let Some(file) = completed {
             // The vault confirms completion on reload if the marker remains on disk.
-            let _ = Inner::persist(&realm, file).await;
+            let _ = self.inner.persist(&realm, id, file).await;
         }
         (self.inner.deps.notify)();
         Ok(outcome)

@@ -23,4 +23,4 @@ mod test_support;
 mod tools;
 pub(crate) mod validate;
 
-pub use manager::{init, sync_in_background};
+pub use manager::{Manager, Scope, init, sync_in_background};

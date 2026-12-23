@@ -6,11 +6,16 @@
 //! reconnects with exponential backoff. Every state change emits
 //! `connectors://changed`.
 //!
-//! The `writing` lock serializes changes to `connectors.json`. User edits
-//! take effect after a successful write. Authentication outcomes apply
-//! even when their markers cannot be saved.
+//! The connectors come in sets, one per [`Scope`], and a connector is kept
+//! alive while some set has it. The app's set is read through `Deps::load`
+//! when the realm changes; [`Manager::supply`] replaces any set. `Deps::save`
+//! stores what the manager itself changes.
+//!
+//! The `writing` lock serializes changes to the connectors. User edits take
+//! effect after a successful write. Authentication outcomes apply even when
+//! their markers cannot be saved.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -76,7 +81,18 @@ impl Backoff {
 
 type VaultFn = Box<dyn Fn() -> Result<&'static dyn CredentialStore, CredError> + Send + Sync>;
 type RealmFn = Box<dyn Fn() -> Option<RealmRef> + Send + Sync>;
+type LoadFn = Box<dyn Fn(&RealmRef) -> ConnectorsFile + Send + Sync>;
+type SaveFn = Box<dyn Fn(&RealmRef, &str, &ConnectorsFile) -> Result<(), String> + Send + Sync>;
 type NotifyFn = Box<dyn Fn() + Send + Sync>;
+
+/// Who needs a set of connectors running.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    /// The whole app, while its realm is active.
+    App,
+    /// One project, by a key of the caller's choice.
+    Project(String),
+}
 
 /// What the manager needs from the app; tests pass their own.
 pub struct Deps {
@@ -84,6 +100,11 @@ pub struct Deps {
     pub http: Option<reqwest::Client>,
     pub vault: VaultFn,
     pub realm: RealmFn,
+    /// The connectors of [`Scope::App`] in a realm.
+    pub load: LoadFn,
+    /// Store connector `id` as it is in the given connectors, or remove it
+    /// when it is not there.
+    pub save: SaveFn,
     pub notify: NotifyFn,
     pub backoff: Backoff,
     pub browser: oauth::Browser,
@@ -163,14 +184,17 @@ pub struct Manager {
 struct Inner {
     deps: Deps,
     state: Mutex<State>,
-    /// Held while the realm or `connectors.json` changes.
+    /// Held while the realm or its connectors change.
     writing: Mutex<()>,
 }
 
 #[derive(Default)]
 struct State {
     realm: Option<RealmRef>,
+    /// The connectors of every set.
     file: ConnectorsFile,
+    /// The connector ids of each set.
+    sets: BTreeMap<Scope, BTreeSet<String>>,
     live: HashMap<String, Live>,
     next_generation: u64,
     authorizations: authorize::Authorizations,
@@ -215,6 +239,23 @@ impl Manager {
     pub async fn sync(&self) {
         let _writing = self.inner.writing.lock().await;
         self.inner.sync_locked().await;
+    }
+
+    /// Replace the connectors of `scope`: start the ones that are on and not
+    /// running or whose definition changed, and stop the ones that no set
+    /// has or that are off. The others keep their session. A connector that
+    /// goes to another server or signs in another way needs a new id.
+    /// Ignored when `realm` is no longer the active one.
+    pub async fn supply(&self, realm: &RealmRef, scope: Scope, connectors: ConnectorsFile) {
+        let _writing = self.inner.writing.lock().await;
+        self.inner.sync_locked().await;
+        let mut state = self.inner.state.lock().await;
+        if state.realm.as_ref() != Some(realm) {
+            return;
+        }
+        self.inner.apply(&mut state, scope, connectors);
+        drop(state);
+        (self.inner.deps.notify)();
     }
 
     pub async fn snapshot(&self) -> Snapshot {
@@ -311,7 +352,7 @@ impl Manager {
             })
             .await;
         stored?;
-        let mut state = match self.inner.commit(&realm, next).await {
+        let mut state = match self.inner.commit(&realm, &id, next).await {
             Ok(state) => state,
             Err(error) => {
                 // The vault may already hold the new secrets while the file
@@ -373,7 +414,7 @@ impl Manager {
                     return Ok(self.snapshot().await);
                 }
                 prefs.enabled = enabled;
-                let mut state = self.inner.commit(&realm, next).await?;
+                let mut state = self.inner.commit(&realm, &id, next).await?;
                 if enabled {
                     self.inner.start(&mut state, &id);
                 } else {
@@ -388,7 +429,7 @@ impl Manager {
                 } else {
                     prefs.disabled_tools.insert(tool);
                 }
-                self.inner.commit(&realm, next).await?
+                self.inner.commit(&realm, &id, next).await?
             }
             Change::Reconnect { id } => {
                 let mut state = self.inner.state.lock().await;
@@ -434,7 +475,7 @@ impl Manager {
                 }
                 next.connectors.retain(|c| c.id != id);
                 next.prefs.remove(&id);
-                let mut state = self.inner.commit(&realm, next).await?;
+                let mut state = self.inner.commit(&realm, &id, next).await?;
                 state.live.remove(&id);
                 state.authorizations.cancel(&id);
                 drop(state);
@@ -454,13 +495,18 @@ impl Manager {
 }
 
 impl Inner {
+    /// The active realm. `None` if it could not be read, which says nothing
+    /// about it: that is not a sign-out.
+    async fn active_realm(self: &Arc<Self>) -> Option<Option<RealmRef>> {
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || (inner.deps.realm)())
+            .await
+            .ok()
+    }
+
     /// `sync` for a caller that holds `writing`.
     async fn sync_locked(self: &Arc<Self>) {
-        let inner = Arc::clone(self);
-        // A failed task says nothing about the realm, so the current one
-        // stays rather than being taken as a sign-out.
-        let Ok(realm) = tauri::async_runtime::spawn_blocking(move || (inner.deps.realm)()).await
-        else {
+        let Some(realm) = self.active_realm().await else {
             return;
         };
         if self.state.lock().await.realm == realm {
@@ -482,26 +528,64 @@ impl Inner {
         let mut state = self.state.lock().await;
         state.live.clear();
         state.authorizations = Default::default();
-        state.file = file;
+        state.file = ConnectorsFile::default();
+        state.sets.clear();
         state.realm = realm;
-        let enabled: Vec<String> = state
-            .file
-            .connectors
-            .iter()
-            .filter(|c| is_enabled(&state.file, &c.id))
-            .map(|c| c.id.clone())
-            .collect();
-        for id in enabled {
-            self.start(&mut state, &id);
-        }
+        self.apply(&mut state, Scope::App, file);
         drop(state);
         (self.deps.notify)();
+    }
+
+    /// Make `connectors` the set of `scope` and start and stop sessions to
+    /// match. The vault keeps credentials by connector id, so a known id
+    /// stays with its server: a definition that would take its credentials
+    /// somewhere else is not used.
+    fn apply(self: &Arc<Self>, state: &mut State, scope: Scope, connectors: ConnectorsFile) {
+        let ConnectorsFile {
+            connectors,
+            mut prefs,
+        } = connectors;
+        let ids = connectors.iter().map(|c| c.id.clone()).collect();
+        let left = state.sets.insert(scope, ids).unwrap_or_default();
+        for id in left {
+            if !state.sets.values().any(|set| set.contains(&id)) {
+                state.file.connectors.retain(|c| c.id != id);
+                state.file.prefs.remove(&id);
+                state.live.remove(&id);
+                state.authorizations.cancel(&id);
+            }
+        }
+        for def in connectors {
+            let id = def.id.clone();
+            state
+                .file
+                .prefs
+                .insert(id.clone(), prefs.remove(&id).unwrap_or_default());
+            let known = state.file.connectors.iter().position(|c| c.id == id);
+            let changed = match known.and_then(|at| state.file.connectors.get_mut(at)) {
+                Some(slot) if *slot == def || !secrets::credentials_kept(&def, slot) => false,
+                Some(slot) => {
+                    *slot = def;
+                    state.authorizations.cancel(&id);
+                    true
+                }
+                None => {
+                    state.file.connectors.push(def);
+                    true
+                }
+            };
+            if !is_enabled(&state.file, &id) {
+                state.live.remove(&id);
+            } else if changed || !state.live.contains_key(&id) {
+                self.start(state, &id);
+            }
+        }
     }
 
     /// Discard interrupted additions before starting supervisors. Tokens can
     /// reach the vault just before the completion flag reaches the file.
     fn load_realm(&self, realm: &RealmRef) -> ConnectorsFile {
-        let mut file = store::load(&realm.dir);
+        let mut file = (self.deps.load)(realm);
         if !file.prefs.values().any(|prefs| prefs.pending_setup) {
             return file;
         }
@@ -509,6 +593,7 @@ impl Inner {
             return file;
         };
         let secrets = Secrets::new(vault, &realm.hash);
+        let mut settled = Vec::new();
         file.connectors.retain(|def| {
             let Some(prefs) = file.prefs.get_mut(&def.id) else {
                 return true;
@@ -518,8 +603,12 @@ impl Inner {
                 return true;
             }
             match vault.get(&secrets.oauth_account(&def.id)) {
-                Ok(Some(_)) => prefs.pending_setup = false,
+                Ok(Some(_)) => {
+                    prefs.pending_setup = false;
+                    settled.push(def.id.clone());
+                }
                 Ok(None) if secrets.delete_all(def).is_ok() => {
+                    settled.push(def.id.clone());
                     file.prefs.remove(&def.id);
                     return false;
                 }
@@ -528,26 +617,44 @@ impl Inner {
             true
         });
         // A failed write leaves the marker in place for the next load.
-        let _ = store::save(&realm.dir, &file);
+        for id in settled {
+            let _ = (self.deps.save)(realm, &id, &file);
+        }
         file
     }
 
-    /// Write `next` to the realm, then make it the state. On a failed write
-    /// the state is unchanged. The caller holds `writing`.
+    /// Store connector `id` as it is in `next`, then make `next` the state.
+    /// On a failed write the state is unchanged. A connector that no set has
+    /// joins the app's. The caller holds `writing`.
     async fn commit(
-        &self,
+        self: &Arc<Self>,
         realm: &RealmRef,
+        id: &str,
         next: ConnectorsFile,
     ) -> Result<MutexGuard<'_, State>, String> {
-        Self::persist(realm, next.clone()).await?;
+        self.persist(realm, id, next.clone()).await?;
         let mut state = self.state.lock().await;
+        if !next.connectors.iter().any(|c| c.id == id) {
+            state.sets.values_mut().for_each(|set| {
+                set.remove(id);
+            });
+        } else if !state.sets.values().any(|set| set.contains(id)) {
+            let app = state.sets.entry(Scope::App).or_default();
+            app.insert(id.to_owned());
+        }
         state.file = next;
         Ok(state)
     }
 
-    async fn persist(realm: &RealmRef, file: ConnectorsFile) -> Result<(), String> {
-        let dir = realm.dir.clone();
-        tauri::async_runtime::spawn_blocking(move || store::save(&dir, &file))
+    async fn persist(
+        self: &Arc<Self>,
+        realm: &RealmRef,
+        id: &str,
+        file: ConnectorsFile,
+    ) -> Result<(), String> {
+        let inner = Arc::clone(self);
+        let (realm, id) = (realm.clone(), id.to_owned());
+        tauri::async_runtime::spawn_blocking(move || (inner.deps.save)(&realm, &id, &file))
             .await
             .map_err(|e| e.to_string())?
     }
@@ -624,6 +731,10 @@ impl Inner {
                 // An unreadable vault (a locked keychain) is retried.
                 Err(()) => None,
             };
+            // The account can change before the next `sync` stops this
+            // connector, which must not start to connect meanwhile.
+            let active = self.active_realm().await.flatten();
+            let credentials = credentials.filter(|_| active.as_ref() == Some(&sup.realm));
             let error = match credentials {
                 None => ConnectError::Failed(FailReason::Other),
                 Some(credentials) => {
@@ -777,7 +888,7 @@ impl Inner {
 
     /// Automatic connectors can authorize in the browser. A connector with
     /// no authentication stays off until its settings are corrected.
-    async fn needs_authorization(&self, def: &ConnectorDef, generation: u64) {
+    async fn needs_authorization(self: &Arc<Self>, def: &ConnectorDef, generation: u64) {
         let id = &def.id;
         if def.auth != AuthKind::None {
             self.set_status(id, generation, Status::NeedsAuthorization)
@@ -802,7 +913,7 @@ impl Inner {
         state.live.remove(id);
         let file = state.file.clone();
         drop(state);
-        let _ = Self::persist(&realm, file).await;
+        let _ = self.persist(&realm, id, file).await;
         (self.deps.notify)();
     }
 
@@ -1012,6 +1123,8 @@ pub fn init(app: &AppHandle) {
         http,
         vault: Box::new(crate::credentials::store),
         realm: Box::new(move || active_realm(&realm_app)),
+        load: Box::new(|realm| store::load(&realm.dir)),
+        save: Box::new(|realm, _, file| store::save(&realm.dir, file)),
         notify: Box::new(move || {
             let _ = notify_app.emit_to("main", CHANGED_EVENT, ());
         }),
