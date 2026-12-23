@@ -5,11 +5,13 @@ use super::fault::{self, Fault};
 use super::skill_md;
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorPrefs, ConnectorsFile};
 use crate::connectors::store as connector_store;
+use crate::plugins::manifest::MAX_PLUGIN_NAME_CHARS;
 use crate::plugins::migrate::{self, Failed, Piece};
 use crate::plugins::store::{self, Plugin};
 use crate::plugins::{MAX_PLUGIN_BYTES, PluginError};
-use crate::skills::Skill;
+use crate::skills::layout::MAX_TEXT_BYTES;
 use crate::skills::store as skill_store;
+use crate::skills::{MAX_DESCRIPTION_CHARS, Skill};
 
 const NOW: i64 = 50;
 
@@ -313,6 +315,41 @@ fn a_connector_of_the_catalog_takes_its_description() {
 }
 
 #[test]
+fn a_skill_whose_texts_are_too_long_for_a_manifest_has_them_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    skill(tmp.path(), 3, "wordy", true);
+    let (title, description) = ("t".repeat(500), "d".repeat(5000));
+    let text = format!(
+        "---\nname: wordy\ndescription: {description}\nmetadata:\n  title: {title}\n---\n\nDo it.\n"
+    );
+    std::fs::write(tmp.path().join("skills/wordy/SKILL.md"), text).unwrap();
+    assert_eq!(run(tmp.path()), []);
+    let contents = plugin(tmp.path(), 3).contents;
+    assert_eq!(contents.manifest.name, title[..MAX_PLUGIN_NAME_CHARS]);
+    assert_eq!(
+        contents.manifest.description.as_deref(),
+        Some(&description[..MAX_DESCRIPTION_CHARS])
+    );
+    assert_eq!(contents.skills[0].description, description);
+}
+
+#[test]
+fn a_damaged_ledger_is_rebuilt_from_the_plugins_even_unreadable_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    account(tmp.path());
+    run(tmp.path());
+    let plugins = store::dir_in(tmp.path());
+    let ledger = plugins.join(".nan/migration.json");
+    let good = std::fs::read(&ledger).unwrap();
+    std::fs::write(&ledger, "{").unwrap();
+    std::fs::write(plugins.join("review/plugin.json"), "{").unwrap();
+    assert_eq!(run(tmp.path()), []);
+    assert_eq!(std::fs::read(&ledger).unwrap(), good);
+    let (readable, unreadable) = store::list(&plugins, NOW).unwrap();
+    assert_eq!((readable.len(), unreadable.len()), (3, 1));
+}
+
+#[test]
 fn an_unfinished_addition_waits_until_it_is_settled() {
     let tmp = tempfile::tempdir().unwrap();
     let mut prefs = on();
@@ -336,6 +373,11 @@ fn a_file_that_no_plugin_can_hold_is_left_behind() {
     let root = tmp.path().join("skills");
     let large = std::fs::File::create(root.join("large/video.mov")).unwrap();
     large.set_len(MAX_PLUGIN_BYTES as u64 + 1).unwrap();
+    // The app keeps these two: it never loads the first one, and it refuses
+    // the second one when the model asks for it.
+    let long = "a".repeat(MAX_TEXT_BYTES + 1);
+    std::fs::write(root.join("large/references/long.md"), long).unwrap();
+    std::fs::write(root.join("large/references/mark.md"), "\u{feff}# B\n").unwrap();
     std::fs::write(root.join("extra/LICENSE"), "MIT").unwrap();
     assert_eq!(run(tmp.path()), []);
     let paths = |n: u8| -> Vec<String> {
@@ -351,7 +393,8 @@ fn a_file_that_no_plugin_can_hold_is_left_behind() {
         [
             "plugin.json",
             "skills/large/SKILL.md",
-            "skills/large/references/a.md"
+            "skills/large/references/a.md",
+            "skills/large/references/mark.md"
         ]
     );
     assert!(paths(4).contains(&"skills/extra/LICENSE".to_owned()));
@@ -404,6 +447,7 @@ fn a_single_file_record_becomes_a_plugin_and_stays_in_the_skills_store() {
     assert_eq!(run(tmp.path()), []);
     let plugin = plugin(tmp.path(), 8);
     assert_eq!(plugin.sidecar.dir, "notes");
+    assert_eq!(plugin.contents.manifest.name, "Notes");
     assert_eq!(plugin.contents.skills[0].instructions, record.instructions);
     assert_eq!(skill_store::get(&dir, &id(8)).unwrap(), record);
 }

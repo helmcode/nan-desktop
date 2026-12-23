@@ -139,35 +139,35 @@ fn migrate_skills(
     failed: &mut Vec<Failed>,
 ) -> Vec<String> {
     let dir = skills::skills_dir_in(realm);
-    let refused = |id: String, name: Option<String>, error: SkillError| Failed {
-        piece: Piece::Skill,
-        id,
-        reason: PluginError::Skill {
-            name: name.clone().unwrap_or_default(),
-            error,
-        },
-        name,
-    };
     let mut reserved = Vec::new();
     for skill in skill_store::unreadable(&dir) {
         // A folder without an id may be the one of a damaged sidecar.
         reserved.extend(skill.name.clone());
         if let Some(id) = skill.id.filter(|id| !done.contains(id)) {
-            failed.push(refused(id, skill.name, skill.reason));
+            failed.push(Failed {
+                piece: Piece::Skill,
+                id,
+                reason: PluginError::Skill {
+                    name: skill.name.clone().unwrap_or_default(),
+                    error: skill.reason,
+                },
+                name: skill.name,
+            });
         }
     }
     for local in skill_store::list_local(&dir).unwrap_or_default() {
-        let LocalSkill { skill, .. } = &local;
-        let (id, name) = (skill.id.clone(), skill.name.clone());
+        let (id, name) = (local.skill.id.clone(), local.skill.name.clone());
         if done.contains(&id) {
             continue;
         }
-        if let Some(error) = local.migration_failed {
-            reserved.push(name.clone());
-            failed.push(refused(id, Some(name), error));
-            continue;
-        }
-        match migrate_skill(&dir, plugins, &local) {
+        let migrated = match local.migration_failed.clone() {
+            Some(error) => Err(PluginError::Skill {
+                name: name.clone(),
+                error,
+            }),
+            None => migrate_skill(&dir, plugins, &local),
+        };
+        match migrated {
             Ok(()) => {
                 done.insert(id);
             }
@@ -226,26 +226,13 @@ fn migrate_skill(dir: &Path, plugins: &Path, local: &LocalSkill) -> Result<(), P
     // cannot hold one of those.
     match folder::read_files(&dir.join(&skill.name)).and_then(create) {
         Err(PluginError::PathInvalid { .. } | PluginError::TooLarge { .. }) => create(
-            loaded_files(dir, &skill.id).map_err(|error| PluginError::Skill {
+            skill_store::read_files(dir, &skill.id).map_err(|error| PluginError::Skill {
                 name: skill.name.clone(),
                 error,
             })?,
         ),
         result => result,
     }
-}
-
-/// The files of the skill `id` that the app loads.
-fn loaded_files(dir: &Path, id: &str) -> Result<Vec<BundleFile>, SkillError> {
-    skill_store::files(dir, id)?
-        .into_iter()
-        .map(|entry| {
-            Ok(BundleFile {
-                bytes: skill_store::read_file(dir, id, &entry.path)?,
-                path: entry.path,
-            })
-        })
-        .collect()
 }
 
 fn migrate_connector(

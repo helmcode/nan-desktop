@@ -1965,6 +1965,19 @@ fn rewrite(
     load_by_id(dir, &sidecar.id).map(local)
 }
 
+/// Every indexed file of a skill with its bytes, SKILL.md included. One over
+/// the size the app loads is left out.
+pub fn read_files(dir: &Path, id: &str) -> Result<Vec<BundleFile>, SkillError> {
+    let _guard = lock();
+    prepare(dir);
+    let mut loaded = load_by_id(dir, id)?;
+    loaded
+        .all
+        .retain(|entry| entry.bytes <= cap_for(entry) as u64);
+    read_entries(&loaded.root, &loaded.all)
+}
+
+#[cfg(test)]
 /// Every indexed file of a skill, SKILL.md included, with its size and
 /// whether it is binary.
 pub fn files(dir: &Path, id: &str) -> Result<Vec<FileEntry>, SkillError> {
