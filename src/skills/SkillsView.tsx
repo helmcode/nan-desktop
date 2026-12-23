@@ -14,7 +14,6 @@ import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
 import { stopUsingTeamSkill, type ImportSource, type InstallSource } from "./api";
 import { useProjectLibrary } from "../projects/ProjectProvider";
-import { ExportSkillButton } from "./ExportSkillButton";
 import { InstallPreview } from "./InstallPreview";
 import { useInstallDraft } from "./useInstallDraft";
 import { useInstallStrings } from "./installStrings";
@@ -419,7 +418,6 @@ export function SkillsView({
                           >
                             {s.use}
                           </button>
-                          {!readOnly && <ExportSkillButton skill={skill} project={null} />}
                           {(canShare || canReshare) && (
                             <button
                               type="button"

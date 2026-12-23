@@ -380,38 +380,3 @@ describe("Skills the core cannot read", () => {
     expect(props.onFormChange).toHaveBeenCalledWith({ ...draftFromSkill(failed), id: null });
   });
 });
-
-describe("Portable exports", () => {
-  it("exports a local copy with only its id, including when team sharing is unavailable", async () => {
-    resetTauri({ skills_export: () => true });
-    renderView({ skills: [skill()] });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: 'Export "Weekly" as .skill' })));
-    expect(invokedWith("skills_export")).toEqual([{ request: { id: ID, project: null } }]);
-    expect(screen.getByText("Skill exported.")).toBeTruthy();
-  });
-
-  it("keeps cancellation quiet, explains failure and re-enables export", async () => {
-    resetTauri({ skills_export: vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce("stale") });
-    renderView({ skills: [skill()] });
-    const button = screen.getByRole("button", { name: 'Export "Weekly" as .skill' }) as HTMLButtonElement;
-    await act(async () => fireEvent.click(button));
-    expect(screen.queryByText("Skill exported.")).toBeNull();
-    await act(async () => fireEvent.click(button));
-    expect(screen.getByRole("alert").textContent).toContain("Could not export");
-    expect(button.disabled).toBe(false);
-  });
-});
-
-it("prevents repeated exports while the native picker is open", async () => {
-  let finish = (_saved: boolean) => {};
-  const picked = new Promise<boolean>(resolve => { finish = resolve; });
-  resetTauri({ skills_export: () => picked });
-  renderView({ skills: [skill()] });
-  const button = screen.getByRole("button", { name: 'Export "Weekly" as .skill' }) as HTMLButtonElement;
-  fireEvent.click(button);
-  expect(button.disabled).toBe(true);
-  fireEvent.click(button);
-  expect(invokedWith("skills_export")).toHaveLength(1);
-  await act(async () => { finish(true); await picked; });
-  expect(button.disabled).toBe(false);
-});

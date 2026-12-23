@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { ExportSkillButton } from "./ExportSkillButton";
 import { ConnectedSwitch } from "./ConnectedSwitch";
 import { useProjectSkillStrings } from "./projectStrings";
 import type { Skill } from "./skills";
@@ -7,7 +6,7 @@ import type { ProjectSkill, useProjectSkills } from "./useProjectSkills";
 
 type Props = ReturnType<typeof useProjectSkills>;
 
-export function ProjectSkillReview({ hasFolder, project, pending, skills, error, approve, refresh }: Props) {
+export function ProjectSkillReview({ hasFolder, pending, skills, error, approve, refresh }: Props) {
   const s = useProjectSkillStrings();
   if (!hasFolder) return <p className="skill-hint">{s.folder}</p>;
   return <section className="project-skills" aria-label={s.heading}>
@@ -23,7 +22,6 @@ export function ProjectSkillReview({ hasFolder, project, pending, skills, error,
       <div className="skills-toolbar">
         <ConnectedSwitch id={skill.id} title={skill.title} connected={skill.connected === true}
           persist={approve} />
-        {project && <ExportSkillButton skill={skill} project={project} />}
       </div>
     </div>)}
   </section>;

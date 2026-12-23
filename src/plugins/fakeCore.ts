@@ -24,6 +24,8 @@ export interface FakeCore {
   draft: PluginView | null;
   /** What the user picks to import; null is a dialog they close. */
   picked: Preview | null;
+  /** Whether the user picks where to save a file, or closes the dialog. */
+  exported: boolean;
   /** What connecting to a server gives. */
   test: TestResult;
 }
@@ -59,6 +61,7 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
     review: review(),
     draft: null,
     picked: preview(),
+    exported: true,
     test: { state: "connected", tools: [] },
     ...patch,
   };
@@ -127,6 +130,14 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
       const { id, name, description, project } = asked(args);
       if (id !== core.picked?.id) throw { code: "not_found" };
       const made = project === null ? plugin({ id, name, description }) : { ...projectPlugin({ dir: id, name, description }), project };
+      core.plugins = [...core.plugins, made];
+      return made;
+    },
+    plugins_export: () => core.exported,
+    plugins_copy_to_project: (args) => {
+      const { owner, project } = asked(args);
+      const { name, description, skills, connectors } = at(owner);
+      const made = { ...projectPlugin({ dir: "a-copy", name, description, skills, connectors }), project: project ?? "" };
       core.plugins = [...core.plugins, made];
       return made;
     },

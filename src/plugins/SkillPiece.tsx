@@ -1,5 +1,6 @@
 // A skill of a plugin: when to use it, its files and its actions.
 
+import type { ReactNode } from "react";
 import { IconBook } from "../icons";
 import { PieceActions } from "./PieceActions";
 import { usePluginStrings } from "./strings";
@@ -9,6 +10,7 @@ export function SkillPiece({
   skill,
   busy,
   onUse,
+  exporting,
   onEdit,
   onRemove,
 }: {
@@ -16,6 +18,8 @@ export function SkillPiece({
   busy: boolean;
   /** Not given while it can't be used in a chat. */
   onUse?: () => void;
+  /** What exports it, if it can be. */
+  exporting?: ReactNode;
   onEdit: () => void;
   /** Not given for the only piece of an installed plugin. */
   onRemove?: () => void;
@@ -36,6 +40,7 @@ export function SkillPiece({
               {s.use}
             </button>
           )}
+          {exporting}
           <PieceActions name={skill.title} busy={busy} onEdit={onEdit} onRemove={onRemove} />
         </div>
       </div>

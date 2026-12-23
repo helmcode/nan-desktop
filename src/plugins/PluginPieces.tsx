@@ -11,6 +11,7 @@ import { Confirm } from "./Confirm";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { ConnectorPiece } from "./ConnectorPiece";
 import { pluginErrorText } from "./errors";
+import { ExportButton } from "./ExportButton";
 import { SkillDialog, type UnsavedText } from "./SkillDialog";
 import { SkillPiece } from "./SkillPiece";
 import { usePluginStrings } from "./strings";
@@ -97,6 +98,7 @@ export function PluginPieces({
       skill={skill}
       busy={pieces.busy}
       onUse={onUse && skill.id !== null ? onUse.bind(null, skill.id) : undefined}
+      exporting={installed && <ExportButton plugin={plugin} skill={skill} />}
       onEdit={() => agree(() => setOpen({ base, kind: "skill", edited: skill }))}
       onRemove={removable ? () => remove({ kind: "skill", name: skill.name }, skill.title) : undefined}
     />

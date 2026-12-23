@@ -8,9 +8,11 @@ import type { Project } from "../projects/store";
 import type { TeamProps } from "../skills/SkillsView";
 import { deletePlugin, getPlugin, setPluginEnabled, updatePlugin } from "./api";
 import { Confirm } from "./Confirm";
+import { CopyDialog } from "./CopyDialog";
 import { DetailsFields } from "./DetailsFields";
 import { Editable } from "./Editable";
 import { pluginErrorText, reviewReason } from "./errors";
+import { ExportButton } from "./ExportButton";
 import { PluginPieces } from "./PluginPieces";
 import { StatusText } from "./StatusText";
 import { useLeaveDialog } from "./useLeaveDialog";
@@ -29,6 +31,7 @@ export function PluginDetail({
   authorize,
   onUse,
   onReview,
+  onCopied,
   onDeleted,
 }: {
   /** The same object while the screen is open. */
@@ -41,6 +44,8 @@ export function PluginDetail({
   authorize: string | null;
   onUse: UseSkill;
   onReview: (project: string, dir: string) => void;
+  /** Open the copy that was made in a project. */
+  onCopied: (copy: PluginView) => void;
   onDeleted: () => void;
 }) {
   const t = useT();
@@ -49,6 +54,8 @@ export function PluginDetail({
   const [editing, setEditing] = useState<{ base: string | null; name: string; description: string } | null>(null);
   /** The version that the user was asked whether to delete. */
   const [deleting, setDeleting] = useState<{ base: string | null } | null>(null);
+  /** The version that is being copied to a project. */
+  const [copying, setCopying] = useState<string | null>(null);
   /** The edit that waits for the user to agree to move the plugin. */
   const [moving, setMoving] = useState<(() => void) | null>(null);
   const [busy, setBusy] = useState(false);
@@ -207,10 +214,32 @@ export function PluginDetail({
         </TeamWording>
       )}
       <div className="plugin-actions">
+        {!editing && (
+          <>
+            <ExportButton plugin={plugin} />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy || plugin.base === null}
+              onClick={() => setCopying(plugin.base)}
+            >
+              {p.copy.action}
+            </button>
+          </>
+        )}
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDeleting({ base: plugin.base })}>
           {p.detail.delete}
         </button>
       </div>
+      {copying !== null && (
+        <CopyDialog
+          plugin={plugin}
+          base={copying}
+          projects={projects.filter((project) => owner.scope !== "project" || project.id !== owner.project)}
+          onCopied={onCopied}
+          onClose={() => setCopying(null)}
+        />
+      )}
       {deleting && (
         <Confirm
           title={p.detail.confirm(plugin.name)}

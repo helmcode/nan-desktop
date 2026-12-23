@@ -108,6 +108,7 @@ export function PluginScreen({
             authorize={route.authorize}
             onUse={onUse}
             onReview={(project, dir) => onRoute({ kind: "review", project, dir })}
+            onCopied={(copy) => onRoute({ kind: "detail", owner: ownerOf(copy), authorize: null })}
             onDeleted={leave}
           />
         )}

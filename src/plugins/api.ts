@@ -122,6 +122,17 @@ export function deletePlugin(owner: Owner, base: string | null): Promise<void> {
   return invoke<void>("plugins_delete", { request: { owner, base } });
 }
 
+/** Save the version `base` of the plugin, or only its skill `skill`, in a file
+ *  that the user picks. Resolves to false if they pick none. */
+export function exportPlugin(request: { owner: Owner; base: string; skill: string | null }): Promise<boolean> {
+  return invoke<boolean>("plugins_export", { request });
+}
+
+/** Write a copy of the version `base` of the plugin in `project`. */
+export function copyToProject(request: { owner: Owner; base: string; project: string }): Promise<PluginView> {
+  return invoke<PluginView>("plugins_copy_to_project", { request });
+}
+
 /** Show the plugin's folder in the file manager. */
 export function revealPlugin(owner: Owner): Promise<void> {
   return invoke<void>("plugins_reveal", { request: { owner } });

@@ -36,6 +36,5 @@ export function useProjectSkills(projectId: string | null, grantId: string | nul
   }, [data, projectId, grantId, refresh]);
   const skills = useMemo(() => data?.rows.filter(row => row.approved) ?? [], [data]);
   const pending = useMemo(() => data?.rows.filter(row => !row.approved) ?? [], [data]);
-  const project = projectId && grantId ? { project_id: projectId, grant_id: grantId } : null;
-  return { hasFolder: Boolean(grantId), project, skills, pending, approve, refresh, error: data?.error ?? false };
+  return { hasFolder: Boolean(grantId), skills, pending, approve, refresh, error: data?.error ?? false };
 }

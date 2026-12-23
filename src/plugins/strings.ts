@@ -228,6 +228,18 @@ const en = {
     moveBody: "Anyone using an older version of NaN Desktop will stop seeing this skill.",
     moveConfirm: "Edit",
   },
+  export: {
+    plugin: "Export",
+    skill: "Export skill",
+    skillOne: (name: string) => `Export the skill ${name}`,
+    saved: "Exported",
+  },
+  copy: {
+    action: "Copy to a project",
+    title: (name: string) => `Copy “${name}” to a project`,
+    none: "You have no other project to copy it to.",
+    submit: "Copy",
+  },
   piece: {
     connector: "Connector",
     skill: (files: number) => (files === 0 ? "Skill" : files === 1 ? "Skill · 1 file" : `Skill · ${files} files`),
@@ -338,6 +350,7 @@ const en = {
     tooLarge: "The plugin is too large. It can take up to 16 MB.",
     secret: (path: string) => `“${path}” seems to contain a password or a key. Remove it and try again.`,
     newer: "It was made with a newer version of the app. Update the app to use it.",
+    destination: "It can't be saved there. Choose another folder or name.",
     readOnly: "The app does not have permission to write in the plugin's folder.",
     projectReadOnly: "The project's folder can't be written to.",
     noFolder: "The project's folder can't be found. Choose it again in the project.",
@@ -570,6 +583,18 @@ const es: typeof en = {
     moveBody: "Quien use una versión anterior de NaN Desktop dejará de ver esta skill.",
     moveConfirm: "Editar",
   },
+  export: {
+    plugin: "Exportar",
+    skill: "Exportar skill",
+    skillOne: (name) => `Exportar la skill ${name}`,
+    saved: "Exportado",
+  },
+  copy: {
+    action: "Copiar a un proyecto",
+    title: (name) => `Copiar «${name}» a un proyecto`,
+    none: "No tienes otro proyecto al que copiarlo.",
+    submit: "Copiar",
+  },
   piece: {
     connector: "Conector",
     skill: (files) => (files === 0 ? "Skill" : files === 1 ? "Skill · 1 archivo" : `Skill · ${files} archivos`),
@@ -684,6 +709,7 @@ const es: typeof en = {
     tooLarge: "El plugin es demasiado grande. Puede ocupar hasta 16 MB.",
     secret: (path) => `Parece que «${path}» contiene una contraseña o una clave. Quítala e inténtalo de nuevo.`,
     newer: "Se hizo con una versión más nueva de la app. Actualiza la app para usarlo.",
+    destination: "No se puede guardar ahí. Elige otra carpeta u otro nombre.",
     readOnly: "La app no tiene permiso para escribir en la carpeta del plugin.",
     projectReadOnly: "No se puede escribir en la carpeta del proyecto.",
     noFolder: "No se encuentra la carpeta del proyecto. Vuelve a elegirla en el proyecto.",

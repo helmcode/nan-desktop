@@ -26,6 +26,8 @@ function invalidText(p: PluginStrings, err: PluginError): string {
       return err.reason === "too_many" ? e.tooManyConnectors : e.generic;
     case "skills":
       return err.reason === "too_many" ? e.tooManySkills : e.generic;
+    case "destination":
+      return e.destination;
     case "source":
       return p.import.source[err.reason === "catalog" || err.reason === "archive" || err.reason === "manifest" ? err.reason : "nothing"];
     default:
