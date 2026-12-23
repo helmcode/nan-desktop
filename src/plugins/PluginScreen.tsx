@@ -1,4 +1,4 @@
-// The screen of one plugin: creating it, its detail or its review. It opens
+// The screen of one plugin: creating it, installing it, its detail or its review. It opens
 // from the Plugins screen and from the page of a project, and goes back to
 // where it was opened.
 
@@ -6,15 +6,19 @@ import { useContext } from "react";
 import "../connectors/connectors.css";
 import "../skills/skills.css";
 import type { Project } from "../projects/store";
+import { AvailableList } from "./AvailableList";
 import { CreatePlugin } from "./CreatePlugin";
 import { LeaveGuardContext } from "./leaveGuard";
 import { PluginDetail } from "./PluginDetail";
 import "./plugins.css";
 import { ReviewPlugin } from "./ReviewPlugin";
+import { usePluginStrings } from "./strings";
 import { keyOf, ownerOf, type Owner, type PluginView } from "./types";
 
 export type PluginRoute =
   | { kind: "create"; project: string | null }
+  /** What can be installed in `project`. */
+  | { kind: "available"; project: string }
   | { kind: "detail"; owner: Owner; authorize: string | null }
   | { kind: "review"; project: string; dir: string };
 
@@ -36,6 +40,7 @@ export function PluginScreen({
   /** Go back, with the plugin that was created, if any. */
   onDone: (created?: PluginView) => void;
 }) {
+  const p = usePluginStrings();
   const guard = useContext(LeaveGuardContext);
   const leave = (): void => onDone();
   return (
@@ -54,6 +59,12 @@ export function PluginScreen({
             onCancel={leave}
             onCreated={onDone}
           />
+        )}
+        {route.kind === "available" && (
+          <>
+            <h1>{p.tabs.available}</h1>
+            <AvailableList plugins={plugins} projects={projects} project={route.project} onRoute={onRoute} />
+          </>
         )}
         {route.kind === "detail" && (
           <PluginDetail

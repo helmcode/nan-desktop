@@ -7,9 +7,11 @@ import { ConnectorMark } from "../connectors/ConnectorMark";
 import { useT } from "../i18n";
 
 export function ServiceList({
+  labels,
   note,
   children,
 }: {
+  labels: { title: string; search: string; noMatch: string };
   /** A remark about a service, if any. */
   note?: (entry: CatalogEntry) => string | null;
   children: (entry: CatalogEntry) => ReactNode;
@@ -22,13 +24,13 @@ export function ServiceList({
       <input
         type="search"
         className="text-input"
-        aria-label={k.search}
-        placeholder={k.search}
+        aria-label={labels.search}
+        placeholder={labels.search}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      {shown.length === 0 && <p className="skill-hint">{k.noMatch}</p>}
-      <ul className="plugin-services" aria-label={k.title}>
+      {shown.length === 0 && <p className="skill-hint">{labels.noMatch}</p>}
+      <ul className="plugin-services" aria-label={labels.title}>
         {shown.map((entry) => {
           const remark = note?.(entry);
           return (

@@ -1,7 +1,11 @@
 import { useI18n } from "../i18n";
 
+/** The same word in every language. */
+export const PLUGINS_TITLE = "Plugins";
+
 const en = {
-  title: "Plugins",
+  title: PLUGINS_TITLE,
+  linkToReview: "Plugins: something to review in this project",
   back: "Back",
   create: "Create plugin",
   loading: "Loading…",
@@ -13,6 +17,29 @@ const en = {
   emptyHint: "Connect a service you already use or create a plugin with your own instructions.",
   created: (name: string, project: string | null) =>
     project === null ? `“${name}” is ready to use in your chats.` : `“${name}” is ready to use in the project “${project}”.`,
+  tabs: { installed: "Installed", available: "Available" },
+  available: {
+    see: "See available plugins",
+    list: { title: "Available plugins", search: "Search plugins", noMatch: "No plugin matches your search." },
+    title: (name: string) => `Install ${name}`,
+    install: "Install",
+    installOne: (name: string) => `Install ${name}`,
+    installInProject: "Install in a project",
+    installOneInProject: (name: string) => `Install ${name} in a project`,
+    installing: "Installing…",
+    installed: "Installed",
+  },
+  menu: {
+    project: "This project",
+    app: "Whole app",
+    manage: "Manage plugins",
+    taken: (project: string) => `“${project}” uses the project's own version.`,
+  },
+  settings: {
+    installed: (count: number) => (count === 1 ? "1 plugin installed" : `${count} plugins installed`),
+    where: (app: number, projects: number) => `${app} in the whole app and ${projects} in projects`,
+    open: "Open Plugins",
+  },
   pieces: (connectors: number, skills: number) =>
     [
       connectors > 0 && (connectors === 1 ? "1 connector" : `${connectors} connectors`),
@@ -198,7 +225,8 @@ const en = {
 };
 
 const es: typeof en = {
-  title: "Plugins",
+  title: PLUGINS_TITLE,
+  linkToReview: "Plugins: hay algo por revisar en este proyecto",
   back: "Volver",
   create: "Crear plugin",
   loading: "Cargando…",
@@ -210,6 +238,33 @@ const es: typeof en = {
   emptyHint: "Conecta un servicio que ya uses o crea un plugin con tus propias instrucciones.",
   created: (name, project) =>
     project === null ? `«${name}» ya se puede usar en tus chats.` : `«${name}» ya se puede usar en el proyecto «${project}».`,
+  tabs: { installed: "Instalados", available: "Disponibles" },
+  available: {
+    see: "Ver disponibles",
+    list: {
+      title: "Plugins disponibles",
+      search: "Buscar plugins",
+      noMatch: "Ningún plugin coincide con tu búsqueda.",
+    },
+    title: (name) => `Instalar ${name}`,
+    install: "Instalar",
+    installOne: (name) => `Instalar ${name}`,
+    installInProject: "Instalar en un proyecto",
+    installOneInProject: (name) => `Instalar ${name} en un proyecto`,
+    installing: "Instalando…",
+    installed: "Instalado",
+  },
+  menu: {
+    project: "Este proyecto",
+    app: "Toda la app",
+    manage: "Gestionar plugins",
+    taken: (project) => `En «${project}» se usa la versión del proyecto.`,
+  },
+  settings: {
+    installed: (count) => (count === 1 ? "1 plugin instalado" : `${count} plugins instalados`),
+    where: (app, projects) => `${app} en toda la app y ${projects} en proyectos`,
+    open: "Abrir Plugins",
+  },
   pieces: (connectors, skills) =>
     [
       connectors > 0 && (connectors === 1 ? "1 conector" : `${connectors} conectores`),

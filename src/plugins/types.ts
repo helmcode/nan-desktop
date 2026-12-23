@@ -16,6 +16,8 @@ export type Owner =
 export type Approval = "new" | "changed" | "approved";
 
 export interface SkillView {
+  /** What a chat picks it by. */
+  id: string | null;
   /** Its folder: unique in the plugin. */
   name: string;
   title: string;
@@ -164,12 +166,21 @@ export function usable(installed: Installed): PluginView[] {
   return [...installed.plugins, ...inProjects.filter((plugin) => plugin.approval === "approved")];
 }
 
-/** How many of the app's plugins work in the project. One of the project
- *  that is on takes the place of the app's with the same folder name. */
-export function countWorking(app: readonly PluginView[], project: readonly PluginView[]): number {
-  const taken = project.filter((plugin) => plugin.enabled && plugin.approval === "approved");
-  const folders = new Set(taken.map((plugin) => plugin.folder));
-  return app.filter((plugin) => plugin.enabled && !folders.has(plugin.folder)).length;
+/** Whether the plugin works, unless another takes its place. */
+export function works(plugin: PluginView): boolean {
+  return plugin.enabled && plugin.approval === "approved";
+}
+
+/** The folder names of the app's plugins whose place in the project is taken:
+ *  one of the project that works goes before the app's of the same name. */
+export function takenBy(project: readonly PluginView[]): Set<string | null> {
+  return new Set(project.filter(works).map((plugin) => plugin.folder));
+}
+
+/** The plugins of the app that work in the project. */
+export function workingIn(app: readonly PluginView[], project: readonly PluginView[]): PluginView[] {
+  const taken = takenBy(project);
+  return app.filter((plugin) => works(plugin) && !taken.has(plugin.folder));
 }
 
 export function pieceCount(plugin: PluginView): number {
@@ -210,13 +221,16 @@ function normalized(url: string): string | null {
   }
 }
 
+/** Whether a connector of the plugin uses the address `url`. */
+export function uses(plugin: PluginView, url: string): boolean {
+  const wanted = normalized(url);
+  return wanted !== null && plugin.connectors.some((connector) => normalized(connector.url) === wanted);
+}
+
 /** The name of a plugin other than `except` that uses the address `url`. */
 export function pluginUsing(url: string, plugins: readonly PluginView[], except: Owner): string | null {
-  const wanted = normalized(url);
-  if (wanted === null) return null;
-  const uses = (plugin: PluginView): boolean =>
-    keyOf(ownerOf(plugin)) !== keyOf(except) && plugin.connectors.some((connector) => normalized(connector.url) === wanted);
-  return plugins.find(uses)?.name ?? null;
+  const other = (plugin: PluginView): boolean => keyOf(ownerOf(plugin)) !== keyOf(except);
+  return plugins.find((plugin) => other(plugin) && uses(plugin, url))?.name ?? null;
 }
 
 /** A field of the create screen. `typed` tells what the user wrote from

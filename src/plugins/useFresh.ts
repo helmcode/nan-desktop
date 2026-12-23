@@ -35,6 +35,7 @@ export function useFresh<T>(read: (() => Promise<T>) | null): Fresh<T> {
   }, [read]);
 
   useEffect(() => {
+    if (!read) return;
     const again = (): void => void refresh();
     again();
     window.addEventListener("focus", again);
@@ -44,7 +45,7 @@ export function useFresh<T>(read: (() => Promise<T>) | null): Fresh<T> {
       window.removeEventListener("focus", again);
       for (const stop of stops) void stop.then((off) => off());
     };
-  }, [refresh]);
+  }, [read, refresh]);
 
   return { value, failed, refresh };
 }

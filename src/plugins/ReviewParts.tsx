@@ -14,9 +14,9 @@ import {
   type PieceChange,
   type Review,
   type ReviewedFile,
+  type ReviewedSkill,
 } from "./review";
 import { usePluginStrings } from "./strings";
-import type { SkillView } from "./types";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -65,7 +65,7 @@ function FileToRead({ file }: { file: ReviewedFile }) {
   );
 }
 
-function SkillToReview({ review, skill }: { review: Review; skill: SkillView }) {
+function SkillToReview({ review, skill }: { review: Review; skill: ReviewedSkill }) {
   const p = usePluginStrings();
   const files = filesOf(review, skill.name);
   return (

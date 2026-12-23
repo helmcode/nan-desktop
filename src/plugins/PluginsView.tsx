@@ -1,24 +1,37 @@
-// The Plugins screen: every installed plugin, one of them, or creating one.
+// The Plugins screen: every installed plugin, those that can be installed,
+// one of them, or creating one.
 
 import { useState } from "react";
 import "../connectors/connectors.css";
 import "../skills/skills.css";
 import { useProjectLibrary } from "../projects/ProjectProvider";
 import type { Project } from "../projects/store";
+import { AvailableList } from "./AvailableList";
 import { InstalledList } from "./InstalledList";
 import { PluginScreen, type PluginRoute } from "./PluginScreen";
 import "./plugins.css";
 import { usePluginStrings } from "./strings";
+import { Tabs } from "./Tabs";
 import { hasPlugins, projectOf, usable, type PluginView } from "./types";
 import { usePlugins } from "./usePlugins";
 
 const NO_PROJECTS: readonly Project[] = [];
 
-export function PluginsView({ onClose, onOpenProject }: { onClose: () => void; onOpenProject: (id: string) => void }) {
+export function PluginsView({
+  initial = null,
+  onClose,
+  onOpenProject,
+}: {
+  /** The screen to start on; without it, the list. */
+  initial?: PluginRoute | null;
+  onClose: () => void;
+  onOpenProject: (id: string) => void;
+}) {
   const p = usePluginStrings();
   const projects = useProjectLibrary()?.projects ?? NO_PROJECTS;
   const { value: installed, failed, refresh } = usePlugins(projects);
-  const [route, setRoute] = useState<PluginRoute | null>(null);
+  const [route, setRoute] = useState(initial);
+  const [tab, setTab] = useState<"installed" | "available">("installed");
   const [created, setCreated] = useState<PluginView | null>(null);
 
   if (route) {
@@ -64,7 +77,12 @@ export function PluginsView({ onClose, onOpenProject }: { onClose: () => void; o
         <div className="plugin-empty">
           <h2>{p.empty}</h2>
           <p>{p.emptyHint}</p>
-          {create}
+          <div className="plugin-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setTab("available")}>
+              {p.available.see}
+            </button>
+            {create}
+          </div>
         </div>
       );
     }
@@ -96,7 +114,29 @@ export function PluginsView({ onClose, onOpenProject }: { onClose: () => void; o
             {p.created(created.name, projectOf(created, projects))}
           </p>
         )}
-        {list()}
+        <Tabs
+          label={p.title}
+          tabs={[
+            { key: "installed", text: p.tabs.installed },
+            { key: "available", text: p.tabs.available },
+          ]}
+          active={tab}
+          onPick={setTab}
+        >
+          {tab === "installed" ? (
+            list()
+          ) : (
+            <AvailableList
+              plugins={installed?.plugins ?? []}
+              projects={projects}
+              project={null}
+              onRoute={(next) => {
+                setTab("installed");
+                setRoute(next);
+              }}
+            />
+          )}
+        </Tabs>
       </div>
     </section>
   );

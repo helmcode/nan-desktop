@@ -7,6 +7,7 @@ import type { Owner, PluginView, SkillView } from "./types";
 
 export function skill(patch: Partial<SkillView> = {}): SkillView {
   return {
+    id: "s1",
     name: "minutes",
     title: "Minutes",
     description: "When a meeting ends",

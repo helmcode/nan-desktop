@@ -159,7 +159,7 @@ export function ConnectorDialog({
           {tab === "custom" ? (
             custom
           ) : (
-            <ServiceList note={(entry) => remark(entry.url)}>
+            <ServiceList labels={t.connectors.catalog} note={(entry) => remark(entry.url)}>
               {(entry) => (
                 <button
                   type="button"

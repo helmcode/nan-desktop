@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { connector } from "../connectors/testData";
 import { en } from "../i18n/en";
 import { plugin, projectPlugin, skill } from "./testData";
-import { countWorking, detailsFrom, NO_DETAILS, ownerOf, pluginUsing, statusOf, usable } from "./types";
+import { detailsFrom, NO_DETAILS, ownerOf, pluginUsing, statusOf, usable, workingIn } from "./types";
 
 const about = en.connectors.catalog.about;
 const ready = connector();
@@ -71,6 +71,8 @@ describe("pluginUsing", () => {
   });
 });
 
+const count = (...lists: Parameters<typeof workingIn>) => workingIn(...lists).length;
+
 describe("the plugins that work", () => {
   it("leaves out those of a project that are not approved", () => {
     const [app, approved, waiting] = [plugin(), projectPlugin(), projectPlugin({ dir: "two", approval: "new" })];
@@ -80,9 +82,9 @@ describe("the plugins that work", () => {
 
   it("counts those of the app that one of the project does not replace", () => {
     const app = [plugin(), plugin({ id: "p2", folder: "docs" }), plugin({ id: "p3", folder: "old", enabled: false })];
-    expect(countWorking(app, [])).toBe(2);
-    expect(countWorking(app, [projectPlugin()])).toBe(1);
-    expect(countWorking(app, [projectPlugin({ enabled: false })])).toBe(2);
-    expect(countWorking(app, [projectPlugin({ approval: "changed" })])).toBe(2);
+    expect(count(app, [])).toBe(2);
+    expect(count(app, [projectPlugin()])).toBe(1);
+    expect(count(app, [projectPlugin({ enabled: false })])).toBe(2);
+    expect(count(app, [projectPlugin({ approval: "changed" })])).toBe(2);
   });
 });

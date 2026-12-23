@@ -1,13 +1,14 @@
 // The plugins in the page of a project, and the screens of one of them,
 // which take the place of the page.
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { IconPlus } from "../icons";
 import type { Project } from "../projects/store";
+import { AddPlugin } from "./AddPlugin";
 import { PluginScreen, type PluginRoute } from "./PluginScreen";
 import { ProjectRows } from "./ProjectRows";
 import { usePluginStrings } from "./strings";
-import { countWorking, projectOf, usable, type PluginView } from "./types";
+import { projectOf, usable, workingIn, type PluginView } from "./types";
 import { usePlugins } from "./usePlugins";
 
 /** The screen `route`, opened from the page of `project`. */
@@ -54,9 +55,10 @@ export function ProjectPlugins({
 }) {
   const p = usePluginStrings();
   const s = p.project;
+  const [adding, setAdding] = useState(false);
   const { value: installed, failed, refresh } = usePlugins(useMemo(() => [project], [project]));
   const listed = installed?.projects.find((one) => one.project === project.id);
-  const working = installed ? countWorking(installed.plugins, listed?.plugins ?? []) : 0;
+  const working = installed ? workingIn(installed.plugins, listed?.plugins ?? []).length : 0;
   return (
     <section className="plugin-section" aria-label={s.title}>
       <div className="plugin-head">
@@ -65,13 +67,14 @@ export function ProjectPlugins({
           type="button"
           className="btn btn-secondary btn-sm"
           disabled={!project.folderGrantId}
-          onClick={() => onRoute({ kind: "create", project: project.id })}
+          onClick={() => setAdding(true)}
         >
           <IconPlus size={14} />
           {s.add}
         </button>
       </div>
       {!project.folderGrantId && <p>{p.destination.noFolder}</p>}
+      {adding && <AddPlugin project={project.id} onRoute={onRoute} onClose={() => setAdding(false)} />}
       {created && (
         <p className="skills-notice" role="status">
           {p.created(created.name, projectOf(created, projects))}

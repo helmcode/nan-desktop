@@ -46,6 +46,9 @@ export interface Changes {
   files: FileChange[];
 }
 
+/** A skill as its files have it. */
+export type ReviewedSkill = Omit<SkillView, "id">;
+
 export interface Review {
   dir: string;
   /** To send back to approve exactly this. */
@@ -54,7 +57,7 @@ export interface Review {
   name: string;
   description: string | null;
   connectors: Record<string, ConnectorSpec>;
-  skills: SkillView[];
+  skills: ReviewedSkill[];
   files: ReviewedFile[];
   /** Null shows the whole plugin, as the first time. */
   changes: Changes | null;
