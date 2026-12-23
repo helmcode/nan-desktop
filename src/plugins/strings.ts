@@ -20,6 +20,7 @@ const en = {
   migrated: "Your connectors and skills are now plugins. They keep working the same.",
   empty: "You have no plugins yet",
   emptyHint: "Connect a service you already use or create a plugin with your own instructions.",
+  closeDialog: { title: "Close without saving?", body: "What you have written will be lost.", confirm: "Close" },
   created: (name: string, project: string | null) =>
     project === null ? `“${name}” is ready to use in your chats.` : `“${name}” is ready to use in the project “${project}”.`,
   tabs: { installed: "Installed", available: "Available" },
@@ -349,7 +350,7 @@ const en = {
     tooManySkills: "A plugin can have at most 20 skills.",
     tooLarge: "The plugin is too large. It can take up to 16 MB.",
     secret: (path: string) => `“${path}” seems to contain a password or a key. Remove it and try again.`,
-    newer: "It was made with a newer version of the app. Update the app to use it.",
+    newer: "This plugin needs a newer version of NaN Desktop.",
     destination: "It can't be saved there. Choose another folder or name.",
     readOnly: "The app does not have permission to write in the plugin's folder.",
     projectReadOnly: "The project's folder can't be written to.",
@@ -372,6 +373,7 @@ const es: typeof en = {
   migrated: "Tus conectores y skills ahora son plugins. Siguen funcionando igual.",
   empty: "Aún no tienes plugins",
   emptyHint: "Conecta un servicio que ya uses o crea un plugin con tus propias instrucciones.",
+  closeDialog: { title: "¿Cerrar sin guardar?", body: "Se perderá lo que has escrito.", confirm: "Cerrar" },
   created: (name, project) =>
     project === null ? `«${name}» ya se puede usar en tus chats.` : `«${name}» ya se puede usar en el proyecto «${project}».`,
   tabs: { installed: "Instalados", available: "Disponibles" },
@@ -708,7 +710,7 @@ const es: typeof en = {
     tooManySkills: "Un plugin puede tener como máximo 20 skills.",
     tooLarge: "El plugin es demasiado grande. Puede ocupar hasta 16 MB.",
     secret: (path) => `Parece que «${path}» contiene una contraseña o una clave. Quítala e inténtalo de nuevo.`,
-    newer: "Se hizo con una versión más nueva de la app. Actualiza la app para usarlo.",
+    newer: "Este plugin necesita una versión más reciente de NaN Desktop.",
     destination: "No se puede guardar ahí. Elige otra carpeta u otro nombre.",
     readOnly: "La app no tiene permiso para escribir en la carpeta del plugin.",
     projectReadOnly: "No se puede escribir en la carpeta del proyecto.",

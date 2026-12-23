@@ -11,7 +11,7 @@ import { Confirm } from "./Confirm";
 import { CopyDialog } from "./CopyDialog";
 import { DetailsFields } from "./DetailsFields";
 import { Editable } from "./Editable";
-import { pluginErrorText, reviewReason } from "./errors";
+import { isStale, pluginErrorText, reviewReason } from "./errors";
 import { ExportButton } from "./ExportButton";
 import { PluginPieces } from "./PluginPieces";
 import { StatusText } from "./StatusText";
@@ -51,7 +51,14 @@ export function PluginDetail({
   const t = useT();
   const p = usePluginStrings();
   const { value: plugin, failed, refresh } = useFresh(useMemo(() => () => getPlugin(owner), [owner]));
-  const [editing, setEditing] = useState<{ base: string | null; name: string; description: string } | null>(null);
+  /** `stale`: the user was told that the plugin changed, so saving again
+   *  starts from the version on screen. */
+  const [editing, setEditing] = useState<{
+    base: string | null;
+    stale?: boolean;
+    name: string;
+    description: string;
+  } | null>(null);
   /** The version that the user was asked whether to delete. */
   const [deleting, setDeleting] = useState<{ base: string | null } | null>(null);
   /** The version that is being copied to a project. */
@@ -88,10 +95,18 @@ export function PluginDetail({
 
   const save = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!editing || editing.base === null) return;
-    const { base } = editing;
+    const base = editing?.stale ? plugin.base : editing?.base;
+    if (!editing || !base) return;
     const details = { name: editing.name.trim(), description: editing.description.trim() };
-    if (await run(() => updatePlugin({ owner, base, ...details }))) setEditing(null);
+    const saved = await run(async () => {
+      try {
+        await updatePlugin({ owner, base, ...details });
+      } catch (err) {
+        if (isStale(err)) setEditing({ ...editing, stale: true });
+        throw err;
+      }
+    });
+    if (saved) setEditing(null);
     await refresh();
   };
 
@@ -205,6 +220,7 @@ export function PluginDetail({
           refresh={refresh}
           authorizeFirst={authorize}
           agree={agree}
+          onRemoveLast={() => setDeleting({ base: plugin.base })}
           onUse={works(plugin) ? (skill) => onUse(plugin, skill) : undefined}
         />
       </Editable>

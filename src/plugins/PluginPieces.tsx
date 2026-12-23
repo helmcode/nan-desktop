@@ -10,7 +10,7 @@ import { IconPlus } from "../icons";
 import { Confirm } from "./Confirm";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { ConnectorPiece } from "./ConnectorPiece";
-import { pluginErrorText } from "./errors";
+import { isStale, pluginErrorText } from "./errors";
 import { ExportButton } from "./ExportButton";
 import { SkillDialog, type UnsavedText } from "./SkillDialog";
 import { SkillPiece } from "./SkillPiece";
@@ -19,8 +19,9 @@ import { ownerOf, pieceCount, pluginUsing, type Piece, type PluginView, type Ski
 import { usePieces } from "./usePieces";
 
 /** What a dialog is open for. `base` is the version of the plugin it shows,
- *  which stays the same if the plugin changes meanwhile. */
-type Open = { base: string | null } & (
+ *  which stays the same if the plugin changes meanwhile. Once the user is
+ *  told of the change, saving again starts from the version on screen. */
+type Open = { base: string | null; stale?: boolean } & (
   | { kind: "connector"; edited: ConnectorView | null; needsClient: boolean }
   | { kind: "skill"; edited: SkillView | null; text?: UnsavedText }
 );
@@ -33,6 +34,7 @@ export function PluginPieces({
   agree = (edit) => edit(),
   text = null,
   onUse,
+  onRemoveLast,
 }: {
   plugin: PluginView;
   /** The installed plugins, to tell when an address is repeated. */
@@ -46,6 +48,9 @@ export function PluginPieces({
   text?: UnsavedText | null;
   /** Use a skill, by its id, in a new chat. Not given while it can't be. */
   onUse?: (skill: string) => void;
+  /** Offer to delete the plugin, which cannot stay without pieces. A plugin
+   *  being created can. */
+  onRemoveLast?: () => void;
 }) {
   const t = useT();
   const p = usePluginStrings();
@@ -57,7 +62,6 @@ export function PluginPieces({
   const { base } = plugin;
   const errorText = (err: unknown): string => pluginErrorText(t, p, err, plugin.scope);
   const installed = plugin.scope !== "draft";
-  const removable = !installed || pieceCount(plugin) > 1;
 
   const authorize = async (id: string): Promise<void> => {
     if (await pieces.authorize(id)) setClientless(id);
@@ -72,8 +76,19 @@ export function PluginPieces({
     if (authorizeFirst !== null) void authorize(authorizeFirst);
   });
 
+  /** Run `save` with the version that the open dialog starts from. */
+  const from = async <T,>(save: (base: string | null) => Promise<T>): Promise<T> => {
+    try {
+      return await save(open?.stale ? base : (open?.base ?? null));
+    } catch (err) {
+      if (isStale(err)) setOpen((prev) => prev && { ...prev, stale: true });
+      throw err;
+    }
+  };
+
   const remove = (piece: Piece, name: string): void => {
-    if (installed) setRemoving({ base, piece, name });
+    if (onRemoveLast && pieceCount(plugin) === 1) onRemoveLast();
+    else if (installed) setRemoving({ base, piece, name });
     else void pieces.remove(base, piece);
   };
 
@@ -89,7 +104,7 @@ export function PluginPieces({
       onCancelAuthorization={pieces.cancelAuthorization}
       onChange={(change) => void pieces.change(change)}
       onEdit={() => agree(() => setOpen({ base, kind: "connector", edited: connector, needsClient: false }))}
-      onRemove={removable ? () => remove({ kind: "connector", id: connector.id }, connector.name) : undefined}
+      onRemove={() => remove({ kind: "connector", id: connector.id }, connector.name)}
     />
   ));
   const skills = plugin.skills.map((skill) => (
@@ -100,7 +115,7 @@ export function PluginPieces({
       onUse={onUse && skill.id !== null ? onUse.bind(null, skill.id) : undefined}
       exporting={installed && <ExportButton plugin={plugin} skill={skill} />}
       onEdit={() => agree(() => setOpen({ base, kind: "skill", edited: skill }))}
-      onRemove={removable ? () => remove({ kind: "skill", name: skill.name }, skill.title) : undefined}
+      onRemove={() => remove({ kind: "skill", name: skill.name }, skill.title)}
     />
   ));
   const list = (label: string, rows: ReactNode[]) =>
@@ -163,7 +178,7 @@ export function PluginPieces({
           needsClient={open.needsClient}
           others={plugin.connectors.filter((other) => other.id !== edited?.id).map((other) => other.name)}
           usedBy={(url) => pluginUsing(url, plugins, ownerOf(plugin))}
-          onSave={(form, force) => pieces.saveConnector(open.base, form, force)}
+          onSave={(form, force) => from((version) => pieces.saveConnector(version, form, force))}
           onSaved={(id, needsAuthorization) => {
             setOpen(null);
             if (needsAuthorization) void authorize(id);
@@ -176,7 +191,7 @@ export function PluginPieces({
         <SkillDialog
           skill={open.edited}
           text={open.text}
-          onSave={(skill) => pieces.saveSkill(open.base, skill)}
+          onSave={(skill) => from((version) => pieces.saveSkill(version, skill))}
           errorText={errorText}
           onClose={() => setOpen(null)}
         />

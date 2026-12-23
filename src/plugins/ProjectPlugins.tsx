@@ -86,9 +86,16 @@ export function ProjectPlugins({
         </p>
       )}
       {failed && (
-        <p className="inline-error" role="alert">
-          {p.loadFailed}
-        </p>
+        <>
+          <p className="inline-error" role="alert">
+            {p.loadFailed}
+          </p>
+          <div className="plugin-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => void refresh()}>
+              {p.tryAgain}
+            </button>
+          </div>
+        </>
       )}
       {!installed && !failed && <p role="status">{p.loading}</p>}
       {listed && <ProjectRows label={s.title} listed={listed} refresh={refresh} onRoute={onRoute} />}

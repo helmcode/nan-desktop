@@ -49,6 +49,14 @@ export function SkillDialog({
   const picker = useRef<HTMLInputElement | null>(null);
   const kept = (skill?.files ?? []).map((file) => file.path).filter((path) => !removed.includes(path));
 
+  /** A text that comes from a chat is nowhere else. */
+  const written =
+    text !== undefined ||
+    added.length + removed.length > 0 ||
+    title !== (skill?.title ?? "") ||
+    description !== (skill?.description ?? "") ||
+    instructions !== (skill?.instructions ?? "");
+
   const save = async (request: SkillRequest): Promise<void> => {
     setSaving(true);
     setError(null);
@@ -170,13 +178,13 @@ export function SkillDialog({
 
   if (skill) {
     return (
-      <Dialog title={s.editTitle} busy={saving} onClose={onClose}>
+      <Dialog title={s.editTitle} busy={saving} written={written} onClose={onClose}>
         {write}
       </Dialog>
     );
   }
   return (
-    <Dialog title={s.addTitle} busy={saving} onClose={onClose}>
+    <Dialog title={s.addTitle} busy={saving} written={written} onClose={onClose}>
       <Tabs
         label={s.addTitle}
         tabs={[

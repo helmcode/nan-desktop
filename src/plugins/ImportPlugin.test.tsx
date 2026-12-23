@@ -163,7 +163,7 @@ describe("importing a plugin", () => {
   it.each([
     [{ code: "invalid", field: "source", reason: "catalog" }, "Esto es un catálogo de plugins. Elige la carpeta de uno."],
     [{ code: "invalid", field: "source", reason: "nothing" }, "No hemos encontrado ningún plugin aquí."],
-    [{ code: "newer_format" }, "Se hizo con una versión más nueva de la app. Actualiza la app para usarlo."],
+    [{ code: "newer_format" }, "Este plugin necesita una versión más reciente de NaN Desktop."],
     [{ code: "path_invalid", path: "a:b" }, "«a:b» no puede formar parte de un plugin."],
     [{ code: "path_invalid", path: "a\u202eb" }, "«a[U+202E]b» no puede formar parte de un plugin."],
   ])("says why it cannot be read: %o", async (error, text) => {

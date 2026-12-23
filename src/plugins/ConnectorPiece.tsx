@@ -32,7 +32,7 @@ export function ConnectorPiece({
   onChange: (change: Change) => void;
   onEdit: () => void;
   /** Not given for the only piece of an installed plugin. */
-  onRemove?: () => void;
+  onRemove: () => void;
 }) {
   const c = useT().connectors;
   const p = usePluginStrings();

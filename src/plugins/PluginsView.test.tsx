@@ -205,6 +205,26 @@ describe("an installed plugin", () => {
     await waitFor(() => expect(invokedWith(command)[0]?.request).toMatchObject({ base: "b1" }));
   });
 
+  it.each([
+    ["the details", "plugins_update", () => click("Editar"), () => click("Guardar")],
+    ["a skill", "plugins_skill_save", () => click("Editar Minutes"), save],
+  ])("saves %s over the change once the user was told of it", async (_, command, begin, end) => {
+    const refuse = () => {
+      throw { code: "stale" };
+    };
+    const core = fakeCore({ plugins: [plugin()] }, { [command]: refuse });
+    await openDetail();
+    begin();
+    core.plugins = [plugin({ base: "b2" })];
+    end();
+    await screen.findByText("El plugin ha cambiado. Revísalo otra vez.");
+    await waitFor(() => {
+      end();
+      expect(invokedWith(command).at(-1)?.request).toMatchObject({ base: "b2" });
+    });
+    expect(invokedWith(command)[0]?.request).toMatchObject({ base: "b1" });
+  });
+
   it("does not let the pieces change while the details are being edited", async () => {
     fakeCore({ plugins: [plugin()] });
     await openDetail();
@@ -236,14 +256,41 @@ describe("an installed plugin", () => {
     expect(text.matches(":disabled")).toBe(false);
   });
 
-  it("asks before removing a piece, and never offers to remove the last one", async () => {
+  it("asks before removing a piece, and offers to delete the plugin instead of removing the last one", async () => {
     const core = fakeCore({ plugins: [plugin()] });
     await openDetail();
     click("Quitar Minutes");
     expect(core.plugins[0].skills).toHaveLength(1);
     confirm("Quitar");
     await waitFor(() => expect(core.plugins[0].skills).toEqual([]));
-    await waitFor(() => expect(screen.queryByRole("button", { name: /^Quitar/ })).toBeNull());
+    await waitFor(() => expect(button("Quitar Docs").disabled).toBe(false));
+    click("Quitar Docs");
+    expect(core.plugins[0].connectors).toHaveLength(1);
+    confirm("Eliminar");
+    await waitFor(() => expect(core.plugins).toEqual([]));
+    expect(invokedWith("plugins_piece_remove")).toHaveLength(1);
+  });
+
+  it.each([
+    ["the skill", "Editar Minutes", "Instrucciones"],
+    ["the connector", "Editar Docs", "Nombre"],
+  ])("asks before closing the dialog of %s with something written", async (_, edit, field) => {
+    fakeCore({ plugins: [plugin({ connectors: [connector({ id: "c1", name: "Docs" })] })] });
+    await openDetail();
+    const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    click(edit);
+    escape();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    click(edit);
+    const box = () => within(screen.getByRole("dialog")).getByLabelText<HTMLInputElement>(field);
+    fireEvent.change(box(), { target: { value: "Mine" } });
+    escape();
+    expect(screen.getByRole("alertdialog", { name: "¿Cerrar sin guardar?" })).toBeTruthy();
+    confirm("Cancelar");
+    expect(box().value).toBe("Mine");
+    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Cancelar" })[0]);
+    confirm("Cerrar");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("switches a tool by name, and not while the plugin is off", async () => {

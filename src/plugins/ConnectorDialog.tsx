@@ -5,7 +5,7 @@
 import { useState, type FormEvent } from "react";
 import { catalogForm, type CatalogEntry } from "../connectors/catalog";
 import { ConnectorFields } from "../connectors/ConnectorFields";
-import { checkForm, EMPTY_FORM, type ConnectorForm, type Invalid, type TestResult } from "../connectors/types";
+import { checkForm, EMPTY_FORM, toDraft, type ConnectorForm, type Invalid, type TestResult } from "../connectors/types";
 import { useT } from "../i18n";
 import { Dialog } from "./Dialog";
 import { Editable } from "./Editable";
@@ -52,6 +52,7 @@ export function ConnectorDialog({
   const [failure, setFailure] = useState<Failure | null>(null);
   const [saving, setSaving] = useState(false);
   const adding = initial === null;
+  const written = JSON.stringify(toDraft(form)) !== JSON.stringify(toDraft(initial ?? EMPTY_FORM));
 
   const save = async (next: ConnectorForm, force: boolean): Promise<void> => {
     const problems = checkForm(next, others);
@@ -144,7 +145,7 @@ export function ConnectorDialog({
   );
 
   return (
-    <Dialog title={adding ? s.addTitle : s.editTitle} busy={saving} onClose={onClose}>
+    <Dialog title={adding ? s.addTitle : s.editTitle} busy={saving} written={written} onClose={onClose}>
       {adding ? (
         <Tabs
           label={s.addTitle}

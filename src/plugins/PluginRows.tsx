@@ -42,6 +42,8 @@ export function PluginRows({
   const t = useT();
   const p = usePluginStrings();
   const [failure, setFailure] = useState<{ error: unknown; scope: Owner["scope"] } | null>(null);
+  /** The plugin whose switch is being saved. */
+  const [switching, setSwitching] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Damaged | null>(null);
 
   const run = async ({ scope }: Owner, job: Promise<void>): Promise<void> => {
@@ -106,7 +108,11 @@ export function PluginRows({
             <Switch
               label={p.use(plugin.name)}
               checked={plugin.enabled}
-              onChange={(enabled) => void run(owner, setPluginEnabled(owner, enabled))}
+              disabled={switching === keyOf(owner)}
+              onChange={(enabled) => {
+                setSwitching(keyOf(owner));
+                void run(owner, setPluginEnabled(owner, enabled)).then(() => setSwitching(null));
+              }}
             />
           )}
         </div>
