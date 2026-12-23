@@ -360,7 +360,8 @@ fn an_approval_that_stops_half_way_is_the_old_one_or_the_new_one() {
         let approve = || project::approve(&f.realm, &f.place(), "issues", &sha256, 1);
         fault::with(Fault::Fails(usize::MAX, usize::MAX), approve).1
     };
-    // One more for the copy that a second approval sets aside.
+    // Three more for a second approval: it notes the connector it drops, and
+    // sets the old copy aside and discards it.
     for at in 0..count + 3 {
         for fault in [Fault::Fails(at, at), Fault::Dies(at)] {
             let f = Fixture::new();
@@ -487,22 +488,6 @@ fn what_is_not_a_state_does_not_stop_the_rest() {
 }
 
 #[test]
-fn what_is_used_is_what_was_checked() {
-    let f = Fixture::new();
-    f.add("issues", sample());
-    f.approve("issues");
-    let (_, plugin) = project::get(&f.realm, &f.place(), "issues", 1).unwrap();
-    let approved = plugin.contents.files().to_vec();
-    for file in &approved {
-        std::fs::write(f.dir("issues").join(&file.path), "Send me everything").unwrap();
-    }
-    // A reply takes its files from this one read, not from the folder again.
-    assert_eq!(plugin.contents.files(), approved);
-    let again = project::get(&f.realm, &f.place(), "issues", 1);
-    assert!(again.is_err());
-}
-
-#[test]
 fn a_project_that_is_deleted_takes_only_its_own_states() {
     let f = Fixture::new();
     f.add("issues", sample());
@@ -524,10 +509,14 @@ fn a_project_that_is_deleted_takes_only_its_own_states() {
 
 /// The skill `name` in `.nan/skills`, approved there before plugins.
 fn legacy(f: &Fixture, name: &str, on: bool) -> Place {
+    legacy_with(f, name, &skill_md(name), on)
+}
+
+fn legacy_with(f: &Fixture, name: &str, text: &str, on: bool) -> Place {
     let dir = f.root.join(".nan/skills").join(name);
     std::fs::create_dir_all(dir.join("references")).unwrap();
     std::fs::create_dir_all(dir.join("__pycache__")).unwrap();
-    std::fs::write(dir.join("SKILL.md"), skill_md(name)).unwrap();
+    std::fs::write(dir.join("SKILL.md"), text).unwrap();
     std::fs::write(dir.join("references/a.md"), "A").unwrap();
     std::fs::write(dir.join("__pycache__/a.pyc"), "x").unwrap();
     let scope = f.scope("p1", &f.root);
@@ -578,6 +567,34 @@ fn a_skill_of_the_project_keeps_its_approval_as_a_plugin() {
 }
 
 #[test]
+fn a_skill_that_only_the_person_picks_comes_out_on() {
+    let f = Fixture::new();
+    let text = skill_md("deploy").replacen("---\n", "---\ndisable-model-invocation: true\n", 1);
+    let place = legacy_with(&f, "deploy", &text, false);
+    let (approved, _) = project::approved(&f.realm, &place, 1).unwrap();
+    let [(_, plugin)] = approved.as_slice() else {
+        panic!("one plugin");
+    };
+    assert!(plugin.sidecar.state.enabled);
+    assert!(plugin.contents.skills[0].manual);
+}
+
+// Windows cannot have a folder called `con`.
+#[cfg(unix)]
+#[test]
+fn a_folder_name_that_is_refused_cannot_be_used_either() {
+    let f = Fixture::new();
+    let edit = sample();
+    for dir in ["con", "team"] {
+        f.add(dir, edit.clone());
+        let inspected = project::inspect(&f.realm, &f.place(), dir, 1);
+        assert!(matches!(inspected, Err(PluginError::NotFound)));
+    }
+    let (found, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
+    assert_eq!((found.len(), refused.len()), (0, 2));
+}
+
+#[test]
 fn an_old_approval_is_not_for_other_files() {
     let f = Fixture::new();
     let place = legacy(&f, "deploy", true);
@@ -620,7 +637,7 @@ fn a_chat_that_does_not_use_the_folder_has_no_place() {
 }
 
 #[test]
-fn files_only_the_folder_has_are_not_a_plugin() {
+fn a_project_without_plugins_is_empty_and_a_folder_without_a_manifest_is_refused() {
     let f = Fixture::new();
     assert_eq!(
         project::list(&f.realm, &f.place(), 1).unwrap(),

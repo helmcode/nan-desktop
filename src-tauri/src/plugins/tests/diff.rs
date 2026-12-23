@@ -8,8 +8,7 @@ fn build(edit: Edit) -> Contents {
     edit.build(Audience::Shared).unwrap()
 }
 
-/// [`sample`] with a binary file, a file the app does not use and the skill
-/// `ship`.
+/// [`sample`] with a binary file and the skill `ship`.
 fn before() -> Edit {
     let mut edit = sample();
     edit.set_skill(

@@ -39,7 +39,7 @@ pub(super) const SIDECAR_DIR: &str = ".nan";
 /// how the team's skills are named.
 pub(super) const RESERVED_DIR: &str = "team";
 
-pub(super) const MAX_SIDECAR_BYTES: usize = 1024 * 1024;
+const MAX_SIDECAR_BYTES: usize = 1024 * 1024;
 
 /// What a file of the sidecars folder is, by its extension.
 const SIDECAR: &str = "json";
@@ -258,29 +258,44 @@ fn damaged() -> PluginError {
     invalid(SIDECAR_DIR, "invalid")
 }
 
-fn read_json<T: DeserializeOwned>(plugins: &Path, id: &str, kind: &str) -> Result<T, PluginError> {
-    let rel = format!("{SIDECAR_DIR}/{id}.{kind}");
-    let raw = disk::read(&personal_path(plugins, id, kind)?, MAX_SIDECAR_BYTES, &rel)?;
-    serde_json::from_slice(&raw).map_err(|_| damaged())
+/// Read the file `path`, which `rel` names in errors.
+pub(super) fn read_json<T: DeserializeOwned>(path: &Path, rel: &str) -> Result<T, PluginError> {
+    let raw = disk::read(path, MAX_SIDECAR_BYTES, rel)?;
+    serde_json::from_slice(&raw).map_err(|_| invalid(rel, "invalid"))
 }
 
-fn write_json(
+/// Write the file `path`, which `rel` names in errors.
+pub(super) fn write_json(
+    path: &Path,
+    rel: &str,
+    value: &impl Serialize,
+) -> Result<(), PluginError> {
+    let raw = serde_json::to_vec_pretty(value).map_err(|_| PluginError::Io)?;
+    if raw.len() > MAX_SIDECAR_BYTES {
+        return Err(PluginError::TooLarge { path: rel.into() });
+    }
+    Ok(disk::write(path, &raw)?)
+}
+
+fn read_personal<T: DeserializeOwned>(
+    plugins: &Path,
+    id: &str,
+    kind: &str,
+) -> Result<T, PluginError> {
+    read_json(&personal_path(plugins, id, kind)?, SIDECAR_DIR)
+}
+
+fn write_personal(
     plugins: &Path,
     id: &str,
     kind: &str,
     value: &impl Serialize,
 ) -> Result<(), PluginError> {
-    let raw = serde_json::to_vec_pretty(value).map_err(|_| PluginError::Io)?;
-    if raw.len() > MAX_SIDECAR_BYTES {
-        return Err(PluginError::TooLarge {
-            path: format!("{SIDECAR_DIR}/{id}.{kind}"),
-        });
-    }
-    Ok(disk::write(&personal_path(plugins, id, kind)?, &raw)?)
+    write_json(&personal_path(plugins, id, kind)?, SIDECAR_DIR, value)
 }
 
 fn read_sidecar(plugins: &Path, id: &str) -> Result<Sidecar, PluginError> {
-    let sidecar: Sidecar = read_json(plugins, id, SIDECAR)?;
+    let sidecar: Sidecar = read_personal(plugins, id, SIDECAR)?;
     if sidecar.id != id || !is_valid_name(&sidecar.dir) || !sidecar.state.has_valid_ids() {
         return Err(damaged());
     }
@@ -288,7 +303,7 @@ fn read_sidecar(plugins: &Path, id: &str) -> Result<Sidecar, PluginError> {
 }
 
 fn write_sidecar(plugins: &Path, sidecar: &Sidecar) -> Result<(), PluginError> {
-    write_json(plugins, &sidecar.id, SIDECAR, sidecar)
+    write_personal(plugins, &sidecar.id, SIDECAR, sidecar)
 }
 
 /// The ids with a file of `kind`, readable or not, sorted: of connectors for
@@ -319,7 +334,7 @@ pub(super) fn open(plugins: &Path) -> Result<disk::Lock, PluginError> {
 fn recover(plugins: &Path) -> Result<(), PluginError> {
     remove_unfinished_files(&plugins.join(SIDECAR_DIR));
     for id in ids_of(plugins, NEXT) {
-        if let Ok(next) = read_json::<Next>(plugins, &id, NEXT)
+        if let Ok(next) = read_personal::<Next>(plugins, &id, NEXT)
             && next.sidecar.id == id
             && is_valid_name(&next.sidecar.dir)
             && next.is_placed(plugins)
@@ -331,7 +346,7 @@ fn recover(plugins: &Path) -> Result<(), PluginError> {
     // A damaged sidecar may be the one that names a folder.
     let sidecars = sidecars(plugins);
     for id in ids_of(plugins, GONE) {
-        if let Ok(sidecar) = read_json::<Sidecar>(plugins, &id, GONE)
+        if let Ok(sidecar) = read_personal::<Sidecar>(plugins, &id, GONE)
             && is_valid_name(&sidecar.dir)
         {
             let Ok(sidecars) = &sidecars else { continue };
@@ -391,16 +406,15 @@ pub(super) fn note(
         .collect();
     for state in state.connectors.values() {
         if !kept.contains(state.id.as_str()) {
-            write_json(plugins, &state.id, FORGET, &state.spec)?;
+            write_personal(plugins, &state.id, FORGET, &state.spec)?;
         }
     }
     Ok(())
 }
 
 /// Pass every noted connector that no plugin, of the app or of a project, has
-/// to `forget`, which deletes
-/// its credentials. The ones it refuses, whatever it deleted of them, are
-/// tried again the next time.
+/// to `forget`, which deletes its credentials. The ones it refuses, whatever
+/// it deleted of them, are tried again the next time.
 pub fn sweep(
     plugins: &Path,
     mut forget: impl FnMut(&ConnectorDef) -> Result<(), PluginError>,
@@ -417,7 +431,7 @@ pub fn sweep(
         .collect();
     for id in ids_of(plugins, FORGET) {
         if !owned.contains(id.as_str())
-            && let Ok(spec) = read_json::<ConnectorSpec>(plugins, &id, FORGET)
+            && let Ok(spec) = read_personal::<ConnectorSpec>(plugins, &id, FORGET)
             && forget(&spec.to_def(&id, true)).is_err()
         {
             continue;
@@ -442,7 +456,7 @@ fn transact(
         hash: hash.to_owned(),
         sidecar: sidecar.clone(),
     };
-    write_json(plugins, &sidecar.id, NEXT, &next)?;
+    write_personal(plugins, &sidecar.id, NEXT, &next)?;
     let written = write();
     if written.is_err() && base != Some(hash) && next.is_placed(plugins) {
         // The folder could not go back: the next `recover` finishes the write.

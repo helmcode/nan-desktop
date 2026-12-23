@@ -104,6 +104,13 @@ impl Edit {
     }
 }
 
+/// The skill folder that the file `path` of a plugin is in, and its path there.
+pub(super) fn split_skill_path(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix(SKILLS_DIR)?
+        .strip_prefix('/')?
+        .split_once('/')
+}
+
 impl Contents {
     /// Read the folder `root`.
     pub fn read(root: &Path, audience: Audience) -> Result<Self, PluginError> {
@@ -126,9 +133,7 @@ impl Contents {
         }
         let mut by_skill: BTreeMap<String, Vec<BundleFile>> = BTreeMap::new();
         for file in &files {
-            let inside = file.path.strip_prefix(SKILLS_DIR);
-            let inside = inside.and_then(|rest| rest.strip_prefix('/'));
-            if let Some((name, path)) = inside.and_then(|rest| rest.split_once('/')) {
+            if let Some((name, path)) = split_skill_path(&file.path) {
                 by_skill
                     .entry(name.to_owned())
                     .or_default()

@@ -101,10 +101,10 @@ pub enum Origin {
 
 impl Origin {
     fn parent(self, root: &Path) -> PathBuf {
-        root.join(".nan").join(match self {
-            Self::Plugins => "plugins",
-            Self::Skills => SKILLS_DIR,
-        })
+        match self {
+            Self::Plugins => root.join(".nan").join("plugins"),
+            Self::Skills => legacy::skills_dir(root),
+        }
     }
 }
 
@@ -182,13 +182,23 @@ pub struct Refused {
 
 // ------------------------------------------------------------ the folder --
 
-/// The names in the folder of `origin`, sorted, with what makes one unusable.
-fn names(root: &Path, origin: Origin) -> Result<Vec<Result<String, Refused>>, PluginError> {
+/// Whether `dir` can be the folder name of a plugin.
+fn check_dir(dir: &str) -> Result<(), PluginError> {
+    if !is_valid_name(dir) || !layout::is_valid_segment(dir) {
+        return Err(PluginError::PathInvalid { path: dir.into() });
+    }
+    if dir == RESERVED_DIR {
+        return Err(invalid("dir", "reserved"));
+    }
+    Ok(())
+}
+
+/// The name of a folder, with what makes it unusable.
+type Name = (String, Result<(), PluginError>);
+
+/// The names in the folder of `origin`, sorted.
+fn names(root: &Path, origin: Origin) -> Result<Vec<Name>, PluginError> {
     let parent = origin.parent(root);
-    let refused = |dir: String| {
-        let reason = PluginError::PathInvalid { path: dir.clone() };
-        Refused { dir, reason }
-    };
     grants::reject_symlink_components(&parent).map_err(|_| PluginError::PathInvalid {
         path: ".nan".into(),
     })?;
@@ -206,21 +216,18 @@ fn names(root: &Path, origin: Origin) -> Result<Vec<Result<String, Refused>>, Pl
         if shown.starts_with('.') || kind.is_file() {
             continue;
         }
-        let valid = kind.is_dir() && is_valid_name(&shown) && layout::is_valid_segment(&shown);
-        names.push(match (valid, origin) {
-            (true, _) if shown == RESERVED_DIR => Err(Refused {
-                reason: invalid("dir", "reserved"),
-                dir: shown,
+        let checked = match kind.is_dir() {
+            true => check_dir(&shown),
+            false => Err(PluginError::PathInvalid {
+                path: shown.clone(),
             }),
-            (true, _) => Ok(shown),
-            (false, Origin::Plugins) => Err(refused(shown)),
-            (false, Origin::Skills) => continue,
-        });
+        };
+        if origin == Origin::Skills && matches!(checked, Err(PluginError::PathInvalid { .. })) {
+            continue;
+        }
+        names.push((shown, checked));
     }
-    names.sort_by_cached_key(|entry| match entry {
-        Ok(name) => name.clone(),
-        Err(refused) => refused.dir.clone(),
-    });
+    names.sort_by(|(a, _), (b, _)| a.cmp(b));
     Ok(names)
 }
 
@@ -261,9 +268,7 @@ fn as_plugin(name: &str, files: &[BundleFile]) -> Result<Contents, PluginError> 
 
 /// The plugin `dir`, read from the folder that has it.
 fn find(plugins: &Path, place: &Place, dir: &str, now: i64) -> Result<Found, PluginError> {
-    if !is_valid_name(dir) || dir == RESERVED_DIR {
-        return Err(PluginError::NotFound);
-    }
+    check_dir(dir).map_err(|_| PluginError::NotFound)?;
     let origin = match folder::is_there(&Origin::Plugins.parent(&place.root).join(dir)) {
         true => Origin::Plugins,
         false => Origin::Skills,
@@ -319,8 +324,7 @@ fn projects(plugins: &Path) -> PathBuf {
 
 fn read_record(plugins: &Path, id: &str) -> Result<Record, PluginError> {
     let path = projects(plugins).join(id).join(STATE);
-    let raw = disk::read(&path, store::MAX_SIDECAR_BYTES, STATE)?;
-    let record: Record = serde_json::from_slice(&raw).map_err(|_| invalid(STATE, "invalid"))?;
+    let record: Record = store::read_json(&path, STATE)?;
     if state_id(&record.project, &record.dir) != id || !record.state.has_valid_ids() {
         return Err(invalid(STATE, "invalid"));
     }
@@ -328,12 +332,8 @@ fn read_record(plugins: &Path, id: &str) -> Result<Record, PluginError> {
 }
 
 fn write_record(plugins: &Path, record: &Record) -> Result<(), PluginError> {
-    let raw = serde_json::to_vec_pretty(record).map_err(|_| PluginError::Io)?;
-    if raw.len() > store::MAX_SIDECAR_BYTES {
-        return Err(PluginError::TooLarge { path: STATE.into() });
-    }
     let id = state_id(&record.project, &record.dir);
-    Ok(disk::write(&projects(plugins).join(id).join(STATE), &raw)?)
+    store::write_json(&projects(plugins).join(id).join(STATE), STATE, record)
 }
 
 /// Write the approval of `contents`: its copy first. A failure or a crash in
@@ -509,10 +509,7 @@ pub fn approved(
     let plugins = store::dir_in(realm);
     let (found, refused) = scan(&plugins, place, now, false)?;
     let approved = found.into_iter().filter_map(|found| found.approved(place));
-    let incomplete = refused
-        .iter()
-        .any(|refused| was_approved(&plugins, place, &refused.dir));
-    Ok((approved.collect(), incomplete))
+    Ok((approved.collect(), !refused.is_empty()))
 }
 
 /// Whether the plugin `dir` was ever approved, with these files or others.
@@ -543,7 +540,8 @@ pub fn inspect(realm: &Path, place: &Place, dir: &str, now: i64) -> Result<Found
     find(&plugins, place, dir, now)
 }
 
-/// Read the plugins of the project, with the ones never approved if `all`.
+/// Read the plugins of the project. Unless `all`, only the ones that were ever
+/// approved are read, returned or refused.
 fn scan(
     plugins: &Path,
     place: &Place,
@@ -557,11 +555,7 @@ fn scan(
     // The names in `.nan/plugins`, which the skills cannot have.
     let mut taken: Vec<String> = Vec::new();
     for origin in [Origin::Plugins, Origin::Skills] {
-        for name in names(&place.root, origin)? {
-            let dir = match &name {
-                Ok(dir) => dir.clone(),
-                Err(refused) => refused.dir.clone(),
-            };
+        for (dir, checked) in names(&place.root, origin)? {
             match origin {
                 Origin::Plugins => taken.push(dir.clone()),
                 Origin::Skills if taken.contains(&dir) => continue,
@@ -572,13 +566,12 @@ fn scan(
                 continue;
             }
             new += usize::from(!known);
-            let read = match name {
-                Err(refused) => Err(refused.reason),
-                Ok(_) if !known && new > MAX_NEW => {
-                    Err(PluginError::TooLarge { path: dir.clone() })
+            let read = checked.and_then(|()| {
+                if !known && new > MAX_NEW {
+                    return Err(PluginError::TooLarge { path: dir.clone() });
                 }
-                Ok(_) => load(plugins, place, origin, &dir, now),
-            };
+                load(plugins, place, origin, &dir, now)
+            });
             match read {
                 Ok(plugin) => found.push(plugin),
                 // It went away, or it is not a skill.

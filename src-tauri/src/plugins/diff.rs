@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::PluginError;
-use super::folder::{Contents, SKILLS_DIR, SkillPiece};
+use super::folder::{Contents, SkillPiece, split_skill_path};
 use super::manifest::{ConnectorSpec, PLUGIN_JSON};
 use super::project::{self, Place, Status};
 use crate::skills::layout;
@@ -173,8 +173,7 @@ fn shown(bytes: &[u8]) -> Option<&str> {
 
 /// The skill of `contents` that has the file `path`, and its path in it.
 fn skill_of<'a>(contents: &Contents, path: &'a str) -> Option<(&'a str, &'a str)> {
-    let inside = path.strip_prefix(SKILLS_DIR)?.strip_prefix('/')?;
-    let (name, rest) = inside.split_once('/')?;
+    let (name, rest) = split_skill_path(path)?;
     let known = contents.skills.iter().any(|skill| skill.name == name);
     known.then_some((name, rest))
 }
