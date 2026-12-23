@@ -6,10 +6,11 @@
 > in one project.
 > Refs #99, #113.
 >
-> **Status: draft.** Nothing here is implemented. Rules marked **[P]** are
-> product proposals that have not been confirmed yet; section 21 lists them
-> all. The other product rules are decided. Implementation details (files,
-> commands, order of PRs) are this design's own and open to code review.
+> **Status: implemented**, except PR 11 of section 18. Rules marked **[P]** are
+> product proposals that are built as written and have not been confirmed yet;
+> section 21 lists them all. The code map is in
+> [ARCHITECTURE.md](ARCHITECTURE.md#plugins); where a name or a command there
+> differs from this design, the code is right.
 
 ## 1. Goal
 
@@ -196,7 +197,11 @@ The sidecar:
   "dir": "gestion-de-incidencias",
   "enabled": true,
   "connectors": {
-    "linear": { "id": "…32 hex…", "prefs": { "disabled_tools": ["delete_issue"] } }
+    "linear": {
+      "id": "…32 hex…",
+      "spec": { "name": "Linear", "url": "https://mcp.linear.app/mcp", "auth": "automatic" },
+      "prefs": { "disabled_tools": ["delete_issue"] }
+    }
   },
   "skills": {
     "redactar-incidencia": { "id": "…", "created_at": 1, "updated_at": 1 }
@@ -206,6 +211,8 @@ The sidecar:
 }
 ```
 
+- `spec` is the connector as it was when its credentials were given. If
+  `plugin.json` changes outside the app, they are not sent to another server.
 - `prefs` holds today's `ConnectorPrefs` without `enabled`: `auth_blocked`,
   `pending_setup` and `disabled_tools`. The OAuth `has_secret` flag also moves
   here, because it describes this person's vault.

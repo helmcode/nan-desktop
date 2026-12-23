@@ -10,7 +10,9 @@
 >
 > Newer subsystems are documented next to their code and in companion docs:
 > per-user data realms and credential storage in [SECURITY.md](../SECURITY.md),
-> conversation memory, skills and image edits in [MEMORY.md](MEMORY.md), the
+> conversation memory, skills and image edits in [MEMORY.md](MEMORY.md),
+> plugins in [PLUGINS.md](PLUGINS.md), how a skill reaches the model in
+> [SKILLS.md](SKILLS.md), the
 > release/signing pipeline in [SIGNING.md](../SIGNING.md), videos
 > (HyperFrames authoring, sandboxed preview, editor, templates, server MP4
 > export) in [VIDEO.md](VIDEO.md), and artifacts
@@ -33,6 +35,7 @@ developer surface in the UI — the old T1 spike diagnostics and the tools
 | Welcome | Helmcode mark + two account cards (Comunidad NaN / Helmcode para empresas). Sign-in is confirmed in the browser. |
 | Authorizing | The device code in large Roboto Mono, "Esperando tu confirmación…", Cancel. Denied/expired/error states each explain what happened and offer "Volver a intentarlo". |
 | Chat | Sidebar (mark, "Nueva conversación", history), header (model picker + gear), messages with citation chips, composer with the **workspace chip** and the **permission level chip**, image mode, dictation and send (typing stays possible while a reply runs: messages are queued, see "Composer queue"). |
+| Plugins (sidebar) | The plugins of the whole app and of each project, the ones available to install and, with a team, the shared ones. A plugin's page has its connectors, its skills and its switch. |
 | Settings (gear) | **Permisos** (the permission level), **Carpetas de trabajo**, **Memoria**, **Voz**, **Acerca de** (account, version, sign out). Esc or "Volver al chat" returns. |
 
 **Workspace chip (composer).** The user never has to wonder where the
@@ -363,6 +366,50 @@ context, so the parent's history gains only the `task` call, its immediate
   delivers nothing.
 - **Events**: `subagents://update` (phase, current tool, counters) and
   `subagents://done` (status and report) drive the cards in the chat.
+
+## Plugins
+
+A plugin is one folder with a `plugin.json` and, inside `skills/`, its
+skills. It holds connectors (remote MCP servers), skills or both. The rules
+and the reasons are in [PLUGINS.md](PLUGINS.md).
+
+| Where | On disk | Personal data |
+| --- | --- | --- |
+| The whole app | `<realm>/plugins/<dir>/` | A sidecar in `<realm>/plugins/.nan/`: ids, the switch, the tool switches |
+| A project | `<root>/.nan/plugins/<dir>/`, and `<root>/.nan/skills/<name>/` as a plugin with one skill | The same, in `<realm>/plugins/.nan/projects/`, with the hash of what was approved |
+
+Credentials are only in the vault, under the connector's id. They are never
+in a plugin's folder, nor in what is exported or shared.
+
+The core is `src-tauri/src/plugins/`:
+
+| Module | What it does |
+| --- | --- |
+| `manifest.rs`, `folder.rs`, `disk.rs` | Read, check, hash and replace a plugin's folder |
+| `store.rs`, `drafts.rs`, `project.rs` | The app's plugins, the ones being created, and a project's with their approval |
+| `editor.rs` | Create, edit, approve and delete. A change is written first, then reaches the running connectors, and last the credentials without use are deleted |
+| `live.rs`, `open_projects.rs` | Give the connector manager (`connectors/manager.rs`) the connectors to run |
+| `runtime.rs`, `reply.rs` | What one reply can use: read once, when it starts |
+| `import.rs`, `import_claude.rs`, `export.rs`, `share.rs` | Folders and zips in and out, and the team library's copy |
+| `migrate.rs`, `defaults.rs`, `start.rs` | What an account needs once: its connectors and skills turned into plugins, and the skills that come with the app |
+
+- **A project's plugin gives nothing until it is approved.** Whoever can
+  write to the folder can add or change one. The approval is for the content
+  hash the person saw: any change asks again, with the difference.
+- **What was reviewed is what is installed.** An import is kept in memory
+  between the review and the installation. The window names neither the path
+  nor the files.
+- **An edit says which content it started from.** On another one it is
+  refused as `stale`.
+- **Locks** are taken in this order: `editing`, which belongs to `Plugins`, the
+  connector manager's own, the plugins folder's. While `editing` is held
+  nothing waits for the person, and the network only to revoke the tokens of a
+  connector that is gone (`REVOKE_TIMEOUT` for each request).
+- `plugins://changed` carries no data: the window asks for the list again.
+
+The window's side is `src/plugins/`: `PluginsView.tsx` for the app,
+`ProjectPlugins.tsx` for a project, `PluginsSubmenu.tsx` in the composer's
+"+" menu, and `api.ts` for the calls to the core.
 
 ## Send feedback (FEEDBACK.md F3)
 

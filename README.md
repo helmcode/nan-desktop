@@ -62,13 +62,15 @@ limits of local projects, ZIP attachments and shared web pages.
 - **Share by talking**: ask the assistant to share a file as a link (public,
   with specific people, or your whole Helmcode organization); it always asks
   you first and shows the link with Copy and Open.
-- **Skills**: save reusable instructions as skills; Helmcode organizations
-  can share approved skills with their team.
+- **Plugins**: add services (connectors), reusable instructions (skills) or
+  both, for the whole app or for one project; import and export them as
+  folders or zips. Helmcode organizations can share approved skills with
+  their team.
 - **Send feedback**: report a bug, an idea or a bad answer from the account
   menu (or Cmd/Ctrl+Shift+F), with up to 5 screenshots. It goes to your
   account's own platform and only carries what you write and the
   screenshots you add.
-- **Per-account data privacy**: conversations, skills, folder permissions and
+- **Per-account data privacy**: conversations, plugins, folder permissions and
   settings are kept separate per signed-in account.
 - **Sandboxed previews** of documents, spreadsheets, images, code and
   websites, rendered in an isolated frame with no access to the app.
@@ -128,7 +130,7 @@ an account (see `test/mock-*.mjs` and [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 | Path | What lives there |
 |------|------------------|
-| `src/` | React UI (chat, settings, previews, artifacts, skills, image editing, i18n) and its Vitest tests (`*.test.ts[x]`) |
+| `src/` | React UI (chat, settings, previews, artifacts, plugins, image editing, i18n) and its Vitest tests (`*.test.ts[x]`) |
 | `src-tauri/src/` | Rust core: auth (device flow), encrypted credential vault, chat streaming, tools and approvals, realms, memory sync, artifacts, site preview, updater |
 | `test/` | Dependency-free Node mocks of the platforms and acceptance checks (`t*-check.mjs`) |
 | `scripts/` | Release signing, icon and updater-manifest helpers |
