@@ -27,19 +27,19 @@ use serde::{Deserialize, Serialize};
 
 use super::folder::{self, Audience, Contents, Edit};
 use super::manifest::ConnectorSpec;
-use super::{PluginError, disk, invalid};
+use super::{PluginError, disk, invalid, project};
 use crate::connectors::model::ConnectorDef;
 use crate::connectors::secrets::credentials_kept;
 pub use crate::connectors::store::new_id;
 use crate::skills::store::Quarantine;
 use crate::skills::{is_valid_id, is_valid_name, layout, slug_or, unique_name};
 
-const SIDECAR_DIR: &str = ".nan";
+pub(super) const SIDECAR_DIR: &str = ".nan";
 /// A plugin's folder names its skills when two share a name, and `team:` is
 /// how the team's skills are named.
-const RESERVED_DIR: &str = "team";
+pub(super) const RESERVED_DIR: &str = "team";
 
-const MAX_SIDECAR_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_SIDECAR_BYTES: usize = 1024 * 1024;
 
 /// What a file of the sidecars folder is, by its extension.
 const SIDECAR: &str = "json";
@@ -92,7 +92,8 @@ impl ConnectorState {
         self.prefs.disabled_tools = disabled_tools;
     }
 
-    fn def(&self) -> ConnectorDef {
+    /// The connector as this person has it.
+    pub fn def(&self) -> ConnectorDef {
         self.spec.to_def(&self.id, self.prefs.has_secret)
     }
 }
@@ -166,6 +167,12 @@ impl State {
             });
         }
         changed
+    }
+
+    pub(super) fn has_valid_ids(&self) -> bool {
+        let connectors = self.connectors.values().map(|state| &state.id);
+        let mut ids = connectors.chain(self.skills.values().map(|state| &state.id));
+        ids.all(|id| is_valid_id(id))
     }
 
     /// Forget the pieces that `contents` does not have.
@@ -274,9 +281,7 @@ fn write_json(
 
 fn read_sidecar(plugins: &Path, id: &str) -> Result<Sidecar, PluginError> {
     let sidecar: Sidecar = read_json(plugins, id, SIDECAR)?;
-    let ids = sidecar.state.connectors.values().map(|state| &state.id);
-    let mut ids = ids.chain(sidecar.state.skills.values().map(|state| &state.id));
-    if sidecar.id != id || !is_valid_name(&sidecar.dir) || !ids.all(|id| is_valid_id(id)) {
+    if sidecar.id != id || !is_valid_name(&sidecar.dir) || !sidecar.state.has_valid_ids() {
         return Err(damaged());
     }
     Ok(sidecar)
@@ -305,7 +310,7 @@ fn ids_of(plugins: &Path, kind: &str) -> Vec<String> {
 }
 
 /// Take the lock of `plugins` and settle what a crash left half done.
-fn open(plugins: &Path) -> Result<disk::Lock, PluginError> {
+pub(super) fn open(plugins: &Path) -> Result<disk::Lock, PluginError> {
     let lock = disk::lock(&plugins.join(SIDECAR_DIR))?;
     recover(plugins)?;
     Ok(lock)
@@ -345,7 +350,7 @@ fn recover(plugins: &Path) -> Result<(), PluginError> {
 }
 
 /// Remove what `write_atomic` leaves in `dir` when the app dies in it.
-fn remove_unfinished_files(dir: &Path) {
+pub(super) fn remove_unfinished_files(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         if name
@@ -374,7 +379,11 @@ fn sidecars(plugins: &Path) -> Result<Vec<Sidecar>, PluginError> {
 }
 
 /// Note the connectors of `state` whose ids `other` does not have.
-fn note(plugins: &Path, state: &State, other: Option<&State>) -> Result<(), PluginError> {
+pub(super) fn note(
+    plugins: &Path,
+    state: &State,
+    other: Option<&State>,
+) -> Result<(), PluginError> {
     let kept: BTreeSet<&str> = other
         .into_iter()
         .flat_map(|other| other.connectors.values())
@@ -388,7 +397,8 @@ fn note(plugins: &Path, state: &State, other: Option<&State>) -> Result<(), Plug
     Ok(())
 }
 
-/// Pass every noted connector that no plugin has to `forget`, which deletes
+/// Pass every noted connector that no plugin, of the app or of a project, has
+/// to `forget`, which deletes
 /// its credentials. The ones it refuses, whatever it deleted of them, are
 /// tried again the next time.
 pub fn sweep(
@@ -397,9 +407,12 @@ pub fn sweep(
 ) -> Result<(), PluginError> {
     let _lock = open(plugins)?;
     let sidecars = sidecars(plugins)?;
+    let records = project::records(plugins)?;
     let owned: BTreeSet<&str> = sidecars
         .iter()
-        .flat_map(|sidecar| sidecar.state.connectors.values())
+        .map(|sidecar| &sidecar.state)
+        .chain(records.iter().map(|record| &record.state))
+        .flat_map(|state| state.connectors.values())
         .map(|state| state.id.as_str())
         .collect();
     for id in ids_of(plugins, FORGET) {

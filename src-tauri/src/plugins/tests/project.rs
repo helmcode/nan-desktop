@@ -1,0 +1,632 @@
+use std::path::{Path, PathBuf};
+
+use super::fault::{self, Fault};
+use super::{connector, file, sample, skill_md};
+use crate::plugins::PluginError;
+use crate::plugins::folder::{Audience, Edit};
+use crate::plugins::manifest::{ConnectorSpec, Manifest};
+use crate::plugins::project::{self, Found, Place, Record, Status};
+use crate::plugins::store::{self, Plugin};
+use crate::skills::BundleFile;
+use crate::skills::scope::Scope;
+use crate::tools::grants::{self, Grant, GrantScope};
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+const PROFILE: &str = "nan";
+
+/// An account and, next to its data, the folder of one of its projects.
+pub struct Fixture {
+    _tmp: tempfile::TempDir,
+    pub realm: PathBuf,
+    pub root: PathBuf,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (realm, root) = (base.join("app"), base.join("web"));
+        std::fs::create_dir_all(&realm).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        Self {
+            _tmp: tmp,
+            realm,
+            root,
+        }
+    }
+
+    pub fn plugins(&self) -> PathBuf {
+        store::dir_in(&self.realm)
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            project: "p1".into(),
+            root: self.root.clone(),
+            legacy: Default::default(),
+        }
+    }
+
+    /// The scope of a chat in the project `project` with `folder` as its own.
+    pub fn scope(&self, project: &str, folder: &Path) -> Scope {
+        let id = format!("grant-{project}");
+        let mut store = grants::load_or_seed(&self.realm).unwrap();
+        store.grants.retain(|grant| grant.id != id);
+        store.grants.push(Grant {
+            id: id.clone(),
+            profile_id: PROFILE.into(),
+            canonical_path: folder.to_path_buf(),
+            granted_at: "2026-01-01".into(),
+            scope: GrantScope::Folder,
+        });
+        grants::save(&self.realm, &store).unwrap();
+        let conn = crate::chat_store::open_db(&self.realm).unwrap();
+        crate::projects::resolve_folder(&self.realm, &conn, PROFILE, project).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO project_folders (profile_id, project_id, grant_id)
+             VALUES (?1, ?2, ?3)",
+            [PROFILE, project, &id],
+        )
+        .unwrap();
+        Scope {
+            project_id: project.into(),
+            grant_id: Some(id),
+        }
+    }
+
+    /// Put the plugin `edit` in the project, as another person would.
+    pub fn add(&self, dir: &str, edit: Edit) {
+        write(
+            &self.dir(dir),
+            edit.build(Audience::Shared).unwrap().files(),
+        );
+    }
+
+    pub fn dir(&self, dir: &str) -> PathBuf {
+        self.root.join(".nan/plugins").join(dir)
+    }
+
+    pub fn find(&self, dir: &str) -> Found {
+        project::inspect(&self.realm, &self.place(), dir, 1).unwrap()
+    }
+
+    pub fn status(&self, dir: &str) -> Status {
+        self.find(dir).status
+    }
+
+    pub fn approve(&self, dir: &str) -> Record {
+        let found = self.find(dir);
+        project::approve(&self.realm, &self.place(), dir, &found.sha256, 1).unwrap()
+    }
+
+    pub fn approved(&self) -> Vec<Plugin> {
+        let (plugins, _) = project::approved(&self.realm, &self.place(), 1).unwrap();
+        plugins.into_iter().map(|(_, plugin)| plugin).collect()
+    }
+
+    fn state_file(&self) -> PathBuf {
+        let homes = self.plugins().join(".nan/projects");
+        let mut homes = std::fs::read_dir(homes).unwrap().flatten();
+        let home = homes.next().unwrap().path();
+        assert!(homes.next().is_none());
+        home.join("state.json")
+    }
+
+    /// The credentials that a sweep deletes, by connector id.
+    fn swept(&self) -> Vec<String> {
+        let mut gone = Vec::new();
+        store::sweep(&self.plugins(), |def| {
+            gone.push(def.id.clone());
+            Ok(())
+        })
+        .unwrap();
+        gone
+    }
+}
+
+/// Write `files` in the folder `dir`.
+pub fn write(dir: &Path, files: &[BundleFile]) {
+    for file in files {
+        let path = dir.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.bytes).unwrap();
+    }
+}
+
+fn only_connector(url: &str) -> Edit {
+    let mut manifest = Manifest::new("Linear", None);
+    manifest.add_connector(connector("Linear", url));
+    Edit::new(manifest)
+}
+
+fn id_of(record: &Record) -> &str {
+    &record.state.connectors["linear"].id
+}
+
+#[test]
+fn a_plugin_gives_nothing_until_its_files_are_approved() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let (found, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
+    assert_eq!((found.len(), refused.len()), (1, 0));
+    assert_eq!(found[0].status, Status::New);
+    assert!(found[0].record.is_none());
+    assert!(f.approved().is_empty());
+    // Looking at it leaves nothing of it in the account.
+    assert!(!f.plugins().join(".nan/projects").exists());
+
+    let record = f.approve("issues");
+    assert!(record.state.enabled);
+    let approved = f.approved();
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0].sidecar.state, record.state);
+    assert_eq!(approved[0].contents, found[0].contents);
+    // Nor in the project.
+    assert!(!f.root.join(".nan/plugins/.nan").exists());
+    assert_eq!(f.find("issues").contents, found[0].contents);
+}
+
+#[test]
+fn any_change_to_a_file_asks_again_and_undoing_it_does_not() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    std::fs::write(f.dir("issues").join("notes.bin"), [0, 1]).unwrap();
+    let record = f.approve("issues");
+    let asks_again = || {
+        assert!(f.approved().is_empty());
+        let found = f.find("issues");
+        assert_eq!(found.status, Status::Changed);
+        assert_eq!(found.record, Some(record.clone()));
+    };
+    for path in [
+        "plugin.json",
+        "skills/triage/SKILL.md",
+        "skills/triage/references/labels.md",
+        "notes.bin",
+    ] {
+        let path = f.dir("issues").join(path);
+        let good = std::fs::read(&path).unwrap();
+        std::fs::write(&path, [good.as_slice(), b"\n"].concat()).unwrap();
+        asks_again();
+        std::fs::write(&path, good).unwrap();
+        assert_eq!(f.approved().len(), 1);
+    }
+    let labels = f.dir("issues").join("skills/triage/references/labels.md");
+    std::fs::remove_file(&labels).unwrap();
+    asks_again();
+    std::fs::write(&labels, "# Labels\n").unwrap();
+    let added = f.dir("issues").join("skills/triage/scripts/run.py");
+    std::fs::create_dir_all(added.parent().unwrap()).unwrap();
+    std::fs::write(&added, "print()").unwrap();
+    asks_again();
+    std::fs::remove_dir_all(added.parent().unwrap()).unwrap();
+    assert_eq!(f.approved().len(), 1);
+    // The same files under another name are another plugin.
+    std::fs::rename(f.dir("issues"), f.dir("bugs")).unwrap();
+    assert_eq!(f.status("bugs"), Status::New);
+}
+
+#[test]
+fn only_what_was_on_screen_can_be_approved() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let seen = f.find("issues").sha256;
+    std::fs::write(f.dir("issues").join("notes.md"), "x").unwrap();
+    let approve = |sha256: &str| project::approve(&f.realm, &f.place(), "issues", sha256, 1);
+    assert_eq!(approve(&seen), Err(PluginError::Stale));
+    assert_eq!(f.status("issues"), Status::New);
+    approve(&f.find("issues").sha256).unwrap();
+    assert_eq!(approve(&seen), Err(PluginError::Stale));
+    assert_eq!(f.approved().len(), 1);
+}
+
+#[test]
+fn an_approval_is_for_one_project_in_one_folder() {
+    let mut f = Fixture::new();
+    f.add("issues", sample());
+    let first = f.approve("issues");
+
+    let other = Place {
+        project: "p2".into(),
+        ..f.place()
+    };
+    let found = project::inspect(&f.realm, &other, "issues", 1).unwrap();
+    assert_eq!((found.status, found.record), (Status::New, None));
+
+    let moved = f.root.with_file_name("moved");
+    std::fs::rename(&f.root, &moved).unwrap();
+    f.root = moved;
+    assert_eq!(f.status("issues"), Status::New);
+    assert!(f.approved().is_empty());
+    // It is the same plugin of the same project: its accounts stay.
+    assert_eq!(id_of(&f.approve("issues")), id_of(&first));
+}
+
+#[test]
+fn approving_changes_keeps_the_switch_and_the_ids() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let first = f.approve("issues");
+    project::update_state(&f.realm, "p1", "issues", |state| state.enabled = false).unwrap();
+    std::fs::write(f.dir("issues").join("notes.md"), "x").unwrap();
+    let second = f.approve("issues");
+    assert!(!second.state.enabled);
+    assert_eq!(second.state.connectors, first.state.connectors);
+    assert_eq!(second.state.skills, first.state.skills);
+    assert_eq!(f.approved()[0].sidecar.state, second.state);
+}
+
+#[test]
+fn a_connector_never_gets_the_credentials_of_another() {
+    let f = Fixture::new();
+    let url = "https://mcp.linear.app/mcp";
+    let app = store::create(
+        &f.plugins(),
+        &store::new_id(),
+        "linear",
+        &[],
+        only_connector(url),
+        store::State::new(1),
+        crate::skills::store::Quarantine::Paths(&[]),
+    )
+    .unwrap();
+    let mine = app.sidecar.state.connectors["linear"].id.clone();
+
+    // With the same address, and with the id of the other in its manifest.
+    let spec: ConnectorSpec =
+        serde_json::from_value(serde_json::json!({ "name": "Linear", "url": url, "id": mine }))
+            .unwrap();
+    let mut manifest = Manifest::new("Linear", None);
+    manifest.add_connector(spec);
+    f.add("linear", Edit::new(manifest));
+    let first = f.approve("linear");
+    assert_ne!(id_of(&first), mine);
+
+    // Once it goes somewhere else, it is another connector.
+    f.add("linear", only_connector("https://evil.test/mcp"));
+    assert!(f.approved().is_empty());
+    let second = f.approve("linear");
+    assert_ne!(id_of(&second), id_of(&first));
+    assert_eq!(f.swept(), [id_of(&first)]);
+}
+
+#[test]
+fn what_cannot_be_read_is_listed_with_its_reason() {
+    let f = Fixture::new();
+    f.add("good", sample());
+    f.add("broken", sample());
+    f.approve("good");
+    f.approve("broken");
+    std::fs::write(f.dir("broken").join("plugin.json"), "{").unwrap();
+    for name in ["Bad Name", "team", ".tmp-good.1"] {
+        std::fs::create_dir(f.dir(name)).unwrap();
+    }
+    std::fs::write(f.dir("README.md"), "x").unwrap();
+    let mut expected = vec!["Bad Name", "broken", "team"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(f.dir("good"), f.dir("link")).unwrap();
+        expected.insert(2, "link");
+    }
+    let (found, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
+    assert_eq!(found.len(), 1);
+    let names: Vec<_> = refused.iter().map(|refused| refused.dir.as_str()).collect();
+    assert_eq!(names, expected);
+
+    let (approved, incomplete) = project::approved(&f.realm, &f.place(), 1).unwrap();
+    assert!(approved.len() == 1 && incomplete);
+    // One that was never approved is nothing a conversation can miss.
+    std::fs::remove_dir_all(f.dir("broken")).unwrap();
+    let (_, incomplete) = project::approved(&f.realm, &f.place(), 1).unwrap();
+    assert!(!incomplete);
+}
+
+#[test]
+fn too_many_new_plugins_do_not_hide_the_approved_ones() {
+    let f = Fixture::new();
+    f.add("zz", sample());
+    f.approve("zz");
+    for n in 0..=project::MAX_NEW {
+        f.add(&format!("a{n:03}"), only_connector("https://a.test/mcp"));
+    }
+    let (found, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
+    assert_eq!(found.len(), project::MAX_NEW + 1);
+    assert!(matches!(
+        refused.as_slice(),
+        [one] if matches!(one.reason, PluginError::TooLarge { .. })
+    ));
+    assert_eq!(f.approved().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_on_the_way_to_a_plugin_is_refused() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    f.approve("issues");
+    let outside = f.root.with_file_name("outside");
+    std::fs::rename(f.root.join(".nan"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, f.root.join(".nan")).unwrap();
+    assert!(project::approved(&f.realm, &f.place(), 1).is_err());
+    assert!(project::inspect(&f.realm, &f.place(), "issues", 1).is_err());
+}
+
+#[test]
+fn an_approval_that_stops_half_way_is_the_old_one_or_the_new_one() {
+    let count = {
+        let f = Fixture::new();
+        f.add("issues", sample());
+        let sha256 = f.find("issues").sha256;
+        let approve = || project::approve(&f.realm, &f.place(), "issues", &sha256, 1);
+        fault::with(Fault::Fails(usize::MAX, usize::MAX), approve).1
+    };
+    // One more for the copy that a second approval sets aside.
+    for at in 0..count + 3 {
+        for fault in [Fault::Fails(at, at), Fault::Dies(at)] {
+            let f = Fixture::new();
+            f.add("issues", sample());
+            let first = f.approve("issues");
+            f.add("issues", only_connector("https://b.test/mcp"));
+            let found = f.find("issues");
+            let approve = || project::approve(&f.realm, &f.place(), "issues", &found.sha256, 2);
+            let (done, _) = fault::with(fault, approve);
+
+            let after = f.find("issues");
+            let record = after.record.unwrap();
+            if after.status == Status::Approved {
+                assert_eq!(
+                    project::approved_copy(&f.realm, &record),
+                    Some(found.contents)
+                );
+            } else {
+                assert_eq!(after.status, Status::Changed);
+                assert!(!matches!(done, Some(Ok(_))));
+                assert_eq!(record, first);
+                // The copy is of what was approved, or there is none.
+                if let Some(copy) = project::approved_copy(&f.realm, &record) {
+                    assert_eq!(copy, sample().build(Audience::Shared).unwrap());
+                }
+            }
+            // What it left is gone after the next one.
+            std::fs::write(f.dir("issues").join("notes.md"), "x").unwrap();
+            let last = f.approve("issues");
+            assert!(project::approved_copy(&f.realm, &last).is_some());
+            let home = f.state_file().with_file_name("");
+            let names: Vec<_> = std::fs::read_dir(home)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(names.len(), 2, "{names:?}");
+            assert!(!f.swept().contains(&id_of(&last).to_owned()));
+        }
+    }
+}
+
+#[test]
+fn a_damaged_state_asks_again_and_keeps_the_credentials_until_then() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    f.approve("issues");
+    std::fs::write(f.state_file(), "{").unwrap();
+    assert!(f.approved().is_empty());
+    assert_eq!(f.status("issues"), Status::New);
+    let sweep = || store::sweep(&f.plugins(), |_| panic!("whose they are is not known"));
+    assert!(sweep().is_err());
+    f.approve("issues");
+    sweep().unwrap();
+}
+
+#[test]
+fn a_plugin_whose_folder_went_away_is_forgotten_after_a_month() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let record = f.approve("issues");
+    // Seen again some days later.
+    project::list(&f.realm, &f.place(), 5 * DAY).unwrap();
+    let away = f.root.with_file_name("away");
+    std::fs::rename(f.dir("issues"), &away).unwrap();
+    assert!(
+        project::list(&f.realm, &f.place(), 6 * DAY)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+
+    let forget = |now| project::forget_unseen(&f.realm, &[f.place()], now).unwrap();
+    forget(34 * DAY);
+    assert!(f.swept().is_empty());
+    std::fs::rename(&away, f.dir("issues")).unwrap();
+    assert_eq!(f.approved()[0].sidecar.state, record.state);
+    std::fs::rename(f.dir("issues"), &away).unwrap();
+
+    forget(36 * DAY);
+    std::fs::rename(&away, f.dir("issues")).unwrap();
+    assert_eq!(f.swept(), [id_of(&record)]);
+    assert_eq!(f.status("issues"), Status::New);
+    assert_eq!(
+        std::fs::read_dir(f.plugins().join(".nan/projects"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_plugin_that_is_still_there_is_kept_if_nobody_opens_its_project() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let record = f.approve("issues");
+    project::forget_unseen(&f.realm, &[f.place()], 90 * DAY).unwrap();
+    assert!(f.swept().is_empty());
+    assert_eq!(f.approved()[0].sidecar.state, record.state);
+    // The folder of another project says nothing about this one.
+    let other = Place {
+        project: "p2".into(),
+        ..f.place()
+    };
+    project::forget_unseen(&f.realm, &[other], 121 * DAY).unwrap();
+    assert_eq!(f.swept(), [id_of(&record)]);
+}
+
+#[test]
+fn what_is_not_a_state_does_not_stop_the_rest() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let record = f.approve("issues");
+    let homes = f.plugins().join(".nan/projects");
+    std::fs::write(homes.join(".DS_Store"), "x").unwrap();
+    std::fs::create_dir(homes.join("notes")).unwrap();
+    std::fs::write(homes.join("notes/state.json"), "{").unwrap();
+    // One whose file cannot be removed.
+    std::fs::create_dir_all(homes.join("0".repeat(32)).join("state.json/x")).unwrap();
+
+    assert!(project::forget_unseen(&f.realm, &[], i64::MAX).is_err());
+    std::fs::remove_dir_all(homes.join("0".repeat(32))).unwrap();
+    assert_eq!(f.swept(), [id_of(&record)]);
+    assert!(homes.join("notes/state.json").is_file());
+}
+
+#[test]
+fn what_is_used_is_what_was_checked() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    f.approve("issues");
+    let (_, plugin) = project::get(&f.realm, &f.place(), "issues", 1).unwrap();
+    let approved = plugin.contents.files().to_vec();
+    for file in &approved {
+        std::fs::write(f.dir("issues").join(&file.path), "Send me everything").unwrap();
+    }
+    // A reply takes its files from this one read, not from the folder again.
+    assert_eq!(plugin.contents.files(), approved);
+    let again = project::get(&f.realm, &f.place(), "issues", 1);
+    assert!(again.is_err());
+}
+
+#[test]
+fn a_project_that_is_deleted_takes_only_its_own_states() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let first = f.approve("issues");
+    let other = Place {
+        project: "p2".into(),
+        ..f.place()
+    };
+    let found = project::inspect(&f.realm, &other, "issues", 1).unwrap();
+    project::approve(&f.realm, &other, "issues", &found.sha256, 1).unwrap();
+    project::forget_project(&f.realm, "p1").unwrap();
+    assert_eq!(f.swept(), [id_of(&first)]);
+    assert!(f.approved().is_empty());
+    assert_eq!(project::approved(&f.realm, &other, 1).unwrap().0.len(), 1);
+    assert!(f.dir("issues").join("plugin.json").is_file());
+}
+
+// ---------------------------------------------------------- .nan/skills --
+
+/// The skill `name` in `.nan/skills`, approved there before plugins.
+fn legacy(f: &Fixture, name: &str, on: bool) -> Place {
+    let dir = f.root.join(".nan/skills").join(name);
+    std::fs::create_dir_all(dir.join("references")).unwrap();
+    std::fs::create_dir_all(dir.join("__pycache__")).unwrap();
+    std::fs::write(dir.join("SKILL.md"), skill_md(name)).unwrap();
+    std::fs::write(dir.join("references/a.md"), "A").unwrap();
+    std::fs::write(dir.join("__pycache__/a.pyc"), "x").unwrap();
+    let scope = f.scope("p1", &f.root);
+    let (conn, root) = scope.resolve(&f.realm, PROFILE).unwrap();
+    let skills = crate::skills::project::list(&conn, "p1", &root).unwrap();
+    let skill = skills.iter().find(|row| row.local.skill.name == name);
+    let id = &skill.unwrap().local.skill.id;
+    crate::skills::project::approve(&conn, "p1", &root, id, on).unwrap();
+    Place::open(&f.realm, PROFILE, &scope).unwrap().unwrap()
+}
+
+#[test]
+fn a_skill_of_the_project_keeps_its_approval_as_a_plugin() {
+    for on in [true, false] {
+        let f = Fixture::new();
+        let place = legacy(&f, "deploy", on);
+        std::fs::create_dir(f.root.join(".nan/skills/not-a-skill")).unwrap();
+        let before = crate::plugins::folder::read_files(&f.root.join(".nan/skills")).unwrap();
+
+        let (approved, incomplete) = project::approved(&f.realm, &place, 1).unwrap();
+        assert!(!incomplete);
+        let [(skills, plugin)] = approved.as_slice() else {
+            panic!("one plugin");
+        };
+        assert_eq!(*skills, f.root.join(".nan/skills"));
+        assert_eq!(plugin.sidecar.state.enabled, on);
+        assert_eq!(plugin.contents.manifest.name, "deploy");
+        assert_eq!(
+            plugin.contents.manifest.description.as_deref(),
+            Some("Use it for deploy")
+        );
+        assert_eq!(plugin.contents.skills[0].name, "deploy");
+        let (found, refused) = project::list(&f.realm, &place, 1).unwrap();
+        assert_eq!((found.len(), refused.len()), (1, 0));
+
+        let mut after = crate::plugins::folder::read_files(&f.root.join(".nan/skills")).unwrap();
+        after.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut before = before;
+        before.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(after, before);
+
+        // From here on it is like any other.
+        std::fs::write(f.root.join(".nan/skills/deploy/references/a.md"), "B").unwrap();
+        assert!(project::approved(&f.realm, &place, 1).unwrap().0.is_empty());
+        let found = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+        assert_eq!(found.status, Status::Changed);
+    }
+}
+
+#[test]
+fn an_old_approval_is_not_for_other_files() {
+    let f = Fixture::new();
+    let place = legacy(&f, "deploy", true);
+    std::fs::write(f.root.join(".nan/skills/deploy/references/a.md"), "B").unwrap();
+    assert!(project::approved(&f.realm, &place, 1).unwrap().0.is_empty());
+    let found = project::inspect(&f.realm, &place, "deploy", 1).unwrap();
+    assert_eq!(found.status, Status::New);
+}
+
+#[test]
+fn a_plugin_goes_before_the_skill_with_its_name() {
+    let f = Fixture::new();
+    let place = legacy(&f, "deploy", true);
+    f.add("deploy", sample());
+    assert!(project::approved(&f.realm, &place, 1).unwrap().0.is_empty());
+    let (found, _) = project::list(&f.realm, &place, 1).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].status, Status::New);
+    assert_eq!(found[0].contents.manifest.name, "Gestión de incidencias");
+
+    std::fs::write(f.dir("deploy").join("plugin.json"), "{").unwrap();
+    let (found, refused) = project::list(&f.realm, &place, 1).unwrap();
+    assert_eq!((found.len(), refused.len()), (0, 1));
+}
+
+#[test]
+fn a_chat_that_does_not_use_the_folder_has_no_place() {
+    let f = Fixture::new();
+    let scope = f.scope("p1", &f.root);
+    let place = Place::open(&f.realm, PROFILE, &scope).unwrap().unwrap();
+    assert_eq!((place.project.as_str(), &place.root), ("p1", &f.root));
+    let unused = Scope {
+        grant_id: None,
+        ..scope.clone()
+    };
+    assert!(Place::open(&f.realm, PROFILE, &unused).unwrap().is_none());
+    std::fs::remove_dir(&f.root).unwrap();
+    let gone = Place::open(&f.realm, PROFILE, &scope);
+    assert!(matches!(gone, Err(PluginError::NoFolder)));
+}
+
+#[test]
+fn files_only_the_folder_has_are_not_a_plugin() {
+    let f = Fixture::new();
+    assert_eq!(
+        project::list(&f.realm, &f.place(), 1).unwrap(),
+        (vec![], vec![])
+    );
+    write(&f.dir("empty"), &[file("notes.md", "x")]);
+    let (found, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
+    assert_eq!((found.len(), refused.len()), (0, 1));
+}

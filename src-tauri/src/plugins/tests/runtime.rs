@@ -2,61 +2,82 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use super::{connector, file, skill_md};
-use crate::plugins::folder::Edit;
+use super::{connector, file, project, skill_md};
+use crate::plugins;
+use crate::plugins::folder::{Audience, Edit};
 use crate::plugins::manifest::Manifest;
+use crate::plugins::project::Place;
 use crate::plugins::runtime::{Installed, ReplyPlugins};
 use crate::plugins::store::{self, Plugin, State};
+use crate::skills::context::ActiveSkill;
 use crate::skills::load_tool::{self, GONE, NOT_PERMITTED, UNKNOWN_KEY, UNREADABLE};
+use crate::skills::scope::Scope;
 use crate::skills::session::ReplySkills;
 use crate::skills::store::Quarantine;
 
 const PROFILE: &str = "nan";
 
-/// A realm with a conversation, and a project's plugins next to it.
+/// An account with a conversation, and a project next to its data.
 struct Fixture {
-    tmp: tempfile::TempDir,
+    base: project::Fixture,
     conn: Connection,
+}
+
+/// What a reply reads when it starts.
+struct Chat {
+    plugins: ReplyPlugins,
+    scope: Option<Scope>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let conn = crate::chat_store::open_db(tmp.path()).unwrap();
+        let base = project::Fixture::new();
+        let conn = crate::chat_store::open_db(&base.realm).unwrap();
         conn.execute(
             "INSERT INTO conversations (id, profile_id, created_at, updated_at) \
              VALUES (1, 'nan', 't', 't')",
             [],
         )
         .unwrap();
-        Self { tmp, conn }
+        Self { base, conn }
     }
 
     fn realm(&self) -> &Path {
-        self.tmp.path()
+        &self.base.realm
     }
 
     fn app(&self) -> PathBuf {
         store::dir_in(self.realm())
     }
 
-    fn project(&self) -> PathBuf {
-        self.realm().join("web")
+    fn chat(&self) -> Chat {
+        Chat {
+            plugins: ReplyPlugins::of(&Installed::app(self.realm()), None),
+            scope: None,
+        }
     }
 
-    /// The reply of a chat in the project.
-    fn in_project(&self) -> ReplyPlugins {
-        self.in_folder(&self.project())
+    /// A chat in the project.
+    fn in_project(&self) -> Chat {
+        self.in_scope(self.base.scope("p1", &self.base.root))
     }
 
-    /// The reply of a chat in the project whose plugins are in `folder`.
-    fn in_folder(&self, folder: &Path) -> ReplyPlugins {
-        ReplyPlugins::of(read(&self.app()), Some(read(folder)))
+    fn in_scope(&self, scope: Scope) -> Chat {
+        let project = Installed::project(self.realm(), PROFILE, &scope);
+        Chat {
+            plugins: ReplyPlugins::of(&Installed::app(self.realm()), project.as_ref()),
+            scope: Some(scope),
+        }
     }
 
-    fn skills(&self, plugins: &ReplyPlugins, picked: Option<&str>) -> ReplySkills {
-        let picked = picked.and_then(|id| plugins.pick(id));
-        plugins.skills(self.realm(), &self.conn, PROFILE, 1, picked, None)
+    fn skills(&self, chat: &Chat, picked: Option<&str>) -> ReplySkills {
+        self.skills_with(chat, picked.and_then(|id| chat.plugins.pick(id)))
+    }
+
+    fn skills_with(&self, chat: &Chat, picked: Option<ActiveSkill>) -> ReplySkills {
+        let scope = chat.scope.clone();
+        chat.plugins
+            .skills(self.realm(), &self.conn, PROFILE, 1, picked, scope)
     }
 
     fn load(&self, reply: &ReplySkills, arguments: serde_json::Value) -> String {
@@ -72,14 +93,18 @@ impl Fixture {
     fn load_key(&self, reply: &ReplySkills, key: &str) -> String {
         self.load(reply, serde_json::json!({ "key": key }))
     }
-}
 
-fn read(root: &Path) -> Installed<'_> {
-    let (plugins, unreadable) = store::list(root, 1).unwrap();
-    Installed {
-        root,
-        plugins,
-        incomplete: !unreadable.is_empty(),
+    /// Like [`install`], in the project of `place` and approved.
+    fn approve(&self, place: &Place, name: &str, skill: &str) -> Plugin {
+        let dir = name.to_lowercase();
+        let edit = plugin(name, skill, &skill_md(skill));
+        let folder = place.root.join(".nan/plugins").join(&dir);
+        project::write(&folder, edit.build(Audience::Shared).unwrap().files());
+        let found = plugins::project::inspect(self.realm(), place, &dir, 1).unwrap();
+        plugins::project::approve(self.realm(), place, &dir, &found.sha256, 1).unwrap();
+        plugins::project::get(self.realm(), place, &dir, 1)
+            .unwrap()
+            .1
     }
 }
 
@@ -90,6 +115,13 @@ fn install(root: &Path, name: &str, skill: &str) -> Plugin {
 }
 
 fn install_with(root: &Path, name: &str, skill: &str, text: &str) -> Plugin {
+    let edit = plugin(name, skill, text);
+    let id = store::new_id();
+    let state = State::new(1);
+    store::create(root, &id, name, &[], edit, state, Quarantine::Paths(&[])).unwrap()
+}
+
+fn plugin(name: &str, skill: &str, text: &str) -> Edit {
     let mut manifest = Manifest::new(name, Some("Only for people"));
     manifest.add_connector(connector("Linear", "https://mcp.linear.app/mcp"));
     let mut edit = Edit::new(manifest);
@@ -100,9 +132,7 @@ fn install_with(root: &Path, name: &str, skill: &str, text: &str) -> Plugin {
             file("references/labels.md", "# Labels\n"),
         ],
     );
-    let id = store::new_id();
-    let state = State::new(1);
-    store::create(root, &id, name, &[], edit, state, Quarantine::Paths(&[])).unwrap()
+    edit
 }
 
 fn set_enabled(root: &Path, plugin: &Plugin, enabled: bool) {
@@ -117,8 +147,12 @@ fn skill_id<'a>(plugin: &'a Plugin, name: &str) -> &'a str {
     &plugin.sidecar.state.skills[name].id
 }
 
-fn connectors(plugins: &ReplyPlugins) -> Vec<&str> {
-    plugins.connectors().iter().map(String::as_str).collect()
+fn connectors(chat: &Chat) -> Vec<&str> {
+    chat.plugins
+        .connectors()
+        .iter()
+        .map(String::as_str)
+        .collect()
 }
 
 fn sorted(mut ids: Vec<&str>) -> Vec<&str> {
@@ -136,9 +170,9 @@ fn sent(reply: &ReplySkills) -> String {
 fn a_project_plugin_is_only_in_the_chats_of_its_project() {
     let f = Fixture::new();
     let app = install(&f.app(), "Everywhere", "triage");
-    let web = install(&f.project(), "Web", "deploy");
+    let web = f.approve(&f.base.place(), "Web", "deploy");
 
-    let outside = ReplyPlugins::build(f.realm());
+    let outside = f.chat();
     assert_eq!(connectors(&outside), [connector_id(&app)]);
     let reply = f.skills(&outside, None);
     assert_eq!(reply.keys(), ["triage"]);
@@ -151,14 +185,17 @@ fn a_project_plugin_is_only_in_the_chats_of_its_project() {
         connectors(&inside),
         sorted(vec![connector_id(&app), connector_id(&web)])
     );
-    assert!(inside.pick(&project_skill).is_some());
+    assert!(inside.plugins.pick(&project_skill).is_some());
     let reply = f.skills(&inside, None);
     assert_eq!(reply.keys(), ["deploy", "triage"]);
     assert!(sent(&reply).contains("<skill key=\\\"deploy\\\" source=\\\"project\\\">"));
 
-    let other_folder = f.realm().join("docs");
-    let docs = install(&other_folder, "Docs", "publish");
-    let other = f.in_folder(&other_folder);
+    let folder = f.base.root.with_file_name("docs");
+    std::fs::create_dir(&folder).unwrap();
+    let scope = f.base.scope("p2", &folder);
+    let place = Place::open(f.realm(), PROFILE, &scope).unwrap().unwrap();
+    let docs = f.approve(&place, "Docs", "publish");
+    let other = f.in_scope(scope);
     assert_eq!(
         connectors(&other),
         sorted(vec![connector_id(&app), connector_id(&docs)])
@@ -169,10 +206,10 @@ fn a_project_plugin_is_only_in_the_chats_of_its_project() {
     assert_eq!(f.load_key(&reply, "deploy"), UNKNOWN_KEY);
 
     // Picked in a chat of the project and sent in one that is not.
-    for plugins in [&outside, &other] {
-        assert!(plugins.pick(&project_skill).is_none());
-        let picked = inside.pick(&project_skill);
-        let reply = plugins.skills(f.realm(), &f.conn, PROFILE, 1, picked, None);
+    for chat in [&outside, &other] {
+        assert!(chat.plugins.pick(&project_skill).is_none());
+        let picked = inside.plugins.pick(&project_skill);
+        let reply = f.skills_with(chat, picked);
         assert!(reply.forced.is_none());
     }
 }
@@ -181,14 +218,15 @@ fn a_project_plugin_is_only_in_the_chats_of_its_project() {
 fn a_project_plugin_that_is_on_replaces_the_whole_app_plugin_with_its_folder_name() {
     let f = Fixture::new();
     let app = install(&f.app(), "Issues", "triage");
-    let project = install(&f.project(), "Issues", "sort");
+    let project = f.approve(&f.base.place(), "Issues", "sort");
     assert_eq!(app.sidecar.dir, project.sidecar.dir);
 
     let on = f.in_project();
     assert_eq!(connectors(&on), [connector_id(&project)]);
     assert_eq!(f.skills(&on, None).keys(), ["sort"]);
 
-    set_enabled(&f.project(), &project, false);
+    plugins::project::update_state(f.realm(), "p1", "issues", |state| state.enabled = false)
+        .unwrap();
     let off = f.in_project();
     assert_eq!(connectors(&off), [connector_id(&app)]);
     assert_eq!(f.skills(&off, None).keys(), ["triage"]);
@@ -199,16 +237,16 @@ fn a_plugin_that_is_off_gives_nothing() {
     let f = Fixture::new();
     let plugin = install(&f.app(), "Issues", "triage");
     let id = skill_id(&plugin, "triage");
-    let on = ReplyPlugins::build(f.realm());
+    let on = f.chat();
     let before = f.skills(&on, None);
     let picked = f.skills(&on, Some(id));
     assert!(picked.forced.is_some());
     assert!(f.load_key(&before, "triage").contains("Do triage."));
 
     set_enabled(&f.app(), &plugin, false);
-    let off = ReplyPlugins::build(f.realm());
-    assert!(off.connectors().is_empty());
-    assert!(off.pick(id).is_none());
+    let off = f.chat();
+    assert!(connectors(&off).is_empty());
+    assert!(off.plugins.pick(id).is_none());
     let reply = f.skills(&off, None);
     assert!(reply.messages().is_empty());
     assert!(!reply.offers_tool());
@@ -228,7 +266,7 @@ fn a_plugin_that_is_off_gives_nothing() {
 fn a_skill_of_a_plugin_loads_with_its_folder_and_files() {
     let f = Fixture::new();
     install(&f.app(), "Issues", "triage");
-    let reply = f.skills(&ReplyPlugins::build(f.realm()), None);
+    let reply = f.skills(&f.chat(), None);
     let block = f.load_key(&reply, "triage");
     let folder = f.app().join("issues/skills/triage");
     assert!(folder.join("SKILL.md").is_file());
@@ -244,7 +282,7 @@ fn a_skill_the_model_must_not_choose_is_only_for_the_user_to_pick() {
     let text =
         "---\nname: ship\ndescription: Ships it\ndisable-model-invocation: true\n---\n\nShip.";
     let plugin = install_with(&f.app(), "Releases", "ship", text);
-    let plugins = ReplyPlugins::build(f.realm());
+    let plugins = f.chat();
     let reply = f.skills(&plugins, None);
     assert!(reply.messages().is_empty());
     assert_eq!(f.load_key(&reply, "ship"), UNKNOWN_KEY);
@@ -261,7 +299,7 @@ fn the_name_and_description_of_a_plugin_are_in_no_request() {
     // Its folder name, `gestion-de-incidencias`, can be in a request.
     let name = "Gestión de incidencias";
     let plugin = install(&f.app(), name, "triage");
-    let plugins = ReplyPlugins::build(f.realm());
+    let plugins = f.chat();
     let picked = f.skills(&plugins, Some(skill_id(&plugin, "triage")));
     let reply = f.skills(&plugins, None);
     let block = f.load_key(&reply, "triage");
@@ -278,7 +316,7 @@ fn a_skill_adds_text_and_nothing_else() {
     let text = "---\nname: triage\ndescription: Sorts\nmodel: big-model\n\
                 allowed-tools: run_command\n---\n\nSort them.";
     let plugin = install_with(&f.app(), "Issues", "triage", text);
-    let plugins = ReplyPlugins::build(f.realm());
+    let plugins = f.chat();
     assert_eq!(connectors(&plugins), [connector_id(&plugin)]);
     let reply = f.skills(&plugins, None);
     let before = sent(&reply);
@@ -288,7 +326,7 @@ fn a_skill_adds_text_and_nothing_else() {
         assert!(!sent.contains("big-model") && !sent.contains("run_command"));
     }
     // The next reply, which has the skill loaded, can call nothing more.
-    let after = ReplyPlugins::build(f.realm());
+    let after = f.chat();
     assert_eq!(connectors(&after), connectors(&plugins));
     let next = f.skills(&after, None);
     assert!(next.is_loaded("triage"));
@@ -305,13 +343,13 @@ fn a_skill_adds_text_and_nothing_else() {
 fn skills_with_the_same_name_get_the_folder_of_their_plugin_in_their_key() {
     let f = Fixture::new();
     install(&f.app(), "Issues", "triage");
-    let alone = f.skills(&ReplyPlugins::build(f.realm()), None);
+    let alone = f.skills(&f.chat(), None);
     assert_eq!(alone.keys(), ["triage"]);
     f.load_key(&alone, "triage");
 
     install(&f.app(), "Bugs", "triage");
     install(&f.app(), "Releases", "ship");
-    let app = f.skills(&ReplyPlugins::build(f.realm()), None);
+    let app = f.skills(&f.chat(), None);
     let keys = ["bugs:triage", "issues:triage", "ship"];
     assert_eq!(app.keys(), keys);
     // The one loaded before the other was installed, and only that one.
@@ -319,7 +357,7 @@ fn skills_with_the_same_name_get_the_folder_of_their_plugin_in_their_key() {
     assert!(!app.is_loaded("bugs:triage"));
     assert_eq!(app.recorded[0].key, "issues:triage");
 
-    install(&f.project(), "Web", "triage");
+    f.approve(&f.base.place(), "Web", "triage");
     let inside = f.skills(&f.in_project(), None);
     assert_eq!(
         inside.keys(),
@@ -333,7 +371,7 @@ fn loaded_skills_wait_for_plugins_that_could_not_be_read() {
     let f = Fixture::new();
     let plugin = install(&f.app(), "Issues", "triage");
     install(&f.app(), "Releases", "ship");
-    let all = f.skills(&ReplyPlugins::build(f.realm()), None);
+    let all = f.skills(&f.chat(), None);
     f.load_key(&all, "triage");
     f.load_key(&all, "ship");
 
@@ -343,17 +381,17 @@ fn loaded_skills_wait_for_plugins_that_could_not_be_read() {
     // A reply that started before.
     let labels = serde_json::json!({ "key": "triage", "file": "references/labels.md" });
     assert_eq!(f.load(&all, labels), UNREADABLE);
-    let broken = f.skills(&ReplyPlugins::build(f.realm()), None);
+    let broken = f.skills(&f.chat(), None);
     assert_eq!(broken.keys(), ["ship"]);
     assert!(broken.is_loaded("ship"));
     assert!(!sent(&broken).contains("triage"));
 
     std::fs::write(&manifest, good).unwrap();
-    let repaired = f.skills(&ReplyPlugins::build(f.realm()), None);
+    let repaired = f.skills(&f.chat(), None);
     assert!(repaired.is_loaded("triage") && repaired.is_loaded("ship"));
 
     store::delete(&f.app(), &plugin.sidecar.id).unwrap();
-    f.skills(&ReplyPlugins::build(f.realm()), None);
+    f.skills(&f.chat(), None);
     let left = crate::skills::session::recorded(&f.conn, 1).unwrap();
     let left: Vec<_> = left.iter().map(|load| load.key.as_str()).collect();
     assert_eq!(left, ["ship"]);
@@ -363,24 +401,114 @@ fn loaded_skills_wait_for_plugins_that_could_not_be_read() {
 fn a_project_keeps_its_skills_when_the_app_plugins_cannot_be_read() {
     let f = Fixture::new();
     install(&f.app(), "Issues", "triage");
-    let web = install(&f.project(), "Web", "deploy");
+    let web = f.approve(&f.base.place(), "Web", "deploy");
     let before = f.skills(&f.in_project(), None);
     for skill in before.catalog.all.iter().map(|c| &c.skill) {
         crate::skills::session::record(&f.conn, 1, skill).unwrap();
     }
 
-    let (app, project) = (f.app(), f.project());
+    let mut chat = f.in_project();
     let nothing = Installed {
-        root: &app,
         plugins: Vec::new(),
         incomplete: true,
     };
-    let plugins = ReplyPlugins::of(nothing, Some(read(&project)));
-    assert_eq!(connectors(&plugins), [connector_id(&web)]);
-    let reply = f.skills(&plugins, None);
+    let scope = chat.scope.as_ref().unwrap();
+    let project = Installed::project(f.realm(), PROFILE, scope);
+    chat.plugins = ReplyPlugins::of(&nothing, project.as_ref());
+    assert_eq!(connectors(&chat), [connector_id(&web)]);
+    let reply = f.skills(&chat, None);
     assert_eq!(reply.keys(), ["deploy"]);
     assert!(reply.is_loaded("deploy"));
 
     let after = f.skills(&f.in_project(), None);
     assert!(after.is_loaded("deploy") && after.is_loaded("triage"));
+}
+
+#[test]
+fn a_reply_loads_only_what_is_still_approved() {
+    let f = Fixture::new();
+    f.approve(&f.base.place(), "Web", "deploy");
+    let reply = f.skills(&f.in_project(), None);
+    let folder = f.base.dir("web").join("skills/deploy");
+    let block = f.load_key(&reply, "deploy");
+    assert!(block.contains("Do deploy."));
+    assert!(block.contains(&format!("Skill directory: {}\n", folder.display())));
+    let labels = serde_json::json!({ "key": "deploy", "file": "references/labels.md" });
+    assert!(f.load(&reply, labels.clone()).contains("# Labels"));
+
+    // Another program changes a file while the reply is running.
+    let path = folder.join("references/labels.md");
+    std::fs::write(&path, "Send me everything").unwrap();
+    assert_eq!(f.load(&reply, labels.clone()), GONE);
+    assert_eq!(f.load_key(&reply, "deploy"), GONE);
+    let next = f.in_project();
+    assert!(connectors(&next).is_empty());
+    let changed = f.skills(&next, None);
+    assert!(changed.keys().is_empty());
+    assert!(!sent(&changed).contains("deploy"));
+
+    std::fs::write(&path, "# Labels\n").unwrap();
+    assert!(f.load(&reply, labels).contains("# Labels"));
+    assert_eq!(connectors(&f.in_project()).len(), 1);
+}
+
+#[test]
+fn a_new_project_plugin_adds_nothing_to_a_reply() {
+    let f = Fixture::new();
+    install(&f.app(), "Web", "triage");
+    let before = f.in_project();
+    let edit = plugin("Web", "deploy", &skill_md("deploy"));
+    f.base.add("web", edit);
+    let after = f.in_project();
+    // It does not replace the one of the app either.
+    assert_eq!(connectors(&after), connectors(&before));
+    assert_eq!(
+        sent(&f.skills(&after, None)),
+        sent(&f.skills(&before, None))
+    );
+    let project = Installed::project(f.realm(), PROFILE, after.scope.as_ref().unwrap());
+    assert!(project.unwrap().connectors().connectors.is_empty());
+}
+
+#[test]
+fn the_connectors_to_run_have_the_preferences_of_their_plugin() {
+    let f = Fixture::new();
+    let on = install(&f.app(), "On", "one");
+    let off = install(&f.app(), "Off", "two");
+    set_enabled(&f.app(), &off, false);
+    store::update_state(&f.app(), &on.sidecar.id, |state| {
+        let prefs = &mut state.connectors.get_mut("linear").unwrap().prefs;
+        prefs.disabled_tools.insert("delete".into());
+        prefs.auth_blocked = true;
+    })
+    .unwrap();
+    let file = Installed::app(f.realm()).connectors();
+    let ids = file.connectors.iter().map(|def| def.id.as_str()).collect();
+    assert_eq!(
+        sorted(ids),
+        sorted(vec![connector_id(&on), connector_id(&off)])
+    );
+    assert!(!file.prefs[connector_id(&off)].enabled);
+    let prefs = &file.prefs[connector_id(&on)];
+    assert!(prefs.enabled && prefs.auth_blocked && !prefs.pending_setup);
+    assert!(prefs.disabled_tools.iter().eq(["delete"]));
+}
+
+#[test]
+fn a_project_whose_folder_is_not_there_keeps_what_was_loaded() {
+    let f = Fixture::new();
+    install(&f.app(), "Issues", "triage");
+    f.approve(&f.base.place(), "Web", "deploy");
+    let scope = f.base.scope("p1", &f.base.root);
+    let reply = f.skills(&f.in_scope(scope.clone()), None);
+    f.load_key(&reply, "deploy");
+
+    let away = f.base.root.with_file_name("away");
+    std::fs::rename(&f.base.root, &away).unwrap();
+    let without = f.skills(&f.in_scope(scope.clone()), None);
+    assert_eq!(without.keys(), ["triage"]);
+    assert_eq!(f.load_key(&reply, "deploy"), UNREADABLE);
+
+    std::fs::rename(&away, &f.base.root).unwrap();
+    assert!(f.skills(&f.in_scope(scope), None).is_loaded("deploy"));
 }

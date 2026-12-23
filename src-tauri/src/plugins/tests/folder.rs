@@ -125,6 +125,7 @@ fn escapes_and_case_duplicates_are_refused() {
         "a\\b",
         "C:/x",
         "a/b:c",
+        "a\nb",
         "PLUGIN.json",
         "Skills/x/a.md",
         "skills",

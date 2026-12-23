@@ -13,13 +13,13 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::folder::{self, Edit};
-use super::manifest::{ConnectorSpec, MAX_PLUGIN_NAME_CHARS, Manifest};
+use super::manifest::{ConnectorSpec, Manifest};
 use super::store::{self, ConnectorState, Prefs, SkillState, State};
 use super::{PluginError, disk};
 use crate::connectors;
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorPrefs, ConnectorsFile};
 use crate::skills::store::{self as skill_store, LocalSkill, Quarantine, is_quarantined};
-use crate::skills::{self, BundleFile, MAX_DESCRIPTION_CHARS, SkillError, one_line};
+use crate::skills::{self, BundleFile, SkillError};
 
 const LEDGER: &str = ".nan/migration.json";
 const MAX_LEDGER_BYTES: usize = 1024 * 1024;
@@ -198,7 +198,7 @@ fn migrate_skill(dir: &Path, plugins: &Path, local: &LocalSkill) -> Result<(), P
             .filter(|file| is_quarantined(&root.join(&file.path)))
             .map(|file| format!("{}/{}/{}", folder::SKILLS_DIR, skill.name, file.path))
             .collect();
-        let mut edit = Edit::new(manifest(title, Some(&skill.description)));
+        let mut edit = Edit::new(Manifest::for_piece(title, Some(&skill.description)));
         edit.set_skill(&skill.name, files);
         let mut state = State::new(skill.created_at);
         state.enabled = local.connected;
@@ -244,7 +244,7 @@ fn migrate_connector(
     now: i64,
 ) -> Result<(), PluginError> {
     let spec = ConnectorSpec::from_def(def);
-    let mut manifest = manifest(&def.name, description);
+    let mut manifest = Manifest::for_piece(&def.name, description);
     let slug = manifest.add_connector(spec.clone());
     let mut state = State::new(now);
     state.enabled = prefs.enabled;
@@ -264,16 +264,4 @@ fn migrate_connector(
     let edit = Edit::new(manifest);
     let none = Quarantine::Paths(&[]);
     store::create(plugins, &def.id, &def.name, reserved, edit, state, none).map(drop)
-}
-
-/// A manifest for a piece called `name`, with both texts cut to what a
-/// manifest takes.
-fn manifest(name: &str, description: Option<&str>) -> Manifest {
-    let cut = |text: &str, max: usize| -> String {
-        let text: String = one_line(text).chars().filter(|c| !c.is_control()).collect();
-        text.chars().take(max).collect()
-    };
-    let name = cut(name, MAX_PLUGIN_NAME_CHARS);
-    let description = description.map(|text| cut(text, MAX_DESCRIPTION_CHARS));
-    Manifest::new(&name, description.as_deref())
 }

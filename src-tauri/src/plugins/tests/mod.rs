@@ -1,7 +1,9 @@
+mod diff;
 pub mod fault;
 mod folder;
 mod manifest;
 mod migrate;
+mod project;
 mod runtime;
 mod store;
 

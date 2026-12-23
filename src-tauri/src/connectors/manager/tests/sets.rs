@@ -237,3 +237,70 @@ fn a_reply_gets_the_tools_of_its_connectors_only() {
         assert_eq!(offer(Some(&[])).await, (of(&[]), of(&[])));
     });
 }
+
+#[test]
+fn a_project_plugin_opens_no_connection_until_its_files_are_approved() {
+    use crate::plugins::folder::{Audience, Edit};
+    use crate::plugins::manifest::{ConnectorSpec, Manifest};
+    use crate::plugins::project::{Place, approve, approved, inspect};
+    use crate::plugins::runtime::Installed;
+
+    let (first, moved) = (server(), server());
+    let h = Harness::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let place = Place {
+        project: "p".into(),
+        root: base.join("web"),
+        legacy: Default::default(),
+    };
+    let write = |server: &MockServer| {
+        let mut manifest = Manifest::new("Notes", None);
+        manifest.add_connector(ConnectorSpec::from_def(&def("a", server)));
+        let contents = Edit::new(manifest).build(Audience::Shared).unwrap();
+        let dir = place.root.join(".nan/plugins/notes");
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in contents.files() {
+            std::fs::write(dir.join(&file.path), &file.bytes).unwrap();
+        }
+    };
+    let read = || {
+        let (plugins, incomplete) = approved(&base, &place, 1).unwrap();
+        let installed = Installed {
+            plugins,
+            incomplete,
+        };
+        installed.connectors()
+    };
+    let accept = || {
+        let found = inspect(&base, &place, "notes", 1).unwrap();
+        let record = approve(&base, &place, "notes", &found.sha256, 1).unwrap();
+        let mut connectors = record.state.connectors.into_values();
+        connectors.next().unwrap().id
+    };
+    run(async {
+        write(&first);
+        h.supply(project("p"), read()).await;
+        h.connected(&[]).await;
+        assert_eq!(first.received("initialize"), 0);
+
+        let id = accept();
+        h.supply(project("p"), read()).await;
+        h.connected(&[&id]).await;
+        assert_eq!(started(&first), 1);
+
+        // Its address changes in the folder: it stops, and the new one is not
+        // contacted.
+        write(&moved);
+        h.supply(project("p"), read()).await;
+        h.connected(&[]).await;
+        eventually(|| first.streams_closed() == 1).await;
+        assert_eq!(moved.received("initialize"), 0);
+
+        let new = accept();
+        assert_ne!(new, id);
+        h.supply(project("p"), read()).await;
+        h.connected(&[&new]).await;
+        assert_eq!((started(&first), started(&moved)), (1, 1));
+    });
+}

@@ -116,6 +116,18 @@ impl Manifest {
         manifest
     }
 
+    /// The manifest of a plugin made from a piece called `name`, with both
+    /// texts cut to what a manifest takes.
+    pub fn for_piece(name: &str, description: Option<&str>) -> Self {
+        let cut = |text: &str, max: usize| -> String {
+            let text: String = one_line(text).chars().filter(|c| !c.is_control()).collect();
+            text.chars().take(max).collect()
+        };
+        let name = cut(name, MAX_PLUGIN_NAME_CHARS);
+        let description = description.map(|text| cut(text, MAX_DESCRIPTION_CHARS));
+        Self::new(&name, description.as_deref())
+    }
+
     /// Set the name and the description, each on one line. A blank
     /// description is none.
     pub fn describe(&mut self, name: &str, description: Option<&str>) {

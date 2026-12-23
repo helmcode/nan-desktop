@@ -256,8 +256,9 @@ fn read_skill(
 
 /// Refuse a tree that [`read_files`] would not read back, and one that not
 /// every file system can hold: two paths that differ only in case, a file
-/// where another path has a folder, or a name with a colon, which on Windows
-/// can point elsewhere.
+/// where another path has a folder, a name with a colon, which on Windows can
+/// point elsewhere, or one with a control character, which could disguise what
+/// a review shows.
 fn check_tree(files: &[BundleFile]) -> Result<(), PluginError> {
     let refuse = |path: &str| PluginError::PathInvalid {
         path: path.to_owned(),
@@ -270,7 +271,8 @@ fn check_tree(files: &[BundleFile]) -> Result<(), PluginError> {
         let path = file.path.as_str();
         let plain = path
             .split('/')
-            .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':', '\0']));
+            .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']))
+            && !path.contains(char::is_control);
         if !plain || !paths.insert(path.to_lowercase()) {
             return Err(refuse(path));
         }

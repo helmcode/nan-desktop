@@ -1,6 +1,7 @@
 //! Read-only discovery of project skills. The caller supplies the current,
 //! authorized canonical project root and the active account's database.
 //! Only the bytes reviewed in that project can be used after approval.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -185,6 +186,36 @@ pub fn approve(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// What was approved in this place, by skill name: the id and the switch.
+pub(crate) fn approvals(
+    conn: &Connection,
+    project: &str,
+    root: &Path,
+) -> Result<BTreeMap<String, (String, bool)>, String> {
+    let read = || -> rusqlite::Result<_> {
+        conn.prepare(
+            "SELECT name, skill_id, connected FROM project_skill_approvals
+             WHERE project=?1 AND root=?2",
+        )?
+        .query_map(
+            params![project, root.as_os_str().as_encoded_bytes()],
+            |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))),
+        )?
+        .collect()
+    };
+    ensure_table(conn)?;
+    read().map_err(|e| e.to_string())
+}
+
+/// The id that an approval of the skill `name` with the files `files`, as
+/// they are on disk, was given.
+pub(crate) fn approval_id(project: &str, root: &Path, name: &str, files: &[BundleFile]) -> String {
+    let mut files = files.to_vec();
+    files.retain(|file| !file.path.split('/').any(layout::is_junk));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    identity(project, root, name, &files)
 }
 
 /// The approved version and its bytes are read together. A changed

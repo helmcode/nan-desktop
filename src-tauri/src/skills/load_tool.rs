@@ -71,6 +71,15 @@ fn plugin_refusal(err: PluginError) -> &'static str {
     }
 }
 
+/// Where the skills of `reply` that come from plugins are read again.
+fn plugins<'a>(stores: &Stores<'a>, reply: &'a ReplySkills) -> runtime::Source<'a> {
+    runtime::Source {
+        realm: stores.realm_dir,
+        profile_id: stores.profile_id,
+        scope: reply.scope.as_ref(),
+    }
+}
+
 /// `target` read again from its store. The skill the user `picked` loads
 /// whether it is connected or not; any other must still be connected.
 fn fresh(
@@ -92,8 +101,9 @@ fn fresh(
         }
         skill
     } else {
-        let candidate = if let Some(plugin) = &target.plugin {
-            runtime::skill(stores.realm_dir, plugin, id)
+        let candidate = if target.plugin.is_some() {
+            plugins(stores, reply)
+                .skill(target)
                 .map_err(plugin_refusal)?
                 .ok_or(NOT_PERMITTED)?
         } else if target.is_project() {
@@ -140,8 +150,10 @@ fn read_text(
             .map(str::to_string)
             .ok_or(NOT_IN_INDEX);
     }
-    let bytes = if let Some(plugin) = &skill.plugin {
-        runtime::file(stores.realm_dir, plugin, &skill.skill.name, path).map_err(plugin_refusal)?
+    let bytes = if skill.plugin.is_some() {
+        plugins(stores, reply)
+            .file(skill, path)
+            .map_err(plugin_refusal)?
     } else if skill.is_project() {
         reply
             .scope

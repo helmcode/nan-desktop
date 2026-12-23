@@ -6,13 +6,15 @@
 //! here passes them on.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 use super::PluginError;
 use super::folder::{SKILLS_DIR, SkillPiece};
+use super::project::{self, Place};
 use super::store::{self, Plugin};
+use crate::connectors::model::{ConnectorPrefs, ConnectorsFile};
 use crate::skills::catalog::{self, Candidate, Catalog, TeamRead};
 use crate::skills::context::{ActiveSkill, PROJECT_PREFIX, PluginSource};
 use crate::skills::scope::Scope;
@@ -20,14 +22,72 @@ use crate::skills::session::ReplySkills;
 use crate::skills::{Skill, now_millis};
 
 /// Plugins of one place, read once.
-pub struct Installed<'a> {
-    /// The folder that holds their folders.
-    pub root: &'a Path,
-    /// The ones that could be read.
-    pub plugins: Vec<Plugin>,
+#[derive(Debug, Default)]
+pub struct Installed {
+    /// The ones that could be read, each with the folder that has its skills.
+    pub plugins: Vec<(PathBuf, Plugin)>,
     /// Whether any could not. What a conversation loaded from the missing ones
     /// is kept until they can be read again.
     pub incomplete: bool,
+}
+
+impl Installed {
+    /// The plugins of the whole app.
+    pub fn app(realm: &Path) -> Self {
+        let root = store::dir_in(realm);
+        let Ok((plugins, unreadable)) = store::list(&root, now_millis()) else {
+            return Self::unavailable();
+        };
+        let plugins = plugins.into_iter();
+        Self {
+            plugins: plugins.map(|p| (skills_dir(&root, &p), p)).collect(),
+            incomplete: !unreadable.is_empty(),
+        }
+    }
+
+    /// The approved plugins of the project of a chat, if it uses its folder.
+    pub fn project(realm: &Path, profile_id: &str, scope: &Scope) -> Option<Self> {
+        let read = Place::open(realm, profile_id, scope).and_then(|place| {
+            place
+                .map(|place| project::approved(realm, &place, now_millis()))
+                .transpose()
+        });
+        match read {
+            Ok(read) => read.map(|(plugins, incomplete)| Self {
+                plugins,
+                incomplete,
+            }),
+            Err(_) => Some(Self::unavailable()),
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self {
+            plugins: Vec::new(),
+            incomplete: true,
+        }
+    }
+
+    /// The connectors, for the manager to run: the ones of a plugin that is
+    /// off are off.
+    pub fn connectors(&self) -> ConnectorsFile {
+        let mut file = ConnectorsFile::default();
+        for (_, plugin) in &self.plugins {
+            for state in plugin.sidecar.state.connectors.values() {
+                file.connectors.push(state.def());
+                file.prefs.insert(
+                    state.id.clone(),
+                    ConnectorPrefs {
+                        enabled: is_on(plugin),
+                        auth_blocked: state.prefs.auth_blocked,
+                        pending_setup: state.prefs.pending_setup,
+                        disabled_tools: state.prefs.disabled_tools.clone(),
+                    },
+                );
+            }
+        }
+        file
+    }
 }
 
 /// The pieces of the plugins that one reply can use.
@@ -44,46 +104,33 @@ pub struct ReplyPlugins {
 }
 
 impl ReplyPlugins {
-    /// The plugins of a chat outside any project.
-    pub fn build(realm: &Path) -> Self {
-        let root = store::dir_in(realm);
-        let read = store::list(&root, now_millis());
-        let incomplete = !matches!(&read, Ok((_, unreadable)) if unreadable.is_empty());
-        let app = Installed {
-            root: &root,
-            plugins: read.map(|(plugins, _)| plugins).unwrap_or_default(),
-            incomplete,
-        };
-        Self::of(app, None)
-    }
-
     /// The pieces of the `app`'s plugins and of the ones approved in the
     /// chat's `project`. A project plugin that is on replaces the app's plugin
     /// with the same folder name.
-    pub fn of(app: Installed<'_>, project: Option<Installed<'_>>) -> Self {
+    pub fn of(app: &Installed, project: Option<&Installed>) -> Self {
         let mut reply = Self {
             app_incomplete: app.incomplete,
-            project_incomplete: project.as_ref().is_some_and(|p| p.incomplete),
+            project_incomplete: project.is_some_and(|p| p.incomplete),
             ..Self::default()
         };
         let mut replaced = BTreeSet::new();
         if let Some(project) = project {
-            for plugin in project.plugins.iter().filter(|p| is_on(p)) {
+            for (skills, plugin) in project.plugins.iter().filter(|(_, p)| is_on(p)) {
                 replaced.insert(plugin.sidecar.dir.clone());
-                reply.add(project.root, plugin, PROJECT_PREFIX);
+                reply.add(skills, plugin, PROJECT_PREFIX);
             }
         }
-        for plugin in &app.plugins {
+        for (skills, plugin) in &app.plugins {
             let ids = plugin.sidecar.state.skills.values();
             reply.app_skills.extend(ids.map(|state| state.id.clone()));
             if is_on(plugin) && !replaced.contains(&plugin.sidecar.dir) {
-                reply.add(app.root, plugin, "");
+                reply.add(skills, plugin, "");
             }
         }
         reply
     }
 
-    fn add(&mut self, root: &Path, plugin: &Plugin, prefix: &str) {
+    fn add(&mut self, skills: &Path, plugin: &Plugin, prefix: &str) {
         let connectors = plugin.sidecar.state.connectors.values();
         self.connectors
             .extend(connectors.map(|state| state.id.clone()));
@@ -92,7 +139,7 @@ impl ReplyPlugins {
                 .contents
                 .skills
                 .iter()
-                .filter_map(|piece| candidate(root, plugin, piece, prefix)),
+                .filter_map(|piece| candidate(skills, plugin, piece, prefix)),
         );
     }
 
@@ -143,10 +190,19 @@ fn is_on(plugin: &Plugin) -> bool {
     plugin.sidecar.state.enabled
 }
 
-/// The skill `piece` of `plugin`, whose folder is in `root`.
-fn candidate(root: &Path, plugin: &Plugin, piece: &SkillPiece, prefix: &str) -> Option<Candidate> {
+/// The folder with the skills of an app's `plugin`, whose own is in `root`.
+fn skills_dir(root: &Path, plugin: &Plugin) -> PathBuf {
+    root.join(&plugin.sidecar.dir).join(SKILLS_DIR)
+}
+
+/// The skill `piece` of `plugin`, whose folder is in `skills`.
+fn candidate(
+    skills: &Path,
+    plugin: &Plugin,
+    piece: &SkillPiece,
+    prefix: &str,
+) -> Option<Candidate> {
     let state = plugin.sidecar.state.skills.get(&piece.name)?;
-    let dir = &plugin.sidecar.dir;
     let skill = Skill {
         id: format!("{prefix}{}", state.id),
         name: piece.name.clone(),
@@ -160,52 +216,68 @@ fn candidate(root: &Path, plugin: &Plugin, piece: &SkillPiece, prefix: &str) -> 
     Some(Candidate {
         connected: !piece.manual,
         skill: ActiveSkill::local(skill)
-            .with_folder(
-                root.join(dir).join(SKILLS_DIR).join(&piece.name),
-                piece.files.clone(),
-            )
+            .with_folder(skills.join(&piece.name), piece.files.clone())
             .with_plugin(PluginSource {
                 id: plugin.sidecar.id.clone(),
-                dir: dir.clone(),
+                dir: plugin.sidecar.dir.clone(),
             }),
     })
 }
 
-/// The skill `id` of the plugin `source` as it is now; `None` if the plugin
-/// is off.
-pub fn skill(
-    realm: &Path,
-    source: &PluginSource,
-    id: &str,
-) -> Result<Option<Candidate>, PluginError> {
-    let root = store::dir_in(realm);
-    let plugin = store::get(&root, &source.id, now_millis())?;
-    if !is_on(&plugin) {
-        return Ok(None);
-    }
-    plugin
-        .contents
-        .skills
-        .iter()
-        .filter_map(|piece| candidate(&root, &plugin, piece, ""))
-        .find(|candidate| candidate.skill.skill.id == id)
-        .map(Some)
-        .ok_or(PluginError::NotFound)
+/// Where a reply looks for its plugins again.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub realm: &'a Path,
+    pub profile_id: &'a str,
+    pub scope: Option<&'a Scope>,
 }
 
-/// The bytes of the file `path` of the skill `name` as they are now.
-pub fn file(
-    realm: &Path,
-    source: &PluginSource,
-    name: &str,
-    path: &str,
-) -> Result<Vec<u8>, PluginError> {
-    let plugin = store::get(&store::dir_in(realm), &source.id, now_millis())?;
-    plugin
-        .contents
-        .skill_files(name)
-        .into_iter()
-        .find(|file| file.path == path)
-        .map(|file| file.bytes)
-        .ok_or(PluginError::NotFound)
+impl Source<'_> {
+    /// The plugin that `skill` came from as it is now, with the folder that
+    /// has its skills. One of a project has to be still approved in it.
+    fn plugin(&self, skill: &ActiveSkill) -> Result<(PathBuf, Plugin), PluginError> {
+        let source = skill.plugin.as_ref().ok_or(PluginError::NotFound)?;
+        if !skill.is_project() {
+            let root = store::dir_in(self.realm);
+            let plugin = store::get(&root, &source.id, now_millis())?;
+            return Ok((skills_dir(&root, &plugin), plugin));
+        }
+        let scope = self.scope.ok_or(PluginError::NotFound)?;
+        let place = Place::open(self.realm, self.profile_id, scope)?;
+        let place = place.ok_or(PluginError::NotFound)?;
+        project::get(self.realm, &place, &source.dir, now_millis())
+    }
+
+    /// `skill` as it is now; `None` if its plugin is off.
+    pub fn skill(&self, skill: &ActiveSkill) -> Result<Option<Candidate>, PluginError> {
+        let (skills, plugin) = self.plugin(skill)?;
+        if !is_on(&plugin) {
+            return Ok(None);
+        }
+        let prefix = if skill.is_project() {
+            PROJECT_PREFIX
+        } else {
+            ""
+        };
+        plugin
+            .contents
+            .skills
+            .iter()
+            .filter_map(|piece| candidate(&skills, &plugin, piece, prefix))
+            .find(|candidate| candidate.skill.skill.id == skill.skill.id)
+            .map(Some)
+            .ok_or(PluginError::NotFound)
+    }
+
+    /// The bytes of the file `path` of `skill` as they are now.
+    pub fn file(&self, skill: &ActiveSkill, path: &str) -> Result<Vec<u8>, PluginError> {
+        let (_, plugin) = self.plugin(skill)?;
+        plugin
+            .contents
+            .skill_files(&skill.skill.name)
+            .into_iter()
+            .find(|file| file.path == path)
+            .map(|file| file.bytes)
+            .ok_or(PluginError::NotFound)
+    }
 }
