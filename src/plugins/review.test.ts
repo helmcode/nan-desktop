@@ -39,7 +39,9 @@ describe("filesOf", () => {
 describe("visible", () => {
   it("writes hidden characters by their code and leaves every language alone", () => {
     expect(visible("a\u202eb\u200f\ufeff\u0007")).toBe("a[U+202E]b[U+200F][U+FEFF][U+0007]");
-    for (const text of ["línea\r\n\tdos", "مرحبا بالعالم", "می\u200cخواهم", "👩\u200d💻", "日本語"]) {
+    expect(visible("a\u3164b\ufe01")).toBe("a[U+3164]b[U+FE01]");
+    expect(visible("👍\ufe0f\u{e0101}\u{e0102}")).toBe("👍[U+FE0F][U+E0101][U+E0102]");
+    for (const text of ["línea\r\n\tdos", "مرحبا بالعالم", "می\u200cخواهم", "👩\u200d💻", "❤\ufe0f", "1\ufe0f\u20e3", "葛\u{e0100}", "日本語"]) {
       expect(visible(text)).toBe(text);
     }
   });
