@@ -10,7 +10,7 @@ use super::PluginError;
 use super::folder::{Contents, SkillPiece, split_skill_path};
 use super::manifest::{ConnectorSpec, PLUGIN_JSON};
 use super::project::{self, Place, Status};
-use crate::skills::layout;
+use crate::skills::{BundleFile, layout};
 use crate::tools::diff::{diff_line_counts, unified_diff};
 
 /// The largest text shown. It is the most a skill can load, so only files
@@ -146,14 +146,8 @@ pub fn review(realm: &Path, place: &Place, dir: &str, now: i64) -> Result<Review
     let approved = approved.and_then(|record| project::approved_copy(realm, record));
     let after = &found.contents;
     let changes = approved.map(|before| changes(&before, after));
-    let files = after.files().iter().map(|file| FileView {
-        path: file.path.clone(),
-        role: role(after, &file.path),
-        bytes: file.bytes.len() as u64,
-        text: shown(&file.bytes).map(str::to_owned),
-    });
     Ok(Review {
-        files: files.collect(),
+        files: files_of(after),
         name: after.manifest.name.clone(),
         description: after.manifest.description.clone(),
         connectors: after.manifest.connectors.clone(),
@@ -163,6 +157,17 @@ pub fn review(realm: &Path, place: &Place, dir: &str, now: i64) -> Result<Review
         status: found.status,
         changes,
     })
+}
+
+/// Every file of `contents`, to show it.
+pub(super) fn files_of(contents: &Contents) -> Vec<FileView> {
+    let view = |file: &BundleFile| FileView {
+        path: file.path.clone(),
+        role: role(contents, &file.path),
+        bytes: file.bytes.len() as u64,
+        text: shown(&file.bytes).map(str::to_owned),
+    };
+    contents.files().iter().map(view).collect()
 }
 
 fn shown(bytes: &[u8]) -> Option<&str> {

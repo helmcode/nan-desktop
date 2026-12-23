@@ -21,7 +21,7 @@ use crate::skills::{SkillInput, now_millis};
 /// The editor over a manager with a vault in memory.
 pub struct App {
     pub h: Harness,
-    plugins: Plugins,
+    pub plugins: Plugins,
 }
 
 impl App {

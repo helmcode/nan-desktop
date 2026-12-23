@@ -23,6 +23,13 @@ const RESERVED_HEADERS: [&str; 6] = [
     "last-event-id",
 ];
 
+/// Whether the app sets the header `name` itself.
+pub(crate) fn is_reserved_header(name: &str) -> bool {
+    RESERVED_HEADERS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+}
+
 /// One custom header row of the dialog.
 #[derive(Clone, Default, Deserialize)]
 pub struct HeaderInput {

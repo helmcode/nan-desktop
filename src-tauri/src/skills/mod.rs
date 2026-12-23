@@ -821,8 +821,14 @@ pub fn parse_skill_md(text: &str) -> Result<(String, String, String), SkillError
 /// `FrontMatterInvalid`.
 pub fn parse_skill_md_strict(text: &str) -> Result<(String, String, String), SkillError> {
     let (front, body) = split_skill_md(text)?;
-    let mut name = String::new();
-    let mut description = String::new();
+    let [name, description] = front_scalars(&front, ["name", "description"])?;
+    skill_md_parts(name, &description, &body)
+}
+
+/// The text of each of the top-level `keys` of a front matter, blank for the
+/// ones it does not have.
+fn front_scalars<const N: usize>(front: &str, keys: [&str; N]) -> Result<[String; N], SkillError> {
+    let mut found = std::array::from_fn(|_| String::new());
     let lines: Vec<&str> = front.lines().collect();
     let mut index = 0;
     while let Some(line) = lines.get(index) {
@@ -859,13 +865,15 @@ pub fn parse_skill_md_strict(text: &str) -> Result<(String, String, String), Ski
                 _ => yaml_scalar(value),
             }
         };
-        match key.trim() {
-            "name" => name = read()?,
-            "description" => description = read()?,
-            _ => {}
+        let wanted = keys.iter().zip(&mut found);
+        if let Some((_, text)) = wanted
+            .into_iter()
+            .find(|(wanted, _)| **wanted == key.trim())
+        {
+            *text = read()?;
         }
     }
-    skill_md_parts(name, &description, &body)
+    Ok(found)
 }
 
 /// One YAML scalar on a single line: double-quoted (read as JSON),

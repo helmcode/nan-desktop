@@ -151,6 +151,8 @@ const APP_COMMANDS: &[&str] = &[
     "plugins_draft_open",
     "plugins_draft_discard",
     "plugins_draft_commit",
+    "plugins_import_pick",
+    "plugins_import_commit",
     "plugins_update",
     "plugins_connector_save",
     "plugins_skill_save",

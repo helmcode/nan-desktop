@@ -8,8 +8,9 @@ use super::store::{
 };
 use super::{
     BODY_ORDER_HEADING, BundleFile, MAX_DESCRIPTION_CHARS, MAX_SKILL_MD_BYTES, MAX_TITLE_CHARS,
-    SKILL_MD, Skill, SkillError, SkillInput, build_with_name, name_kept, ordered_body,
-    parse_skill_md_strict, refuse_secret, slugify, to_nfc, unique_name,
+    SKILL_MD, Skill, SkillError, SkillInput, build_with_name, front_scalars, is_valid_name,
+    name_kept, one_line, ordered_body, parse_skill_md_strict, refuse_secret, slug_or, slugify,
+    split_skill_md, to_nfc, unique_name,
 };
 
 /// A skill ready to be stored in a folder called `name`.
@@ -87,6 +88,59 @@ pub fn add_files(
         });
     }
     Ok(())
+}
+
+/// A SKILL.md written for another tool, as this app takes it.
+pub(crate) struct Adapted {
+    pub text: String,
+    /// Whether it says when to use the skill. If not, `text` has a stand-in.
+    pub described: bool,
+}
+
+/// `text` with a valid name, from its own or from `folder`, and with
+/// `description`, or else its own and what it says of when to use it.
+pub(crate) fn adapt(
+    text: &str,
+    folder: &str,
+    description: Option<&str>,
+) -> Result<Adapted, SkillError> {
+    let (front, body) = match split_skill_md(text) {
+        Err(_) if !text.trim_start_matches('\u{feff}').starts_with("---") => (
+            String::new(),
+            text.trim_start_matches('\u{feff}').to_owned(),
+        ),
+        split => split?,
+    };
+    let [name, own, when] = front_scalars(&front, ["name", "description", "when_to_use"])?;
+    let called = [name.as_str(), folder]
+        .into_iter()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
+    let (own, when) = (one_line(&own), one_line(&when));
+    let description = match description {
+        Some(description) => one_line(description),
+        None if own.contains(&when) => own,
+        None => one_line(&format!("{own} {when}")),
+    };
+    let described = !description.is_empty();
+    let title = skill_md_extras(text).title;
+    let skill = Skill {
+        id: String::new(),
+        name: match is_valid_name(called) {
+            true => called.to_owned(),
+            false => slug_or(called, "skill"),
+        },
+        title: title.unwrap_or_else(|| one_line(called)),
+        description: if described { description } else { "-".into() },
+        instructions: String::new(),
+        references: Vec::new(),
+        created_at: 0,
+        updated_at: 0,
+    };
+    let front = stored_front_matter(&skill, &kept_front_matter(text))?;
+    let text = format!("{front}{body}");
+    Ok(Adapted { text, described })
 }
 
 /// The skill in the `files` of a picked folder or zip. SKILL.md keeps its

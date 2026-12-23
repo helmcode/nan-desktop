@@ -374,6 +374,9 @@ fn stop_realm_tasks(app: &AppHandle) {
         .reset_for_realm_switch();
     app.state::<crate::skills::install::drafts::Registry>()
         .clear();
+    if let Some(plugins) = app.try_state::<crate::plugins::editor::Plugins>() {
+        plugins.forget_imports();
+    }
     // The previous user's sandboxed site previews go with their realm.
     app.state::<crate::site_preview::SiteRegistry>().clear();
     // Connector call results kept for MCP App views go with it too.

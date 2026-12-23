@@ -7,14 +7,17 @@
 //! one of the plugins folder. Nothing waits for the network or for the user
 //! while holding `editing`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::diff::{self, Review};
 use super::folder::{Edit, SKILLS_DIR, SkillPiece};
+use super::import::{self, Imports, Preview, Session};
 use super::manifest::ConnectorSpec;
 use super::migrate::{self, Failed};
 use super::open_projects::{Hold, OpenProjects};
@@ -159,12 +162,34 @@ pub enum Piece {
     Skill { name: String },
 }
 
+/// A reviewed plugin to install.
+#[derive(Debug, Deserialize)]
+pub struct Import {
+    /// Of the [`Preview`].
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// When to use each skill that does not say, by name.
+    #[serde(default)]
+    pub when: BTreeMap<String, String>,
+    /// `None` for the whole app.
+    pub project: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Plugins {
     /// Serializes the edits, and knows for which realm the drafts are.
     editing: Mutex<Option<RealmRef>>,
     pub(crate) start: Start,
     open: Arc<OpenProjects>,
+    pub(super) imports: Imports,
+}
+
+impl Plugins {
+    /// Forget what the account that leaves was importing.
+    pub fn forget_imports(&self) {
+        self.imports.clear();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -373,6 +398,8 @@ impl<'a> Editor<'a> {
                 }
                 self.sweep(realm).await;
             }
+            let of = realm.as_ref().map(|realm| realm.dir.as_path());
+            self.plugins.imports.keep_only(of);
             *last = realm.clone();
         }
         Ok((last, realm.ok_or(PluginError::NotFound)?))
@@ -781,6 +808,68 @@ impl<'a> Editor<'a> {
         let draft = Owner::Draft { id: id.to_owned() };
         self.run(&realm, &draft, None).await;
         self.sweep(&realm).await;
+        Ok(self.view(owner, Some(plugin)).await)
+    }
+
+    /// Read the plugin in `path`, a folder or a zip, to review it. `realm` is
+    /// the account it was picked for, in `session`.
+    pub(super) async fn review_import(
+        self,
+        session: Session,
+        realm: RealmRef,
+        path: PathBuf,
+        is_folder: bool,
+    ) -> Result<Preview, PluginError> {
+        let read = blocking(move || import::read(&path, is_folder)).await?;
+        let (_editing, active) = self.begin().await?;
+        if active != realm {
+            return Err(PluginError::NotFound);
+        }
+        let (files, folder) = read;
+        let imports = &self.plugins.imports;
+        imports.review(session, &realm.dir, files, &folder, Instant::now())
+    }
+
+    /// Install a plugin that was reviewed, exactly as it was then.
+    pub async fn import(self, request: Import) -> Result<View, PluginError> {
+        let (_editing, realm) = self.begin().await?;
+        let Import {
+            id,
+            name,
+            description,
+            when,
+            project,
+        } = request;
+        let imports = &self.plugins.imports;
+        let edit = imports.take(&realm.dir, &id, &name, &description, &when, Instant::now())?;
+        let (at, into) = (realm.clone(), project.clone());
+        let made = blocking(move || {
+            let name = edit.manifest.name.clone();
+            let state = State::new(now_millis());
+            let marked = Quarantine::All;
+            match into {
+                Some(project) => {
+                    let place = Place::of(&at.dir, &project)?;
+                    project::create(&at.dir, &place, &name, edit, state, marked)
+                }
+                None => {
+                    let id = store::new_id();
+                    store::create(&folder(&at), &id, &name, &[], edit, state, marked)
+                }
+            }
+        });
+        let plugin = made.await?;
+        imports.done(&id);
+        let owner = match project {
+            Some(project) => Owner::Project {
+                project,
+                dir: plugin.sidecar.dir.clone(),
+            },
+            None => Owner::App {
+                id: plugin.sidecar.id.clone(),
+            },
+        };
+        self.run(&realm, &owner, None).await;
         Ok(self.view(owner, Some(plugin)).await)
     }
 

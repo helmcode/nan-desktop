@@ -579,6 +579,8 @@ pub fn run() {
             plugins::commands::plugins_draft_open,
             plugins::commands::plugins_draft_discard,
             plugins::commands::plugins_draft_commit,
+            plugins::commands::plugins_import_pick,
+            plugins::commands::plugins_import_commit,
             plugins::commands::plugins_update,
             plugins::commands::plugins_connector_save,
             plugins::commands::plugins_skill_save,

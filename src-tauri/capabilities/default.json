@@ -151,6 +151,8 @@
     "allow-plugins-draft-open",
     "allow-plugins-draft-discard",
     "allow-plugins-draft-commit",
+    "allow-plugins-import-pick",
+    "allow-plugins-import-commit",
     "allow-plugins-update",
     "allow-plugins-connector-save",
     "allow-plugins-skill-save",

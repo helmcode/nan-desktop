@@ -3,6 +3,7 @@ mod diff;
 mod editor;
 pub mod fault;
 mod folder;
+mod import;
 mod in_project;
 mod manifest;
 mod migrate;

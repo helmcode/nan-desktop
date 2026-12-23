@@ -15,6 +15,12 @@ use super::{BundleFile, SKILL_MD, SkillError, now_millis, skills_dir};
 
 /// The largest zip file the importer opens, in bytes.
 pub const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+/// The start of the footer of a zip, and its size without the comment.
+const FOOTER: &[u8] = b"PK\x05\x06";
+const FOOTER_SIZE: usize = 22;
+/// The start, and the size, of what a zip that needs larger numbers has just
+/// before its footer.
+const LOCATOR: (&[u8], usize) = (b"PK\x06\x07", 20);
 /// The most entries (folders included) a zip may list.
 pub const MAX_ARCHIVE_ENTRIES: usize = 4 * layout::MAX_FILES;
 
@@ -29,10 +35,31 @@ pub struct RemoveFileRequest {
     pub path: String,
 }
 
-/// Add `bytes` to the running total, refusing a skill over the size cap.
-fn count(total: &mut usize, bytes: usize) -> Result<(), SkillError> {
+/// What a zip may hold.
+pub(crate) struct ZipLimits {
+    /// Listed, folders included.
+    pub entries: usize,
+    pub files: usize,
+    /// Of one file, uncompressed.
+    pub file_bytes: usize,
+    /// Of every file, uncompressed.
+    pub total_bytes: usize,
+    /// The files and folders with these names are left out.
+    pub skip: fn(&str) -> bool,
+}
+
+const SKILL_ZIP: ZipLimits = ZipLimits {
+    entries: MAX_ARCHIVE_ENTRIES,
+    files: layout::MAX_FILES,
+    file_bytes: layout::MAX_BINARY_BYTES,
+    total_bytes: layout::MAX_SKILL_BYTES,
+    skip: layout::is_junk,
+};
+
+/// Add `bytes` to the running total, refusing to go over `max`.
+fn count(total: &mut usize, bytes: usize, max: usize) -> Result<(), SkillError> {
     *total = total.saturating_add(bytes);
-    if *total > layout::MAX_SKILL_BYTES {
+    if *total > max {
         return Err(SkillError::BundleTooLarge);
     }
     Ok(())
@@ -89,7 +116,7 @@ fn read_regular_file(path: &Path, rel: &str, total: &mut usize) -> Result<Vec<u8
         });
     };
     let bytes = read_capped(file, layout::MAX_BINARY_BYTES, rel)?;
-    count(total, bytes.len())?;
+    count(total, bytes.len(), layout::MAX_SKILL_BYTES)?;
     Ok(bytes)
 }
 
@@ -146,6 +173,44 @@ fn escapes(raw: &str) -> bool {
         || raw.split('/').any(|segment| segment == "..")
 }
 
+/// Whether the mode of a zip entry, if it says one, is not of a pipe, a socket
+/// or a device.
+fn is_plain(mode: Option<u32>) -> bool {
+    const TYPE: u32 = 0o170_000;
+    const FILE: u32 = 0o100_000;
+    const FOLDER: u32 = 0o040_000;
+    mode.is_none_or(|mode| matches!(mode & TYPE, 0 | FILE | FOLDER))
+}
+
+/// Refuse a zip that says it has more than `entries`, before its list is read:
+/// the space for it is reserved from the number in the footer. The library
+/// goes back from the end to the first footer that it can use, so each one is
+/// looked at. One in several disks reserves nothing. Only a zip64 can ask for
+/// more than 65,535, and no archive of the size read here needs it.
+fn check_footer(bytes: &[u8], entries: usize) -> Result<(), SkillError> {
+    let (locator, size) = LOCATOR;
+    let mut is_zip = false;
+    for (at, found) in bytes.windows(FOOTER_SIZE).enumerate() {
+        if !found.starts_with(FOOTER) || found.get(4..6) != found.get(6..8) {
+            continue;
+        }
+        is_zip = true;
+        let before = at.checked_sub(size).and_then(|start| bytes.get(start..at));
+        if before.is_some_and(|before| before.starts_with(locator)) {
+            return Err(SkillError::ArchiveInvalid);
+        }
+        let said = |from: usize| {
+            let said = found.get(from..from + 2);
+            said.and_then(|said| <[u8; 2]>::try_from(said).ok())
+                .map_or(0, |said| usize::from(u16::from_le_bytes(said)))
+        };
+        if said(8).max(said(10)) > entries {
+            return Err(SkillError::TooManyFiles);
+        }
+    }
+    is_zip.then_some(()).ok_or(SkillError::ArchiveInvalid)
+}
+
 /// The skill in the file at `path`: a document is its `SKILL.md`, whatever
 /// its name, and anything else is read as a zip.
 pub fn read_file(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
@@ -177,20 +242,38 @@ pub fn read_zip(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
 }
 
 pub(crate) fn read_archive(file: std::fs::File) -> Result<Vec<BundleFile>, SkillError> {
+    read_entries(file, &SKILL_ZIP, top_folder)
+}
+
+/// Every file of the zip `file` within `limits`. `top` says, given every
+/// path, which folder (`<top>/`) to take out of the start of them.
+pub(crate) fn read_entries(
+    file: std::fs::File,
+    limits: &ZipLimits,
+    top: impl FnOnce(&[String]) -> Option<String>,
+) -> Result<Vec<BundleFile>, SkillError> {
     if file.metadata().map_err(io)?.len() > MAX_ARCHIVE_BYTES {
         return Err(SkillError::BundleTooLarge);
     }
-    let mut archive = zip::ZipArchive::new(file).map_err(|_| SkillError::ArchiveInvalid)?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
+    let cap = usize::try_from(MAX_ARCHIVE_BYTES).map_err(io)?;
+    let bytes = read_capped(file, cap, "")?;
+    check_footer(&bytes, limits.entries)?;
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes));
+    let mut archive = archive.map_err(|_| SkillError::ArchiveInvalid)?;
+    if archive.len() > limits.entries {
         return Err(SkillError::TooManyFiles);
+    }
+    // The archive keeps one file for each name.
+    if archive.has_duplicate_names() {
+        return Err(SkillError::ArchiveInvalid);
     }
     let names: Vec<String> = archive
         .file_names()
         .filter_map(Result::ok)
-        .filter(|name| !name.ends_with('/') && !name.split('/').any(layout::is_junk))
+        .filter(|name| !name.ends_with('/') && !name.split('/').any(limits.skip))
         .map(|name| name.into_owned())
         .collect();
-    let top = top_folder(&names);
+    let top = top(&names);
     let mut files = Vec::new();
     let mut total = 0;
     for index in 0..archive.len() {
@@ -208,21 +291,32 @@ pub(crate) fn read_archive(file: std::fs::File) -> Result<Vec<BundleFile>, Skill
             return Err(SkillError::ArchiveInvalid);
         }
         let rel = raw.trim_end_matches('/').to_string();
-        if rel.split('/').any(layout::is_junk) || entry.is_dir() {
+        // A name that ends in `/` is a folder whatever its mode says.
+        if !is_plain(entry.unix_mode()) {
+            return Err(SkillError::PathInvalid { path: rel });
+        }
+        if rel.split('/').any(limits.skip) || entry.is_dir() {
             continue;
         }
         if !entry.is_file() {
             return Err(SkillError::PathInvalid { path: rel });
         }
-        if files.len() >= layout::MAX_FILES {
+        if files.len() >= limits.files {
             return Err(SkillError::TooManyFiles);
         }
         let path = match top.as_deref().and_then(|top| rel.strip_prefix(top)) {
             Some(inside) => inside.to_string(),
             None => rel,
         };
-        let bytes = read_capped(entry, layout::MAX_BINARY_BYTES, &path)?;
-        count(&mut total, bytes.len())?;
+        let left = limits.total_bytes - total;
+        let bytes = read_capped(entry, limits.file_bytes.min(left), &path);
+        let bytes = bytes.map_err(|error| match error {
+            SkillError::FileTooLarge { .. } if left < limits.file_bytes => {
+                SkillError::BundleTooLarge
+            }
+            error => error,
+        })?;
+        count(&mut total, bytes.len(), limits.total_bytes)?;
         files.push(BundleFile { path, bytes });
     }
     Ok(files)
@@ -231,7 +325,7 @@ pub(crate) fn read_archive(file: std::fs::File) -> Result<Vec<BundleFile>, Skill
 /// The folder a zip made by compressing the skill folder holds everything
 /// under (`<top>/`): every path of `paths` starts with it and none is a
 /// root `SKILL.md`. Each file's bundle path is its path without it.
-fn top_folder(paths: &[String]) -> Option<String> {
+pub(crate) fn top_folder(paths: &[String]) -> Option<String> {
     let top = format!("{}/", paths.first()?.split_once('/')?.0);
     let shared = paths.iter().all(|path| path.starts_with(&top));
     (shared && !paths.iter().any(|path| path == SKILL_MD)).then_some(top)
@@ -298,7 +392,7 @@ pub async fn skills_remove_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write as _;
 
     use tempfile::TempDir;
@@ -307,13 +401,13 @@ mod tests {
     use super::*;
     use crate::skills::layout::tests::SKILL_TEXT;
 
-    enum Entry<'a> {
+    pub(crate) enum Entry<'a> {
         File(&'a str, &'a [u8]),
         Dir(&'a str),
         Link(&'a str, &'a str),
     }
 
-    fn zip_of(path: &Path, entries: &[Entry<'_>]) {
+    pub(crate) fn zip_of(path: &Path, entries: &[Entry<'_>]) {
         let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

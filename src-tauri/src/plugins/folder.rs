@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::Serialize;
 
 use super::manifest::{Manifest, PLUGIN_JSON};
@@ -133,6 +134,12 @@ impl Edit {
 
     pub fn marked(&self) -> &[String] {
         &self.marked
+    }
+
+    /// Whether it has no skill and no connector.
+    pub fn is_empty(&self) -> bool {
+        let is_skill = |file: &BundleFile| split_skill_path(&file.path).is_some();
+        self.manifest.connectors.is_empty() && !self.files.iter().any(is_skill)
     }
 
     pub fn build(self, audience: Audience) -> Result<Contents, PluginError> {
@@ -305,18 +312,25 @@ fn read_skill(
     })
 }
 
+/// `path` as a file system that ignores case, and how an accent is written,
+/// tells it from others.
+fn same_name(path: &str) -> String {
+    let composed = ComposingNormalizerBorrowed::new_nfc().normalize(path);
+    composed.to_lowercase()
+}
+
 /// Refuse a tree that [`read_files`] would not read back, and one that not
-/// every file system can hold: two paths that differ only in case, a file
+/// every file system can hold: two paths that are the [`same_name`], a file
 /// where another path has a folder, a name with a colon, which on Windows can
 /// point elsewhere, or one with a control character, which could disguise what
 /// a review shows.
-fn check_tree(files: &[BundleFile]) -> Result<(), PluginError> {
+pub(super) fn check_tree(files: &[BundleFile]) -> Result<(), PluginError> {
     let refuse = |path: &str| PluginError::PathInvalid {
         path: path.to_owned(),
     };
     let mut total = 0usize;
     let mut paths = HashSet::with_capacity(files.len());
-    // Each folder by its lowercase path, with the spelling first seen.
+    // Each folder by its [`same_name`], with the spelling first seen.
     let mut folders: BTreeMap<String, &str> = BTreeMap::new();
     for file in files {
         let path = file.path.as_str();
@@ -324,12 +338,12 @@ fn check_tree(files: &[BundleFile]) -> Result<(), PluginError> {
             .split('/')
             .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']))
             && !path.contains(char::is_control);
-        if !plain || !paths.insert(path.to_lowercase()) {
+        if !plain || !paths.insert(same_name(path)) {
             return Err(refuse(path));
         }
         for (end, _) in path.match_indices('/') {
             let folder = path.get(..end).unwrap_or(path);
-            if *folders.entry(folder.to_lowercase()).or_insert(folder) != folder {
+            if *folders.entry(same_name(folder)).or_insert(folder) != folder {
                 return Err(refuse(path));
             }
         }
@@ -371,6 +385,14 @@ fn is_ignored(name: &str) -> bool {
 
 /// Every file under `root`, read without following a symlink.
 pub fn read_files(root: &Path) -> Result<Vec<BundleFile>, PluginError> {
+    read_tree(root, is_ignored)
+}
+
+/// [`read_files`] without the files and folders whose name is one to `skip`.
+pub(super) fn read_tree(
+    root: &Path,
+    skip: fn(&str) -> bool,
+) -> Result<Vec<BundleFile>, PluginError> {
     match std::fs::symlink_metadata(root) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(PluginError::PathInvalid { path: ".".into() }),
@@ -392,10 +414,10 @@ pub fn read_files(root: &Path) -> Result<Vec<BundleFile>, PluginError> {
             let rel = format!("{prefix}{}", raw.to_string_lossy());
             let refused = || PluginError::PathInvalid { path: rel.clone() };
             let name = raw.to_str().ok_or_else(refused)?;
-            if is_ignored(name) {
+            if skip(name) {
                 continue;
             }
-            if !names.insert(name.to_lowercase()) {
+            if !names.insert(same_name(name)) {
                 return Err(refused());
             }
             entries += 1;

@@ -13,8 +13,10 @@ use tauri_plugin_dialog::DialogExt;
 
 use super::diff::Review;
 use super::editor::{
-    ConnectorSaved, Editor, InProject, Listed, Owner, Piece, Plugins, SkillChange, View, blocking,
+    ConnectorSaved, Editor, Import, InProject, Listed, Owner, Piece, Plugins, SkillChange, View,
+    blocking,
 };
+use super::import::{Preview, is_plugin};
 use super::manifest::PLUGIN_JSON;
 use super::project::{self, Place};
 use super::{PluginError, invalid, share, store};
@@ -266,6 +268,58 @@ pub async fn plugins_draft_commit(
     changed(&app, made)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PickImport {
+    kind: ImportKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ImportKind {
+    Folder,
+    Zip,
+}
+
+/// Let the user pick a folder or a zip and read the plugin in it. `None` if
+/// they cancel.
+#[tauri::command]
+pub async fn plugins_import_pick(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: PickImport,
+) -> Result<Option<Preview>, PluginError> {
+    let is_folder = request.kind == ImportKind::Folder;
+    let session = plugins.imports.session();
+    let realm = manager.realm().await.ok_or(PluginError::NotFound)?;
+    let picked = blocking(move || {
+        let dialog = app.dialog().file();
+        let picked = match is_folder {
+            true => dialog.blocking_pick_folder(),
+            false => dialog.add_filter("Zip", &["zip"]).blocking_pick_file(),
+        };
+        let path = picked.map(|picked| picked.into_path());
+        path.transpose().map_err(|_| PluginError::Io)
+    });
+    let Some(path) = picked.await? else {
+        return Ok(None);
+    };
+    let editor = editor(&manager, &plugins);
+    let found = editor.review_import(session, realm, path, is_folder);
+    found.await.map(Some)
+}
+
+#[tauri::command]
+pub async fn plugins_import_commit(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: Import,
+) -> Result<View, PluginError> {
+    let made = editor(&manager, &plugins).import(request).await;
+    changed(&app, made)
+}
+
 #[tauri::command]
 pub async fn plugins_update(
     app: AppHandle,
@@ -392,7 +446,7 @@ pub(super) fn read_skill(path: &Path, source: &Source) -> Result<Vec<BundleFile>
         path: PLUGIN_JSON.to_owned(),
     };
     let read = match source {
-        Source::Folder if path.join(PLUGIN_JSON).exists() => return Err(refused()),
+        Source::Folder if is_plugin(|name| path.join(name).exists()) => return Err(refused()),
         Source::Folder => import::read_folder(path),
         Source::File => import::read_file(path),
     };
@@ -400,7 +454,11 @@ pub(super) fn read_skill(path: &Path, source: &Source) -> Result<Vec<BundleFile>
         name: String::new(),
         error,
     })?;
-    match files.iter().any(|file| file.path == PLUGIN_JSON) {
+    let has = |name: &str| {
+        let mut paths = files.iter().map(|file| file.path.as_str());
+        paths.any(|path| Path::new(path).starts_with(name))
+    };
+    match is_plugin(has) {
         true => Err(refused()),
         false => Ok(files),
     }
