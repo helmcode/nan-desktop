@@ -65,6 +65,8 @@ pub struct Edit {
     original: Option<(Manifest, Vec<u8>)>,
     /// Every file except `plugin.json`.
     files: Vec<BundleFile>,
+    /// The paths to mark as downloaded, besides the ones that already are.
+    marked: Vec<String>,
 }
 
 impl Edit {
@@ -73,6 +75,7 @@ impl Edit {
             manifest,
             original: None,
             files: Vec::new(),
+            marked: Vec::new(),
         }
     }
 
@@ -88,6 +91,31 @@ impl Edit {
     pub fn remove_skill(&mut self, name: &str) {
         let prefix = skill_prefix(name);
         self.files.retain(|file| !file.path.starts_with(&prefix));
+    }
+
+    /// Every file of the skill `name`, with paths relative to it.
+    pub fn skill(&self, name: &str) -> Vec<BundleFile> {
+        let prefix = skill_prefix(name);
+        self.files
+            .iter()
+            .filter_map(|file| {
+                Some(BundleFile {
+                    path: file.path.strip_prefix(&prefix)?.to_owned(),
+                    bytes: file.bytes.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Mark `paths` of the skill `name` as downloaded.
+    pub fn mark(&mut self, name: &str, paths: impl IntoIterator<Item = String>) {
+        let prefix = skill_prefix(name);
+        self.marked
+            .extend(paths.into_iter().map(|path| format!("{prefix}{path}")));
+    }
+
+    pub fn marked(&self) -> &[String] {
+        &self.marked
     }
 
     pub fn build(self, audience: Audience) -> Result<Contents, PluginError> {
@@ -199,6 +227,7 @@ impl Contents {
                 .next()
                 .map(|file| (self.manifest.clone(), file.bytes)),
             files,
+            marked: Vec::new(),
         }
     }
 }
@@ -477,13 +506,14 @@ pub fn replace(
     dir: &str,
     base: &str,
     contents: &Contents,
+    marked: &[String],
     finish: impl FnOnce() -> Result<(), PluginError>,
 ) -> Result<(), PluginError> {
     let target = parent.join(dir);
     let marked: Vec<String> = contents
         .files
         .iter()
-        .filter(|file| is_quarantined(&target.join(&file.path)))
+        .filter(|file| marked.contains(&file.path) || is_quarantined(&target.join(&file.path)))
         .map(|file| file.path.clone())
         .collect();
     let tmp = build(parent, dir, contents, Quarantine::Paths(&marked))?;
@@ -522,7 +552,7 @@ pub struct Aside {
 }
 
 impl Aside {
-    fn put_back(self) {
+    pub fn put_back(self) {
         // Otherwise [`recover`] puts it back.
         let _ = disk::rename(&self.old, &self.target);
     }

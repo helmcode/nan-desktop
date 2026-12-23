@@ -211,6 +211,7 @@ fn profiles_load(app: AppHandle) -> Result<ProfileOverview, String> {
     let store = profile::load_or_seed(&dir)?;
     purge_legacy_credentials();
     connectors::sync_in_background(&app);
+    plugins::commands::open_in_background(&app);
     store_overview(&store)
 }
 
@@ -319,6 +320,7 @@ pub fn run() {
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
         .manage(connectors::apps::Results::default())
+        .manage(plugins::editor::Plugins::default())
         .manage(browser::BrowserState::default())
         .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
@@ -565,7 +567,19 @@ pub fn run() {
             connectors::history::connectors_call_history,
             connectors::apps::connectors_app_open,
             connectors::apps::connectors_app_call,
-            connectors::apps::connectors_app_open_link
+            connectors::apps::connectors_app_open_link,
+            plugins::commands::plugins_list,
+            plugins::commands::plugins_get,
+            plugins::commands::plugins_draft_open,
+            plugins::commands::plugins_draft_discard,
+            plugins::commands::plugins_draft_commit,
+            plugins::commands::plugins_update,
+            plugins::commands::plugins_connector_save,
+            plugins::commands::plugins_skill_save,
+            plugins::commands::plugins_piece_remove,
+            plugins::commands::plugins_set_enabled,
+            plugins::commands::plugins_delete,
+            plugins::commands::plugins_reveal
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -5,9 +5,13 @@
 //! The folder carries no ids, switches or credentials: those are personal and
 //! live in the realm's sidecars ([`store`]) and in the credential vault.
 
+pub mod commands;
 pub mod diff;
 mod disk;
+pub mod drafts;
+pub mod editor;
 pub mod folder;
+pub mod live;
 pub mod manifest;
 pub mod migrate;
 pub mod project;

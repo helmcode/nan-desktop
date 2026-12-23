@@ -186,6 +186,35 @@ impl<'a> Secrets<'a> {
         Ok(())
     }
 
+    /// Type in `draft` the secrets it leaves blank to keep the ones stored
+    /// for `previous`, so that they can be stored under another id.
+    pub fn fill(&self, draft: &mut Draft, previous: &ConnectorDef) -> Result<(), CredError> {
+        if secrets_kept(draft, Some(previous)).is_none() || draft.auth != previous.auth {
+            return Ok(());
+        }
+        match draft.auth {
+            AuthKind::Bearer if filled(&draft.bearer).is_none() => {
+                draft.bearer = self.store.get(&self.bearer_account(&previous.id))?;
+            }
+            AuthKind::Headers => {
+                for header in &mut draft.headers {
+                    let name = header.name.trim().to_ascii_lowercase();
+                    if filled(&header.value).is_none() && previous.header_names.contains(&name) {
+                        header.value = self.store.get(&self.header_account(&previous.id, &name))?;
+                    }
+                }
+            }
+            AuthKind::Automatic
+                if filled(&draft.oauth_client_secret).is_none()
+                    && filled(&draft.oauth_client_id) == previous.oauth.client_id.as_deref() =>
+            {
+                draft.oauth_client_secret = self.client_secret(previous)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Once `def` replaced `previous` in `connectors.json`: move its OAuth
     /// tokens to a new generation, so operations started for the previous
     /// settings store nothing, and delete them unless they still apply.
@@ -229,10 +258,14 @@ impl<'a> Secrets<'a> {
 
     /// Delete every secret of `def`, on delete.
     pub fn delete_all(&self, def: &ConnectorDef) -> Result<(), CredError> {
-        let accounts = self.accounts(def);
-        let accounts: Vec<&str> = accounts.iter().map(String::as_str).collect();
-        oauth::invalidate(self.store, &self.oauth_account(&def.id), true)?;
-        self.store.delete_many(&accounts)
+        self.delete_every(std::slice::from_ref(def))
+    }
+
+    /// Delete every secret of all of `defs` or, if the vault refuses, none.
+    pub fn delete_every(&self, defs: &[ConnectorDef]) -> Result<(), CredError> {
+        let tokens = defs.iter().map(|def| self.oauth_account(&def.id));
+        let others: Vec<String> = defs.iter().flat_map(|def| self.accounts(def)).collect();
+        oauth::forget(self.store, tokens.collect(), &others)
     }
 }
 
@@ -474,6 +507,50 @@ mod tests {
         secrets.delete_all(&d).unwrap();
         assert!(store.is_empty());
         assert!(secrets.credentials(&d, None).unwrap().is_none());
+    }
+
+    /// A vault that deletes one account at a time and refuses several, all
+    /// or nothing as the one of the app.
+    #[derive(Default)]
+    struct Refuses(MemoryStore);
+
+    impl CredentialStore for Refuses {
+        fn get(&self, account: &str) -> Result<Option<String>, CredError> {
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, secret: &str) -> Result<(), CredError> {
+            self.0.set(account, secret)
+        }
+        fn delete(&self, account: &str) -> Result<(), CredError> {
+            self.0.delete(account)
+        }
+        fn delete_many(&self, _: &[&str]) -> Result<(), CredError> {
+            Err(CredError::Io("refused".into()))
+        }
+    }
+
+    #[test]
+    fn a_refused_deletion_keeps_every_secret_of_every_connector() {
+        let store = Refuses::default();
+        let one = automatic(Some("app"), true);
+        let two = ConnectorDef {
+            id: "c2".into(),
+            ..one.clone()
+        };
+        let kept: Vec<String> = ["c1", "c2"]
+            .iter()
+            .flat_map(|id| {
+                ["oauth", "client-secret"].map(|kind| format!("connector:r:{id}:{kind}"))
+            })
+            .collect();
+        for account in &kept {
+            store.set(account, "s").unwrap();
+        }
+        let secrets = Secrets::new(&store, "r");
+        assert!(secrets.delete_every(&[one, two]).is_err());
+        for account in &kept {
+            assert!(store.get(account).unwrap().is_some(), "{account}");
+        }
     }
 
     fn automatic(client_id: Option<&str>, has_secret: bool) -> ConnectorDef {

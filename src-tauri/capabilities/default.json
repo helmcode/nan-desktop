@@ -139,6 +139,18 @@
     "allow-connectors-call-history",
     "allow-connectors-app-open",
     "allow-connectors-app-call",
-    "allow-connectors-app-open-link"
+    "allow-connectors-app-open-link",
+    "allow-plugins-list",
+    "allow-plugins-get",
+    "allow-plugins-draft-open",
+    "allow-plugins-draft-discard",
+    "allow-plugins-draft-commit",
+    "allow-plugins-update",
+    "allow-plugins-connector-save",
+    "allow-plugins-skill-save",
+    "allow-plugins-piece-remove",
+    "allow-plugins-set-enabled",
+    "allow-plugins-delete",
+    "allow-plugins-reveal"
   ]
 }

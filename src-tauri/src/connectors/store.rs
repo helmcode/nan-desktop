@@ -42,6 +42,23 @@ pub fn save(dir: &Path, file: &ConnectorsFile) -> Result<(), String> {
         .map_err(|e| format!("Could not save the connectors: {e}"))
 }
 
+/// Store the connector `id` as it is in `file`, or remove it if `file` does
+/// not have it. The others are left as they are.
+pub fn save_one(dir: &Path, id: &str, file: &ConnectorsFile) -> Result<(), String> {
+    let mut stored = load(dir);
+    let def = file.connectors.iter().find(|def| def.id == id);
+    match (def, stored.connectors.iter_mut().find(|def| def.id == id)) {
+        (Some(def), Some(slot)) => *slot = def.clone(),
+        (Some(def), None) => stored.connectors.push(def.clone()),
+        (None, _) => stored.connectors.retain(|def| def.id != id),
+    }
+    match file.prefs.get(id) {
+        Some(prefs) => stored.prefs.insert(id.to_owned(), prefs.clone()),
+        None => stored.prefs.remove(id),
+    };
+    save(dir, &stored)
+}
+
 /// A new random id, as [`crate::skills::is_valid_id`] expects it.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()

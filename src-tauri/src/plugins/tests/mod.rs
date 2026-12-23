@@ -1,4 +1,5 @@
 mod diff;
+mod editor;
 pub mod fault;
 mod folder;
 mod manifest;

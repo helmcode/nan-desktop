@@ -110,6 +110,12 @@ impl MemoryStore {
         self.entries.lock().unwrap().is_empty()
     }
 
+    /// Whether it holds something for the connector `id`.
+    pub fn has(&self, id: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries.keys().any(|account| account.contains(id))
+    }
+
     pub fn clear(&self) {
         self.entries.lock().unwrap().clear();
     }

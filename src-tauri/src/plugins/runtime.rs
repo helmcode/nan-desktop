@@ -68,26 +68,32 @@ impl Installed {
         }
     }
 
-    /// The connectors, for the manager to run: the ones of a plugin that is
-    /// off are off.
+    /// The connectors, for the manager to run.
     pub fn connectors(&self) -> ConnectorsFile {
-        let mut file = ConnectorsFile::default();
-        for (_, plugin) in &self.plugins {
-            for state in plugin.sidecar.state.connectors.values() {
-                file.connectors.push(state.def());
-                file.prefs.insert(
-                    state.id.clone(),
-                    ConnectorPrefs {
-                        enabled: is_on(plugin),
-                        auth_blocked: state.prefs.auth_blocked,
-                        pending_setup: state.prefs.pending_setup,
-                        disabled_tools: state.prefs.disabled_tools.clone(),
-                    },
-                );
-            }
-        }
-        file
+        connectors_of(self.plugins.iter().map(|(_, plugin)| plugin))
     }
+}
+
+/// The connectors of `plugins`, for the manager to run: the ones of a plugin
+/// that is off are off, and so is one that its server refused without
+/// credentials.
+pub fn connectors_of<'a>(plugins: impl IntoIterator<Item = &'a Plugin>) -> ConnectorsFile {
+    let mut file = ConnectorsFile::default();
+    for plugin in plugins {
+        for state in plugin.sidecar.state.connectors.values() {
+            file.connectors.push(state.def());
+            file.prefs.insert(
+                state.id.clone(),
+                ConnectorPrefs {
+                    enabled: is_on(plugin) && !state.prefs.auth_blocked,
+                    auth_blocked: state.prefs.auth_blocked,
+                    pending_setup: state.prefs.pending_setup,
+                    disabled_tools: state.prefs.disabled_tools.clone(),
+                },
+            );
+        }
+    }
+    file
 }
 
 /// The pieces of the plugins that one reply can use.

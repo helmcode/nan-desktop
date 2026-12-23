@@ -54,17 +54,40 @@ pub fn read_folder(root: &Path) -> Result<Vec<BundleFile>, SkillError> {
     Ok(files)
 }
 
+/// Open the plain file at `path`, without following a symlink. `None` if it
+/// is anything else.
+pub(crate) fn open_plain(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    // A link or a pipe put there since the check is refused by the open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    // A link is opened itself, and is not a plain file.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
 /// The bytes of the plain file at `path` (`rel` names it in errors), read
 /// up to the binary cap and added to the running `total`. A symlink or
 /// anything else that is not a plain file is refused.
 fn read_regular_file(path: &Path, rel: &str, total: &mut usize) -> Result<Vec<u8>, SkillError> {
-    let meta = std::fs::symlink_metadata(path).map_err(io)?;
-    if !meta.is_file() {
+    let Some(file) = open_plain(path).map_err(io)? else {
         return Err(SkillError::PathInvalid {
             path: rel.to_string(),
         });
-    }
-    let file = std::fs::File::open(path).map_err(io)?;
+    };
     let bytes = read_capped(file, layout::MAX_BINARY_BYTES, rel)?;
     count(total, bytes.len())?;
     Ok(bytes)
@@ -123,18 +146,34 @@ fn escapes(raw: &str) -> bool {
         || raw.split('/').any(|segment| segment == "..")
 }
 
+/// The skill in the file at `path`: a document is its `SKILL.md`, whatever
+/// its name, and anything else is read as a zip.
+pub fn read_file(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
+    let is_document = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if !is_document {
+        return read_zip(path);
+    }
+    let Some(file) = open_plain(path).map_err(io)? else {
+        return Err(SkillError::PathInvalid {
+            path: SKILL_MD.to_owned(),
+        });
+    };
+    Ok(vec![BundleFile {
+        path: SKILL_MD.to_owned(),
+        bytes: read_capped(file, super::MAX_SKILL_MD_BYTES, SKILL_MD)?,
+    }])
+}
+
 /// Every file of the zip at `path`. Entries that could escape the folder,
 /// symlinks, encrypted entries and anything over the caps refuse the whole
 /// archive; decompression stops at the cap, whatever the entry declares.
 pub fn read_zip(path: &Path) -> Result<Vec<BundleFile>, SkillError> {
-    let meta = std::fs::symlink_metadata(path).map_err(io)?;
-    if !meta.is_file() {
-        return Err(SkillError::ArchiveInvalid);
+    match open_plain(path).map_err(io)? {
+        Some(file) => read_archive(file),
+        None => Err(SkillError::ArchiveInvalid),
     }
-    if meta.len() > MAX_ARCHIVE_BYTES {
-        return Err(SkillError::BundleTooLarge);
-    }
-    read_archive(std::fs::File::open(path).map_err(io)?)
 }
 
 pub(crate) fn read_archive(file: std::fs::File) -> Result<Vec<BundleFile>, SkillError> {
@@ -294,6 +333,47 @@ mod tests {
     /// Import the zip at `path` into `dir` the way the command does.
     fn import_zip(dir: &Path, path: &Path) -> Result<LocalSkill, SkillError> {
         store::import_files(dir, read_zip(path)?, 1)
+    }
+
+    #[test]
+    fn a_document_is_the_skill_md_of_a_skill() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("Release notes.MD");
+        std::fs::write(&path, SKILL_TEXT).unwrap();
+        let files = read_file(&path).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, SKILL_MD);
+        assert_eq!(files[0].bytes, SKILL_TEXT.as_bytes());
+
+        std::fs::write(&path, vec![b'a'; crate::skills::MAX_SKILL_MD_BYTES + 1]).unwrap();
+        assert!(matches!(
+            read_file(&path),
+            Err(SkillError::FileTooLarge { .. })
+        ));
+        let other = dir.path().join("notes.zip");
+        std::fs::write(&other, "not a zip").unwrap();
+        assert!(matches!(read_file(&other), Err(SkillError::ArchiveInvalid)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_file_is_never_a_link_or_a_folder() {
+        let dir = TempDir::new().unwrap();
+        let real = dir.path().join("real.md");
+        std::fs::write(&real, SKILL_TEXT).unwrap();
+        for name in ["link.md", "link.zip"] {
+            let link = dir.path().join(name);
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(read_file(&link).is_err());
+            assert!(open_plain(&link).unwrap().is_none());
+        }
+        let folder = dir.path().join("folder.md");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(
+            read_file(&folder),
+            Err(SkillError::PathInvalid { .. })
+        ));
+        assert!(open_plain(&real).unwrap().is_some());
     }
 
     #[test]

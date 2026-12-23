@@ -8,7 +8,7 @@ use crate::connectors::test_support::{MemoryStore, MockConfig, MockMode, MockSer
 use crate::permissions::Risk;
 
 mod apps;
-mod authorization;
+pub(crate) mod authorization;
 mod sets;
 
 const FAST: Backoff = Backoff {
@@ -19,26 +19,26 @@ const FAST: Backoff = Backoff {
 
 type Hook = Arc<StdMutex<Option<Box<dyn FnOnce() + Send>>>>;
 
-struct Harness {
-    manager: Manager,
-    vault: &'static MemoryStore,
-    active: Arc<StdMutex<Option<RealmRef>>>,
+pub(crate) struct Harness {
+    pub(crate) manager: Manager,
+    pub(crate) vault: &'static MemoryStore,
+    pub(crate) active: Arc<StdMutex<Option<RealmRef>>>,
     notified: Arc<AtomicUsize>,
     browser: FakeBrowser,
     /// Runs once, after the active realm is read and before it is used.
     after_realm: Hook,
     /// The connector named in each write, in order.
     written: Arc<StdMutex<Vec<String>>>,
-    realm_a: tempfile::TempDir,
+    pub(crate) realm_a: tempfile::TempDir,
     realm_b: tempfile::TempDir,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_http(Some(client::http_client().unwrap()))
     }
 
-    fn with_http(http: Option<reqwest::Client>) -> Self {
+    pub(crate) fn with_http(http: Option<reqwest::Client>) -> Self {
         let vault: &'static MemoryStore = Box::leak(Box::default());
         let realm_a = tempfile::tempdir().unwrap();
         let realm_b = tempfile::tempdir().unwrap();
@@ -54,6 +54,7 @@ impl Harness {
         let hook = Arc::clone(&after_realm);
         let written = Arc::new(StdMutex::new(Vec::new()));
         let writes = Arc::clone(&written);
+        let in_plugins = Arc::clone(&written);
         let manager = Manager::new(Deps {
             http,
             vault: Box::new(move || Ok(vault as &'static dyn CredentialStore)),
@@ -65,9 +66,14 @@ impl Harness {
                 realm
             }),
             load: Box::new(|realm| store::load(&realm.dir)),
+            load_plugins: Box::new(|realm| live::load(&realm.dir)),
             save: Box::new(move |realm, id, file| {
                 writes.lock().unwrap().push(id.to_owned());
-                store::save(&realm.dir, file)
+                store::save_one(&realm.dir, id, file)
+            }),
+            save_in_plugin: Box::new(move |realm, id, file| {
+                in_plugins.lock().unwrap().push(id.to_owned());
+                live::save(&realm.dir, id, file)
             }),
             notify: Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -95,7 +101,7 @@ impl Harness {
         }
     }
 
-    fn use_realm_b(&self) {
+    pub(crate) fn use_realm_b(&self) {
         *self.active.lock().unwrap() = Some(self.realm_b());
     }
 
@@ -120,28 +126,34 @@ impl Harness {
             .unwrap()
     }
 
-    async fn change(&self, change: Change) -> Snapshot {
+    pub(crate) async fn change(&self, change: Change) -> Snapshot {
         self.manager.change(change).await.unwrap()
     }
 
-    fn sign_out(&self) {
+    pub(crate) fn sign_out(&self) {
         *self.active.lock().unwrap() = None;
     }
 
     /// Poll the snapshot until `done` holds (5 s at most).
-    async fn wait_for(&self, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    /// The connectors of every set.
+    pub(crate) async fn all(&self) -> Snapshot {
+        let state = self.manager.inner.state.lock().await;
+        snapshot_of(&state, &state.file)
+    }
+
+    pub(crate) async fn wait_for(&self, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
         for _ in 0..250 {
-            let snapshot = self.manager.snapshot().await;
+            let snapshot = self.all().await;
             if done(&snapshot) {
                 return snapshot;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("timed out: {:?}", self.manager.snapshot().await)
+        panic!("timed out: {:?}", self.all().await)
     }
 }
 
-fn draft(name: &str, url: &str) -> Draft {
+pub(crate) fn draft(name: &str, url: &str) -> Draft {
     Draft {
         name: name.into(),
         url: url.into(),
@@ -150,7 +162,7 @@ fn draft(name: &str, url: &str) -> Draft {
     }
 }
 
-fn bearer(name: &str, url: &str, token: &str) -> Draft {
+pub(crate) fn bearer(name: &str, url: &str, token: &str) -> Draft {
     Draft {
         auth: AuthKind::Bearer,
         bearer: Some(token.into()),
@@ -498,7 +510,7 @@ fn turning_a_connector_off_ends_its_session() {
             })
             .await;
         assert_eq!(status_of(&snapshot, 0), Some(Status::Off));
-        assert!(snapshot.connectors[0].tools.is_empty());
+        assert!(!snapshot.connectors[0].tools.is_empty(), "the tools it had");
         assert_eq!(snapshot.enabled_tools, 0);
         h.change(Change::SetEnabled { id, enabled: true }).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))

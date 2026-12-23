@@ -8,7 +8,7 @@
 //! generation is dropped: an authorization or a refresh still running when
 //! the connector changed can never store or use its tokens.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -57,6 +57,23 @@ pub fn invalidate(vault: &dyn Vault, account: &str, forget: bool) -> Result<(), 
         vault.delete(account)?;
     }
     Ok(())
+}
+
+/// Delete the vault accounts `tokens`, which move to a new generation, and
+/// `others` in one step: if the vault refuses, everything stays.
+pub fn forget(
+    vault: &dyn Vault,
+    tokens: BTreeSet<String>,
+    others: &[String],
+) -> Result<(), CredError> {
+    // Always in the same order, so that two calls never wait for each other.
+    let slots: Vec<_> = tokens.iter().map(|account| slot(account)).collect();
+    let mut generations: Vec<_> = slots.iter().map(|slot| slot.lock_generation()).collect();
+    for current in &mut generations {
+        **current = next_generation();
+    }
+    let all: Vec<&str> = tokens.iter().chain(others).map(String::as_str).collect();
+    vault.delete_many(&all)
 }
 
 /// Store a new authorization if `account` is still at `generation`, and

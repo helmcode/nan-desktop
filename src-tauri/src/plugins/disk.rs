@@ -6,6 +6,7 @@ use std::io;
 use std::path::Path;
 
 use super::PluginError;
+use crate::skills::import::open_plain;
 use crate::skills::store::{self, Quarantine, read_capped};
 use crate::skills::{BundleFile, SkillError, write_atomic};
 
@@ -73,31 +74,15 @@ pub fn lock(dir: &Path) -> Result<Lock, PluginError> {
 /// Read the regular file `path`, of at most `cap` bytes, without following a
 /// symlink. `rel` names it in the error.
 pub fn read(path: &Path, cap: usize, rel: &str) -> Result<Vec<u8>, PluginError> {
-    let refused = || PluginError::PathInvalid {
-        path: rel.to_owned(),
-    };
     let read_error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => PluginError::NotFound,
         _ => PluginError::Io,
     };
-    if !std::fs::symlink_metadata(path)
-        .map_err(read_error)?
-        .is_file()
-    {
-        return Err(refused());
-    }
-    let mut options = File::options();
-    options.read(true);
-    // A link or a pipe put there since the check is refused by the open.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path).map_err(read_error)?;
-    if !file.metadata().map_err(read_error)?.is_file() {
-        return Err(refused());
-    }
+    let Some(file) = open_plain(path).map_err(read_error)? else {
+        return Err(PluginError::PathInvalid {
+            path: rel.to_owned(),
+        });
+    };
     read_capped(file, cap, rel).map_err(|err| match err {
         SkillError::FileTooLarge { path } => PluginError::TooLarge { path },
         _ => PluginError::Io,

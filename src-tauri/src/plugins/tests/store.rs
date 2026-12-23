@@ -402,7 +402,14 @@ fn a_creation_that_stops_anywhere_leaves_a_whole_plugin_or_nothing() {
 #[test]
 fn a_deletion_that_stops_anywhere_leaves_the_plugin_or_nothing() {
     at_each_step(
-        |plugins, _, plugin| store::delete(plugins, &plugin.sidecar.id),
+        |plugins, vault, plugin| {
+            store::delete_with(plugins, &plugin.sidecar.id, |defs| {
+                for def in defs {
+                    vault.borrow_mut().remove(&def.id);
+                }
+                Ok(())
+            })
+        },
         |plugins, vault, plugin, result| {
             let found = whole(plugins, vault);
             if !found.is_empty() {
@@ -411,6 +418,31 @@ fn a_deletion_that_stops_anywhere_leaves_the_plugin_or_nothing() {
             }
         },
     );
+}
+
+#[test]
+fn a_deletion_whose_credentials_stay_stops_with_the_plugin_or_nothing() {
+    at_each_step(
+        |plugins, _, plugin| {
+            store::delete_with(plugins, &plugin.sidecar.id, |_| Err(PluginError::Vault))
+        },
+        |plugins, vault, plugin, result| {
+            let found = whole(plugins, vault);
+            // Only a second failure, while it goes back, ends the deletion.
+            if !found.is_empty() {
+                assert_eq!(found, std::slice::from_ref(plugin));
+            }
+            assert!(!matches!(result, Some(Ok(()))));
+        },
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let plugin = create(tmp.path());
+    let refused = store::delete_with(tmp.path(), &plugin.sidecar.id, |defs| {
+        assert_eq!(defs, plugin.sidecar.state.defs());
+        Err(PluginError::Vault)
+    });
+    assert_eq!(refused, Err(PluginError::Vault));
+    assert_eq!(list(tmp.path()), (vec![plugin], vec![]));
 }
 
 /// While the new folder waits for its sidecar, someone edits it or it cannot

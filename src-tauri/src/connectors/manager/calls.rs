@@ -72,7 +72,7 @@ pub struct Listed {
 impl Manager {
     /// The enabled tools of every connector that is on and connected, and
     /// the names of those that are on but unusable: of the connectors `only`,
-    /// or of all of them.
+    /// or of the ones in `connectors.json`.
     pub async fn reply_tools(&self, only: Option<&BTreeSet<String>>) -> ReplyTools {
         self.sync().await;
         let state = self.inner.state.lock().await;
@@ -81,7 +81,11 @@ impl Manager {
             ..ReplyTools::default()
         };
         for def in &state.file.connectors {
-            if !is_enabled(&state.file, &def.id) || only.is_some_and(|ids| !ids.contains(&def.id)) {
+            let offered = match only {
+                Some(ids) => ids.contains(&def.id),
+                None => !state.in_plugin(&def.id),
+            };
+            if !offered || !is_enabled(&state.file, &def.id) {
                 continue;
             }
             let Some(live) = state.live.get(&def.id) else {

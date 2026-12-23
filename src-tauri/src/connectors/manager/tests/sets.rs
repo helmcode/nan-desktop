@@ -119,18 +119,18 @@ fn a_known_id_never_takes_its_credentials_to_another_server() {
 }
 
 #[test]
-fn a_connector_added_in_the_dialog_is_the_apps_and_a_deleted_one_leaves_every_set() {
+fn a_connector_added_in_the_dialog_is_in_no_plugin_and_a_deleted_one_leaves_every_set() {
     let (added, shared) = (server(), server());
     let h = Harness::new();
     run(async {
         let id = saved_id(&h.save(draft("Added", &added.sse_url()), false).await);
         h.connected(&[&id]).await;
-        h.supply(Scope::App, set(&[])).await;
+        h.supply(Scope::Own, set(&[])).await;
         h.connected(&[]).await;
         assert_eq!(h.written.lock().unwrap().last(), Some(&id));
 
         let b = def("b", &shared);
-        h.supply(Scope::App, set(std::slice::from_ref(&b))).await;
+        h.supply(Scope::Own, set(std::slice::from_ref(&b))).await;
         h.supply(project("p"), set(&[b])).await;
         h.connected(&["b"]).await;
         let snapshot = h.change(Change::Delete { id: "b".into() }).await;
@@ -153,7 +153,7 @@ fn a_connector_that_is_off_stops_and_starts_again() {
         h.connected(&["a"]).await;
         h.supply(project("p"), off).await;
         eventually(|| server.streams_closed() == 1).await;
-        let snapshot = h.manager.snapshot().await;
+        let snapshot = h.all().await;
         assert!(!snapshot.connectors[0].enabled);
         h.supply(project("p"), on).await;
         h.connected(&["a"]).await;
@@ -172,7 +172,7 @@ fn a_set_for_another_account_is_ignored_and_none_survives_a_switch() {
         h.use_realm_b();
         let late = set(&[def("a", &server)]);
         h.manager.supply(&old, project("p"), late).await;
-        assert!(h.manager.snapshot().await.connectors.is_empty());
+        assert!(h.all().await.connectors.is_empty());
         eventually(|| server.streams_closed() == 1).await;
         assert_eq!(started(&server), 1);
     });
@@ -210,7 +210,7 @@ fn an_account_left_while_its_connectors_start_connects_nothing() {
 
 #[test]
 fn a_reply_gets_the_tools_of_its_connectors_only() {
-    let (mine, other) = (server(), server());
+    let (mine, other, own, drafted) = (server(), server(), server(), server());
     let down = MockServer::start(MockConfig::new(MockMode::Streamable).require("x-key", "k"));
     let h = Harness::new();
     let locked = Draft {
@@ -222,7 +222,10 @@ fn a_reply_gets_the_tools_of_its_connectors_only() {
         h.supply(Scope::App, set(&[def("app", &mine)])).await;
         h.supply(project("p"), set(&[def("p1", &other), locked]))
             .await;
-        h.wait_for(|s| s.enabled_tools == 2 && status_of(s, 2) == Some(Status::NeedsAuthorization))
+        h.supply(Scope::Draft("d".into()), set(&[def("d1", &drafted)]))
+            .await;
+        h.supply(Scope::Own, set(&[def("own", &own)])).await;
+        h.wait_for(|s| s.enabled_tools == 4 && status_of(s, 2) == Some(Status::NeedsAuthorization))
             .await;
         let offer = async |only: Option<&[&str]>| {
             let ids = only.map(|ids| ids.iter().map(|id| id.to_string()).collect());
@@ -231,7 +234,10 @@ fn a_reply_gets_the_tools_of_its_connectors_only() {
             (from, offer.unavailable)
         };
         let of = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        assert_eq!(offer(None).await, (of(&["app", "p1"]), of(&["p2"])));
+        assert_eq!(offer(None).await, (of(&["own"]), of(&[])));
+        let shown = h.manager.snapshot().await;
+        assert_eq!(shown.connectors.len(), 1);
+        assert_eq!((&*shown.connectors[0].id, shown.enabled_tools), ("own", 1));
         assert_eq!(offer(Some(&["app"])).await, (of(&["app"]), of(&[])));
         assert_eq!(offer(Some(&["p1", "p2"])).await, (of(&["p1"]), of(&["p2"])));
         assert_eq!(offer(Some(&[])).await, (of(&[]), of(&[])));
@@ -302,5 +308,50 @@ fn a_project_plugin_opens_no_connection_until_its_files_are_approved() {
         h.supply(project("p"), read()).await;
         h.connected(&[&new]).await;
         assert_eq!((started(&first), started(&moved)), (1, 1));
+    });
+}
+
+#[test]
+fn reading_the_same_set_again_announces_nothing() {
+    let server = server();
+    let h = Harness::new();
+    run(async {
+        let connectors = set(&[def("a", &server)]);
+        h.supply(Scope::App, connectors.clone()).await;
+        h.connected(&["a"]).await;
+        let before = h.notified.load(Ordering::SeqCst);
+        h.supply(Scope::App, connectors).await;
+        assert_eq!(h.notified.load(Ordering::SeqCst), before);
+    });
+}
+
+#[test]
+fn the_old_dialog_does_not_touch_the_connectors_of_a_plugin() {
+    let server = server();
+    let h = Harness::new();
+    run(async {
+        h.supply(Scope::App, set(&[def("a", &server)])).await;
+        h.connected(&["a"]).await;
+        let id = || "a".to_owned();
+        for change in [
+            Change::Delete { id: id() },
+            Change::SetEnabled {
+                id: id(),
+                enabled: false,
+            },
+        ] {
+            assert!(h.manager.change(change).await.is_err());
+        }
+        let edited = Draft {
+            id: Some(id()),
+            ..draft("Other", &server.sse_url())
+        };
+        let save = SaveRequest {
+            draft: edited,
+            force: true,
+        };
+        assert!(h.manager.save(save).await.is_err());
+        h.connected(&["a"]).await;
+        assert!(h.written.lock().unwrap().is_empty());
     });
 }

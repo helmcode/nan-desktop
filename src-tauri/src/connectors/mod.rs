@@ -12,14 +12,14 @@ mod client;
 pub mod commands;
 pub mod history;
 mod legacy_sse;
-mod manager;
+pub(crate) mod manager;
 pub(crate) mod model;
 mod oauth;
 mod permissions;
 pub(crate) mod secrets;
 pub(crate) mod store;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod tools;
 pub(crate) mod validate;
 

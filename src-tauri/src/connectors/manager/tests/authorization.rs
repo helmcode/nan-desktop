@@ -6,11 +6,13 @@ use rmcp::model::{CallToolResult, JsonObject};
 
 use super::*;
 use crate::connectors::manager::calls::CallError;
-use crate::connectors::oauth::mock::MockAuth;
-use crate::connectors::oauth::{AuthorizeOutcome, Login};
+use crate::connectors::oauth::Login;
 use rmcp::transport::auth::AuthError;
 
-fn oauth_server(auth: MockAuth) -> (MockServer, Arc<MockAuth>) {
+pub(crate) use crate::connectors::oauth::AuthorizeOutcome;
+pub(crate) use crate::connectors::oauth::mock::MockAuth;
+
+pub(crate) fn oauth_server(auth: MockAuth) -> (MockServer, Arc<MockAuth>) {
     oauth_server_in(MockMode::Streamable, auth)
 }
 
@@ -99,7 +101,7 @@ async fn invalidate(h: &Harness, id: &str, how: Invalidation, elsewhere: &MockSe
     }
 }
 
-fn automatic(url: &str) -> Draft {
+pub(crate) fn automatic(url: &str) -> Draft {
     Draft {
         auth: AuthKind::Automatic,
         ..draft("OAuth", url)

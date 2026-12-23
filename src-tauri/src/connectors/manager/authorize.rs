@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use super::{Inner, Manager, RealmRef, SIGNED_OUT, State, find_def, is_enabled};
 use crate::connectors::model::{AuthKind, ConnectorDef};
 use crate::connectors::oauth::{
-    self, Authorization, AuthorizeOutcome, ClientSettings, Limiter, Login,
+    self, Authorization, AuthorizeOutcome, ClientSettings, Limiter, Login, Revocation,
 };
 use crate::connectors::secrets::Secrets;
 use crate::credentials::CredentialStore;
@@ -244,6 +244,15 @@ impl Inner {
         if let (Some(login), Some(http)) = (self.login(realm, def), &self.deps.http) {
             login.revoke(http, &def.url).await;
         }
+    }
+
+    /// What revoking the stored tokens of `def` takes after deleting them.
+    pub(super) async fn revocation(
+        &self,
+        realm: &RealmRef,
+        def: &ConnectorDef,
+    ) -> Option<Revocation> {
+        self.login(realm, def)?.revocation(&def.url).await
     }
 
     /// The stored authorization of an automatic connector, for connecting.

@@ -490,7 +490,7 @@ fn the_connectors_to_run_have_the_preferences_of_their_plugin() {
     );
     assert!(!file.prefs[connector_id(&off)].enabled);
     let prefs = &file.prefs[connector_id(&on)];
-    assert!(prefs.enabled && prefs.auth_blocked && !prefs.pending_setup);
+    assert!(!prefs.enabled && prefs.auth_blocked && !prefs.pending_setup);
     assert!(prefs.disabled_tools.iter().eq(["delete"]));
 }
 

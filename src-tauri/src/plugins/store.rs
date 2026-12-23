@@ -169,6 +169,11 @@ impl State {
         changed
     }
 
+    /// Its connectors as this person has them.
+    pub fn defs(&self) -> Vec<ConnectorDef> {
+        self.connectors.values().map(ConnectorState::def).collect()
+    }
+
     pub(super) fn has_valid_ids(&self) -> bool {
         let connectors = self.connectors.values().map(|state| &state.id);
         let mut ids = connectors.chain(self.skills.values().map(|state| &state.id));
@@ -441,6 +446,53 @@ pub fn sweep(
     Ok(())
 }
 
+/// Whether [`sweep`] has something to do.
+pub fn has_notes(plugins: &Path) -> bool {
+    !ids_of(plugins, FORGET).is_empty()
+}
+
+/// Take over what is noted for [`sweep`] in `other`, another plugins folder,
+/// except the connectors `kept`, which it goes on using.
+pub(super) fn take_notes(
+    plugins: &Path,
+    other: &Path,
+    kept: &[ConnectorDef],
+) -> Result<(), PluginError> {
+    let _lock = open(plugins)?;
+    for id in ids_of(other, FORGET) {
+        if kept.iter().any(|def| def.id == id) {
+            continue;
+        }
+        if let Ok(spec) = read_personal::<ConnectorSpec>(other, &id, FORGET) {
+            write_personal(plugins, &id, FORGET, &spec)?;
+        }
+        disk::remove_file(&personal_path(other, &id, FORGET)?)?;
+    }
+    Ok(())
+}
+
+/// Change the preferences of the connector `id` in the plugin that has it.
+/// Returns whether one does.
+pub(super) fn update_prefs(
+    plugins: &Path,
+    id: &str,
+    change: impl FnOnce(&mut Prefs),
+) -> Result<bool, PluginError> {
+    let _lock = open(plugins)?;
+    for plugin in ids_of(plugins, SIDECAR) {
+        let Ok(mut sidecar) = read_sidecar(plugins, &plugin) else {
+            continue;
+        };
+        let connectors = &mut sidecar.state.connectors;
+        if let Some(state) = connectors.values_mut().find(|state| state.id == id) {
+            change(&mut state.prefs);
+            write_sidecar(plugins, &sidecar)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Run `write`, which puts the folder of `sidecar` in place with `hash` and
 /// then writes the sidecar, so that a crash in between can be recovered.
 /// `base` is the hash of the folder before, if there was one.
@@ -544,10 +596,20 @@ pub fn get(plugins: &Path, id: &str, now: i64) -> Result<Plugin, PluginError> {
     load_by_id(plugins, id, now)
 }
 
+/// Where the plugin `id` is, or the folder of all of them if its sidecar
+/// cannot say.
+pub fn folder_of(plugins: &Path, id: &str) -> Result<PathBuf, PluginError> {
+    match read_sidecar(plugins, id) {
+        Ok(sidecar) => Ok(plugins.join(sidecar.dir)),
+        Err(PluginError::NotFound) => Err(PluginError::NotFound),
+        Err(_) => Ok(plugins.to_owned()),
+    }
+}
+
 /// Create the plugin `id` in a folder named after `base`, but not one of
-/// `reserved` ([`free_dir`]).
-/// `state` holds the ids its pieces already have; the others get one. If it fails, the
-/// credentials stored for those ids are the caller's to delete.
+/// `reserved` ([`free_dir`]). `state` holds the ids its pieces already have;
+/// the others get one. If it fails, the credentials stored for those ids are
+/// the caller's to delete.
 pub fn create(
     plugins: &Path,
     id: &str,
@@ -580,8 +642,8 @@ pub fn create(
 /// Change the files of the plugin `id`, which must still have the content
 /// hash `base`. Once the result of `change` is valid, `secure` receives the
 /// plugin before and after and stores the credentials of the connectors with
-/// a new id ([`ConnectorState::renew`]), never of the others. [`sweep`] then deletes
-/// the credentials that no plugin uses, whatever the result.
+/// a new id ([`ConnectorState::renew`]), never of the others. [`sweep`] then
+/// deletes the credentials that no plugin uses, whatever the result.
 pub fn update(
     plugins: &Path,
     id: &str,
@@ -598,6 +660,7 @@ pub fn update(
     let mut edit = before.contents.edit();
     let mut sidecar = before.sidecar.clone();
     change(&mut edit, &mut sidecar.state)?;
+    let marked = edit.marked().to_vec();
     let contents = edit.build(Audience::Own)?;
     sidecar.state.prune(&contents);
     sidecar.state.adopt(&contents, now);
@@ -609,7 +672,7 @@ pub fn update(
     secure(&before, &after)?;
     let Plugin { sidecar, contents } = &after;
     transact(plugins, sidecar, Some(base), &contents.hash, || {
-        folder::replace(plugins, &sidecar.dir, base, contents, || {
+        folder::replace(plugins, &sidecar.dir, base, contents, &marked, || {
             write_sidecar(plugins, sidecar)
         })
     })?;
@@ -629,11 +692,34 @@ pub fn update_state(
     Ok(sidecar)
 }
 
-/// Delete the plugin `id`, readable or not. Its credentials are left noted
-/// for [`sweep`], which can try again: a plugin never comes back without them.
-/// If its sidecar is damaged, only the sidecar goes: nothing else says which
-/// folder and which ids were its own.
+/// The connectors of the plugin `id`, which its folder may no longer say.
+/// None if the app's own record of it is damaged.
+pub fn connectors_of(plugins: &Path, id: &str) -> Result<Vec<ConnectorDef>, PluginError> {
+    let _lock = open(plugins)?;
+    match read_sidecar(plugins, id) {
+        Ok(sidecar) => Ok(sidecar.state.defs()),
+        Err(PluginError::NotFound) => Err(PluginError::NotFound),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// Delete the plugin `id`, readable or not, leaving its credentials to
+/// [`sweep`].
 pub fn delete(plugins: &Path, id: &str) -> Result<(), PluginError> {
+    delete_with(plugins, id, |_| Ok(()))
+}
+
+/// Delete the plugin `id`, readable or not, with what `forget` deletes of its
+/// connectors. The plugin is out of its place by then: it comes back if
+/// `forget` refuses, and if the app dies [`recover`] finishes the deletion,
+/// so that it never stays without its credentials. They are also noted for
+/// [`sweep`], which can try again. If its sidecar is damaged, only the
+/// sidecar goes: nothing else says which folder and which ids were its own.
+pub fn delete_with(
+    plugins: &Path,
+    id: &str,
+    forget: impl FnOnce(&[ConnectorDef]) -> Result<(), PluginError>,
+) -> Result<(), PluginError> {
     let _lock = open(plugins)?;
     let sidecar = match read_sidecar(plugins, id) {
         Err(PluginError::NotFound) => return Err(PluginError::NotFound),
@@ -652,6 +738,14 @@ pub fn delete(plugins: &Path, id: &str) -> Result<(), PluginError> {
     let aside = aside.inspect_err(|_| {
         let _ = disk::rename(&gone, &kept);
     })?;
+    let defs = sidecar.map_or_else(Vec::new, |sidecar| sidecar.state.defs());
+    if let Err(err) = forget(&defs) {
+        if let Some(aside) = aside {
+            aside.put_back();
+        }
+        let _ = disk::rename(&gone, &kept);
+        return Err(err);
+    }
     // What cannot be removed now is removed by the next `recover`.
     if aside.is_none_or(folder::Aside::discard) {
         let _ = disk::remove_file(&gone);

@@ -1,0 +1,339 @@
+//! Tauri commands of the Plugins view. Every change emits
+//! [`CHANGED_EVENT`]. Without anybody signed in there are no plugins:
+//! [`PluginError::NotFound`].
+
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::Deserialize;
+use tauri::{AppHandle, Emitter, Manager as _, State};
+use tauri_plugin_dialog::DialogExt;
+
+use super::editor::{
+    ConnectorSaved, Editor, Listed, Owner, Piece, Plugins, SkillChange, View, blocking,
+};
+use super::manifest::PLUGIN_JSON;
+use super::{PluginError, invalid, store};
+use crate::connectors::manager::{Manager, SaveRequest};
+use crate::skills::{BundleFile, SkillInput, import};
+
+/// Emitted to the main window whenever a plugin changed.
+pub const CHANGED_EVENT: &str = "plugins://changed";
+
+type Running<'a> = State<'a, Manager>;
+type Edits<'a> = State<'a, Plugins>;
+
+fn editor<'a>(manager: &'a Running<'_>, plugins: &'a Edits<'_>) -> Editor<'a> {
+    Editor { manager, plugins }
+}
+
+fn changed<T>(app: &AppHandle, done: Result<T, PluginError>) -> Result<T, PluginError> {
+    if done.is_ok() {
+        let _ = app.emit_to("main", CHANGED_EVENT, ());
+    }
+    done
+}
+
+/// Get the plugins of the active realm ready without blocking (at launch and
+/// after sign-in, sign-out and profile switches).
+pub fn open_in_background(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let (Some(manager), Some(plugins)) =
+            (app.try_state::<Manager>(), app.try_state::<Plugins>())
+        {
+            editor(&manager, &plugins).open_realm().await;
+        }
+    });
+}
+
+#[derive(Deserialize)]
+pub struct ById {
+    id: String,
+}
+
+#[derive(Deserialize)]
+pub struct Commit {
+    id: String,
+    name: String,
+    description: String,
+}
+
+#[derive(Deserialize)]
+pub struct Update {
+    id: String,
+    base: String,
+    name: String,
+    description: String,
+}
+
+/// No `Debug`: it carries secrets.
+#[derive(Deserialize)]
+pub struct SaveConnector {
+    owner: Owner,
+    base: Option<String>,
+    #[serde(flatten)]
+    request: SaveRequest,
+}
+
+#[derive(Deserialize)]
+pub struct AddedFile {
+    name: String,
+    /// Base64.
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Folder,
+    File,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SkillRequest {
+    /// `name` is the skill being edited.
+    Form {
+        name: Option<String>,
+        title: String,
+        description: String,
+        instructions: String,
+        #[serde(default)]
+        added: Vec<AddedFile>,
+        #[serde(default)]
+        removed: Vec<String>,
+    },
+    /// Ask for a folder, a zip or a `SKILL.md` with a native dialog.
+    Pick { source: Source },
+}
+
+#[derive(Deserialize)]
+pub struct SaveSkill {
+    owner: Owner,
+    base: Option<String>,
+    skill: SkillRequest,
+}
+
+#[derive(Deserialize)]
+pub struct RemovePiece {
+    owner: Owner,
+    base: String,
+    piece: Piece,
+}
+
+#[derive(Deserialize)]
+pub struct SetEnabled {
+    id: String,
+    enabled: bool,
+}
+
+#[tauri::command]
+pub async fn plugins_list(manager: Running<'_>, plugins: Edits<'_>) -> Result<Listed, PluginError> {
+    editor(&manager, &plugins).list().await
+}
+
+#[tauri::command]
+pub async fn plugins_get(
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    owner: Owner,
+) -> Result<View, PluginError> {
+    editor(&manager, &plugins).get(owner).await
+}
+
+#[tauri::command]
+pub async fn plugins_draft_open(
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+) -> Result<View, PluginError> {
+    editor(&manager, &plugins).open_draft().await
+}
+
+#[tauri::command]
+pub async fn plugins_draft_discard(
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: ById,
+) -> Result<(), PluginError> {
+    editor(&manager, &plugins).discard_draft(&request.id).await
+}
+
+#[tauri::command]
+pub async fn plugins_draft_commit(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: Commit,
+) -> Result<View, PluginError> {
+    let Commit {
+        id,
+        name,
+        description,
+    } = request;
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.commit_draft(&id, name, description).await)
+}
+
+#[tauri::command]
+pub async fn plugins_update(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: Update,
+) -> Result<View, PluginError> {
+    let Update {
+        id,
+        base,
+        name,
+        description,
+    } = request;
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.describe(id, base, name, description).await)
+}
+
+#[tauri::command]
+pub async fn plugins_connector_save(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: SaveConnector,
+) -> Result<ConnectorSaved, PluginError> {
+    let SaveConnector {
+        owner,
+        base,
+        request,
+    } = request;
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.save_connector(owner, base, request).await)
+}
+
+/// Add or edit a skill. `None` when the user closes the file dialog.
+#[tauri::command]
+pub async fn plugins_skill_save(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: SaveSkill,
+) -> Result<Option<View>, PluginError> {
+    let SaveSkill { owner, base, skill } = request;
+    let change = match skill {
+        SkillRequest::Form {
+            name,
+            title,
+            description,
+            instructions,
+            added,
+            removed,
+        } => SkillChange::Form {
+            name,
+            input: SkillInput {
+                title,
+                description,
+                instructions,
+                references: Vec::new(),
+            },
+            added: decoded(added)?,
+            removed,
+        },
+        SkillRequest::Pick { source } => {
+            let dialogs = app.clone();
+            let Some(files) = blocking(move || pick(&dialogs, &source)).await? else {
+                return Ok(None);
+            };
+            SkillChange::Import(files)
+        }
+    };
+    let saved = editor(&manager, &plugins)
+        .save_skill(owner, base, change)
+        .await;
+    changed(&app, saved).map(Some)
+}
+
+fn decoded(files: Vec<AddedFile>) -> Result<Vec<(String, Vec<u8>)>, PluginError> {
+    let files = files.into_iter().map(|file| {
+        let bytes = STANDARD.decode(&file.data);
+        Ok((file.name, bytes.map_err(|_| invalid("added", "invalid"))?))
+    });
+    files.collect()
+}
+
+fn pick(app: &AppHandle, source: &Source) -> Result<Option<Vec<BundleFile>>, PluginError> {
+    let dialog = app.dialog().file();
+    let picked = match source {
+        Source::Folder => dialog.blocking_pick_folder(),
+        Source::File => dialog
+            .add_filter("Skill", &["zip", "skill", "md"])
+            .blocking_pick_file(),
+    };
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|_| PluginError::Io)?;
+    read_skill(&path, source).map(Some)
+}
+
+/// The files of the skill at `path`. A whole plugin is refused as such.
+pub(super) fn read_skill(path: &Path, source: &Source) -> Result<Vec<BundleFile>, PluginError> {
+    let refused = || PluginError::PathInvalid {
+        path: PLUGIN_JSON.to_owned(),
+    };
+    let read = match source {
+        Source::Folder if path.join(PLUGIN_JSON).exists() => return Err(refused()),
+        Source::Folder => import::read_folder(path),
+        Source::File => import::read_file(path),
+    };
+    let files = read.map_err(|error| PluginError::Skill {
+        name: String::new(),
+        error,
+    })?;
+    match files.iter().any(|file| file.path == PLUGIN_JSON) {
+        true => Err(refused()),
+        false => Ok(files),
+    }
+}
+
+#[tauri::command]
+pub async fn plugins_piece_remove(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: RemovePiece,
+) -> Result<View, PluginError> {
+    let RemovePiece { owner, base, piece } = request;
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.remove_piece(owner, base, piece).await)
+}
+
+#[tauri::command]
+pub async fn plugins_set_enabled(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: SetEnabled,
+) -> Result<(), PluginError> {
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.set_enabled(request.id, request.enabled).await)
+}
+
+#[tauri::command]
+pub async fn plugins_delete(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: ById,
+) -> Result<(), PluginError> {
+    changed(&app, editor(&manager, &plugins).delete(request.id).await)
+}
+
+/// Show the folder of a plugin in the file manager.
+#[tauri::command]
+pub async fn plugins_reveal(app: AppHandle, request: ById) -> Result<(), PluginError> {
+    let realm = crate::realm::active_dir(&app).map_err(|_| PluginError::NotFound)?;
+    blocking(move || {
+        let folder = store::folder_of(&store::dir_in(&realm), &request.id)?;
+        crate::preview::os_reveal(&folder).map_err(|_| PluginError::Io)
+    })
+    .await
+}

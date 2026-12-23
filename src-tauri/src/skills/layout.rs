@@ -131,6 +131,17 @@ pub fn addable_folder(file_name: &str) -> Option<&'static str> {
     }
 }
 
+/// The root folder of any file a skill can have, from its extension: what
+/// [`addable_folder`] says, and the documents go with the references.
+pub fn folder_for(file_name: &str) -> Option<&'static str> {
+    addable_folder(file_name).or_else(|| {
+        let ext = extension_of(file_name)?;
+        super::REFERENCE_EXTENSIONS
+            .contains(&ext.as_str())
+            .then_some(REFERENCES_DIR)
+    })
+}
+
 /// Check where a file may live and how its bytes are checked: `SKILL.md` at
 /// the root, everything else under one of [`ROOTS`] with an extension that
 /// root allows, at most [`MAX_SEGMENTS`] valid segments.
@@ -531,6 +542,9 @@ pub(crate) mod tests {
         assert_eq!(addable_folder("data.CSV"), Some(REFERENCES_DIR));
         assert_eq!(addable_folder("logo.png"), Some(ASSETS_DIR));
         assert_eq!(addable_folder("notes.md"), None);
+        assert_eq!(folder_for("notes.md"), Some(REFERENCES_DIR));
+        assert_eq!(folder_for("build.py"), Some(SCRIPTS_DIR));
+        assert_eq!(folder_for("Makefile"), None);
         assert_eq!(addable_folder("logo.svg"), None);
         assert_eq!(addable_folder("Makefile"), None);
         for ext in ADDABLE_EXTENSIONS {

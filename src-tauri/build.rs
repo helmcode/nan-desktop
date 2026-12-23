@@ -140,6 +140,18 @@ const APP_COMMANDS: &[&str] = &[
     "connectors_app_open",
     "connectors_app_call",
     "connectors_app_open_link",
+    "plugins_list",
+    "plugins_get",
+    "plugins_draft_open",
+    "plugins_draft_discard",
+    "plugins_draft_commit",
+    "plugins_update",
+    "plugins_connector_save",
+    "plugins_skill_save",
+    "plugins_piece_remove",
+    "plugins_set_enabled",
+    "plugins_delete",
+    "plugins_reveal",
 ];
 
 /// R-V1: embed every file under `video-templates/` (the bundled template

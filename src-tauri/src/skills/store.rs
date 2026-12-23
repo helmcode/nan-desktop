@@ -18,13 +18,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+use super::edit::{self, Edited};
 use super::layout::{self, Kind};
 use super::{
     BODY_ORDER_HEADING, BundleFile, MAX_BUNDLE_BYTES, MAX_REFERENCE_BYTES, MAX_REFERENCES,
-    MAX_SKILL_MD_BYTES, MAX_TITLE_CHARS, REFERENCE_EXTENSIONS, REFERENCES_DIR, ReferenceFile,
-    SKILL_MD, Skill, SkillError, SkillInput, build, build_with_name, extension, is_valid_id,
-    is_valid_name, name_kept, now_millis, one_line, ordered_body, parse_skill_md_strict, slugify,
-    to_nfc, unique_name, unique_title, unquote, write_atomic,
+    MAX_SKILL_MD_BYTES, REFERENCE_EXTENSIONS, REFERENCES_DIR, ReferenceFile, SKILL_MD, Skill,
+    SkillError, SkillInput, build, build_with_name, extension, is_valid_id, is_valid_name,
+    name_kept, now_millis, one_line, ordered_body, parse_skill_md_strict, slugify, to_nfc,
+    unique_name, unique_title, unquote, write_atomic,
 };
 
 /// The folder, inside the skills folder, that holds the sidecars.
@@ -724,7 +725,10 @@ fn legacy_local(id: &str, path: &Path) -> Option<LocalSkill> {
 // ------------------------------------------------------------ writing --
 
 /// The store's front matter, including the newline after the closing delimiter.
-fn stored_front_matter(skill: &Skill, kept: &KeptFrontMatter) -> Result<String, SkillError> {
+pub(super) fn stored_front_matter(
+    skill: &Skill,
+    kept: &KeptFrontMatter,
+) -> Result<String, SkillError> {
     let description = serde_json::to_string(&skill.description).map_err(io)?;
     let title = serde_json::to_string(&skill.title).map_err(io)?;
     let mut text = format!("---\nname: {}\ndescription: {description}\n", skill.name);
@@ -745,7 +749,7 @@ fn stored_front_matter(skill: &Skill, kept: &KeptFrontMatter) -> Result<String, 
 
 /// The files of `skill`: its SKILL.md (with `body`), its form references
 /// and `others`.
-fn skill_files(
+pub(super) fn skill_files(
     skill: &Skill,
     kept: &KeptFrontMatter,
     body: &str,
@@ -1813,64 +1817,22 @@ pub(super) fn renamed_import(text: &str, name: &str, body: &str) -> Result<Strin
 /// store. Every file is quarantined.
 pub fn import_files(
     dir: &Path,
-    mut files: Vec<BundleFile>,
+    files: Vec<BundleFile>,
     now: i64,
 ) -> Result<LocalSkill, SkillError> {
-    layout::check_files(&files)?;
     let _guard = lock();
     prepare(dir);
-    let skill_md = files
-        .iter_mut()
+    let Edited { name, files } = edit::from_import(files, &taken_names(dir, None, None))?;
+    let manual = files
+        .iter()
         .find(|file| file.path == SKILL_MD)
-        .ok_or_else(|| SkillError::PathInvalid {
-            path: SKILL_MD.to_string(),
-        })?;
-    let text = std::str::from_utf8(&skill_md.bytes).map_err(io)?;
-    let (original_name, description, body) = parse_skill_md_strict(text)?;
-    if description.chars().count() > super::MAX_DESCRIPTION_CHARS {
-        return Err(SkillError::DescriptionTooLong);
-    }
-    let extras = skill_md_extras(text);
-    let name = unique_name(&original_name, &taken_names(dir, None, None));
-    let original_title = extras.title.as_deref().unwrap_or(&name);
-    // Escaped scalars can hide credentials from the source text check.
-    super::refuse_secret(&description, SKILL_MD)?;
-    super::refuse_secret(original_title, SKILL_MD)?;
-    let title = to_nfc(original_title)
-        .chars()
-        .take(MAX_TITLE_CHARS)
-        .collect::<String>()
-        .trim()
-        .to_string();
+        .and_then(|file| std::str::from_utf8(&file.bytes).ok())
+        .is_some_and(|text| skill_md_extras(text).disable_model_invocation);
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let skill = Skill {
-        id: id.clone(),
-        name: name.clone(),
-        title,
-        description: to_nfc(&description),
-        instructions: String::new(),
-        references: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-    let front = stored_front_matter(&skill, &kept_front_matter(text))?;
-    let compact_len = front.len() + body.len();
-    // Omit optional newlines before falling back to the source spelling.
-    // Required field changes still have to pass the size check in commit.
-    if compact_len + 2 <= MAX_SKILL_MD_BYTES {
-        skill_md.bytes = format!("{front}\n{body}\n").into_bytes();
-    } else if compact_len <= MAX_SKILL_MD_BYTES
-        || skill.title != original_title
-        || skill.description != description
-    {
-        skill_md.bytes = format!("{front}{body}").into_bytes();
-    } else if name != original_name {
-        skill_md.bytes = renamed_import(text, &name, &body)?.into_bytes();
-    }
     let sidecar = Sidecar {
         id: id.clone(),
         dir: name,
-        connected: !extras.disable_model_invocation,
+        connected: !manual,
         created_at: now,
         updated_at: now,
     };
@@ -1892,22 +1854,7 @@ pub fn add_files_local(
     prepare(dir);
     let current = load_by_id(dir, id)?;
     let mut files = read_entries(&current.root, &current.all)?;
-    for (file_name, bytes) in picked {
-        let folder =
-            layout::addable_folder(&file_name).ok_or_else(|| SkillError::ExtensionNotAllowed {
-                path: file_name.clone(),
-            })?;
-        let mut taken: Vec<String> = files
-            .iter()
-            .filter_map(|file| file.path.strip_prefix(&format!("{folder}/")))
-            .map(str::to_string)
-            .collect();
-        let segment = safe_segment(&to_nfc(&file_name), &mut taken);
-        files.push(BundleFile {
-            path: format!("{folder}/{segment}"),
-            bytes,
-        });
-    }
+    edit::add_files(&mut files, picked, layout::addable_folder)?;
     rewrite(dir, &current, &files, &current.all, now)
 }
 
