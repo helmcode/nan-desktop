@@ -673,14 +673,16 @@ Automatic, on the first realm load with the new version, one to one:
 - Nothing is merged. Two connectors to the same URL give two plugins.
 - Pieces can be added to the migrated plugins afterwards.
 
-It runs piece by piece, with `migration.json` as its ledger:
+It runs piece by piece. `migration.json` lists the pieces that are `done`, so
+that a plugin deleted later does not come back:
 
-1. Write the entry as `pending`, with the plugin id and folder.
-2. Write the folder and the sidecar.
-3. Mark the entry `done`.
+1. Write the folder and the sidecar of each piece that is not `done`, as one
+   write that is complete or leaves nothing.
+2. At the end of the run, mark as `done` every piece that has its plugin.
 
-- After a crash, `pending` entries are written again over the same folder. A
-  second full run changes nothing.
+- A plugin has the id of its piece. After a crash, the next run finds the
+  plugins already written by that id and goes on with the rest. A second full
+  run changes nothing.
 - A piece that fails does not stop the others. It is listed as unreadable with
   its reason, stays where it was and is retried on the next start.
 - An unreadable `connectors.json` follows today's rule
