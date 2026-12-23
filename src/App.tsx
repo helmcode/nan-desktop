@@ -860,8 +860,7 @@ function ChatShell({
   }, [view]);
   // Which Settings section the surface shows (the sidebar picks it).
   const [settingsSection, setSettingsSection] = useState<SettingsPane>("account");
-  // What the Plugins view opens on; null is its list.
-  /** Where the Plugins screen starts. `opened` counts the times it was asked
+  /** Where the Plugins screen starts; `null` is its list. `opened` counts the times it was asked
    *  for: each one starts it again, also while it is on screen. */
   const [pluginsOpen, setPluginsOpen] = useState<{ route: PluginRoute | null; opened: number }>({ route: null, opened: 0 });
   // R19-A: "Retry" on the main surface's fallback re-mounts it.

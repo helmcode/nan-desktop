@@ -31,7 +31,6 @@ export function ConnectorPiece({
   onCancelAuthorization: () => void;
   onChange: (change: Change) => void;
   onEdit: () => void;
-  /** Not given for the only piece of an installed plugin. */
   onRemove: () => void;
 }) {
   const c = useT().connectors;

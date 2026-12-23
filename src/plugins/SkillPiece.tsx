@@ -21,7 +21,6 @@ export function SkillPiece({
   /** What exports it, if it can be. */
   exporting?: ReactNode;
   onEdit: () => void;
-  /** Not given for the only piece of an installed plugin. */
   onRemove: () => void;
 }) {
   const s = usePluginStrings().piece;
