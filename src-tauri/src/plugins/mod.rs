@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod migrate;
 pub mod project;
 pub mod runtime;
+pub mod share;
 pub mod store;
 #[cfg(test)]
 mod tests;

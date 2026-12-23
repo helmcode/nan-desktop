@@ -16,9 +16,9 @@ use super::editor::{
 };
 use super::manifest::PLUGIN_JSON;
 use super::project::{self, Place};
-use super::{PluginError, invalid, store};
+use super::{PluginError, invalid, share, store};
 use crate::connectors::manager::{Manager, SaveRequest};
-use crate::skills::{BundleFile, SkillInput, import};
+use crate::skills::{BundleFile, SkillInput, WireBundle, import, now_millis};
 
 /// Emitted to the main window whenever a plugin changed.
 pub const CHANGED_EVENT: &str = "plugins://changed";
@@ -58,6 +58,13 @@ pub struct ById {
 #[derive(Deserialize)]
 pub struct ByOwner {
     owner: Owner,
+}
+
+#[derive(Deserialize)]
+pub struct ToShare {
+    id: String,
+    base: String,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -418,6 +425,21 @@ pub async fn plugins_reveal(app: AppHandle, request: ByOwner) -> Result<(), Plug
             Owner::Draft { .. } => return Err(PluginError::NotFound),
         };
         crate::preview::os_reveal(&folder).map_err(|_| PluginError::Io)
+    })
+    .await
+}
+
+/// What sharing a plugin of the app with the team sends.
+#[tauri::command]
+pub async fn plugins_share_bundle(
+    app: AppHandle,
+    request: ToShare,
+) -> Result<WireBundle, PluginError> {
+    let realm = crate::realm::active_dir(&app).map_err(|_| PluginError::NotFound)?;
+    blocking(move || {
+        let ToShare { id, base, name } = request;
+        let plugins = store::dir_in(&realm);
+        share::bundle(&plugins, &id, &base, name.as_deref(), now_millis())
     })
     .await
 }

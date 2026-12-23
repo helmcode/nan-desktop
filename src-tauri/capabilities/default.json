@@ -154,6 +154,7 @@
     "allow-plugins-piece-remove",
     "allow-plugins-set-enabled",
     "allow-plugins-delete",
-    "allow-plugins-reveal"
+    "allow-plugins-reveal",
+    "allow-plugins-share-bundle"
   ]
 }

@@ -155,6 +155,7 @@ const APP_COMMANDS: &[&str] = &[
     "plugins_set_enabled",
     "plugins_delete",
     "plugins_reveal",
+    "plugins_share_bundle",
 ];
 
 /// R-V1: embed every file under `video-templates/` (the bundled template

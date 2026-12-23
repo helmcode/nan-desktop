@@ -582,7 +582,8 @@ pub fn run() {
             plugins::commands::plugins_piece_remove,
             plugins::commands::plugins_set_enabled,
             plugins::commands::plugins_delete,
-            plugins::commands::plugins_reveal
+            plugins::commands::plugins_reveal,
+            plugins::commands::plugins_share_bundle
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

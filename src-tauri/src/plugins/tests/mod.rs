@@ -7,6 +7,7 @@ mod manifest;
 mod migrate;
 mod project;
 mod runtime;
+mod share;
 mod store;
 
 use super::folder::Edit;
