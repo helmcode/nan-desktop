@@ -28,7 +28,7 @@ function Menu({ onOpen, team = EMPTY_VIEW, onTeamEnabled = () => undefined }: Me
       imageMode={false}
       plugins={{ plugins, onOpen, team, onTeamEnabled }}
       onUpload={() => undefined}
-      onSaveSkill={() => undefined}
+      onSavePlugin={() => undefined}
       onToggleImage={() => undefined}
     />
   );

@@ -7,6 +7,7 @@ use crate::plugins;
 use crate::plugins::folder::{Audience, Edit};
 use crate::plugins::manifest::Manifest;
 use crate::plugins::project::Place;
+use crate::plugins::reply::picked;
 use crate::plugins::runtime::{Installed, ReplyPlugins};
 use crate::plugins::store::{self, Plugin, State};
 use crate::skills::context::ActiveSkill;
@@ -14,6 +15,8 @@ use crate::skills::load_tool::{self, GONE, NOT_PERMITTED, UNKNOWN_KEY, UNREADABL
 use crate::skills::scope::Scope;
 use crate::skills::session::ReplySkills;
 use crate::skills::store::Quarantine;
+use crate::skills::team::{APPROVED, TeamMeta, WireSkill, adopt_in, cache_dir_in, store_list};
+use crate::skills::{SKILL_MD, WireFile};
 
 const PROFILE: &str = "nan";
 
@@ -511,4 +514,42 @@ fn a_project_whose_folder_is_not_there_keeps_what_was_loaded() {
 
     std::fs::rename(&away, &f.base.root).unwrap();
     assert!(f.skills(&f.in_scope(scope), None).is_loaded("deploy"));
+}
+
+#[test]
+fn a_skill_is_picked_only_where_it_can_be_used() {
+    let f = Fixture::new();
+    let app = install(&f.app(), "Everywhere", "triage");
+    let web = f.approve(&f.base.place(), "Web", "deploy");
+    let app_skill = skill_id(&app, "triage");
+    let project_skill = format!("project:{}", skill_id(&web, "deploy"));
+    let team = cache_dir_in(f.realm(), PROFILE).unwrap();
+    let meta = TeamMeta {
+        id: "sk_1".into(),
+        name: "weekly".into(),
+        status: APPROVED.into(),
+        ..Default::default()
+    };
+    store_list(&team, None, vec![meta.clone()]).unwrap();
+    let files = vec![WireFile {
+        path: SKILL_MD.into(),
+        content: skill_md("weekly"),
+    }];
+    adopt_in(&team, WireSkill { meta, files }, Some(vec!["p1".into()])).unwrap();
+
+    let inside = f.base.scope("p1", &f.base.root);
+    let folder = f.base.root.with_file_name("docs");
+    std::fs::create_dir(&folder).unwrap();
+    let other = f.base.scope("p2", &folder);
+    let pick = |id: &str, scope| picked(f.realm(), PROFILE, id, scope);
+    for scope in [None, Some(&inside), Some(&other)] {
+        assert!(pick(app_skill, scope).is_ok());
+        assert!(pick("nothing", scope).is_err());
+        assert!(pick("team:sk_missing", scope).is_err());
+    }
+    for id in [project_skill.as_str(), "team:sk_1"] {
+        assert!(pick(id, Some(&inside)).is_ok(), "{id}");
+        assert!(pick(id, Some(&other)).is_err(), "{id}");
+        assert!(pick(id, None).is_err(), "{id}");
+    }
 }

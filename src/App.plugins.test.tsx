@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import { fakeCore } from "./plugins/fakeCore";
-import { plugin } from "./plugins/testData";
+import { plugin, PROJECTS, projectPlugin } from "./plugins/testData";
+import { writeProjects } from "./projects/store";
 import { invokedWith } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
@@ -88,6 +89,39 @@ it("uses a skill of a plugin in a new chat", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /^Issues/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Usar Minutes en un chat" }));
   expect(await screen.findByText("Usando: Minutes")).toBeTruthy();
+});
+
+async function openProject(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
+  fireEvent.click(await screen.findByRole("button", { name }));
+}
+
+it("uses a skill of a project plugin in a new chat of the project", async () => {
+  writeProjects("nan", "ana", PROJECTS);
+  const chat = { id: 7, title: "", created_at: "", updated_at: "" };
+  fakeCore({ plugins: [projectPlugin()] }, {
+    ...app,
+    conversation_create: () => 7,
+    conversation_list: () => [chat],
+    projects_resolve_folder: () => "g1",
+    tools_grant_list: () => [{ id: "g1", profile_id: "nan", scope: "folder", canonical_path: "/web" }],
+  });
+  show();
+  await openProject("Web");
+  fireEvent.click(await screen.findByRole("button", { name: "Issues" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Usar Minutes en un chat" }));
+  expect(await screen.findByText("Usando: Minutes")).toBeTruthy();
+  expect(invokedWith("conversation_create")).toHaveLength(1);
+});
+
+it("forgets the plugins of a project that is deleted", async () => {
+  writeProjects("nan", "ana", PROJECTS);
+  fakeCore({}, app);
+  show();
+  await openProject("Loose");
+  click("Eliminar proyecto");
+  click("Eliminar");
+  await waitFor(() => expect(invokedWith("plugins_forget_project")).toEqual([{ request: { project: "loose" } }]));
 });
 
 it("tells the core what the servers of the catalog are for, and that no project is open", async () => {

@@ -3814,7 +3814,7 @@ function ChatShell({
                       disabled={imageGeneratingActive}
                       uploadOnly={streamingActive || !!videoAsk}
                       onUpload={() => void attach.pick()}
-                      onSaveSkill={
+                      onSavePlugin={
                         messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
                           ? () => void saveChatAsSkill()
                           : undefined

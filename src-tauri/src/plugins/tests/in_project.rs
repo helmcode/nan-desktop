@@ -465,3 +465,20 @@ fn an_account_of_a_version_without_plugins_opens_with_everything_working() {
         assert_eq!(reply.names()[&id], "Docs");
     });
 }
+
+#[test]
+fn forgetting_a_project_stops_its_connectors_and_deletes_their_credentials() {
+    let (site, server) = (Site::new(), private("one"));
+    run(async {
+        site.plugin(bearer("Docs", &server.url, "one")).await;
+        site.app.wait_until(Connection::Connected).await;
+        assert!(!site.app.h.vault.is_empty());
+        let editor = site.app.editor();
+        editor.forget_project("web".into()).await.unwrap();
+        site.app.none_left().await;
+        assert!(site.app.h.vault.is_empty());
+        // The files are of the project, and nothing in them is approved.
+        assert!(site.dir("docs").is_dir());
+        assert_eq!(site.listed().await.plugins[0].approval, Status::New);
+    });
+}

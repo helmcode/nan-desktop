@@ -209,7 +209,8 @@ pub fn any_done(realm: &Path) -> bool {
 }
 
 /// The ledger. One that cannot be read is empty: the plugins that exist say
-/// the same, and a deleted plugin has no original left.
+/// the same. Only the ledger remembers a deleted plugin whose original
+/// stayed, so that one comes back.
 fn read_ledger(plugins: &Path) -> Ledger {
     let raw = disk::read(&plugins.join(LEDGER), MAX_LEDGER_BYTES, LEDGER);
     raw.ok()

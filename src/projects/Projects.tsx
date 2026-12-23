@@ -31,7 +31,7 @@ type Props = {
   folderError?: boolean;
   onNewChat?: (project: Project) => void;
   onOpenPlugins?: () => void;
-  onUseSkill?: UseInChat;
+  onUseSkill: UseInChat;
   onChat: (id: number, project: Project) => void;
   onClose: () => void;
 };
@@ -107,7 +107,7 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile, onClose,
-  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill = () => undefined }: Props) {
+  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const { projects, save } = useProjectLibrary()!;

@@ -37,6 +37,7 @@ function show(core: Partial<FakeCore>, project = "web") {
         onChat={vi.fn()}
         onClose={vi.fn()}
         onOpenPlugins={onOpenPlugins}
+        onUseSkill={vi.fn()}
       />
     </I18nProvider>,
   );

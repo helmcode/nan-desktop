@@ -23,7 +23,7 @@ const openChat = vi.fn();
 function setup(realm = "ana", profileId = "helmcode") {
   return render(<I18nProvider initial="en">
     <Projects realm={realm} profileId={profileId} orgId="org1" chats={chats} activeChat={8}
-      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
 }
 
@@ -226,7 +226,7 @@ it("resolves linked web pages and documents from the original message even after
   });
   const ui = () => render(<I18nProvider initial="en">
     <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} onFile={onFile}
-      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   const first = ui();
   create("Files");
@@ -260,7 +260,7 @@ it("stores only the project folder grant and starts chats with that project", ()
     <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} onNewChat={onNewChat}
       folders={[grant, { ...grant, scope: "computer_wide", id: "g2", canonical_path: "/home" },
         { ...grant, profile_id: "helmcode", id: "g3", canonical_path: "/private" }]}
-      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   click("New project");
   nameProject("Campaign");
@@ -286,7 +286,7 @@ it("stores only the project folder grant and starts chats with that project", ()
 it("can choose a new folder for an existing project and cancel without changing the saved project", async () => {
   const onAddFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(grant);
   const props = { realm: "ana", profileId: "nan", chats, activeChat: 8, onAddFolder,
-    onVideo: openVideo, onChat: openChat, onClose: vi.fn() };
+    onVideo: openVideo, onChat: openChat, onClose: vi.fn(), onUseSkill: vi.fn() };
   const view = render(<I18nProvider initial="en"><Projects {...props} folders={[]} /></I18nProvider>);
   create("Campaign");
   click("Edit project");
@@ -305,7 +305,7 @@ it("can choose a new folder for an existing project and cancel without changing 
 function bindingForm(bind: (id: string, grantId: string | null) => Promise<void>, folderError = false) {
   render(<I18nProvider initial="en">
     <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} folders={[grant]}
-      onAddFolder={async () => null} onBindFolder={bind} folderError={folderError} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+      onAddFolder={async () => null} onBindFolder={bind} folderError={folderError} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   click("New project");
   nameProject("Campaign");
@@ -376,7 +376,7 @@ it("forgets team assignments after deleting a project without a folder binding c
   const forget = vi.fn().mockResolvedValue(undefined);
   render(<I18nProvider initial="en">
     <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats} activeChat={8}
-      onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+      onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   create("Campaign");
   const projectId = readProjects("helmcode", "ana:org1")?.[0].id;
@@ -393,7 +393,7 @@ it.each(["en", "es"] as const)("reports failed team cleanup after a successful d
   const spanish = locale === "es";
   render(<I18nProvider initial={locale}>
     <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats} activeChat={8}
-      onBindFolder={bind} onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} />
+      onBindFolder={bind} onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   click(spanish ? "Nuevo proyecto" : "New project");
   nameProject("Campaign");

@@ -95,8 +95,8 @@ describe("creating a plugin", () => {
     fireEvent.click(dialog().getByRole("button", { name: "Añadir Linear" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(invokedWith("connectors_authorize")).toEqual([{ request: { id: "c-Linear" } }]));
-    expect(field("Nombre").value).toBe("Linear");
-    expect(button("Autorizar Linear")).toBeTruthy();
+    await waitFor(() => expect(field("Nombre").value).toBe("Linear"));
+    expect(await screen.findByRole("button", { name: "Autorizar Linear" })).toBeTruthy();
   });
 
   it("asks for the client ID of a service that needs one", async () => {

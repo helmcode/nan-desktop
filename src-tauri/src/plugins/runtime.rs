@@ -52,29 +52,18 @@ impl Installed {
                 .map(|place| project::approved(realm, &place, now_millis()))
                 .transpose()
         });
-        match read {
-            Ok(read) => read.map(|(plugins, incomplete)| Self {
-                plugins,
-                incomplete,
-            }),
-            Err(_) => Some(Self::unavailable()),
-        }
+        read.map(|read| read.map(Self::from))
+            .unwrap_or_else(|_| Some(Self::unavailable()))
     }
 
-    /// The approved plugins of `project`, whatever the chat uses. A folder
-    /// that cannot be read has none.
+    /// The approved plugins of `project`, whatever the chat uses.
     pub fn of_project(realm: &Path, project: &str) -> Self {
         let read = Place::of(realm, project)
             .and_then(|place| project::approved(realm, &place, now_millis()));
-        match read {
-            Ok((plugins, incomplete)) => Self {
-                plugins,
-                incomplete,
-            },
-            Err(_) => Self::unavailable(),
-        }
+        read.map_or_else(|_| Self::unavailable(), Self::from)
     }
 
+    /// Nothing, because it could not be read.
     pub(super) fn unavailable() -> Self {
         Self {
             plugins: Vec::new(),
@@ -85,6 +74,15 @@ impl Installed {
     /// The connectors, for the manager to run.
     pub fn connectors(&self) -> ConnectorsFile {
         connectors_of(self.plugins.iter().map(|(_, plugin)| plugin))
+    }
+}
+
+impl From<(Vec<(PathBuf, Plugin)>, bool)> for Installed {
+    fn from((plugins, incomplete): (Vec<(PathBuf, Plugin)>, bool)) -> Self {
+        Self {
+            plugins,
+            incomplete,
+        }
     }
 }
 

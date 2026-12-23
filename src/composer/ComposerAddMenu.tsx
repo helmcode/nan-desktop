@@ -19,7 +19,7 @@ export function ComposerAddMenu({
   disabled,
   uploadOnly,
   onUpload,
-  onSaveSkill,
+  onSavePlugin,
   onToggleImage,
 }: {
   /** The composer sends to the image generator. */
@@ -31,7 +31,7 @@ export function ComposerAddMenu({
   uploadOnly: boolean;
   onUpload: () => void;
   /** Saves the chat as a plugin; absent while the chat has nothing to save. */
-  onSaveSkill?: () => void;
+  onSavePlugin?: () => void;
   onToggleImage: () => void;
 }) {
   const t = useT();
@@ -112,12 +112,12 @@ export function ComposerAddMenu({
             disabled={imageMode || uploadOnly}
             onOpen={(route) => choose(() => plugins.onOpen(route))()}
           />
-          {onSaveSkill && (
+          {onSavePlugin && (
             <button
               type="button"
               role="menuitem"
               className="composer-add-item"
-              onClick={choose(onSaveSkill)}
+              onClick={choose(onSavePlugin)}
               disabled={uploadOnly}
             >
               <IconBolt size={18} />

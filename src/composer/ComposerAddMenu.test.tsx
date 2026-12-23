@@ -112,7 +112,7 @@ describe("ComposerAddMenu", () => {
     expect(document.activeElement).toBe(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }));
   });
 
-  it("in image mode: upload and skills are off, Create an image is checked, and a chip turns the mode off", () => {
+  it("in image mode: upload and plugins are off, Create an image is checked, and a chip turns the mode off", () => {
     const props = setup({ imageMode: true });
     const chip = screen.getByRole("button", { name: "Back to messages" });
     expect(chip.textContent).toContain("Create image");
@@ -141,8 +141,8 @@ describe("ComposerAddMenu", () => {
   });
 
   it("offers Save as plugin under Plugins when the chat has messages, off while a reply streams", () => {
-    const onSaveSkill = vi.fn();
-    setup({ onSaveSkill });
+    const onSavePlugin = vi.fn();
+    setup({ onSavePlugin });
     const menu = open();
     expect(items(menu).map((i) => i.textContent)).toEqual([
       "Upload image or file",
@@ -151,10 +151,10 @@ describe("ComposerAddMenu", () => {
       "Create an image",
     ]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Save as plugin" }));
-    expect(onSaveSkill).toHaveBeenCalledTimes(1);
+    expect(onSavePlugin).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     cleanup();
-    setup({ onSaveSkill, uploadOnly: true });
+    setup({ onSavePlugin, uploadOnly: true });
     expect(within(open()).getByRole("menuitem", { name: "Save as plugin" }).hasAttribute("disabled")).toBe(true);
   });
 

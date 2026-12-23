@@ -846,7 +846,7 @@ pub fn adopt(dir: &Path, wire: WireSkill) -> Result<CacheView, TeamError> {
     adopt_in(dir, wire, None)
 }
 
-pub(super) fn adopt_in(
+pub fn adopt_in(
     dir: &Path,
     wire: WireSkill,
     project_ids: Option<Vec<String>>,
