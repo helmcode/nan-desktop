@@ -149,7 +149,7 @@ fn read_in(root: &Path, rel: &str, cap: usize) -> Result<Vec<u8>, SkillError> {
 
 /// Flush a folder's entries after a rename, where the platform lets a
 /// folder be opened.
-pub(super) fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     if let Ok(handle) = std::fs::File::open(dir) {
         let _ = handle.sync_all();
     }
@@ -891,7 +891,7 @@ fn quarantined_paths(root: &Path, entries: &[FileEntry]) -> Vec<String> {
 
 /// Which files [`write_tree`] marks with the quarantine attribute.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Quarantine<'a> {
+pub enum Quarantine<'a> {
     /// Only these bundle paths.
     Paths(&'a [String]),
     /// Every file: the whole bundle came from someone else.

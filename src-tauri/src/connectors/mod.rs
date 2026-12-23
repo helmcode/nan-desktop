@@ -13,14 +13,14 @@ pub mod commands;
 pub mod history;
 mod legacy_sse;
 mod manager;
-mod model;
+pub(crate) mod model;
 mod oauth;
 mod permissions;
-mod secrets;
+pub(crate) mod secrets;
 mod store;
 #[cfg(test)]
 mod test_support;
 mod tools;
-mod validate;
+pub(crate) mod validate;
 
 pub use manager::{init, sync_in_background};

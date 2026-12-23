@@ -252,6 +252,12 @@ pub fn is_valid_name(name: &str) -> bool {
 /// Always valid ([`is_valid_name`]); a title with nothing usable gives
 /// `skill`.
 pub fn slugify(title: &str) -> String {
+    slug_or(title, "skill")
+}
+
+/// [`slugify`] with its own `fallback`, a valid name, for a title with
+/// nothing usable.
+pub(crate) fn slug_or(title: &str, fallback: &str) -> String {
     let folded: String = nfd()
         .normalize(title)
         .chars()
@@ -272,15 +278,10 @@ pub fn slugify(title: &str) -> String {
             pending_hyphen = true;
         }
     }
-    truncate_name(&slug)
-}
-
-/// Cut a slug to [`MAX_NAME_CHARS`] without leaving a trailing hyphen.
-fn truncate_name(slug: &str) -> String {
     let cut: String = slug.chars().take(MAX_NAME_CHARS).collect();
     let cut = cut.trim_end_matches('-');
     if cut.is_empty() {
-        "skill".to_string()
+        fallback.to_string()
     } else {
         cut.to_string()
     }

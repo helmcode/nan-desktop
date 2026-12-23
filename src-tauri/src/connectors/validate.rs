@@ -126,16 +126,8 @@ pub fn validate(
 ) -> Result<(), Vec<Invalid>> {
     let mut errors = Vec::new();
 
-    let name = draft.name.trim();
-    if name.is_empty() {
-        errors.push(invalid("name", "required"));
-    } else if name.chars().count() > MAX_NAME_LEN {
-        errors.push(invalid("name", "too_long"));
-    } else if others
-        .iter()
-        .any(|other| other.name.trim().to_lowercase() == name.to_lowercase())
-    {
-        errors.push(invalid("name", "taken"));
+    if let Err(code) = check_name(&draft.name, others) {
+        errors.push(invalid("name", code));
     }
 
     if let Err(code) = check_url(&draft.url) {
@@ -164,6 +156,103 @@ pub fn validate(
     } else {
         Err(errors)
     }
+}
+
+/// Check a definition on its own, without the credentials [`validate`] asks
+/// for. Fields are `name`, `url`, `header_names`, `oauth.client_id` and
+/// `oauth.scopes`.
+pub fn check_def(def: &ConnectorDef, others: &[ConnectorDef]) -> Result<(), Vec<Invalid>> {
+    let mut errors = Vec::new();
+    if let Err(code) = check_name(&def.name, others) {
+        errors.push(invalid("name", code));
+    }
+    if let Err(code) = check_url(&def.url) {
+        errors.push(invalid("url", code));
+    }
+    if def.auth == AuthKind::Headers && def.header_names.is_empty() {
+        errors.push(invalid("header_names", "required"));
+    }
+    let mut seen = BTreeSet::new();
+    for name in &def.header_names {
+        if let Err(code) = check_header_name(name, &mut seen) {
+            errors.push(invalid("header_names", code));
+        }
+    }
+    if let Some(id) = &def.oauth.client_id
+        && let Err(code) = check_client_id(id)
+    {
+        errors.push(invalid("oauth.client_id", code));
+    }
+    let blank = |scope: &String| scope.is_empty() || scope.contains(char::is_whitespace);
+    if def.oauth.scopes.iter().any(blank) {
+        errors.push(invalid("oauth.scopes", "invalid"));
+    } else if let Err(code) = check_scopes(&def.oauth.scopes.join(" ")) {
+        errors.push(invalid("oauth.scopes", code));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn check_name(name: &str, others: &[ConnectorDef]) -> Result<(), &'static str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("required");
+    }
+    if name.chars().count() > MAX_NAME_LEN {
+        return Err("too_long");
+    }
+    let lower = name.to_lowercase();
+    if others
+        .iter()
+        .any(|other| other.name.trim().to_lowercase() == lower)
+    {
+        return Err("taken");
+    }
+    Ok(())
+}
+
+/// Check a lowercase header name and add it to the ones already `seen`.
+fn check_header_name(name: &str, seen: &mut BTreeSet<String>) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("required");
+    }
+    if HeaderName::from_bytes(name.as_bytes()).is_err() {
+        return Err("invalid");
+    }
+    if RESERVED_HEADERS.contains(&name) {
+        return Err("reserved");
+    }
+    if !seen.insert(name.to_owned()) {
+        return Err("duplicate");
+    }
+    Ok(())
+}
+
+fn check_client_id(id: &str) -> Result<(), &'static str> {
+    if id.len() > MAX_OAUTH_LEN {
+        return Err("too_long");
+    }
+    if id.is_empty() || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("invalid");
+    }
+    Ok(())
+}
+
+/// Check space-separated scopes.
+fn check_scopes(scopes: &str) -> Result<(), &'static str> {
+    if scopes.len() > MAX_OAUTH_LEN {
+        return Err("too_long");
+    }
+    if !scopes
+        .split_whitespace()
+        .all(|scope| scope.bytes().all(is_scope_char))
+    {
+        return Err("invalid");
+    }
+    Ok(())
 }
 
 /// `https`, or `http` only for `localhost` / `127.0.0.1`; no user info.
@@ -196,21 +285,8 @@ fn check_headers(draft: &Draft, kept: Option<&ConnectorDef>, errors: &mut Vec<In
     let mut seen = BTreeSet::new();
     for (index, header) in draft.headers.iter().enumerate() {
         let name = header.name.trim().to_ascii_lowercase();
-        let name_field = format!("headers.{index}.name");
-        if name.is_empty() {
-            errors.push(invalid(name_field, "required"));
-            continue;
-        }
-        if HeaderName::from_bytes(name.as_bytes()).is_err() {
-            errors.push(invalid(name_field, "invalid"));
-            continue;
-        }
-        if RESERVED_HEADERS.contains(&name.as_str()) {
-            errors.push(invalid(name_field, "reserved"));
-            continue;
-        }
-        if !seen.insert(name.clone()) {
-            errors.push(invalid(name_field, "duplicate"));
+        if let Err(code) = check_header_name(&name, &mut seen) {
+            errors.push(invalid(format!("headers.{index}.name"), code));
             continue;
         }
         let stored =
@@ -231,12 +307,10 @@ fn check_headers(draft: &Draft, kept: Option<&ConnectorDef>, errors: &mut Vec<In
 /// client ID and only on a personal connector, and RFC 6749 scope tokens.
 fn check_oauth(draft: &Draft, current: Option<&ConnectorDef>, errors: &mut Vec<Invalid>) {
     let client_id = filled(&draft.oauth_client_id);
-    if let Some(id) = client_id {
-        if id.len() > MAX_OAUTH_LEN {
-            errors.push(invalid("oauth_client_id", "too_long"));
-        } else if id.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            errors.push(invalid("oauth_client_id", "invalid"));
-        }
+    if let Some(id) = client_id
+        && let Err(code) = check_client_id(id)
+    {
+        errors.push(invalid("oauth_client_id", code));
     }
     let typed_secret = filled(&draft.oauth_client_secret);
     if let Some(secret) = typed_secret {
@@ -249,14 +323,8 @@ fn check_oauth(draft: &Draft, current: Option<&ConnectorDef>, errors: &mut Vec<I
             errors.push(invalid("oauth_client_id", "required"));
         }
     }
-    let scopes = draft.scopes.as_deref().unwrap_or("");
-    if scopes.len() > MAX_OAUTH_LEN {
-        errors.push(invalid("scopes", "too_long"));
-    } else if !scopes
-        .split_whitespace()
-        .all(|scope| scope.bytes().all(is_scope_char))
-    {
-        errors.push(invalid("scopes", "invalid"));
+    if let Err(code) = check_scopes(draft.scopes.as_deref().unwrap_or("")) {
+        errors.push(invalid("scopes", code));
     }
 }
 

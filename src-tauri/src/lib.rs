@@ -61,6 +61,8 @@ mod preview;
 mod permissions;
 // Issue #57: shared artifact links shown with their content in the pane.
 mod artifact_link;
+// Plugins: folders of connectors and skills, and what is personal of each.
+pub mod plugins;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;

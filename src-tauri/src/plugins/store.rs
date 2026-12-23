@@ -1,0 +1,620 @@
+//! The plugins of the whole app: `<realm>/plugins/<dir>/`, each with a
+//! sidecar `.nan/<id>.json` for what is personal: the switch, the ids of its
+//! connectors and skills, and the preferences of each connector.
+//!
+//! A write that spans the folder and the sidecar leaves `.nan/<id>.next`
+//! while it lasts: the next sidecar and the hashes of the folder before and
+//! after. After a crash, [`recover`] finishes the write if the new folder is
+//! in place and undoes it otherwise. A deletion starts by renaming the
+//! sidecar to `.nan/<id>.gone`, and a crash after that finishes it.
+//!
+//! The vault cannot take part in that, so no write changes or deletes stored
+//! credentials: new ones come with a new connector id. Every id that a
+//! write brings or drops is noted in `.nan/<connector-id>.forget` before the
+//! vault is touched, and [`sweep`] deletes the credentials of those that no
+//! plugin has in the end.
+//!
+//! An id is for one server and one way to sign in to it. The sidecar keeps
+//! the definition that each id was given for, and a connector that
+//! `plugin.json` now sends somewhere else gets a new id when it is read, so
+//! editing that file cannot send stored credentials to another server.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::folder::{self, Audience, Contents, Edit};
+use super::manifest::ConnectorSpec;
+use super::{PluginError, disk, invalid};
+use crate::connectors::model::ConnectorDef;
+use crate::connectors::secrets::credentials_kept;
+use crate::skills::store::Quarantine;
+use crate::skills::{is_valid_id, is_valid_name, layout, slug_or, unique_name};
+
+const SIDECAR_DIR: &str = ".nan";
+/// A plugin's folder names its skills when two share a name, and `team:` is
+/// how the team's skills are named.
+const RESERVED_DIR: &str = "team";
+
+const MAX_SIDECAR_BYTES: usize = 1024 * 1024;
+
+/// What a file of the sidecars folder is, by its extension.
+const SIDECAR: &str = "json";
+const NEXT: &str = "next";
+/// The sidecar of a plugin being deleted.
+const GONE: &str = "gone";
+/// A connector whose credentials may have to be deleted.
+const FORGET: &str = "forget";
+
+/// What this person set on one connector.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prefs {
+    /// The server requires credentials but authentication is set to None.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auth_blocked: bool,
+    /// An automatic connector awaiting its first authorization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_setup: bool,
+    /// Their vault holds an OAuth client secret for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_secret: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_tools: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorState {
+    /// Names its credentials, permissions and history.
+    pub id: String,
+    /// The definition that `id` was given for.
+    pub spec: ConnectorSpec,
+    #[serde(default)]
+    pub prefs: Prefs,
+}
+
+impl ConnectorState {
+    pub fn new(spec: &ConnectorSpec) -> Self {
+        Self {
+            id: new_id(),
+            spec: spec.clone(),
+            prefs: Prefs::default(),
+        }
+    }
+
+    /// Give it a new id, for new credentials to use with `spec`. Only the
+    /// tool switches stay.
+    pub fn renew(&mut self, spec: &ConnectorSpec) {
+        let disabled_tools = std::mem::take(&mut self.prefs.disabled_tools);
+        *self = Self::new(spec);
+        self.prefs.disabled_tools = disabled_tools;
+    }
+
+    fn def(&self) -> ConnectorDef {
+        self.spec.to_def(&self.id, self.prefs.has_secret)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillState {
+    pub id: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl SkillState {
+    pub fn new(now: i64) -> Self {
+        Self {
+            id: new_id(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+/// What is personal about a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub enabled: bool,
+    /// By the connector's slug in `plugin.json`.
+    #[serde(default)]
+    pub connectors: BTreeMap<String, ConnectorState>,
+    /// By the skill's folder name.
+    #[serde(default)]
+    pub skills: BTreeMap<String, SkillState>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl State {
+    pub fn new(now: i64) -> Self {
+        Self {
+            enabled: true,
+            connectors: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// Follow `contents`: a piece without an id gets one, and so does a
+    /// connector whose stored credentials are not for its definition.
+    /// Returns whether anything changed.
+    pub fn adopt(&mut self, contents: &Contents, now: i64) -> bool {
+        let mut changed = false;
+        for (slug, spec) in &contents.manifest.connectors {
+            let state = self.connectors.entry(slug.clone()).or_insert_with(|| {
+                changed = true;
+                ConnectorState::new(spec)
+            });
+            if state.spec != *spec {
+                changed = true;
+                let def = spec.to_def(&state.id, state.prefs.has_secret);
+                if credentials_kept(&def, &state.def()) {
+                    state.spec = spec.clone();
+                } else {
+                    state.renew(spec);
+                }
+            }
+        }
+        for skill in &contents.skills {
+            self.skills.entry(skill.name.clone()).or_insert_with(|| {
+                changed = true;
+                SkillState::new(now)
+            });
+        }
+        changed
+    }
+
+    /// Forget the pieces that `contents` does not have.
+    pub fn prune(&mut self, contents: &Contents) {
+        self.connectors
+            .retain(|slug, _| contents.manifest.connectors.contains_key(slug));
+        self.skills
+            .retain(|name, _| contents.skills.iter().any(|skill| skill.name == *name));
+    }
+}
+
+/// The file `.nan/<id>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sidecar {
+    pub id: String,
+    /// The plugin's folder name.
+    pub dir: String,
+    #[serde(flatten)]
+    pub state: State,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plugin {
+    pub sidecar: Sidecar,
+    pub contents: Contents,
+}
+
+/// A plugin the app knows of but cannot read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unreadable {
+    pub id: String,
+    /// `None` when the sidecar is damaged too.
+    pub dir: Option<String>,
+    pub reason: PluginError,
+}
+
+/// A plugin before and after an edit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Updated {
+    pub before: Plugin,
+    pub after: Plugin,
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// A write in progress.
+#[derive(Serialize, Deserialize)]
+struct Next {
+    /// The hash of the folder before, if there was one.
+    base: Option<String>,
+    /// The hash of the folder that `sidecar` describes.
+    hash: String,
+    sidecar: Sidecar,
+}
+
+impl Next {
+    /// Whether the new folder is in place, even if it was edited outside the
+    /// app since or cannot be read now.
+    fn is_placed(&self, plugins: &Path) -> bool {
+        let dir = &self.sidecar.dir;
+        let target = plugins.join(dir);
+        match folder::hash_of(&target) {
+            Some(hash) if hash == self.hash => true,
+            Some(hash) if Some(&hash) == self.base.as_ref() => false,
+            _ => {
+                folder::is_there(&target) && (self.base.is_none() || folder::is_aside(plugins, dir))
+            }
+        }
+    }
+}
+
+fn personal_path(plugins: &Path, id: &str, kind: &str) -> Result<PathBuf, PluginError> {
+    if !is_valid_id(id) {
+        return Err(PluginError::NotFound);
+    }
+    Ok(plugins.join(SIDECAR_DIR).join(format!("{id}.{kind}")))
+}
+
+fn damaged() -> PluginError {
+    invalid(SIDECAR_DIR, "invalid")
+}
+
+fn read_json<T: DeserializeOwned>(plugins: &Path, id: &str, kind: &str) -> Result<T, PluginError> {
+    let rel = format!("{SIDECAR_DIR}/{id}.{kind}");
+    let raw = disk::read(&personal_path(plugins, id, kind)?, MAX_SIDECAR_BYTES, &rel)?;
+    serde_json::from_slice(&raw).map_err(|_| damaged())
+}
+
+fn write_json(
+    plugins: &Path,
+    id: &str,
+    kind: &str,
+    value: &impl Serialize,
+) -> Result<(), PluginError> {
+    let raw = serde_json::to_vec_pretty(value).map_err(|_| PluginError::Io)?;
+    if raw.len() > MAX_SIDECAR_BYTES {
+        return Err(PluginError::TooLarge {
+            path: format!("{SIDECAR_DIR}/{id}.{kind}"),
+        });
+    }
+    Ok(disk::write(&personal_path(plugins, id, kind)?, &raw)?)
+}
+
+fn read_sidecar(plugins: &Path, id: &str) -> Result<Sidecar, PluginError> {
+    let sidecar: Sidecar = read_json(plugins, id, SIDECAR)?;
+    let ids = sidecar.state.connectors.values().map(|state| &state.id);
+    let mut ids = ids.chain(sidecar.state.skills.values().map(|state| &state.id));
+    if sidecar.id != id || !is_valid_name(&sidecar.dir) || !ids.all(|id| is_valid_id(id)) {
+        return Err(damaged());
+    }
+    Ok(sidecar)
+}
+
+fn write_sidecar(plugins: &Path, sidecar: &Sidecar) -> Result<(), PluginError> {
+    write_json(plugins, &sidecar.id, SIDECAR, sidecar)
+}
+
+/// The plugin ids with a file of `kind`, readable or not, sorted.
+fn ids_of(plugins: &Path, kind: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(plugins.join(SIDECAR_DIR)) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let (id, extension) = name.split_once('.')?;
+            (extension == kind && is_valid_id(id)).then(|| id.to_owned())
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Take the lock of `plugins` and settle what a crash left half done.
+fn open(plugins: &Path) -> Result<disk::Lock, PluginError> {
+    let lock = disk::lock(&plugins.join(SIDECAR_DIR))?;
+    recover(plugins)?;
+    Ok(lock)
+}
+
+fn recover(plugins: &Path) -> Result<(), PluginError> {
+    remove_unfinished_files(&plugins.join(SIDECAR_DIR));
+    for id in ids_of(plugins, NEXT) {
+        if let Ok(next) = read_json::<Next>(plugins, &id, NEXT)
+            && next.sidecar.id == id
+            && is_valid_name(&next.sidecar.dir)
+            && next.is_placed(plugins)
+        {
+            write_sidecar(plugins, &next.sidecar)?;
+        }
+        disk::remove_file(&personal_path(plugins, &id, NEXT)?)?;
+    }
+    // A damaged sidecar may be the one that names a folder.
+    let sidecars = sidecars(plugins);
+    let mut gone = Vec::new();
+    for id in ids_of(plugins, GONE) {
+        if let Ok(sidecar) = read_json::<Sidecar>(plugins, &id, GONE)
+            && is_valid_name(&sidecar.dir)
+        {
+            let Ok(sidecars) = &sidecars else { continue };
+            let taken = sidecars.iter().any(|other| other.dir == sidecar.dir);
+            if !taken && !remove_folder(&plugins.join(&sidecar.dir)) {
+                continue;
+            }
+            gone.push(sidecar.dir);
+        }
+        let _ = disk::remove_file(&personal_path(plugins, &id, GONE)?);
+    }
+    folder::recover(plugins, |dir| match &sidecars {
+        Ok(sidecars) => sidecars.iter().any(|sidecar| sidecar.dir == dir),
+        Err(_) => !gone.iter().any(|gone| gone == dir),
+    });
+    Ok(())
+}
+
+/// Remove what `write_atomic` leaves in `dir` when the app dies in it.
+fn remove_unfinished_files(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with('.') && name.ends_with(".tmp"))
+        {
+            let _ = disk::remove_file(&entry.path());
+        }
+    }
+}
+
+/// Whether nothing is left at `path`.
+fn remove_folder(path: &Path) -> bool {
+    match disk::remove_dir_all(path) {
+        Ok(()) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Every sidecar, or the error of the first one that is damaged.
+fn sidecars(plugins: &Path) -> Result<Vec<Sidecar>, PluginError> {
+    ids_of(plugins, SIDECAR)
+        .iter()
+        .map(|id| read_sidecar(plugins, id))
+        .collect()
+}
+
+/// Note the connectors of `state` whose ids `other` does not have.
+fn note(plugins: &Path, state: &State, other: Option<&State>) -> Result<(), PluginError> {
+    let kept: BTreeSet<&str> = other
+        .into_iter()
+        .flat_map(|other| other.connectors.values())
+        .map(|state| state.id.as_str())
+        .collect();
+    for state in state.connectors.values() {
+        if !kept.contains(state.id.as_str()) {
+            write_json(plugins, &state.id, FORGET, &state.spec)?;
+        }
+    }
+    Ok(())
+}
+
+/// Pass every noted connector that no plugin has to `forget`, which deletes
+/// its credentials. The ones it refuses, whatever it deleted of them, are
+/// tried again the next time.
+pub fn sweep(
+    plugins: &Path,
+    mut forget: impl FnMut(&ConnectorDef) -> Result<(), PluginError>,
+) -> Result<(), PluginError> {
+    let _lock = open(plugins)?;
+    let sidecars = sidecars(plugins)?;
+    let owned: BTreeSet<&str> = sidecars
+        .iter()
+        .flat_map(|sidecar| sidecar.state.connectors.values())
+        .map(|state| state.id.as_str())
+        .collect();
+    for id in ids_of(plugins, FORGET) {
+        if !owned.contains(id.as_str())
+            && let Ok(spec) = read_json::<ConnectorSpec>(plugins, &id, FORGET)
+            && forget(&spec.to_def(&id, true)).is_err()
+        {
+            continue;
+        }
+        let _ = disk::remove_file(&personal_path(plugins, &id, FORGET)?);
+    }
+    Ok(())
+}
+
+/// Run `write`, which puts the folder of `sidecar` in place with `hash` and
+/// then writes the sidecar, so that a crash in between can be recovered.
+/// `base` is the hash of the folder before, if there was one.
+fn transact(
+    plugins: &Path,
+    sidecar: &Sidecar,
+    base: Option<&str>,
+    hash: &str,
+    write: impl FnOnce() -> Result<(), PluginError>,
+) -> Result<(), PluginError> {
+    let next = Next {
+        base: base.map(str::to_owned),
+        hash: hash.to_owned(),
+        sidecar: sidecar.clone(),
+    };
+    write_json(plugins, &sidecar.id, NEXT, &next)?;
+    let written = write();
+    if written.is_err() && base != Some(hash) && next.is_placed(plugins) {
+        // The folder could not go back: the next `recover` finishes the write.
+        return written;
+    }
+    let _ = disk::remove_file(&personal_path(plugins, &sidecar.id, NEXT)?);
+    written
+}
+
+/// A folder name for a plugin called `name` that nothing in `plugins` uses,
+/// not even a sidecar whose folder is missing.
+pub fn free_dir(plugins: &Path, name: &str) -> String {
+    let mut taken: Vec<String> = std::fs::read_dir(plugins)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    taken.extend(
+        ids_of(plugins, SIDECAR)
+            .iter()
+            .filter_map(|id| read_sidecar(plugins, id).ok())
+            .map(|sidecar| sidecar.dir),
+    );
+    taken.extend(layout::WINDOWS_RESERVED.map(str::to_ascii_lowercase));
+    taken.push(RESERVED_DIR.to_owned());
+    unique_name(&slug_or(name, "plugin"), &taken)
+}
+
+/// Read the plugin of `sidecar`, which takes in here any edit made by hand in
+/// the folder.
+fn load(plugins: &Path, mut sidecar: Sidecar, now: i64) -> Result<Plugin, PluginError> {
+    let contents = Contents::read(&plugins.join(&sidecar.dir), Audience::Own)?;
+    let known = sidecar.state.clone();
+    if sidecar.state.adopt(&contents, now) {
+        note(plugins, &known, Some(&sidecar.state))?;
+        write_sidecar(plugins, &sidecar)?;
+    }
+    Ok(Plugin { sidecar, contents })
+}
+
+fn load_by_id(plugins: &Path, id: &str, now: i64) -> Result<Plugin, PluginError> {
+    let unreadable = |reason| PluginError::Unreadable {
+        reason: Box::new(reason),
+    };
+    let sidecar = read_sidecar(plugins, id).map_err(|err| match err {
+        PluginError::NotFound => PluginError::NotFound,
+        err => unreadable(err),
+    })?;
+    load(plugins, sidecar, now).map_err(unreadable)
+}
+
+/// Every plugin of the app, by name, and the ones that cannot be read.
+/// Folders without a sidecar are not the app's: they are left alone.
+pub fn list(plugins: &Path, now: i64) -> Result<(Vec<Plugin>, Vec<Unreadable>), PluginError> {
+    let _lock = open(plugins)?;
+    let mut readable = Vec::new();
+    let mut unreadable = Vec::new();
+    for id in ids_of(plugins, SIDECAR) {
+        let (dir, plugin) = match read_sidecar(plugins, &id) {
+            Ok(sidecar) => (Some(sidecar.dir.clone()), load(plugins, sidecar, now)),
+            Err(err) => (None, Err(err)),
+        };
+        match plugin {
+            Ok(plugin) => readable.push(plugin),
+            Err(reason) => unreadable.push(Unreadable { id, dir, reason }),
+        }
+    }
+    readable.sort_by_cached_key(|plugin| {
+        let name = plugin.contents.manifest.name.to_lowercase();
+        (name, plugin.sidecar.dir.clone())
+    });
+    Ok((readable, unreadable))
+}
+
+pub fn get(plugins: &Path, id: &str, now: i64) -> Result<Plugin, PluginError> {
+    let _lock = open(plugins)?;
+    load_by_id(plugins, id, now)
+}
+
+/// Create the plugin `id` in the folder `dir` ([`free_dir`]). `state` holds
+/// the ids its pieces already have; the others get one.
+pub fn create(
+    plugins: &Path,
+    id: &str,
+    edit: Edit,
+    mut state: State,
+    quarantine: Quarantine<'_>,
+) -> Result<Plugin, PluginError> {
+    let _lock = open(plugins)?;
+    let contents = edit.build(Audience::Own)?;
+    state.prune(&contents);
+    state.adopt(&contents, state.created_at);
+    let sidecar = Sidecar {
+        id: id.to_owned(),
+        dir: free_dir(plugins, &contents.manifest.name),
+        state,
+    };
+    if personal_path(plugins, id, SIDECAR)?.exists() {
+        return Err(PluginError::Io);
+    }
+    transact(plugins, &sidecar, None, &contents.hash, || {
+        folder::place(plugins, &sidecar.dir, &contents, quarantine, || {
+            write_sidecar(plugins, &sidecar)
+        })
+    })?;
+    Ok(Plugin { sidecar, contents })
+}
+
+/// Change the files of the plugin `id`, which must still have the content
+/// hash `base`. Once the result of `change` is valid, `secure` receives the
+/// plugin before and after and stores the credentials of the connectors with
+/// a new id ([`ConnectorState::renew`]), never of the others. [`sweep`] then deletes
+/// the credentials that no plugin uses, whatever the result.
+pub fn update(
+    plugins: &Path,
+    id: &str,
+    base: &str,
+    now: i64,
+    change: impl FnOnce(&mut Edit, &mut State) -> Result<(), PluginError>,
+    secure: impl FnOnce(&Plugin, &Plugin) -> Result<(), PluginError>,
+) -> Result<Updated, PluginError> {
+    let _lock = open(plugins)?;
+    let before = load_by_id(plugins, id, now)?;
+    if before.contents.hash != base {
+        return Err(PluginError::Stale);
+    }
+    let mut edit = before.contents.edit();
+    let mut sidecar = before.sidecar.clone();
+    change(&mut edit, &mut sidecar.state)?;
+    let contents = edit.build(Audience::Own)?;
+    sidecar.state.prune(&contents);
+    sidecar.state.adopt(&contents, now);
+    sidecar.state.updated_at = now;
+    let after = Plugin { sidecar, contents };
+    let (old, new) = (&before.sidecar.state, &after.sidecar.state);
+    note(plugins, new, Some(old))?;
+    note(plugins, old, Some(new))?;
+    secure(&before, &after)?;
+    let Plugin { sidecar, contents } = &after;
+    transact(plugins, sidecar, Some(base), &contents.hash, || {
+        folder::replace(plugins, &sidecar.dir, base, contents, || {
+            write_sidecar(plugins, sidecar)
+        })
+    })?;
+    Ok(Updated { before, after })
+}
+
+/// Change only what is personal: the switch or a connector's preferences.
+pub fn update_state(
+    plugins: &Path,
+    id: &str,
+    change: impl FnOnce(&mut State),
+) -> Result<Sidecar, PluginError> {
+    let _lock = open(plugins)?;
+    let mut sidecar = read_sidecar(plugins, id)?;
+    change(&mut sidecar.state);
+    write_sidecar(plugins, &sidecar)?;
+    Ok(sidecar)
+}
+
+/// Delete the plugin `id`, readable or not. Its credentials are left noted
+/// for [`sweep`], which can try again: a plugin never comes back without them.
+pub fn delete(plugins: &Path, id: &str) -> Result<(), PluginError> {
+    let _lock = open(plugins)?;
+    let sidecar = match read_sidecar(plugins, id) {
+        Err(PluginError::NotFound) => return Err(PluginError::NotFound),
+        read => read.ok(),
+    };
+    if let Some(sidecar) = &sidecar {
+        note(plugins, &sidecar.state, None)?;
+    }
+    let kept = personal_path(plugins, id, SIDECAR)?;
+    let gone = personal_path(plugins, id, GONE)?;
+    disk::rename(&kept, &gone)?;
+    let aside = match &sidecar {
+        Some(sidecar) => folder::set_aside(plugins, &sidecar.dir),
+        None => Ok(None),
+    };
+    let aside = aside.inspect_err(|_| {
+        let _ = disk::rename(&gone, &kept);
+    })?;
+    // What cannot be removed now is removed by the next `recover`.
+    if aside.is_none_or(folder::Aside::discard) {
+        let _ = disk::remove_file(&gone);
+    }
+    Ok(())
+}

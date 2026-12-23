@@ -13,7 +13,7 @@ use crate::credentials::{CredError, CredentialStore};
 
 use super::model::{AuthKind, ConnectorDef, Origin};
 use super::oauth;
-use super::validate::{Draft, filled, secrets_kept};
+use super::validate::{Draft, filled, same_origin, secrets_kept};
 
 /// What a connection sends. `Debug` never prints a value.
 #[derive(Clone, Default)]
@@ -249,6 +249,16 @@ pub fn tokens_kept(def: &ConnectorDef, previous: Option<&ConnectorDef>) -> bool 
     })
 }
 
+/// Whether every credential stored for `previous` may be used for `def`,
+/// which has the same id: they are for the same server, and none is left
+/// that `def` does not name.
+pub fn credentials_kept(def: &ConnectorDef, previous: &ConnectorDef) -> bool {
+    same_origin(&def.url, &previous.url)
+        && def.auth == previous.auth
+        && def.header_names == previous.header_names
+        && (def.auth != AuthKind::Automatic || tokens_kept(def, Some(previous)))
+}
+
 /// The value typed for header `name` (matched ignoring case), if any.
 fn typed_header(draft: Option<&Draft>, name: &str) -> Option<String> {
     draft?
@@ -286,6 +296,36 @@ mod tests {
             bearer: token.map(str::to_owned),
             ..Draft::default()
         }
+    }
+
+    #[test]
+    fn credentials_stay_with_the_server_and_the_way_to_sign_in() {
+        let automatic = def(AuthKind::Automatic, &[]);
+        let bearer = def(AuthKind::Bearer, &[]);
+        let headers = def(AuthKind::Headers, &["x-key"]);
+        let at = |def: &ConnectorDef, url: &str| ConnectorDef {
+            url: url.into(),
+            name: "Other".into(),
+            ..def.clone()
+        };
+        for def in [&automatic, &bearer, &headers] {
+            assert!(credentials_kept(&at(def, &def.url), def));
+            assert!(!credentials_kept(&at(def, "https://y.test/mcp"), def));
+        }
+        // OAuth tokens are for one URL; the others, for the whole server.
+        assert!(credentials_kept(&at(&bearer, "https://x.test/v2"), &bearer));
+        assert!(!credentials_kept(
+            &at(&automatic, "https://x.test/v2"),
+            &automatic
+        ));
+        assert!(!credentials_kept(&automatic, &bearer));
+        assert!(!credentials_kept(
+            &def(AuthKind::Headers, &["x-other"]),
+            &headers
+        ));
+        let mut client = automatic.clone();
+        client.oauth.client_id = Some("other".into());
+        assert!(!credentials_kept(&client, &automatic));
     }
 
     #[test]
