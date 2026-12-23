@@ -99,6 +99,16 @@ fn manifest_is_checked_after_all_direct_writes_and_binds_the_exact_origin() -> T
         )
         .ok_or("missing proof")?;
     assert_eq!(proof.read(&f.tools).ok_or("missing bytes")?.len(), 5);
+    let offered = |message| {
+        let (dir, chat) = (&f.owner.dir, f.owner.conversation_id);
+        f.registry
+            .offered(&f.tools, dir, chat, message, &cards[0].path)
+    };
+    assert_eq!(
+        offered(f.owner.message_id).map(|files| files.len()),
+        Some(5)
+    );
+    assert!(offered(f.owner.message_id + 1).is_none());
     assert!(
         f.registry
             .find(

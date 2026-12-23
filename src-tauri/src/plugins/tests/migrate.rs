@@ -20,7 +20,7 @@ fn id(n: u8) -> String {
     format!("{n:032x}")
 }
 
-fn connector(n: u8, name: &str, url: &str) -> ConnectorDef {
+pub fn connector(n: u8, name: &str, url: &str) -> ConnectorDef {
     ConnectorDef {
         id: id(n),
         name: name.to_owned(),
@@ -32,7 +32,7 @@ fn connector(n: u8, name: &str, url: &str) -> ConnectorDef {
     }
 }
 
-fn save(realm: &Path, connectors: &[(ConnectorDef, ConnectorPrefs)]) {
+pub fn save(realm: &Path, connectors: &[(ConnectorDef, ConnectorPrefs)]) {
     let mut file = ConnectorsFile::default();
     for (def, prefs) in connectors {
         file.connectors.push(def.clone());
@@ -41,7 +41,7 @@ fn save(realm: &Path, connectors: &[(ConnectorDef, ConnectorPrefs)]) {
     connector_store::save(realm, &file).unwrap();
 }
 
-fn on() -> ConnectorPrefs {
+pub fn on() -> ConnectorPrefs {
     ConnectorPrefs {
         enabled: true,
         ..ConnectorPrefs::default()
@@ -49,7 +49,7 @@ fn on() -> ConnectorPrefs {
 }
 
 /// A skill of the app, as its store keeps it.
-fn skill(realm: &Path, n: u8, name: &str, connected: bool) {
+pub fn skill(realm: &Path, n: u8, name: &str, connected: bool) {
     let dir = realm.join("skills");
     std::fs::create_dir_all(dir.join(name).join("references")).unwrap();
     std::fs::create_dir_all(dir.join(".nan")).unwrap();
@@ -80,7 +80,7 @@ fn account(realm: &Path) {
 
 fn run(realm: &Path) -> Vec<Failed> {
     let file = connector_store::load(realm);
-    migrate::run(realm, &file, &BTreeMap::new(), NOW).unwrap()
+    migrate::run(realm, &file, &BTreeMap::new(), NOW).failed
 }
 
 fn plugin(realm: &Path, n: u8) -> Plugin {
@@ -274,7 +274,9 @@ fn a_damaged_sidecar_or_connectors_file_does_not_stop_the_rest() {
     std::fs::write(tmp.path().join(sidecar), "{").unwrap();
     let failed = run(tmp.path());
     assert_eq!(failed.len(), 1);
-    assert_eq!((&failed[0].id, &failed[0].name), (&id(3), &None));
+    // The folder says which one it is. Its name is not an id: ids are logged.
+    let name = Some("triage".to_owned());
+    assert_eq!((failed[0].id.as_str(), &failed[0].name), ("", &name));
     assert!(tmp.path().join("connectors.corrupt.json").exists());
     plugin(tmp.path(), 4);
 }
@@ -309,7 +311,7 @@ fn a_connector_of_the_catalog_takes_its_description() {
     let file = connector_store::load(tmp.path());
     let url = "https://Docs.example/mcp/".to_owned();
     let descriptions = BTreeMap::from([(url, "Search the docs".to_owned())]);
-    migrate::run(tmp.path(), &file, &descriptions, NOW).unwrap();
+    migrate::run(tmp.path(), &file, &descriptions, NOW);
     let manifest = plugin(tmp.path(), 2).contents.manifest;
     assert_eq!(manifest.description.as_deref(), Some("Search the docs"));
 }
@@ -360,6 +362,119 @@ fn a_damaged_ledger_is_rebuilt_from_the_plugins_even_unreadable_ones() {
     assert_eq!(std::fs::read(&ledger).unwrap(), good);
     let (readable, unreadable) = store::list(&plugins, NOW).unwrap();
     assert_eq!((readable.len(), unreadable.len()), (3, 1));
+}
+
+#[test]
+fn a_ledger_that_cannot_be_written_hides_no_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    account(tmp.path());
+    let file = tmp.path().join("skills/triage/SKILL.md");
+    std::fs::write(&file, "no front matter").unwrap();
+    let ledger = store::dir_in(tmp.path()).join(".nan/migration.json");
+    std::fs::create_dir_all(ledger.join("in the way")).unwrap();
+    let own = connector_store::load(tmp.path());
+    let start = |own| migrate::run(tmp.path(), own, &BTreeMap::new(), NOW);
+    let outcome = start(&own);
+    assert!(outcome.saved.is_err());
+    assert_eq!(outcome.failed.len(), 1);
+    assert_eq!(outcome.failed[0].id, id(3));
+
+    std::fs::write(&file, skill_md("triage")).unwrap();
+    let again = start(&own);
+    assert!(again.saved.is_err());
+    assert_eq!(again.failed, []);
+    std::fs::remove_dir_all(&ledger).unwrap();
+    assert_eq!(start(&own).saved, Ok(()));
+    let (readable, _) = store::list(&store::dir_in(tmp.path()), NOW).unwrap();
+    assert_eq!(readable.len(), 4, "each piece once");
+}
+
+#[test]
+fn a_plugins_folder_that_cannot_be_read_fails_every_piece() {
+    let tmp = tempfile::tempdir().unwrap();
+    account(tmp.path());
+    let plugins = store::dir_in(tmp.path());
+    std::fs::write(&plugins, "not a folder").unwrap();
+    let mut failed: Vec<String> = run(tmp.path()).into_iter().map(|one| one.id).collect();
+    failed.sort();
+    assert_eq!(failed, [id(1), id(2), id(3), id(4)]);
+    std::fs::remove_file(&plugins).unwrap();
+    assert_eq!(run(tmp.path()), []);
+}
+
+#[test]
+fn what_cannot_be_listed_is_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    account(tmp.path());
+    let aside = tmp.path().join("aside");
+    let told = |path: &str, expected: &[(Piece, &str)]| {
+        let path = tmp.path().join(path);
+        std::fs::rename(&path, &aside).unwrap();
+        // Where one is expected the other cannot be read.
+        match path.extension() {
+            Some(_) => std::fs::create_dir(&path).unwrap(),
+            None => std::fs::write(&path, "").unwrap(),
+        }
+        let failed = run(tmp.path());
+        let failed: Vec<_> = failed
+            .iter()
+            .map(|one| (one.piece, one.name.as_deref().unwrap_or_default()))
+            .collect();
+        assert_eq!(failed, expected);
+        match path.is_dir() {
+            true => std::fs::remove_dir(&path).unwrap(),
+            false => std::fs::remove_file(&path).unwrap(),
+        }
+        std::fs::rename(&aside, &path).unwrap();
+    };
+    told(
+        "skills/.nan",
+        &["review", "triage"].map(|name| (Piece::Skill, name)),
+    );
+    std::fs::remove_dir_all(store::dir_in(tmp.path())).unwrap();
+    told("skills", &[(Piece::Skill, "")]);
+    std::fs::remove_dir_all(store::dir_in(tmp.path())).unwrap();
+    told("connectors.json", &[(Piece::Connector, "")]);
+    assert_eq!(run(tmp.path()), []);
+    assert!(plugin(tmp.path(), 1).sidecar.state.enabled);
+}
+
+#[test]
+fn a_damaged_skill_is_told_when_the_plugins_cannot_be_listed_either() {
+    let tmp = tempfile::tempdir().unwrap();
+    account(tmp.path());
+    let record = tmp.path().join(format!("skills/.nan/{}.json", id(3)));
+    let good = std::fs::read(&record).unwrap();
+    std::fs::write(&record, "{").unwrap();
+    let plugins = store::dir_in(tmp.path());
+    std::fs::write(&plugins, "").unwrap();
+    let failed = run(tmp.path());
+    let ids: Vec<&str> = failed.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, [&id(1), &id(2), &id(4), ""]);
+    assert_eq!(failed[3].name.as_deref(), Some("triage"));
+
+    std::fs::remove_file(&plugins).unwrap();
+    std::fs::write(&record, good).unwrap();
+    assert_eq!(run(tmp.path()), []);
+    plugin(tmp.path(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skill_folder_that_cannot_be_looked_into_is_told() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    account(tmp.path());
+    let folder = tmp.path().join("skills/closed");
+    std::fs::create_dir(&folder).unwrap();
+    let mode = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    let failed = run(tmp.path());
+    mode(0o700);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].name.as_deref(), Some("closed"));
+    // It has nothing of a skill.
+    assert_eq!(run(tmp.path()), []);
 }
 
 #[test]

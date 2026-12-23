@@ -5,7 +5,7 @@
 //! gives nothing. A plugin's name and description are for the user: nothing
 //! here passes them on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -61,7 +61,21 @@ impl Installed {
         }
     }
 
-    fn unavailable() -> Self {
+    /// The approved plugins of `project`, whatever the chat uses. A folder
+    /// that cannot be read has none.
+    pub fn of_project(realm: &Path, project: &str) -> Self {
+        let read = Place::of(realm, project)
+            .and_then(|place| project::approved(realm, &place, now_millis()));
+        match read {
+            Ok((plugins, incomplete)) => Self {
+                plugins,
+                incomplete,
+            },
+            Err(_) => Self::unavailable(),
+        }
+    }
+
+    pub(super) fn unavailable() -> Self {
         Self {
             plugins: Vec::new(),
             incomplete: true,
@@ -100,6 +114,8 @@ pub fn connectors_of<'a>(plugins: impl IntoIterator<Item = &'a Plugin>) -> Conne
 #[derive(Debug, Clone, Default)]
 pub struct ReplyPlugins {
     connectors: BTreeSet<String>,
+    /// The name of the plugin of each connector.
+    names: BTreeMap<String, String>,
     /// The skills of the plugins that are on. One that only the user can pick
     /// is not connected.
     skills: Vec<Candidate>,
@@ -137,9 +153,11 @@ impl ReplyPlugins {
     }
 
     fn add(&mut self, skills: &Path, plugin: &Plugin, prefix: &str) {
-        let connectors = plugin.sidecar.state.connectors.values();
-        self.connectors
-            .extend(connectors.map(|state| state.id.clone()));
+        for state in plugin.sidecar.state.connectors.values() {
+            self.connectors.insert(state.id.clone());
+            let name = plugin.contents.manifest.name.clone();
+            self.names.insert(state.id.clone(), name);
+        }
         self.skills.extend(
             plugin
                 .contents
@@ -154,6 +172,11 @@ impl ReplyPlugins {
         &self.connectors
     }
 
+    /// The name of the plugin of each connector, by its id. Only for the user.
+    pub fn names(&self) -> &BTreeMap<String, String> {
+        &self.names
+    }
+
     /// The skill `id`, for the user to pick.
     pub fn pick(&self, id: &str) -> Option<ActiveSkill> {
         self.skills
@@ -164,8 +187,8 @@ impl ReplyPlugins {
     }
 
     /// The skills of the reply: those of the plugins, the team's and the ones
-    /// loaded before in the conversation. A `picked` skill that is not the
-    /// team's has to be in these plugins.
+    /// loaded before in the conversation. The `picked` one has to be among
+    /// the first two, and is used as it is now.
     pub fn skills(
         &self,
         realm: &Path,
@@ -175,14 +198,14 @@ impl ReplyPlugins {
         picked: Option<ActiveSkill>,
         scope: Option<Scope>,
     ) -> ReplySkills {
-        let picked = picked.and_then(|skill| match skill.is_team() {
-            true => Some(skill),
-            false => self.pick(&skill.skill.id),
-        });
         let team = TeamRead::of(
             catalog::team_dir(realm, profile_id).as_deref(),
             scope.as_ref().map(|scope| scope.project_id.as_str()),
         );
+        let picked = picked.and_then(|skill| match skill.is_team() {
+            true => team.pick(&skill.skill.id),
+            false => self.pick(&skill.skill.id),
+        });
         let mut catalog = Catalog::with_team(self.skills.clone(), &self.app_skills, team);
         catalog.local_failed = self.app_incomplete;
         catalog.project_failed = self.project_incomplete;

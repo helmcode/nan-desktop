@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::migrate::{connector, on, save};
 use super::{file, skill_md};
 use crate::connectors::manager::tests::authorization::{
     AuthorizeOutcome, MockAuth, automatic, oauth_server,
@@ -12,7 +14,7 @@ use crate::connectors::validate::{Draft, HeaderInput};
 use crate::credentials::CredentialStore as _;
 use crate::plugins::commands::{Source, read_skill};
 use crate::plugins::editor::{ConnectorSaved, Editor, Owner, Piece, Plugins, SkillChange, View};
-use crate::plugins::{PluginError, drafts, store};
+use crate::plugins::{PluginError, drafts, migrate, store};
 use crate::skills::store::Quarantine;
 use crate::skills::{SkillInput, now_millis};
 
@@ -82,6 +84,16 @@ impl App {
         self.h
             .wait_for(|s| s.connectors.len() == 1 && s.connectors[0].status == wanted)
             .await;
+    }
+
+    pub async fn none_left(&self) {
+        self.h.wait_for(|s| s.connectors.is_empty()).await;
+    }
+
+    /// Have the app open again.
+    pub async fn restart(&mut self) {
+        self.plugins = Plugins::default();
+        self.h.reload_realm_a().await;
     }
 }
 
@@ -597,6 +609,47 @@ fn a_plugin_whose_credentials_cannot_be_deleted_stays() {
 }
 
 #[test]
+fn a_deleted_connector_does_not_come_back_from_an_original_that_stays() {
+    let (app, server) = (App::new(), private("one"));
+    let realm = app.h.realm_a.path().to_owned();
+    run(async {
+        let view = app.plugin("Docs", bearer("Docs", &server.url, "one")).await;
+        let mut def = connector(1, "Docs", &server.url);
+        def.id = view.connectors[0].id.clone();
+        let Owner::App { id } = &view.owner else {
+            panic!("an installed plugin");
+        };
+        // As a migration leaves it: one id for both.
+        let sidecar = app.folder().join(format!(".nan/{id}.json"));
+        let state = std::fs::read_to_string(&sidecar).unwrap();
+        let state = state.replace(id.as_str(), &def.id);
+        std::fs::write(app.folder().join(format!(".nan/{}.json", def.id)), state).unwrap();
+        std::fs::remove_file(&sidecar).unwrap();
+        let owner = Owner::App { id: def.id.clone() };
+
+        // Neither the ledger nor the original can be written.
+        let ledger = app.folder().join(".nan/migration.json");
+        std::fs::create_dir(&ledger).unwrap();
+        let original = realm.join("connectors.json");
+        std::fs::create_dir(&original).unwrap();
+        let deleted = app.editor().delete(owner.clone(), None).await;
+        assert_eq!(deleted, Err(PluginError::Io));
+        assert!(app.folder().join("docs/plugin.json").exists());
+        assert!(!app.h.vault.is_empty());
+
+        std::fs::remove_dir(&ledger).unwrap();
+        app.editor().delete(owner, None).await.unwrap();
+        assert!(app.h.vault.is_empty());
+        std::fs::remove_dir(&original).unwrap();
+        save(&realm, &[(def, on())]);
+        let own = crate::connectors::store::load(&realm);
+        let again = migrate::run(&realm, &own, &BTreeMap::new(), now_millis());
+        assert_eq!(again.failed, []);
+        assert!(app.listed().await.is_empty());
+    });
+}
+
+#[test]
 fn deleting_revokes_an_authorization_only_when_the_vault_lets_it_go() {
     let (app, (server, auth)) = (App::new(), oauth_server(MockAuth::new()));
     run(async {
@@ -675,6 +728,29 @@ fn an_unreadable_plugin_stops_is_listed_and_can_be_deleted() {
         app.editor().delete(view.owner.clone(), None).await.unwrap();
         assert!(app.editor().list().await.unwrap().unreadable.is_empty());
         assert!(app.h.vault.is_empty());
+    });
+}
+
+#[test]
+fn the_files_of_a_chat_are_only_for_the_account_of_the_chat() {
+    let app = App::new();
+    run(async {
+        let offered = || SkillChange::Offered {
+            realm: app.h.realm_a.path().to_owned(),
+            files: vec![file("SKILL.md", skill_md("notes"))],
+        };
+        let here = app.editor().open_draft().await.unwrap();
+        let saved = app.editor().save_skill(here.owner, None, offered());
+        assert_eq!(saved.await.unwrap().skills.len(), 1);
+
+        app.h.use_realm_b();
+        let there = app.editor().open_draft().await.unwrap();
+        let refused = app
+            .editor()
+            .save_skill(there.owner.clone(), None, offered());
+        assert_eq!(refused.await, Err(PluginError::NotFound));
+        let same = app.editor().get(there.owner).await.unwrap();
+        assert!(same.skills.is_empty());
     });
 }
 

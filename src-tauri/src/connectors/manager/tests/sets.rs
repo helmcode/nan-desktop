@@ -196,11 +196,13 @@ fn an_account_left_while_its_connectors_start_connects_nothing() {
             }));
             let supplied = set(&[def("a", &left)]);
             h.manager.supply(&old, project("p"), supplied).await;
-            h.wait_for(|snapshot| {
-                let status = snapshot.connectors.first().map(|c| &c.status);
-                matches!(status, Some(Status::Error { .. }))
-            })
-            .await;
+            if loaded {
+                h.wait_for(|snapshot| {
+                    let status = snapshot.connectors.first().map(|c| &c.status);
+                    matches!(status, Some(Status::Error { .. }))
+                })
+                .await;
+            }
             h.manager.sync().await;
             h.connected(&["b"]).await;
             assert_eq!(left.received("initialize"), 0);

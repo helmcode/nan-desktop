@@ -8,6 +8,7 @@
 //! while holding `editing`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
@@ -15,10 +16,13 @@ use tokio::sync::{Mutex, MutexGuard};
 use super::diff::{self, Review};
 use super::folder::{Edit, SKILLS_DIR, SkillPiece};
 use super::manifest::ConnectorSpec;
+use super::migrate::{self, Failed};
+use super::open_projects::{Hold, OpenProjects};
 use super::project::{self, Found, Origin, Place, Refused, Status};
-use super::runtime::connectors_of;
+use super::runtime::{Installed, connectors_of};
+use super::start::Start;
 use super::store::{self, ConnectorState, Plugin, SkillState, State, Unreadable};
-use super::{PluginError, drafts, migrate};
+use super::{PluginError, drafts};
 use crate::connectors::manager::{Manager, RealmRef, SaveRequest, Scope, TestResult};
 use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorView};
 use crate::connectors::secrets::{self, Secrets};
@@ -93,6 +97,10 @@ impl SkillView {
 pub struct Listed {
     pub plugins: Vec<View>,
     pub unreadable: Vec<Unreadable>,
+    /// The connectors and skills of older versions that are not plugins yet.
+    pub failed: Vec<Failed>,
+    /// Whether some of the plugins were connectors and skills of older versions.
+    pub migrated: bool,
 }
 
 /// The plugins of one project, approved or not.
@@ -136,6 +144,12 @@ pub enum SkillChange {
     },
     /// The files of a folder or a zip.
     Import(Vec<BundleFile>),
+    /// The files of a card in a chat of the account whose realm folder is
+    /// `realm`: only for its plugins.
+    Offered {
+        realm: PathBuf,
+        files: Vec<BundleFile>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -145,10 +159,12 @@ pub enum Piece {
     Skill { name: String },
 }
 
-/// Serializes the edits, and knows for which realm the drafts are.
 #[derive(Default)]
 pub struct Plugins {
+    /// Serializes the edits, and knows for which realm the drafts are.
     editing: Mutex<Option<RealmRef>>,
+    pub(crate) start: Start,
+    open: Arc<OpenProjects>,
 }
 
 #[derive(Clone, Copy)]
@@ -202,15 +218,6 @@ fn skills_dir(realm: &RealmRef, owner: &Owner, now: i64) -> Result<Option<PathBu
     Ok(plugin.map(|plugin| plugins.join(plugin.sidecar.dir).join(SKILLS_DIR)))
 }
 
-/// The approved plugins of `project` as they are now. A folder that cannot be
-/// read has none.
-fn of_project(realm: &RealmRef, project: &str) -> Vec<Plugin> {
-    let read = Place::of(&realm.dir, project)
-        .and_then(|place| project::approved(&realm.dir, &place, now_millis()));
-    let (plugins, _) = read.unwrap_or_default();
-    plugins.into_iter().map(|(_, plugin)| plugin).collect()
-}
-
 /// Edit the plugin of `owner` as it was at `base`, or put the first piece in
 /// an empty draft. Returns the connectors it had before too.
 fn edit(
@@ -261,7 +268,7 @@ fn put_skill(
             .collect()
     };
     match change {
-        SkillChange::Import(files) => {
+        SkillChange::Import(files) | SkillChange::Offered { files, .. } => {
             let made =
                 skill::from_import(files, &names(None)).map_err(|error| failed("", error))?;
             let paths: Vec<String> = made.files.iter().map(|file| file.path.clone()).collect();
@@ -350,7 +357,8 @@ impl<'a> Editor<'a> {
         let mut last = self.plugins.editing.lock().await;
         let realm = self.manager.realm().await;
         if *last != realm {
-            for realm in last.iter().chain(&realm) {
+            let active = &realm;
+            for realm in last.iter().chain(active) {
                 let plugins = folder(realm);
                 let _ = blocking(move || {
                     for id in drafts::ids(&plugins) {
@@ -359,11 +367,29 @@ impl<'a> Editor<'a> {
                     Ok(())
                 })
                 .await;
+                // Only the account that is active says where its projects are.
+                if active.as_ref() == Some(realm) {
+                    self.forget_unseen(realm).await;
+                }
                 self.sweep(realm).await;
             }
             *last = realm.clone();
         }
         Ok((last, realm.ok_or(PluginError::NotFound)?))
+    }
+
+    /// Forget the project plugins of `realm` that are gone for a long time.
+    async fn forget_unseen(self, realm: &RealmRef) {
+        let at = realm.dir.clone();
+        let Ok(places) = blocking(move || Place::all(&at)).await else {
+            return;
+        };
+        // The places are the ones of the account that was active meanwhile.
+        if self.manager.realm().await.as_ref() == Some(realm) {
+            let at = realm.dir.clone();
+            let work = move || project::forget_unseen(&at, &places, now_millis());
+            let _ = blocking(work).await;
+        }
     }
 
     /// Get the plugins of the active realm ready.
@@ -410,7 +436,10 @@ impl<'a> Editor<'a> {
     async fn run(self, realm: &RealmRef, owner: &Owner, plugin: Option<&Plugin>) {
         match owner {
             Owner::App { .. } => self.manager.reload(realm).await,
-            Owner::Project { project, .. } => self.run_project(realm, project).await,
+            Owner::Project { project, dir } => {
+                self.plugins.open.let_go(realm, project, dir);
+                self.run_project(realm, project).await;
+            }
             Owner::Draft { id } => {
                 let connectors = connectors_of(plugin);
                 let scope = Scope::Draft(id.clone());
@@ -420,13 +449,57 @@ impl<'a> Editor<'a> {
     }
 
     /// Have the manager run the connectors of the approved plugins of
-    /// `project`, as they are now.
-    async fn run_project(self, realm: &RealmRef, project: &str) {
-        let (at, of) = (realm.clone(), project.to_owned());
-        let read = blocking(move || Ok(connectors_of(&of_project(&at, &of))));
-        let connectors = read.await.unwrap_or_default();
-        let scope = Scope::Project(project.to_owned());
-        self.manager.supply(realm, scope, connectors).await;
+    /// `project`, as they are now. They stop some time after the last
+    /// [`Hold`] is dropped.
+    async fn run_project(self, realm: &RealmRef, project: &str) -> Hold {
+        let hold = OpenProjects::hold(&self.plugins.open, self.manager, realm, project);
+        let open = &self.plugins.open;
+        open.refresh(self.manager, realm, project).await;
+        hold
+    }
+
+    /// Have the manager run the connectors of the plugins of `project` that
+    /// `read` finds, and return them. The reply that asks for them has them
+    /// until the [`Hold`] is dropped, even if their files change.
+    pub(super) async fn open_project(
+        self,
+        realm: &RealmRef,
+        project: &str,
+        read: impl FnOnce() -> Installed + Send + 'static,
+    ) -> (Installed, Hold) {
+        let hold = OpenProjects::hold(&self.plugins.open, self.manager, realm, project);
+        // Whoever reads last supplies last.
+        let _running = self.plugins.open.running.lock().await;
+        let found = blocking(move || Ok(read())).await;
+        let found = found.unwrap_or_else(|_| Installed::unavailable());
+        self.plugins.open.keep(&hold, &found);
+        let open = &self.plugins.open;
+        open.supply(self.manager, realm, project, &found).await;
+        (found, hold)
+    }
+
+    /// Keep the connectors of `projects`, the ones on screen, running.
+    pub async fn show_projects(self, projects: Vec<String>) {
+        let mut shown = Vec::new();
+        if let Some(realm) = self.manager.realm().await {
+            for project in projects {
+                shown.push(self.run_project(&realm, &project).await);
+            }
+        }
+        self.plugins.open.show(shown);
+    }
+
+    /// Forget everything about `project`, which is no longer in the app.
+    pub async fn forget_project(self, project: String) -> Result<(), PluginError> {
+        let (_editing, realm) = self.begin().await?;
+        self.plugins
+            .open
+            .close(self.manager, &realm, &project)
+            .await;
+        let at = realm.dir.clone();
+        let done = blocking(move || project::forget_project(&at, &project)).await;
+        self.sweep(&realm).await;
+        done
     }
 
     /// Finish an edit that left `plugin`, which had the connectors `before`.
@@ -503,8 +576,12 @@ impl<'a> Editor<'a> {
     pub async fn list(self) -> Result<Listed, PluginError> {
         let (_editing, realm) = self.begin().await?;
         let plugins = folder(&realm);
-        let read = blocking(move || store::list(&plugins, now_millis()));
-        let (found, unreadable) = read.await?;
+        let at = realm.dir.clone();
+        let read = blocking(move || {
+            let (found, unreadable) = store::list(&plugins, now_millis())?;
+            Ok((found, unreadable, migrate::any_done(&at)))
+        });
+        let (found, unreadable, migrated) = read.await?;
         if !unreadable.is_empty() {
             self.manager.reload(&realm).await;
         }
@@ -517,11 +594,13 @@ impl<'a> Editor<'a> {
         Ok(Listed {
             plugins,
             unreadable,
+            failed: self.plugins.start.failed(&realm.dir),
+            migrated,
         })
     }
 
-    /// The plugins of each of `projects` that has a folder. The connectors of
-    /// the approved ones run, and the ones of the others stop.
+    /// The plugins of each of `projects` that has a folder. Reading them starts
+    /// no connector of a project that is not in use.
     pub async fn in_projects(self, projects: Vec<String>) -> Result<Vec<InProject>, PluginError> {
         let (_editing, realm) = self.begin().await?;
         let mut listed = Vec::new();
@@ -538,12 +617,8 @@ impl<'a> Editor<'a> {
                 Ok((found, unreadable)) => (found, unreadable, None),
                 Err(err) => (Vec::new(), Vec::new(), Some(err)),
             };
-            let approved = found
-                .iter()
-                .filter(|(status, ..)| *status == Status::Approved);
-            let connectors = connectors_of(approved.map(|(.., plugin)| plugin));
-            let scope = Scope::Project(project.clone());
-            self.manager.supply(&realm, scope, connectors).await;
+            let open = &self.plugins.open;
+            open.refresh(self.manager, &realm, &project).await;
             if error == Some(PluginError::NoFolder) {
                 continue;
             }
@@ -626,7 +701,11 @@ impl<'a> Editor<'a> {
         });
         let found = found.await;
         if !matches!(found, Ok((Status::Approved, ..))) {
-            self.run(&realm, &owner, None).await;
+            match &owner {
+                // Reading is not a change of the user: replies keep theirs.
+                Owner::Project { project, .. } => drop(self.run_project(&realm, project).await),
+                _ => self.run(&realm, &owner, None).await,
+            }
         }
         let (approval, legacy, plugin) = found?;
         Ok(View {
@@ -823,6 +902,9 @@ impl<'a> Editor<'a> {
         change: SkillChange,
     ) -> Result<View, PluginError> {
         let (_editing, realm) = self.begin().await?;
+        if matches!(&change, SkillChange::Offered { realm: of, .. } if *of != realm.dir) {
+            return Err(PluginError::NotFound);
+        }
         let of = owner.clone();
         let written = blocking(move || {
             let now = now_millis();
@@ -943,6 +1025,9 @@ fn delete(
 ) -> Result<(), PluginError> {
     match owner {
         Owner::App { id } => store::delete_with(&folder(realm), id, |defs| {
+            if !defs.is_empty() {
+                migrate::keep_out(&realm.dir, id)?;
+            }
             forget(defs)?;
             match migrate::delete_original(&realm.dir, id) {
                 // Without its credentials the plugin goes in any case.

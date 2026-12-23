@@ -1094,7 +1094,7 @@ pub fn chat_send(
     let project_scope = project_scope.map(|s| s.selected(grant_ids.as_deref()));
     let skill = match skill_id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => Some(
-            skills::catalog::forced_scoped(
+            crate::plugins::reply::picked(
                 &dir,
                 &conversation.profile_id,
                 id,
@@ -1441,8 +1441,11 @@ pub(crate) async fn run_chat_stream(
             rows = fresh;
         }
     }
+    // Read once: the tools and the skills are of the same plugins.
+    let plugins =
+        crate::plugins::reply::open(&app, &dir, &profile_id, project_scope.as_ref()).await;
     let connector_tools =
-        crate::connectors::chat::ChatTools::for_reply(&app, &model, &dir, None).await;
+        crate::connectors::chat::ChatTools::for_reply(&app, &model, &dir, &plugins).await;
     // ---- tools offered this reply ------------------------------------------
     // Web search is always offered (provider-invisible, silent when the
     // platform cannot serve it). File tools only exist when the user picked
@@ -1453,7 +1456,7 @@ pub(crate) async fn run_chat_stream(
     let browser_backend = crate::tools::browser_backend(&app);
     // The catalog and the skill blocks are built once: every request of the
     // reply sends the same bytes.
-    let reply_skills = std::sync::Arc::new(skills::session::ReplySkills::build_scoped(
+    let reply_skills = std::sync::Arc::new(plugins.skills(
         &dir,
         &conn,
         &profile_id,
@@ -3385,9 +3388,7 @@ mod tests {
             },
         )
         .unwrap();
-        let active = skills_team::resolve_active(dir, "helmcode", "team:sk_org1")
-            .unwrap()
-            .unwrap();
+        let active = skills::catalog::forced(dir, "helmcode", "team:sk_org1").unwrap();
 
         let history = vec![serde_json::json!({"role": "user", "content": "hola"})];
         let without = compose_messages(workspace.as_ref(), None, history.clone());

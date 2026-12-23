@@ -81,6 +81,19 @@ pub(crate) fn resolve_folder(
         .cloned())
 }
 
+/// The ids of the projects that have a folder, whether or not it can be used.
+pub(crate) fn with_folder(dir: &Path) -> Result<Vec<String>, String> {
+    let conn = crate::chat_store::open_db(dir)?;
+    ensure_table(&conn)?;
+    let mut read = conn
+        .prepare("SELECT DISTINCT project_id FROM project_folders")
+        .map_err(|e| e.to_string())?;
+    let ids = read
+        .query_map([], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    ids.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 fn bind(dir: &Path, request: FolderBinding) -> Result<(), String> {
     request.validate()?;
     let FolderBinding {

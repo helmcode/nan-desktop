@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{
@@ -115,7 +116,7 @@ impl Manager {
                     offer.unavailable.push(def.name.clone());
                 }
                 Status::Connecting => offer.connecting.push(def.name.clone()),
-                Status::Off => {}
+                Status::Off | Status::Idle => {}
             }
         }
         offer
@@ -140,7 +141,8 @@ impl Manager {
     /// Call `tool` of connector `id` with `arguments`. The tool must still
     /// be enabled and listed by a connected session. A transport failure
     /// asks the supervisor to list the tools again, which ends a dead
-    /// session and reconnects.
+    /// session and reconnects. The session lasts until the answer even if the
+    /// connector is turned off meanwhile.
     pub async fn call_tool(
         &self,
         id: &str,
@@ -148,7 +150,7 @@ impl Manager {
         arguments: JsonObject,
         timeout: Duration,
     ) -> Result<CallToolResult, CallError> {
-        let (peer, refresh) = {
+        let (peer, refresh, _running) = {
             let state = self.inner.state.lock().await;
             let disabled = state
                 .file
@@ -162,7 +164,9 @@ impl Manager {
                 .filter(|live| live.tools.iter().any(|t| t.name == tool));
             let peer = live.and_then(|live| live.peer.clone());
             match (disabled, live, peer) {
-                (false, Some(live), Some(peer)) => (peer, live.refresh.clone()),
+                (false, Some(live), Some(peer)) => {
+                    (peer, live.refresh.clone(), Arc::clone(&live.stop))
+                }
                 _ => return Err(CallError::Unavailable),
             }
         };

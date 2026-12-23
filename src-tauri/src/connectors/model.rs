@@ -128,10 +128,14 @@ impl FailReason {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
     Off,
+    /// On, in a project that is not in use.
+    Idle,
     Connecting,
     Connected,
     NeedsAuthorization,
-    Error { reason: FailReason },
+    Error {
+        reason: FailReason,
+    },
 }
 
 /// A tool as the dialog lists it after a successful test.

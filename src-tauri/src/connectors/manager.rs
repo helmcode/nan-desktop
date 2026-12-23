@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use std::future::Future;
@@ -30,6 +30,7 @@ use tauri::{AppHandle, Emitter, Manager as _};
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::credentials::{CredError, CredentialStore};
+use crate::plugins::editor::Plugins;
 use crate::plugins::live;
 
 use super::client::{self, ConnectError, Target};
@@ -83,6 +84,7 @@ impl Backoff {
 type VaultFn = Box<dyn Fn() -> Result<&'static dyn CredentialStore, CredError> + Send + Sync>;
 type RealmFn = Box<dyn Fn() -> Option<RealmRef> + Send + Sync>;
 type LoadFn = Box<dyn Fn(&RealmRef) -> ConnectorsFile + Send + Sync>;
+type MigrateFn = Box<dyn Fn(&RealmRef, ConnectorsFile) -> ConnectorsFile + Send + Sync>;
 type SaveFn = Box<dyn Fn(&RealmRef, &str, &ConnectorsFile) -> Result<(), String> + Send + Sync>;
 type NotifyFn = Box<dyn Fn() + Send + Sync>;
 
@@ -108,6 +110,9 @@ pub struct Deps {
     pub realm: RealmFn,
     /// The connectors of [`Scope::Own`] in a realm.
     pub load: LoadFn,
+    /// Turn the connectors of [`Scope::Own`] into plugins, each time a realm
+    /// becomes the active one. Returns the ones that stay in that set.
+    pub migrate: MigrateFn,
     /// The connectors of [`Scope::App`] in a realm.
     pub load_plugins: LoadFn,
     /// Store connector `id`, of [`Scope::Own`], as it is in the given
@@ -207,6 +212,9 @@ struct State {
     /// The connector ids of each set.
     sets: BTreeMap<Scope, BTreeSet<String>>,
     live: HashMap<String, Live>,
+    /// The `stop` of the supervisors that were turned off, by connector: they
+    /// last while a call has it.
+    draining: Vec<(String, Weak<watch::Sender<()>>)>,
     /// The tools each connector listed last, to show them while it is off.
     listed: HashMap<String, Vec<Tool>>,
     next_generation: u64,
@@ -231,13 +239,61 @@ impl State {
     fn forget(&mut self, id: &str) {
         self.file.connectors.retain(|def| def.id != id);
         self.file.prefs.remove(id);
-        self.live.remove(id);
+        self.cut(id);
         self.listed.remove(id);
         self.authorizations.cancel(id);
     }
+
+    /// Stop every supervisor of `id`, with the calls they have.
+    fn cut(&mut self, id: &str) {
+        self.cut_live(id);
+        self.draining.retain(|(of, stop)| {
+            if of == id
+                && let Some(stop) = stop.upgrade()
+            {
+                let _ = stop.send(());
+            }
+            of != id
+        });
+    }
+
+    /// Stop the supervisor of `id` that is on, with the calls it has.
+    fn cut_live(&mut self, id: &str) {
+        if let Some(live) = self.live.remove(id) {
+            let _ = live.stop.send(());
+        }
+    }
+
+    /// Stop the supervisor of `id` once the calls it has are answered. There
+    /// are no new ones.
+    fn turn_off(&mut self, id: &str) {
+        self.draining.retain(|(_, stop)| stop.strong_count() > 0);
+        if let Some(live) = self.live.remove(id) {
+            let stop = Arc::downgrade(&live.stop);
+            self.draining.push((id.to_owned(), stop));
+        }
+    }
+
+    /// Stop everything of the account and forget it.
+    fn leave(&mut self) {
+        let draining = self.draining.iter().filter_map(|(_, stop)| stop.upgrade());
+        for stop in self
+            .live
+            .values()
+            .map(|live| Arc::clone(&live.stop))
+            .chain(draining)
+        {
+            let _ = stop.send(());
+        }
+        *self = Self {
+            next_generation: self.next_generation,
+            ..Self::default()
+        };
+    }
 }
 
-/// A running supervisor. Dropping it (its `_stop` sender) stops the task.
+/// A running supervisor. It stops when `stop` sends, or when nobody has it:
+/// each call in flight keeps one.
 struct Live {
     generation: u64,
     status: Status,
@@ -246,7 +302,7 @@ struct Live {
     peer: Option<Peer<RoleClient>>,
     /// Asks the supervisor to list the tools again.
     refresh: mpsc::UnboundedSender<()>,
-    _stop: watch::Sender<()>,
+    stop: Arc<watch::Sender<()>>,
 }
 
 /// How a session ended.
@@ -284,11 +340,34 @@ impl Manager {
     /// goes to another server or signs in another way needs a new id.
     /// Ignored when `realm` is no longer the active one.
     pub async fn supply(&self, realm: &RealmRef, scope: Scope, connectors: ConnectorsFile) {
+        self.supply_keeping(realm, scope, connectors, &[]).await;
+    }
+
+    /// Like [`Manager::supply`], and the connectors `kept` that `scope` has and
+    /// are not in `connectors` stay as they are now.
+    pub async fn supply_keeping(
+        &self,
+        realm: &RealmRef,
+        scope: Scope,
+        mut connectors: ConnectorsFile,
+        kept: &[String],
+    ) {
         let _writing = self.inner.writing.lock().await;
         self.inner.sync_locked().await;
         let mut state = self.inner.state.lock().await;
         if state.realm.as_ref() != Some(realm) {
             return;
+        }
+        let has = |id: &String| state.sets.get(&scope).is_some_and(|set| set.contains(id));
+        for id in kept.iter().filter(|id| has(id)) {
+            let def = state.file.connectors.iter().find(|def| def.id == *id);
+            if let Some(def) = def
+                && connectors.connectors.iter().all(|new| new.id != *id)
+            {
+                let prefs = state.file.prefs.get(id).cloned().unwrap_or_default();
+                connectors.connectors.push(def.clone());
+                connectors.prefs.insert(id.clone(), prefs);
+            }
         }
         let changed = self.inner.apply(&mut state, scope, connectors);
         drop(state);
@@ -532,7 +611,7 @@ impl Manager {
         if enabled {
             self.inner.start(&mut state, &id);
         } else {
-            state.live.remove(&id);
+            state.turn_off(&id);
         }
         drop(state);
         (self.inner.deps.notify)();
@@ -563,7 +642,7 @@ impl Manager {
                 if enabled {
                     self.inner.start(&mut state, &id);
                 } else {
-                    state.live.remove(&id);
+                    state.turn_off(&id);
                 }
                 state
             }
@@ -621,7 +700,7 @@ impl Manager {
                 next.connectors.retain(|c| c.id != id);
                 next.prefs.remove(&id);
                 let mut state = self.inner.commit(&realm, &id, next).await?;
-                state.live.remove(&id);
+                state.cut(&id);
                 state.authorizations.cancel(&id);
                 drop(state);
                 self.inner.revoke(&realm, &def).await;
@@ -649,37 +728,44 @@ impl Inner {
             .ok()
     }
 
-    /// `sync` for a caller that holds `writing`.
+    /// `sync` for a caller that holds `writing`. What the account that was
+    /// left had stops first: getting the new one ready can take a while, and
+    /// the account can change again meanwhile.
     async fn sync_locked(self: &Arc<Self>) {
-        let Some(realm) = self.active_realm().await else {
-            return;
-        };
-        if self.state.lock().await.realm == realm {
+        loop {
+            let Some(realm) = self.active_realm().await else {
+                return;
+            };
+            {
+                let mut state = self.state.lock().await;
+                if state.realm == realm {
+                    return;
+                }
+                state.leave();
+            }
+            (self.deps.notify)();
+            let Some(realm) = realm else {
+                return;
+            };
+            let (inner, of) = (Arc::clone(self), realm.clone());
+            let load = tauri::async_runtime::spawn_blocking(move || {
+                let own = (inner.deps.migrate)(&of, inner.load_realm(&of));
+                (own, (inner.deps.load_plugins)(&of))
+            });
+            let Ok((own, plugins)) = load.await else {
+                return;
+            };
+            if self.active_realm().await.flatten().as_ref() != Some(&realm) {
+                continue;
+            }
+            let mut state = self.state.lock().await;
+            state.realm = Some(realm);
+            self.apply(&mut state, Scope::Own, own);
+            self.apply(&mut state, Scope::App, plugins);
+            drop(state);
+            (self.deps.notify)();
             return;
         }
-        let (own, plugins) = match &realm {
-            Some(realm) => {
-                let inner = Arc::clone(self);
-                let realm = realm.clone();
-                let load = tauri::async_runtime::spawn_blocking(move || {
-                    (inner.load_realm(&realm), (inner.deps.load_plugins)(&realm))
-                });
-                let Ok(files) = load.await else { return };
-                files
-            }
-            None => Default::default(),
-        };
-        let mut state = self.state.lock().await;
-        state.live.clear();
-        state.listed.clear();
-        state.authorizations = Default::default();
-        state.file = ConnectorsFile::default();
-        state.sets.clear();
-        state.realm = realm;
-        self.apply(&mut state, Scope::Own, own);
-        self.apply(&mut state, Scope::App, plugins);
-        drop(state);
-        (self.deps.notify)();
     }
 
     /// Make `file` the set of `scope` and start and stop sessions to
@@ -718,8 +804,11 @@ impl Inner {
                 }
             };
             any |= changed;
+            if changed {
+                state.cut(&id);
+            }
             if !is_enabled(&state.file, &id) {
-                state.live.remove(&id);
+                state.turn_off(&id);
             } else if changed || !state.live.contains_key(&id) {
                 self.start(state, &id);
                 any = true;
@@ -838,6 +927,7 @@ impl Inner {
         let generation = state.next_generation;
         let (stop, stopped) = watch::channel(());
         let (refresh, refreshes) = mpsc::unbounded_channel();
+        state.cut_live(id);
         state.live.insert(
             id.to_owned(),
             Live {
@@ -846,7 +936,7 @@ impl Inner {
                 tools: Vec::new(),
                 peer: None,
                 refresh: refresh.clone(),
-                _stop: stop,
+                stop: Arc::new(stop),
             },
         );
         let supervisor = Supervisor {
@@ -1063,7 +1153,7 @@ impl Inner {
         let prefs = state.file.prefs.entry(id.clone()).or_default();
         prefs.enabled = false;
         prefs.auth_blocked = true;
-        state.live.remove(id);
+        state.cut(id);
         let file = state.file.clone();
         drop(state);
         let _ = self.persist(&realm, id, file).await;
@@ -1221,8 +1311,9 @@ fn view_of(state: &State, file: &ConnectorsFile, def: &ConnectorDef) -> Connecto
     let status = match live {
         Some(live) => live.status.clone(),
         None if prefs.auth_blocked => Status::NeedsAuthorization,
-        None if prefs.enabled => Status::Connecting,
-        None => Status::Off,
+        None if !prefs.enabled => Status::Off,
+        None if state.sets.values().any(|set| set.contains(&def.id)) => Status::Connecting,
+        None => Status::Idle,
     };
     let listed = state.listed.get(&def.id).filter(|_| !prefs.enabled);
     let tools = live
@@ -1271,6 +1362,7 @@ fn snapshot_of(state: &State, file: &ConnectorsFile) -> Snapshot {
 /// Register the manager and start following the active realm.
 pub fn init(app: &AppHandle) {
     let realm_app = app.clone();
+    let migrate_app = app.clone();
     let notify_app = app.clone();
     let http = match client::http_client() {
         Ok(http) => Some(http),
@@ -1284,6 +1376,12 @@ pub fn init(app: &AppHandle) {
         vault: Box::new(crate::credentials::store),
         realm: Box::new(move || active_realm(&realm_app)),
         load: Box::new(|realm| store::load(&realm.dir)),
+        migrate: Box::new(move |realm, own| {
+            if let Some(plugins) = migrate_app.try_state::<Plugins>() {
+                plugins.start.run(&realm.dir, &own);
+            }
+            ConnectorsFile::default()
+        }),
         load_plugins: Box::new(|realm| live::load(&realm.dir)),
         save: Box::new(|realm, id, file| store::save_one(&realm.dir, id, file)),
         save_in_plugin: Box::new(|realm, id, file| live::save(&realm.dir, id, file)),

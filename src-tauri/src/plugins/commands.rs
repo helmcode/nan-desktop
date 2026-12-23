@@ -2,6 +2,7 @@
 //! [`CHANGED_EVENT`]. Without anybody signed in there are no plugins:
 //! [`PluginError::NotFound`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -18,7 +19,9 @@ use super::manifest::PLUGIN_JSON;
 use super::project::{self, Place};
 use super::{PluginError, invalid, share, store};
 use crate::connectors::manager::{Manager, SaveRequest};
+use crate::skills::install::drafts::Registry;
 use crate::skills::{BundleFile, SkillInput, WireBundle, import, now_millis};
+use crate::tools::ToolsState;
 
 /// Emitted to the main window whenever a plugin changed.
 pub const CHANGED_EVENT: &str = "plugins://changed";
@@ -142,6 +145,12 @@ pub enum SkillRequest {
     },
     /// Ask for a folder, a zip or a `SKILL.md` with a native dialog.
     Pick { source: Source },
+    /// The one that a card of a chat offers.
+    Chat {
+        conversation_id: i64,
+        message_id: i64,
+        path: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -325,6 +334,28 @@ pub async fn plugins_skill_save(
             };
             SkillChange::Import(files)
         }
+        SkillRequest::Chat {
+            conversation_id,
+            message_id,
+            path,
+        } => {
+            let app = app.clone();
+            let offered = move || {
+                let dir = crate::realm::active_dir(&app).map_err(|_| PluginError::NotFound)?;
+                let files = app
+                    .state::<Registry>()
+                    .offered(
+                        &app.state::<ToolsState>(),
+                        &dir,
+                        conversation_id,
+                        message_id,
+                        &path,
+                    )
+                    .ok_or(PluginError::NotFound)?;
+                Ok(SkillChange::Offered { realm: dir, files })
+            };
+            blocking(offered).await?
+        }
     };
     let saved = editor(&manager, &plugins)
         .save_skill(owner, base, change)
@@ -427,6 +458,58 @@ pub async fn plugins_reveal(app: AppHandle, request: ByOwner) -> Result<(), Plug
         crate::preview::os_reveal(&folder).map_err(|_| PluginError::Io)
     })
     .await
+}
+
+#[derive(Deserialize)]
+pub struct Descriptions {
+    /// What each server of the catalog is for, by address.
+    descriptions: BTreeMap<String, String>,
+}
+
+/// The window's texts are here, for the plugins made of older connectors.
+#[tauri::command]
+pub async fn plugins_describe(
+    plugins: Edits<'_>,
+    request: Descriptions,
+) -> Result<(), PluginError> {
+    plugins.start.describe(request.descriptions);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct OnScreen {
+    projects: Vec<String>,
+}
+
+/// Which projects are on screen: their connectors run, without waiting for
+/// them.
+#[tauri::command]
+pub async fn plugins_show_projects(
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: OnScreen,
+) -> Result<(), PluginError> {
+    editor(&manager, &plugins)
+        .show_projects(request.projects)
+        .await;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct Gone {
+    project: String,
+}
+
+/// Forget the plugins of a project deleted from the app. Its folder stays.
+#[tauri::command]
+pub async fn plugins_forget_project(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: Gone,
+) -> Result<(), PluginError> {
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.forget_project(request.project).await)
 }
 
 /// What sharing a plugin of the app with the team sends.

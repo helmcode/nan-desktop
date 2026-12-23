@@ -114,7 +114,7 @@ fn resolves_only_the_current_grant_and_bounds_input() -> Result<(), Box<dyn Erro
 
 #[test]
 fn approved_skills_require_the_bound_grant_and_unchanged_files() -> Result<(), Box<dyn Error>> {
-    use crate::skills::{catalog, project, scope::Scope, session::ReplySkills};
+    use crate::skills::{project, scope::Scope, session::ReplySkills};
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("app");
     let g = grant(&dir, "sample")?;
@@ -143,7 +143,7 @@ fn approved_skills_require_the_bound_grant_and_unchanged_files() -> Result<(), B
         .local
         .skill
         .id;
-    assert!(catalog::forced_scoped(&dir, "nan", &id, Some(&scope)).is_err());
+    assert!(scope.approved(&dir, "nan").is_empty());
     project::approve(&conn, "p", root, &id, true)?;
     let reply = ReplySkills::build_scoped(&dir, &conn, "nan", 7, None, Some(scope.clone()));
     assert!(reply.catalog.find("demo").is_some());

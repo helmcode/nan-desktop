@@ -6,6 +6,7 @@
 //! live in the realm's sidecars ([`store`]) and in the credential vault.
 
 pub mod commands;
+mod defaults;
 pub mod diff;
 mod disk;
 pub mod drafts;
@@ -14,9 +15,12 @@ pub mod folder;
 pub mod live;
 pub mod manifest;
 pub mod migrate;
+mod open_projects;
 pub mod project;
+pub mod reply;
 pub mod runtime;
 pub mod share;
+mod start;
 pub mod store;
 #[cfg(test)]
 mod tests;

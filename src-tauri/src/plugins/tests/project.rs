@@ -5,7 +5,7 @@ use super::{connector, file, sample, skill_md};
 use crate::plugins::PluginError;
 use crate::plugins::folder::{self, Audience, Edit};
 use crate::plugins::manifest::{ConnectorSpec, Manifest};
-use crate::plugins::project::{self, Found, Place, Record, Status};
+use crate::plugins::project::{self, Found, Place, Places, Record, Status};
 use crate::plugins::store::{self, Plugin, State};
 use crate::skills::BundleFile;
 use crate::skills::SkillError;
@@ -459,7 +459,7 @@ fn a_plugin_whose_folder_went_away_is_forgotten_after_a_month() {
             .is_empty()
     );
 
-    let forget = |now| project::forget_unseen(&f.realm, &[f.place()], now).unwrap();
+    let forget = |now| project::forget_unseen(&f.realm, &places([f.place()]), now).unwrap();
     forget(34 * DAY);
     assert!(f.swept().is_empty());
     std::fs::rename(&away, f.dir("issues")).unwrap();
@@ -478,12 +478,19 @@ fn a_plugin_whose_folder_went_away_is_forgotten_after_a_month() {
     );
 }
 
+fn places(known: [Place; 1]) -> Places {
+    Places {
+        known: known.into(),
+        unknown: Vec::new(),
+    }
+}
+
 #[test]
 fn a_plugin_that_is_still_there_is_kept_if_nobody_opens_its_project() {
     let f = Fixture::new();
     f.add("issues", sample());
     let record = f.approve("issues");
-    project::forget_unseen(&f.realm, &[f.place()], 90 * DAY).unwrap();
+    project::forget_unseen(&f.realm, &places([f.place()]), 90 * DAY).unwrap();
     assert!(f.swept().is_empty());
     assert_eq!(f.approved()[0].sidecar.state, record.state);
     // The folder of another project says nothing about this one.
@@ -491,8 +498,36 @@ fn a_plugin_that_is_still_there_is_kept_if_nobody_opens_its_project() {
         project: "p2".into(),
         ..f.place()
     };
-    project::forget_unseen(&f.realm, &[other], 121 * DAY).unwrap();
+    project::forget_unseen(&f.realm, &places([other]), 121 * DAY).unwrap();
     assert_eq!(f.swept(), [id_of(&record)]);
+}
+
+#[test]
+fn nothing_is_gone_from_a_project_whose_folder_is_unknown() {
+    let f = Fixture::new();
+    f.add("issues", sample());
+    let record = f.approve("issues");
+    let forget = |unknown: &[&str]| {
+        let places = Places {
+            known: Vec::new(),
+            unknown: unknown.iter().map(|&id| id.to_owned()).collect(),
+        };
+        project::forget_unseen(&f.realm, &places, i64::MAX).unwrap();
+    };
+    forget(&[&record.project]);
+    assert!(f.swept().is_empty());
+    assert_eq!(f.approved()[0].sidecar.state, record.state);
+    forget(&["p2"]);
+    assert_eq!(f.swept(), [id_of(&record)]);
+
+    // A damaged state can be of any project.
+    let damaged = f.plugins().join(".nan/projects").join("0".repeat(32));
+    std::fs::create_dir(&damaged).unwrap();
+    std::fs::write(damaged.join("state.json"), "{").unwrap();
+    forget(&["p2"]);
+    assert!(damaged.exists());
+    forget(&[]);
+    assert!(!damaged.exists());
 }
 
 #[test]
@@ -507,7 +542,7 @@ fn what_is_not_a_state_does_not_stop_the_rest() {
     // One whose file cannot be removed.
     std::fs::create_dir_all(homes.join("0".repeat(32)).join("state.json/x")).unwrap();
 
-    assert!(project::forget_unseen(&f.realm, &[], i64::MAX).is_err());
+    assert!(project::forget_unseen(&f.realm, &Places::default(), i64::MAX).is_err());
     std::fs::remove_dir_all(homes.join("0".repeat(32))).unwrap();
     assert_eq!(f.swept(), [id_of(&record)]);
     assert!(homes.join("notes/state.json").is_file());
@@ -1006,12 +1041,18 @@ fn legacy_with(f: &Fixture, name: &str, text: &str, on: bool) -> Place {
     std::fs::write(dir.join("references/a.md"), "A").unwrap();
     std::fs::write(dir.join("__pycache__/a.pyc"), "x").unwrap();
     let scope = f.scope("p1", &f.root);
-    let (conn, root) = scope.resolve(&f.realm, PROFILE).unwrap();
-    let skills = crate::skills::project::list(&conn, "p1", &root).unwrap();
+    approve_as_skill(&f.realm, &scope, name, on);
+    Place::open(&f.realm, PROFILE, &scope).unwrap().unwrap()
+}
+
+/// Approve `name` as the versions without plugins did.
+pub fn approve_as_skill(realm: &Path, scope: &Scope, name: &str, on: bool) {
+    let project = scope.project_id.as_str();
+    let (conn, root) = scope.resolve(realm, PROFILE).unwrap();
+    let skills = crate::skills::project::list(&conn, project, &root).unwrap();
     let skill = skills.iter().find(|row| row.local.skill.name == name);
     let id = &skill.unwrap().local.skill.id;
-    crate::skills::project::approve(&conn, "p1", &root, id, on).unwrap();
-    Place::open(&f.realm, PROFILE, &scope).unwrap().unwrap()
+    crate::skills::project::approve(&conn, project, &root, id, on).unwrap();
 }
 
 #[test]

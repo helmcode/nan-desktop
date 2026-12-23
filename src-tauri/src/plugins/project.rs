@@ -50,6 +50,14 @@ pub struct Place {
     pub legacy: BTreeMap<String, (String, bool)>,
 }
 
+/// Where the projects of an account are.
+#[derive(Default)]
+pub struct Places {
+    pub known: Vec<Place>,
+    /// The projects with a folder that cannot be used now.
+    pub unknown: Vec<String>,
+}
+
 impl Place {
     /// The folder of the project `scope`. `None` if the chat does not use one.
     pub fn open(realm: &Path, profile: &str, scope: &Scope) -> Result<Option<Self>, PluginError> {
@@ -72,6 +80,23 @@ impl Place {
             .map_err(|_| PluginError::NoFolder)?
             .ok_or(PluginError::NoFolder)?;
         Self::at(&conn, project, grant.canonical_path)
+    }
+
+    /// The folders of all the projects of the account. Fails when nobody is
+    /// signed in: then there is no saying where they are.
+    pub fn all(realm: &Path) -> Result<Places, PluginError> {
+        let profiles = crate::profile::load_or_seed(crate::realm::root_of(realm));
+        let profiles = profiles.map_err(|_| PluginError::Io)?;
+        profiles.active_binding().ok_or(PluginError::NoFolder)?;
+        let projects = crate::projects::with_folder(realm).map_err(|_| PluginError::Io)?;
+        let mut places = Places::default();
+        for project in projects {
+            match Self::of(realm, &project) {
+                Ok(place) => places.known.push(place),
+                Err(_) => places.unknown.push(project),
+            }
+        }
+        Ok(places)
     }
 
     fn at(conn: &rusqlite::Connection, project: &str, root: PathBuf) -> Result<Self, PluginError> {
@@ -522,13 +547,21 @@ pub fn forget_project(realm: &Path, project: &str) -> Result<(), PluginError> {
 }
 
 /// Remove the states of the plugins whose folder has not been seen for a long
-/// time, and the damaged ones that are as old. `places` are the folders of all
-/// the projects of the app, where the plugins are looked for first: one that
-/// is there is seen, even if nobody opened its project for months.
-pub fn forget_unseen(realm: &Path, places: &[Place], now: i64) -> Result<(), PluginError> {
+/// time, and the damaged ones that are as old. The plugins are looked for in
+/// `places` first: one that is there is seen, even if nobody opened its
+/// project for months. Where a folder is unknown, nothing is said to be gone;
+/// a damaged state can be of any project.
+pub fn forget_unseen(realm: &Path, places: &Places, now: i64) -> Result<(), PluginError> {
     let plugins = store::dir_in(realm);
-    see(&plugins, places, now)?;
+    see(&plugins, &places.known, now)?;
     remove_states(&plugins, |home, record| {
+        let unknown = match record {
+            Ok(record) => places.unknown.contains(&record.project),
+            Err(_) => !places.unknown.is_empty(),
+        };
+        if unknown {
+            return false;
+        }
         let seen = match record {
             Ok(record) => Some(record.seen_at),
             Err(_) => std::fs::metadata(home.join(STATE))

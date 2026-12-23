@@ -19,6 +19,8 @@ const FAST: Backoff = Backoff {
 
 type Hook = Arc<StdMutex<Option<Box<dyn FnOnce() + Send>>>>;
 
+type Migration = Arc<StdMutex<Option<MigrateFn>>>;
+
 pub(crate) struct Harness {
     pub(crate) manager: Manager,
     pub(crate) vault: &'static MemoryStore,
@@ -27,6 +29,8 @@ pub(crate) struct Harness {
     browser: FakeBrowser,
     /// Runs once, after the active realm is read and before it is used.
     after_realm: Hook,
+    /// What turns the connectors into plugins. Nothing until it is set.
+    pub(crate) migrate: Migration,
     /// The connector named in each write, in order.
     written: Arc<StdMutex<Vec<String>>>,
     pub(crate) realm_a: tempfile::TempDir,
@@ -55,6 +59,8 @@ impl Harness {
         let written = Arc::new(StdMutex::new(Vec::new()));
         let writes = Arc::clone(&written);
         let in_plugins = Arc::clone(&written);
+        let migrate: Migration = Arc::default();
+        let moving = Arc::clone(&migrate);
         let manager = Manager::new(Deps {
             http,
             vault: Box::new(move || Ok(vault as &'static dyn CredentialStore)),
@@ -66,6 +72,10 @@ impl Harness {
                 realm
             }),
             load: Box::new(|realm| store::load(&realm.dir)),
+            migrate: Box::new(move |realm, own| match &*moving.lock().unwrap() {
+                Some(migrate) => migrate(realm, own),
+                None => own,
+            }),
             load_plugins: Box::new(|realm| live::load(&realm.dir)),
             save: Box::new(move |realm, id, file| {
                 writes.lock().unwrap().push(id.to_owned());
@@ -88,6 +98,7 @@ impl Harness {
             notified,
             browser,
             after_realm,
+            migrate,
             written,
             realm_a,
             realm_b,
@@ -112,7 +123,7 @@ impl Harness {
         });
     }
 
-    async fn reload_realm_a(&self) {
+    pub(crate) async fn reload_realm_a(&self) {
         self.use_realm_b();
         self.manager.sync().await;
         self.use_realm_a();
@@ -1167,6 +1178,109 @@ fn tool_calls_reach_the_server_and_errors_come_back() {
             .call_tool(&id, "echo", Default::default(), timeout)
             .await;
         assert_eq!(disabled, Err(CallError::Unavailable));
+    });
+}
+
+#[test]
+fn turning_a_connector_off_lets_a_call_end_and_refuses_the_next() {
+    let config = MockConfig::new(MockMode::Streamable).tools(&["held"]);
+    let server = MockServer::start(config);
+    let h = Harness::new();
+    run(async {
+        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        h.wait_for(|s| s.enabled_tools == 1).await;
+        let timeout = Duration::from_secs(10);
+        let call = || {
+            h.manager
+                .call_tool(&id, "held", Default::default(), timeout)
+        };
+        let off = async {
+            while server.received("tools/call") == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let change = Change::SetEnabled {
+                id: id.clone(),
+                enabled: false,
+            };
+            h.change(change).await;
+            let next = call().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            server.release();
+            next
+        };
+        let (first, next) = tokio::join!(call(), off);
+        assert!(first.is_ok(), "{first:?}");
+        assert_eq!(next, Err(CallError::Unavailable));
+    });
+}
+
+#[test]
+fn deleting_a_connector_or_leaving_its_account_cuts_its_calls() {
+    for (off, deleted) in [(false, true), (false, false), (true, true), (true, false)] {
+        let config = MockConfig::new(MockMode::Streamable).tools(&["held"]);
+        let server = MockServer::start(config);
+        let h = Harness::new();
+        run(async {
+            let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+            h.wait_for(|s| s.enabled_tools == 1).await;
+            let timeout = Duration::from_secs(10);
+            let call = h
+                .manager
+                .call_tool(&id, "held", Default::default(), timeout);
+            let end = async {
+                while server.received("tools/call") == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if off {
+                    let (id, enabled) = (id.clone(), false);
+                    h.change(Change::SetEnabled { id, enabled }).await;
+                }
+                if deleted {
+                    h.change(Change::Delete { id: id.clone() }).await;
+                } else {
+                    h.use_realm_b();
+                    h.manager.sync().await;
+                }
+            };
+            let (cut, ()) = tokio::join!(call, end);
+            assert_eq!(cut, Err(CallError::Lost), "off: {off}, deleted: {deleted}");
+            server.release();
+        });
+    }
+}
+
+#[test]
+fn the_account_left_stops_before_the_new_one_is_ready() {
+    let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["held"]));
+    let h = Harness::new();
+    run(async {
+        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        h.wait_for(|s| s.enabled_tools == 1).await;
+        let (started, starts) = std::sync::mpsc::channel();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let gone = StdMutex::new(gone);
+        *h.migrate.lock().unwrap() = Some(Box::new(move |realm, own| {
+            let _ = started.send(realm.hash.clone());
+            let _ = gone.lock().unwrap().recv();
+            own
+        }));
+        h.use_realm_b();
+        let sync = h.manager.sync();
+        let meanwhile = async {
+            while starts.try_recv().is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(!h.manager.inner.state.lock().await.live.contains_key(&id));
+            // Back to the first one while the second gets ready.
+            h.use_realm_a();
+            go.send(()).unwrap();
+            go.send(()).unwrap();
+        };
+        tokio::join!(sync, meanwhile);
+        assert_eq!(starts.try_recv().as_deref(), Ok("realmA"));
+        let state = h.manager.inner.state.lock().await;
+        assert_eq!(state.realm.as_ref().unwrap().hash, "realmA");
+        assert!(state.live.contains_key(&id));
     });
 }
 

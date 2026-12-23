@@ -15,7 +15,6 @@
 //! outside content: once one reached the model, connector tools that write
 //! ask in Automatic until the user's next message.
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,6 +31,7 @@ use crate::browser::tools::error;
 use crate::permissions::{
     self, AskReason, ChatAllowKey, Decision, PermissionLevel, PermissionsState,
 };
+use crate::plugins::runtime::ReplyPlugins;
 use crate::tools::audit::{self, AuditEntry};
 use crate::tools::{AppApprover, Approver};
 
@@ -246,20 +246,19 @@ pub struct ChatTools {
 
 impl ChatTools {
     /// The tools on offer for a reply with `model`, stored in the chat
-    /// database in `store_dir`: those of the connectors `only`, or of all of
-    /// them.
+    /// database in `store_dir`: those of the connectors of `plugins`.
     pub async fn for_reply(
         app: &AppHandle,
         model: &str,
         store_dir: &Path,
-        only: Option<&BTreeSet<String>>,
+        plugins: &ReplyPlugins,
     ) -> Self {
         let Some(manager) = app.try_state::<Manager>() else {
             return Self::default();
         };
-        let offer = manager.reply_tools(only).await;
+        let offer = manager.reply_tools(Some(plugins.connectors())).await;
         Self {
-            map: ToolMap::new(&offer.tools),
+            map: ToolMap::new(&offer.tools).with_plugins(plugins.names()),
             unavailable: offer.unavailable,
             connecting: offer.connecting,
             audit_dir: offer.audit_dir,

@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::editor::{App, form, id, private, saved, server};
-use super::project::{PROFILE, link};
+use super::migrate;
+use super::project::{PROFILE, approve_as_skill, link};
 use super::sample;
-use crate::connectors::manager::Change;
 use crate::connectors::manager::tests::{bearer, draft};
+use crate::connectors::manager::{CallError, Change, SaveOutcome, SaveRequest};
 use crate::connectors::model::Status as Connection;
 use crate::connectors::test_support::{MockConfig, MockMode, MockServer, run};
 use crate::plugins::PluginError;
@@ -12,6 +14,7 @@ use crate::plugins::editor::{InProject, Owner, View};
 use crate::plugins::folder::Audience;
 use crate::plugins::project::Status;
 use crate::plugins::runtime::{Installed, ReplyPlugins};
+use crate::plugins::start::Start;
 use crate::profile::{self, BoundUser};
 
 /// The editor of an account with the projects `web`, which has a folder, and
@@ -90,7 +93,8 @@ fn a_plugin_created_in_a_project_goes_to_its_folder_without_the_credentials() {
         assert!(!text.contains("one") && !text.contains(&view.connectors[0].id));
         let listed = site.listed().await;
         assert_eq!(listed.plugins[0].owner, view.owner);
-        assert!(site.app.editor().list().await.unwrap().plugins.is_empty());
+        let listed = site.app.editor().list().await.unwrap();
+        assert!(listed.plugins.is_empty() && !listed.migrated);
         site.app.wait_until(Connection::Connected).await;
     });
 }
@@ -207,6 +211,166 @@ fn a_project_plugin_is_edited_switched_and_deleted_like_the_others() {
 }
 
 #[test]
+fn listing_a_project_starts_nothing_until_it_is_on_screen() {
+    let (mut site, server) = (Site::new(), private("one"));
+    run(async {
+        site.plugin(bearer("Docs", &server.url, "one")).await;
+        site.app.wait_until(Connection::Connected).await;
+        site.app.restart().await;
+        let before = server.received("initialize");
+        for _ in 0..2 {
+            let listed = site.listed().await;
+            assert_eq!(listed.plugins[0].connectors[0].status, Connection::Idle);
+        }
+        assert!(site.app.h.all().await.connectors.is_empty());
+        assert_eq!(server.received("initialize"), before);
+
+        let editor = site.app.editor();
+        editor
+            .show_projects(vec!["web".into(), "loose".into()])
+            .await;
+        site.app.wait_until(Connection::Connected).await;
+        let listed = site.listed().await;
+        assert_eq!(
+            listed.plugins[0].connectors[0].status,
+            Connection::Connected
+        );
+    });
+}
+
+#[test]
+fn a_reply_keeps_its_connectors_when_the_files_change() {
+    let (site, server) = (Site::new(), private("one"));
+    run(async {
+        let view = site.plugin(bearer("Docs", &server.url, "one")).await;
+        site.app.wait_until(Connection::Connected).await;
+        let realm = site.app.h.manager.realm().await.unwrap();
+        let reply = async || {
+            let at = realm.dir.clone();
+            let read = move || Installed::of_project(&at, "web");
+            site.app.editor().open_project(&realm, "web", read).await
+        };
+        let (found, first) = reply().await;
+        assert_eq!(found.plugins.len(), 1);
+        let connected = server.received("initialize");
+        std::fs::write(site.dir("docs").join("notes.md"), "x").unwrap();
+        site.listed().await;
+        let (found, second) = reply().await;
+        assert!(found.plugins.is_empty(), "the next reply leaves it out");
+        site.app.wait_until(Connection::Connected).await;
+        assert_eq!(server.received("initialize"), connected);
+
+        drop(second);
+        site.listed().await;
+        assert_eq!(site.app.h.all().await.connectors.len(), 1);
+        drop(first);
+        site.app.none_left().await;
+
+        // One that the user changes is not kept.
+        let editor = site.app.editor();
+        let review = editor.review("web".into(), "docs".into()).await.unwrap();
+        let approved = editor.approve("web".into(), "docs".into(), review.sha256);
+        let approved = approved.await.unwrap();
+        assert_eq!(approved.connectors[0].id, view.connectors[0].id);
+        let (_, _third) = reply().await;
+        editor.delete(owner("docs"), approved.base).await.unwrap();
+        assert!(site.app.h.all().await.connectors.is_empty());
+    });
+}
+
+#[test]
+fn a_reply_keeps_its_connectors_but_not_the_choices_of_before() {
+    let config = MockConfig::new(MockMode::Streamable).tools(&["echo", "other"]);
+    let (site, server) = (Site::new(), MockServer::start(config));
+    run(async {
+        let view = site.plugin(draft("Docs", &server.url)).await;
+        site.app.wait_until(Connection::Connected).await;
+        let manager = &site.app.h.manager;
+        let realm = manager.realm().await.unwrap();
+        let at = realm.dir.clone();
+        let read = move || Installed::of_project(&at, "web");
+        let (_, _reply) = site.app.editor().open_project(&realm, "web", read).await;
+        let id = view.connectors[0].id.clone();
+        let change = Change::SetTool {
+            id: id.clone(),
+            tool: "other".into(),
+            enabled: false,
+        };
+        site.app.h.change(change).await;
+        let call = async |tool| {
+            let limit = Duration::from_secs(5);
+            manager
+                .call_tool(&id, tool, Default::default(), limit)
+                .await
+        };
+        // Neither listing the project nor opening the plugin stops it.
+        std::fs::write(site.dir("docs").join("notes.md"), "x").unwrap();
+        site.listed().await;
+        let changed = site.app.editor().get(owner("docs")).await.unwrap();
+        assert_ne!(changed.approval, Status::Approved);
+        assert!(call("echo").await.is_ok());
+        assert_eq!(call("other").await, Err(CallError::Unavailable));
+        std::fs::write(site.dir("docs").join("plugin.json"), "{").unwrap();
+        assert!(site.app.editor().get(owner("docs")).await.is_err());
+        assert!(call("echo").await.is_ok());
+        assert_eq!(call("other").await, Err(CallError::Unavailable));
+    });
+}
+
+#[test]
+fn leaving_an_account_forgets_none_of_its_projects() {
+    let (site, server) = (Site::new(), private("one"));
+    let realm = site.app.h.realm_a.path().to_owned();
+    let homes = realm.join("plugins/.nan/projects");
+    let state = || {
+        let mut homes = std::fs::read_dir(&homes).unwrap();
+        homes.next().unwrap().unwrap().path().join("state.json")
+    };
+    run(async {
+        site.plugin(bearer("Docs", &server.url, "one")).await;
+        let raw = std::fs::read(state()).unwrap();
+        let mut record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        record["seen_at"] = 1.into();
+        std::fs::write(state(), record.to_string()).unwrap();
+        // Signed out, no one says where the folder of the project is.
+        let mut profiles = profile::load_or_seed(&realm).unwrap();
+        profiles.active_profile = None;
+        profile::save(&realm, &profiles).unwrap();
+        site.app.h.use_realm_b();
+        site.app.editor().open_realm().await;
+        site.app.h.reload_realm_a().await;
+        site.app.editor().open_realm().await;
+        assert!(state().is_file() && !site.app.h.vault.is_empty());
+
+        sign_in(&realm);
+        site.app.h.use_realm_b();
+        site.app.editor().open_realm().await;
+        site.app.h.reload_realm_a().await;
+        site.app.editor().open_realm().await;
+        let raw = std::fs::read(state()).unwrap();
+        let mut record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert!(record["seen_at"].as_i64().unwrap() > 1, "it was seen");
+        assert_eq!(site.listed().await.plugins[0].approval, Status::Approved);
+
+        // The folders that the person gave access to cannot be read.
+        record["seen_at"] = 1.into();
+        std::fs::write(state(), record.to_string()).unwrap();
+        let grants = realm.join(crate::tools::grants::STORE_FILE);
+        let good = std::fs::read(&grants).unwrap();
+        std::fs::remove_file(&grants).unwrap();
+        std::fs::create_dir(&grants).unwrap();
+        site.app.h.use_realm_b();
+        site.app.editor().open_realm().await;
+        site.app.h.reload_realm_a().await;
+        site.app.editor().open_realm().await;
+        assert!(state().is_file() && !site.app.h.vault.is_empty());
+        std::fs::remove_dir(&grants).unwrap();
+        std::fs::write(&grants, good).unwrap();
+        assert_eq!(site.listed().await.plugins[0].approval, Status::Approved);
+    });
+}
+
+#[test]
 fn a_chat_can_pick_a_skill_by_the_id_that_its_screen_has() {
     let site = Site::new();
     run(async {
@@ -247,5 +411,57 @@ fn a_plugin_kept_as_a_skill_says_so_when_it_is_opened() {
         let moved = site.app.write(&view, None, "Triage").await;
         assert!(!moved.legacy);
         assert!(!dir.exists());
+    });
+}
+
+#[test]
+fn an_account_of_a_version_without_plugins_opens_with_everything_working() {
+    let (site, server) = (Site::new(), private("one"));
+    let (h, realm) = (&site.app.h, site.app.h.realm_a.path());
+    let dir = site.root.join(".nan/skills/deploy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), super::skill_md("deploy")).unwrap();
+    let web = link(realm, "web", &site.root);
+    approve_as_skill(realm, &web, "deploy", true);
+    migrate::skill(realm, 2, "triage", true);
+    run(async {
+        let request = SaveRequest {
+            draft: bearer("Docs", &server.url, "one"),
+            force: false,
+        };
+        let SaveOutcome::Saved { id, .. } = h.manager.save(request).await.unwrap() else {
+            panic!("not saved");
+        };
+        site.app.wait_until(Connection::Connected).await;
+
+        let start = Start::default();
+        start.describe(Default::default());
+        *h.migrate.lock().unwrap() = Some(Box::new(move |realm, own| {
+            start.run(&realm.dir, &own);
+            Default::default()
+        }));
+        h.reload_realm_a().await;
+
+        let editor = site.app.editor();
+        let listed = editor.list().await.unwrap();
+        assert!(listed.migrated && listed.failed.is_empty());
+        let mut names = listed.plugins;
+        names.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(names[0].name, "Docs");
+        assert_eq!(names[0].connectors[0].id, id);
+        assert!(names.iter().all(|plugin| plugin.enabled));
+        site.app.wait_until(Connection::Connected).await;
+
+        let project = Installed::project(realm, PROFILE, &web).unwrap();
+        let reply = ReplyPlugins::of(&Installed::app(realm), Some(&project));
+        let there = site.listed().await.plugins;
+        assert_eq!(there.len(), 1);
+        for folder in ["deploy", "skill-creator", "triage"] {
+            let mut all = names.iter().chain(&there).flat_map(|plugin| &plugin.skills);
+            let skill = all.find(|skill| skill.name == folder).unwrap();
+            let picked = reply.pick(skill.id.as_deref().unwrap());
+            assert!(picked.is_some(), "{folder}");
+        }
+        assert_eq!(reply.names()[&id], "Docs");
     });
 }

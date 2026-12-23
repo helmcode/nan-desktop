@@ -29,7 +29,7 @@
 //!   cached or read while its id is served.
 //!
 //! Security posture (design section 5): a team skill is TEXT, exactly like
-//! a local one. [`resolve_active`] turns a cached bundle into one delimited
+//! a local one. [`active`] turns a cached bundle into one delimited
 //! system block with its provenance; tools, folder grants, approvals and
 //! the model are never touched (`chat::tests` pins it for team skills too).
 
@@ -1091,17 +1091,6 @@ pub fn cache_dir_in(app_data: &Path, profile_id: &str) -> Result<PathBuf, TeamEr
 fn cache_dir(app: &AppHandle, profile_id: &str) -> Result<PathBuf, TeamError> {
     let realm = crate::realm::dir_for(app, profile_id).map_err(|_| TeamError::NoSession)?;
     cache_dir_in(&realm, profile_id)
-}
-
-/// `chat_send`'s resolver for a `team:<id>` skill id; `None` when `id` is
-/// not a team id (it is then a local one).
-pub fn resolve_active(
-    app_data: &Path,
-    profile_id: &str,
-    id: &str,
-) -> Option<Result<ActiveSkill, TeamError>> {
-    let remote = id.strip_prefix(TEAM_PREFIX)?;
-    Some(cache_dir_in(app_data, profile_id).and_then(|dir| active(&dir, remote)))
 }
 
 // ------------------------------------------------------------ commands --
@@ -2549,28 +2538,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_active_only_handles_team_ids() {
-        let tmp = TempDir::new().unwrap();
-        assert!(
-            resolve_active(tmp.path(), "helmcode", "0123456789abcdef0123456789abcdef").is_none()
-        );
-        let dir = cache_dir_in(tmp.path(), "helmcode").unwrap();
-        store_list(&dir, None, vec![meta(REMOTE, APPROVED, "t1")]).unwrap();
-        adopt(&dir, wire(REMOTE, "x")).unwrap();
-        let resolved = resolve_active(tmp.path(), "helmcode", &format!("team:{REMOTE}"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            resolved.team.as_ref().map(|team| team.author.as_str()),
-            Some("Ana")
-        );
-        assert!(matches!(
-            resolve_active(tmp.path(), "helmcode", "team:sk_missing"),
-            Some(Err(TeamError::NotFound))
-        ));
-    }
-
-    #[test]
     fn errors_serialize_as_codes_with_a_detail() {
         assert_eq!(
             serde_json::to_value(TeamError::NoSession).unwrap(),
@@ -2614,31 +2581,49 @@ mod tests {
     #[test]
     fn project_adoption_requires_matching_scope_on_manual_and_automatic_use()
     -> Result<(), TeamError> {
-        use crate::skills::{
-            catalog::{Catalog, forced_scoped},
-            scope::Scope,
-        };
+        use crate::skills::catalog::{Catalog, TeamRead};
         let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
         let realm = tmp.path();
         let dir = cache_dir_in(realm, "helmcode")?;
         store_list(&dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
         adopt_in(&dir, wire(REMOTE, "Private."), Some(vec!["p".into()]))?;
-        let id = format!("team:{REMOTE}");
-        let mut scope = Scope {
-            project_id: "p".into(),
-            grant_id: None,
-        };
-        assert!(forced_scoped(realm, "helmcode", &id, Some(&scope)).is_ok());
+        let picked = |project| TeamRead::of(Some(&dir), project).pick(REMOTE).is_some();
+        assert!(picked(Some("p")));
         assert_eq!(
             Catalog::build_in(realm, Some(&dir), Some("p"))
                 .listed_keys()
                 .len(),
             1
         );
-        scope.project_id = "other".into();
-        assert!(forced_scoped(realm, "helmcode", &id, Some(&scope)).is_err());
-        assert!(forced_scoped(realm, "helmcode", &id, None).is_err());
+        assert!(!picked(Some("other")));
+        assert!(!picked(None));
         assert!(Catalog::build(realm, Some(&dir)).listed_keys().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_picked_skill_is_used_only_while_it_is_on() -> Result<(), TeamError> {
+        use crate::plugins::runtime::ReplyPlugins;
+        use crate::skills::catalog::TeamRead;
+        let tmp = TempDir::new().map_err(|_| TeamError::Io)?;
+        let realm = tmp.path();
+        let dir = cache_dir_in(realm, "helmcode")?;
+        store_list(&dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
+        adopt_in(&dir, wire(REMOTE, "Private."), None)?;
+        let conn = rusqlite::Connection::open_in_memory().map_err(|_| TeamError::Io)?;
+        let pick = || TeamRead::of(Some(&dir), None).pick(REMOTE);
+        let sent = |picked| {
+            let plugins = ReplyPlugins::default();
+            let reply = plugins.skills(realm, &conn, "helmcode", 1, picked, None);
+            reply.forced.is_some()
+        };
+        let picked = pick();
+        assert!(picked.is_some());
+        assert!(sent(picked.clone()));
+        // It is turned off after it was picked and before the reply starts.
+        set_connected(&dir, REMOTE, false)?;
+        assert!(!sent(picked));
+        assert!(pick().is_none());
         Ok(())
     }
 

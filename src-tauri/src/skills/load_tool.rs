@@ -80,8 +80,9 @@ fn plugins<'a>(stores: &Stores<'a>, reply: &'a ReplySkills) -> runtime::Source<'
     }
 }
 
-/// `target` read again from its store. The skill the user `picked` loads
-/// whether it is connected or not; any other must still be connected.
+/// `target` read again from its store. A skill of the user's own that they
+/// `picked` loads whether it is connected or not; any other must still be
+/// connected.
 fn fresh(
     stores: &Stores,
     reply: &ReplySkills,
@@ -96,7 +97,7 @@ fn fresh(
         if !skills_team::allowed_in(dir, id, project) {
             return Err(NOT_PERMITTED);
         }
-        if !picked && !catalog::connected(skills_team::is_connected(dir, id), true) {
+        if !catalog::connected(skills_team::is_connected(dir, id), true) {
             return Err(NOT_PERMITTED);
         }
         skill

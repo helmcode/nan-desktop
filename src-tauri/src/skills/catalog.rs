@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
-use super::context::{ActiveSkill, PROJECT_PREFIX, attribute, neutralize_delimiters};
+use super::context::{ActiveSkill, attribute, neutralize_delimiters};
 use super::store::{self, FileEntry, LocalSkill};
 use super::team::{self as skills_team, TEAM_PREFIX};
 use super::{MAX_DESCRIPTION_CHARS, REFERENCES_DIR, SkillError, one_line, skills_dir_in};
@@ -138,6 +138,19 @@ impl TeamRead {
             Some(Err(_)) => Self::Failed,
             Some(Ok(adopted)) => Self::Read(adopted),
         }
+    }
+
+    /// The team skill `id`, for the user to pick, if it is on.
+    pub fn pick(&self, id: &str) -> Option<ActiveSkill> {
+        let Self::Read(adopted) = self else {
+            return None;
+        };
+        let wanted = |(skill, on): &&(ActiveSkill, bool)| *on && skill.skill.id == id;
+        adopted
+            .skills
+            .iter()
+            .find(wanted)
+            .map(|(skill, _)| skill.clone())
     }
 }
 
@@ -427,51 +440,17 @@ fn render(listed: &[ActiveSkill]) -> Option<String> {
     }
 }
 
-/// Manual project selection requires the current approved content in the
-/// selected folder, even when the skill is disconnected.
-pub fn forced_scoped(
-    realm_dir: &Path,
-    profile_id: &str,
-    id: &str,
-    scope: Option<&super::scope::Scope>,
-) -> Result<ActiveSkill, String> {
-    if !id.starts_with(PROJECT_PREFIX) {
-        if let Some(remote) = id.strip_prefix(TEAM_PREFIX) {
-            let project = scope.map(|s| s.project_id.as_str());
-            if !team_dir(realm_dir, profile_id)
-                .is_some_and(|dir| skills_team::allowed_in(&dir, remote, project))
-            {
-                return Err(SkillError::NotFound.to_string());
-            }
-        }
-        return resolve_pick(realm_dir, profile_id, id);
-    }
-    scope
-        .into_iter()
-        .flat_map(|scope| scope.approved(realm_dir, profile_id))
-        .find(|candidate| candidate.skill.skill.id == id)
-        .map(|candidate| candidate.skill)
-        .ok_or_else(|| SkillError::NotFound.to_string())
-}
-
-/// The skill the user picked for a reply: a local id or `team:<id>`, read
-/// from the store of `realm_dir` (the picker works whether the skill is
-/// connected or not).
+/// The skill a test picks: a local id or `team:<id>`, connected or not.
 #[cfg(test)]
 pub fn forced(realm_dir: &Path, profile_id: &str, id: &str) -> Result<ActiveSkill, String> {
-    forced_scoped(realm_dir, profile_id, id, None)
-}
-
-fn resolve_pick(realm_dir: &Path, profile_id: &str, id: &str) -> Result<ActiveSkill, String> {
-    match skills_team::resolve_active(realm_dir, profile_id, id) {
-        Some(team) => team.map_err(|err| err.to_string()),
-        None => {
-            let skills_dir = skills_dir_in(realm_dir);
-            store::get_local(&skills_dir, id)
-                .map(|local| local_active(&skills_dir, local))
-                .map_err(|err| err.to_string())
-        }
+    if let Some(remote) = id.strip_prefix(TEAM_PREFIX) {
+        let dir = team_dir(realm_dir, profile_id).ok_or("no cache")?;
+        return skills_team::active(&dir, remote).map_err(|err| err.to_string());
     }
+    let skills_dir = skills_dir_in(realm_dir);
+    store::get_local(&skills_dir, id)
+        .map(|local| local_active(&skills_dir, local))
+        .map_err(|err| err.to_string())
 }
 
 /// The team cache folder of the active profile in `realm_dir`.
@@ -596,13 +575,6 @@ mod tests {
         let catalog = baseline().with_project(vec![off.clone()], Some(&off.skill));
         assert_eq!(catalog.listed_keys(), ["other", "team:report"]);
         assert_eq!(catalog.key_of(&off.skill).as_deref(), Some("report"));
-    }
-
-    #[test]
-    fn a_project_id_is_never_resolved_from_the_global_store() -> Result<(), std::io::Error> {
-        let dir = tempfile::tempdir()?;
-        assert!(forced_scoped(dir.path(), "nan", "project:missing", None).is_err());
-        Ok(())
     }
 
     #[test]

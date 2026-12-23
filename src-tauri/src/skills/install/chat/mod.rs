@@ -321,6 +321,19 @@ impl Registry {
             .cloned()
     }
 
+    /// The files of the skill that a card of the chat offers. `None` if they
+    /// are not the ones its reply wrote.
+    pub(crate) fn offered(
+        &self,
+        tools: &ToolsState,
+        dir: &Path,
+        conversation: i64,
+        message: i64,
+        path: &str,
+    ) -> Option<Vec<BundleFile>> {
+        self.find(dir, conversation, message, path)?.read(tools)
+    }
+
     fn cards(&self, tools: &ToolsState, dir: &Path, conversation: i64) -> Vec<Card> {
         let proofs = self.lock().chats.clone();
         proofs

@@ -290,6 +290,8 @@ struct Shared {
     /// While set, every connection is closed without an answer.
     down: AtomicBool,
     anonymous: AtomicBool,
+    /// Whether calls to the tool `held` are answered.
+    released: AtomicBool,
     lists: AtomicUsize,
     /// Unanswered `tools/list` requests the client gave up on.
     abandoned: AtomicUsize,
@@ -319,6 +321,7 @@ impl MockServer {
             headers: Mutex::new(Vec::new()),
             stream: Mutex::new(None),
             down: AtomicBool::new(false),
+            released: AtomicBool::new(false),
             anonymous: AtomicBool::new(false),
             lists: AtomicUsize::new(0),
             abandoned: AtomicUsize::new(0),
@@ -364,6 +367,11 @@ impl MockServer {
     /// again on the same port (`false`).
     pub fn set_down(&self, down: bool) {
         self.shared.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Answer the calls to the tool `held`, which wait until this.
+    pub fn release(&self) {
+        self.shared.released.store(true, Ordering::SeqCst);
     }
 
     pub fn allow_anonymous(&self) {
@@ -717,7 +725,12 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
                     "content": [{"type": "text", "text": "no such item"}],
                     "isError": true
                 }),
-                _ => json!({"content": [{"type": "text", "text": format!("{name}: {arguments}")}]}),
+                _ => {
+                    while name == "held" && !shared.released.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    json!({"content": [{"type": "text", "text": format!("{name}: {arguments}")}]})
+                }
             }
         }
         "resources/read" if message["params"]["uri"] == APP_URI => json!({

@@ -1,3 +1,4 @@
+mod defaults;
 mod diff;
 mod editor;
 pub mod fault;
@@ -8,6 +9,7 @@ mod migrate;
 mod project;
 mod runtime;
 mod share;
+mod start;
 mod store;
 
 use super::folder::Edit;

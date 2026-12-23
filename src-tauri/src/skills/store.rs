@@ -1479,7 +1479,7 @@ pub(super) fn form_files(input: &SkillInput) -> Result<Vec<BundleFile>, SkillErr
 
 /// Files must be sorted by path. Distribution checks cover only bytes and
 /// names. Replacement tokens cover mutable account preferences as well.
-pub(super) fn fingerprint(files: &[BundleFile], state: Option<(i64, bool)>) -> String {
+pub(crate) fn fingerprint(files: &[BundleFile], state: Option<(i64, bool)>) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     if let Some((updated_at, connected)) = state {

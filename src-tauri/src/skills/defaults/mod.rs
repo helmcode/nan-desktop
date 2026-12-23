@@ -59,18 +59,18 @@ const RECEIVED_FILE: &str = "defaults.json";
 static SEED_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-struct Received {
+pub(crate) struct Received {
     #[serde(default)]
-    names: Vec<String>,
+    pub names: Vec<String>,
     #[serde(default)]
-    versions: BTreeMap<String, u32>,
+    pub versions: BTreeMap<String, u32>,
 }
 
-fn received_path(dir: &Path) -> PathBuf {
+pub(crate) fn received_path(dir: &Path) -> PathBuf {
     dir.join(SIDECAR_DIR).join(RECEIVED_FILE)
 }
 
-fn read_received(dir: &Path) -> Result<Received, SkillError> {
+pub(crate) fn read_received(dir: &Path) -> Result<Received, SkillError> {
     match std::fs::read_to_string(received_path(dir)) {
         Ok(raw) => serde_json::from_str(&raw).map_err(store::io),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Received::default()),
@@ -78,12 +78,12 @@ fn read_received(dir: &Path) -> Result<Received, SkillError> {
     }
 }
 
-fn write_received(dir: &Path, received: &Received) -> Result<(), SkillError> {
+pub(crate) fn write_received(dir: &Path, received: &Received) -> Result<(), SkillError> {
     let raw = serde_json::to_vec_pretty(received).map_err(|_| SkillError::Io)?;
     write_atomic(&received_path(dir), &raw).map_err(|_| SkillError::Io)
 }
 
-fn bundle(default: &DefaultSkill) -> Vec<BundleFile> {
+pub(crate) fn bundle(default: &DefaultSkill) -> Vec<BundleFile> {
     default
         .files
         .iter()
@@ -105,7 +105,7 @@ pub(super) fn bundled(name: &str) -> Result<Vec<BundleFile>, SkillError> {
 
 // Before versioning the receipt had names only. Distinguish that legacy
 // case from a same-name user skill, even on the next launch.
-const UNVERIFIED: u32 = 0;
+pub(crate) const UNVERIFIED: u32 = 0;
 
 fn upgrade(
     dir: &Path,
