@@ -198,7 +198,7 @@ describe("the Team tab", () => {
       handlers: {
         skills_team_cache_get: () => {
           if (fails) throw { code: "not_found" };
-          return { ...teamRow(), instructions: "Tag it.", references: [] };
+          return { ...teamRow(), instructions: "Tag\u200b it.", references: [] };
         },
       },
     });
@@ -207,7 +207,7 @@ describe("the Team tab", () => {
     await screen.findByRole("alert");
     fails = false;
     await click("Reintentar");
-    expect(await screen.findByText("Tag it.")).toBeTruthy();
+    expect(await screen.findByText("Tag[U+200B] it.")).toBeTruthy();
   });
 
   it.each([

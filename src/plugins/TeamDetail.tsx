@@ -11,6 +11,7 @@ import { isServed, ownTeamSkillForEdit, type LocalBundle, type TeamSkill } from 
 import { deletePlugin, listPlugins, shareBundle } from "./api";
 import { pluginErrorText } from "./errors";
 import type { PluginRoute } from "./PluginScreen";
+import { visible } from "./review";
 import { usePluginStrings } from "./strings";
 import { asSkill, findTeamPlugin, sourceOf, usageOf } from "./teamAdapter";
 import { copyToApp } from "./teamCopy";
@@ -139,7 +140,7 @@ export function TeamDetail({
       {skill && (
         <section className="plugin-section" aria-label={s.instructions}>
           <h2>{s.instructions}</h2>
-          <pre className="plugin-reading">{skill.instructions}</pre>
+          <pre className="plugin-reading">{visible(skill.instructions)}</pre>
         </section>
       )}
       {skill && skill.references.length > 0 && (
