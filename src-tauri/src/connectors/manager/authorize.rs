@@ -38,8 +38,7 @@ pub(super) struct Authorizations {
 }
 
 impl Authorizations {
-    /// Stop the authorization of `id`, if one is running. Saving, deleting
-    /// and signing out of a connector call this.
+    /// Stop the authorization of `id`, if one is running.
     pub(super) fn cancel(&mut self, id: &str) {
         self.pending.remove(id);
     }

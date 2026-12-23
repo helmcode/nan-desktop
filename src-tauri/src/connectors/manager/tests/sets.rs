@@ -6,11 +6,12 @@ fn project(name: &str) -> Scope {
     Scope::Project(name.into())
 }
 
-/// A definition with the id `id`, on.
+/// A definition with the id `id`.
 fn def(id: &str, server: &MockServer) -> ConnectorDef {
     validate::to_def(&draft(id, &server.sse_url()), id.into(), None)
 }
 
+/// The given connectors, all on.
 fn set(defs: &[ConnectorDef]) -> ConnectorsFile {
     let mut file = ConnectorsFile {
         connectors: defs.to_vec(),
@@ -97,8 +98,7 @@ fn supplying_a_set_again_restarts_only_what_changed() {
 
 #[test]
 fn a_known_id_never_takes_its_credentials_to_another_server() {
-    let config = || MockConfig::new(MockMode::LegacySse).tools(&["search"]);
-    let (own, other) = (MockServer::start(config()), MockServer::start(config()));
+    let (own, other) = (server(), server());
     let h = Harness::new();
     run(async {
         let a = validate::to_def(&bearer("a", &own.sse_url(), "tok"), "a".into(), None);
@@ -115,6 +115,29 @@ fn a_known_id_never_takes_its_credentials_to_another_server() {
         h.connected(&["a"]).await;
         assert_eq!(started(&own), 2);
         assert_eq!(other.received("initialize"), 0);
+    });
+}
+
+#[test]
+fn a_connector_added_in_the_dialog_is_the_apps_and_a_deleted_one_leaves_every_set() {
+    let (added, shared) = (server(), server());
+    let h = Harness::new();
+    run(async {
+        let id = saved_id(&h.save(draft("Added", &added.sse_url()), false).await);
+        h.connected(&[&id]).await;
+        h.supply(Scope::App, set(&[])).await;
+        h.connected(&[]).await;
+        assert_eq!(h.written.lock().unwrap().last(), Some(&id));
+
+        let b = def("b", &shared);
+        h.supply(Scope::App, set(std::slice::from_ref(&b))).await;
+        h.supply(project("p"), set(&[b])).await;
+        h.connected(&["b"]).await;
+        let snapshot = h.change(Change::Delete { id: "b".into() }).await;
+        assert!(snapshot.connectors.is_empty());
+        assert_eq!(h.written.lock().unwrap().last().unwrap(), "b");
+        let state = h.manager.inner.state.lock().await;
+        assert!(state.sets.values().all(|set| set.is_empty()));
     });
 }
 

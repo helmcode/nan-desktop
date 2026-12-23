@@ -27,6 +27,8 @@ struct Harness {
     browser: FakeBrowser,
     /// Runs once, after the active realm is read and before it is used.
     after_realm: Hook,
+    /// The connector named in each write, in order.
+    written: Arc<StdMutex<Vec<String>>>,
     realm_a: tempfile::TempDir,
     realm_b: tempfile::TempDir,
 }
@@ -50,6 +52,8 @@ impl Harness {
         let browser = FakeBrowser::new(Follow::Redirects);
         let after_realm = Hook::default();
         let hook = Arc::clone(&after_realm);
+        let written = Arc::new(StdMutex::new(Vec::new()));
+        let writes = Arc::clone(&written);
         let manager = Manager::new(Deps {
             http,
             vault: Box::new(move || Ok(vault as &'static dyn CredentialStore)),
@@ -61,7 +65,10 @@ impl Harness {
                 realm
             }),
             load: Box::new(|realm| store::load(&realm.dir)),
-            save: Box::new(|realm, _, file| store::save(&realm.dir, file)),
+            save: Box::new(move |realm, id, file| {
+                writes.lock().unwrap().push(id.to_owned());
+                store::save(&realm.dir, file)
+            }),
             notify: Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
@@ -75,6 +82,7 @@ impl Harness {
             notified,
             browser,
             after_realm,
+            written,
             realm_a,
             realm_b,
         }

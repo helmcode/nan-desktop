@@ -536,18 +536,18 @@ impl Inner {
         (self.deps.notify)();
     }
 
-    /// Make `connectors` the set of `scope` and start and stop sessions to
+    /// Make `file` the set of `scope` and start and stop sessions to
     /// match. The vault keeps credentials by connector id, so a known id
     /// stays with its server: a definition that would take its credentials
     /// somewhere else is not used.
-    fn apply(self: &Arc<Self>, state: &mut State, scope: Scope, connectors: ConnectorsFile) {
+    fn apply(self: &Arc<Self>, state: &mut State, scope: Scope, file: ConnectorsFile) {
         let ConnectorsFile {
             connectors,
             mut prefs,
-        } = connectors;
+        } = file;
         let ids = connectors.iter().map(|c| c.id.clone()).collect();
-        let left = state.sets.insert(scope, ids).unwrap_or_default();
-        for id in left {
+        let previous = state.sets.insert(scope, ids).unwrap_or_default();
+        for id in previous {
             if !state.sets.values().any(|set| set.contains(&id)) {
                 state.file.connectors.retain(|c| c.id != id);
                 state.file.prefs.remove(&id);
@@ -561,8 +561,7 @@ impl Inner {
                 .file
                 .prefs
                 .insert(id.clone(), prefs.remove(&id).unwrap_or_default());
-            let known = state.file.connectors.iter().position(|c| c.id == id);
-            let changed = match known.and_then(|at| state.file.connectors.get_mut(at)) {
+            let changed = match state.file.connectors.iter_mut().find(|c| c.id == id) {
                 Some(slot) if *slot == def || !secrets::credentials_kept(&def, slot) => false,
                 Some(slot) => {
                     *slot = def;
