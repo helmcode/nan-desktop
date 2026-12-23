@@ -13,7 +13,8 @@ use super::{MAX_PLUGIN_BYTES, MAX_SKILLS, PluginError, disk, invalid};
 use crate::skills::store::{FileEntry, Quarantine, is_quarantined, skill_md_extras, sync_dir};
 use crate::skills::{
     BundleFile, MAX_DESCRIPTION_CHARS, ReferenceFile, SKILL_MD, Skill, SkillError, hash_parts,
-    is_valid_id, is_valid_name, layout, parse_skill_md_strict, without_order_heading,
+    is_valid_id, is_valid_name, layout, parse_skill_md_strict, refuse_secret,
+    without_order_heading,
 };
 
 pub const SKILLS_DIR: &str = "skills";
@@ -238,6 +239,20 @@ impl Contents {
             .collect()
     }
 
+    /// The files of the skill `name`, checked for other people.
+    pub fn shared_skill(&self, name: &str) -> Result<Vec<BundleFile>, PluginError> {
+        if !self.skills.iter().any(|skill| skill.name == name) {
+            return Err(PluginError::NotFound);
+        }
+        let files = self.skill_files(name);
+        let checked = read_skill(name, files.clone(), Audience::Shared);
+        checked.map_err(|error| PluginError::Skill {
+            name: name.to_owned(),
+            error,
+        })?;
+        Ok(files)
+    }
+
     pub fn edit(&self) -> Edit {
         let (manifest, files): (Vec<_>, Vec<_>) = self
             .files
@@ -258,6 +273,35 @@ impl Contents {
 
 fn skill_prefix(name: &str) -> String {
     format!("{SKILLS_DIR}/{name}/")
+}
+
+/// `text` with the characters that YAML writes as `\xNN`, `\uNNNN` or
+/// `\UNNNNNNNN`, wherever they are: a credential written like that is not seen
+/// otherwise.
+fn unescaped(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\\') {
+        plain.push_str(before);
+        let digits = match after.as_bytes().first() {
+            Some(b'x') => 2,
+            Some(b'u') => 4,
+            Some(b'U') => 8,
+            _ => 0,
+        };
+        let code = after
+            .get(1..=digits)
+            .and_then(|code| u32::from_str_radix(code, 16).ok());
+        if let Some(shown) = code.and_then(char::from_u32) {
+            plain.push(shown);
+            rest = after.get(1 + digits..).unwrap_or_default();
+        } else {
+            plain.push('\\');
+            rest = after;
+        }
+    }
+    plain.push_str(rest);
+    plain
 }
 
 /// Check the skill in the folder `name`. Files whose path or type does not
@@ -302,9 +346,13 @@ fn read_skill(
         }
     }
     let extras = skill_md_extras(&text);
+    let title = extras.title.unwrap_or_else(|| name.to_owned());
+    if audience == Audience::Shared {
+        refuse_secret(&unescaped(&text), SKILL_MD)?;
+    }
     Ok(SkillPiece {
         name: name.to_owned(),
-        title: extras.title.unwrap_or_else(|| name.to_owned()),
+        title,
         description,
         instructions: without_order_heading(&body).to_owned(),
         manual: extras.disable_model_invocation,

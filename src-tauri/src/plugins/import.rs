@@ -24,6 +24,8 @@ const TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_WAITING: usize = 4;
 
 const ZIP: ZipLimits = ZipLimits {
+    // Files that do not compress, and the names of a full plugin.
+    archive_bytes: MAX_PLUGIN_BYTES + 4 * 1024 * 1024,
     entries: 4 * layout::MAX_FILES * MAX_SKILLS,
     files: 4 * layout::MAX_FILES * MAX_SKILLS,
     file_bytes: MAX_PLUGIN_BYTES,
@@ -78,10 +80,11 @@ pub(super) fn read(path: &Path, is_folder: bool) -> Result<(Vec<BundleFile>, Str
     }
     let mut top = None;
     let root = |paths: &[String]| {
-        // These two are already part of the plugin.
-        top = top_folder(paths).filter(|top| {
-            let top = top.trim_end_matches('/');
-            top != folder::SKILLS_DIR && top != ".claude-plugin"
+        // These two are already part of the plugin. A skill can be called
+        // `skills` too.
+        top = top_folder(paths).filter(|top| match top.trim_end_matches('/') {
+            folder::SKILLS_DIR => paths.contains(&format!("{top}{SKILL_MD}")),
+            name => name != ".claude-plugin",
         });
         top.clone()
     };

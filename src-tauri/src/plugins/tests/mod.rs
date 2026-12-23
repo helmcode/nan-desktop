@@ -1,6 +1,7 @@
 mod defaults;
 mod diff;
 mod editor;
+mod export;
 pub mod fault;
 mod folder;
 mod import;
@@ -26,6 +27,22 @@ fn file(path: &str, bytes: impl AsRef<[u8]>) -> BundleFile {
 
 fn skill_md(name: &str) -> String {
     format!("---\nname: {name}\ndescription: Use it for {name}\n---\n\nDo {name}.\n")
+}
+
+/// SKILL.md with a credential that YAML escapes, each in a different place of
+/// their header, also where another value replaces it.
+fn escaped_secrets(name: &str) -> [String; 6] {
+    let secret = |escape: &str| format!(r#""{escape}k-{}""#, "x".repeat(12));
+    let short = secret(r"\u0073");
+    [
+        format!("description: {short}\n"),
+        format!("description: Good\nmetadata:\n  title: {short}\n"),
+        format!("description: {short}\ndescription: Good\n"),
+        format!("description: Good\nmetadata:\n  title: {short}\n  title: Good\n"),
+        format!("description: Good\nauthor: {}\n", secret(r"\x73")),
+        format!("description: Good\ntags: [{}]\n", secret(r"\U00000073")),
+    ]
+    .map(|header| format!("---\nname: {name}\n{header}---\n\nDo it.\n"))
 }
 
 fn connector(name: &str, url: &str) -> ConnectorSpec {

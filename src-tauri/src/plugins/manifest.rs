@@ -1,9 +1,11 @@
 //! `plugin.json`: parsing, validation and writing. Keys the app does not know
 //! are kept, so rewriting a file made by another tool loses nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::{MAX_CONNECTORS, PluginError, invalid};
@@ -20,6 +22,62 @@ pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_PLUGIN_NAME_CHARS: usize = 120;
 
 type Extra = BTreeMap<String, Value>;
+
+/// Any JSON where no object has the same key twice.
+struct NoRepeats;
+
+impl<'de> Deserialize<'de> for NoRepeats {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        from.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for NoRepeats {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON without repeated keys")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self, A::Error> {
+        while items.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<Self, A::Error> {
+        let mut seen = BTreeSet::new();
+        while let Some((key, _)) = items.next_entry::<String, Self>()? {
+            if !seen.insert(key) {
+                return Err(A::Error::custom("repeated key"));
+            }
+        }
+        Ok(self)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -157,10 +215,10 @@ impl Manifest {
             Some(newer) if newer > FORMAT => return Err(PluginError::NewerFormat),
             _ => return Err(invalid("format", "invalid")),
         }
-        // From the bytes and not from `value`, which has already merged
-        // repeated keys: serde refuses a known field that comes twice. Of a
-        // repeated slug or unknown key, the last one counts.
-        let manifest: Self = serde_json::from_slice(bytes).map_err(|_| unreadable())?;
+        // Every check is made on what was read, and of a repeated key only the
+        // last value is.
+        serde_json::from_slice::<NoRepeats>(bytes).map_err(|_| unreadable())?;
+        let manifest: Self = serde_json::from_value(value).map_err(|_| unreadable())?;
         manifest.check()?;
         Ok(manifest)
     }

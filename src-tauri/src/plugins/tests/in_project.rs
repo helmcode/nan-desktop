@@ -19,10 +19,10 @@ use crate::profile::{self, BoundUser};
 
 /// The editor of an account with the projects `web`, which has a folder, and
 /// `loose`, which has none.
-struct Site {
-    app: App,
+pub struct Site {
+    pub app: App,
     _tmp: tempfile::TempDir,
-    root: PathBuf,
+    pub root: PathBuf,
 }
 
 fn sign_in(realm: &Path) {
@@ -39,7 +39,7 @@ fn sign_in(realm: &Path) {
 }
 
 impl Site {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let app = App::new();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
@@ -52,7 +52,7 @@ impl Site {
         }
     }
 
-    fn dir(&self, dir: &str) -> PathBuf {
+    pub fn dir(&self, dir: &str) -> PathBuf {
         self.root.join(".nan/plugins").join(dir)
     }
 

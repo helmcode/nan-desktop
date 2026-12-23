@@ -14,7 +14,7 @@ use super::store::{self, LocalSkill, io, read_capped};
 use super::{BundleFile, SKILL_MD, SkillError, now_millis, skills_dir};
 
 /// The largest zip file the importer opens, in bytes.
-pub const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
 /// The start of the footer of a zip, and its size without the comment.
 const FOOTER: &[u8] = b"PK\x05\x06";
 const FOOTER_SIZE: usize = 22;
@@ -37,6 +37,8 @@ pub struct RemoveFileRequest {
 
 /// What a zip may hold.
 pub(crate) struct ZipLimits {
+    /// Of the zip itself.
+    pub archive_bytes: usize,
     /// Listed, folders included.
     pub entries: usize,
     pub files: usize,
@@ -49,6 +51,7 @@ pub(crate) struct ZipLimits {
 }
 
 const SKILL_ZIP: ZipLimits = ZipLimits {
+    archive_bytes: MAX_ARCHIVE_BYTES,
     entries: MAX_ARCHIVE_ENTRIES,
     files: layout::MAX_FILES,
     file_bytes: layout::MAX_BINARY_BYTES,
@@ -252,11 +255,11 @@ pub(crate) fn read_entries(
     limits: &ZipLimits,
     top: impl FnOnce(&[String]) -> Option<String>,
 ) -> Result<Vec<BundleFile>, SkillError> {
-    if file.metadata().map_err(io)?.len() > MAX_ARCHIVE_BYTES {
+    let size = usize::try_from(file.metadata().map_err(io)?.len()).map_err(io)?;
+    if size > limits.archive_bytes {
         return Err(SkillError::BundleTooLarge);
     }
-    let cap = usize::try_from(MAX_ARCHIVE_BYTES).map_err(io)?;
-    let bytes = read_capped(file, cap, "")?;
+    let bytes = read_capped(file, limits.archive_bytes, "")?;
     check_footer(&bytes, limits.entries)?;
     let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes));
     let mut archive = archive.map_err(|_| SkillError::ArchiveInvalid)?;

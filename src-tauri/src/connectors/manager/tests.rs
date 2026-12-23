@@ -116,7 +116,7 @@ impl Harness {
         *self.active.lock().unwrap() = Some(self.realm_b());
     }
 
-    fn use_realm_a(&self) {
+    pub(crate) fn use_realm_a(&self) {
         *self.active.lock().unwrap() = Some(RealmRef {
             hash: "realmA".into(),
             dir: self.realm_a.path().to_path_buf(),

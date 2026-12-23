@@ -159,8 +159,22 @@ fn repeated_names_and_too_many_connectors_are_refused() {
         refused(&repeated),
         ("connectors.b.name".to_owned(), "taken")
     );
-    let twice = br#"{"format":1,"name":"P","connectors":{},"connectors":{}}"#;
-    assert!(Manifest::parse(twice).is_err());
+    let bearer = |url: &str| format!(r#"{{"name":"A","url":"{url}","auth":"none"}}"#);
+    let (first, last) = (bearer("https://a.example"), bearer("https://b.example"));
+    let one = format!(r#"{{"format":1,"name":"P","connectors":{{"a":{first}}}}}"#);
+    assert!(Manifest::parse(one.as_bytes()).is_ok());
+    for twice in [
+        r#"{"format":1,"name":"P","connectors":{},"connectors":{}}"#.to_owned(),
+        r#"{"format":1,"name":"P","other":1,"other":2}"#.to_owned(),
+        r#"{"format":1,"name":"P","other":[{"a":null,"a":1.5}]}"#.to_owned(),
+        format!(r#"{{"format":1,"name":"P","connectors":{{"a":{first},"a":{last}}}}}"#),
+    ] {
+        let refused = Manifest::parse(twice.as_bytes());
+        assert_eq!(
+            refused.unwrap_err(),
+            crate::plugins::invalid("plugin.json", "invalid")
+        );
+    }
 
     let mut manifest = Manifest::new("P", None);
     for n in 0..11 {

@@ -11,6 +11,7 @@ pub mod diff;
 mod disk;
 pub mod drafts;
 pub mod editor;
+pub mod export;
 pub mod folder;
 pub mod import;
 mod import_claude;

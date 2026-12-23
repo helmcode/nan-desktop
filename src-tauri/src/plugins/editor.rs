@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::diff::{self, Review};
-use super::folder::{Edit, SKILLS_DIR, SkillPiece};
+use super::export::{self, Archive};
+use super::folder::{Edit, SKILLS_DIR, SkillPiece, split_skill_path};
 use super::import::{self, Imports, Preview, Session};
 use super::manifest::ConnectorSpec;
 use super::migrate::{self, Failed};
@@ -31,7 +32,7 @@ use crate::connectors::model::{AuthKind, ConnectorDef, ConnectorView};
 use crate::connectors::secrets::{self, Secrets};
 use crate::connectors::validate::{self, Draft, Invalid};
 use crate::skills::context::PROJECT_PREFIX;
-use crate::skills::store::{FileEntry, Quarantine, quarantined_paths};
+use crate::skills::store::{FileEntry, Quarantine, is_quarantined, quarantined_paths};
 use crate::skills::{
     BundleFile, SKILL_MD, SkillError, SkillInput, edit as skill, layout, now_millis,
 };
@@ -233,6 +234,18 @@ fn read(realm: &RealmRef, owner: &Owner, now: i64) -> Result<Option<Plugin>, Plu
             project::own(&realm.dir, &place, dir, now).map(|(_, plugin)| Some(plugin))
         }
         Owner::Draft { id } => drafts::read(&folder(realm), id, now),
+    }
+}
+
+/// The plugin `owner`, which is not a draft, in its version `base`.
+fn installed(realm: &RealmRef, owner: &Owner, base: &str, now: i64) -> Result<Plugin, PluginError> {
+    if matches!(owner, Owner::Draft { .. }) {
+        return Err(PluginError::NotFound);
+    }
+    let plugin = read(realm, owner, now)?.ok_or(PluginError::NotFound)?;
+    match plugin.contents.hash == base {
+        true => Ok(plugin),
+        false => Err(PluginError::Stale),
     }
 }
 
@@ -870,6 +883,96 @@ impl<'a> Editor<'a> {
         let plugin = made.await?;
         imports.done(&id);
         let owner = Owner::of(project, &plugin);
+        self.run(&realm, &owner, None).await;
+        Ok(self.view(owner, Some(plugin)).await)
+    }
+
+    /// The plugin `owner`, or its skill `skill`, to save it in a file, if its
+    /// files are still those of the version `base`. `realm` is the account it
+    /// was asked for.
+    pub async fn archive(
+        self,
+        realm: &RealmRef,
+        owner: Owner,
+        base: String,
+        skill: Option<String>,
+    ) -> Result<Archive, PluginError> {
+        let (_editing, active) = self.begin().await?;
+        if active != *realm {
+            return Err(PluginError::NotFound);
+        }
+        blocking(move || {
+            let plugin = installed(&active, &owner, &base, now_millis())?;
+            match skill {
+                Some(name) => Archive::of_skill(&plugin.contents, &name),
+                None => Archive::of_plugin(&plugin.sidecar.dir, &plugin.contents),
+            }
+        })
+        .await
+    }
+
+    /// Save what [`Self::archive`] reads where `pick`, given its name and kind,
+    /// says. `false` if the user cancels.
+    pub async fn export<F, Picked>(
+        self,
+        realm: &RealmRef,
+        owner: Owner,
+        base: String,
+        skill: Option<String>,
+        pick: F,
+    ) -> Result<bool, PluginError>
+    where
+        F: FnOnce(String, &'static str) -> Picked,
+        Picked: Future<Output = Result<Option<PathBuf>, PluginError>>,
+    {
+        let read = || self.archive(realm, owner.clone(), base.clone(), skill.clone());
+        let Archive { name, kind, .. } = read().await?;
+        let Some(path) = pick(name, kind).await? else {
+            return Ok(false);
+        };
+        // The plugin or the account may have changed while the user chose.
+        let archive = read().await?;
+        let root = crate::realm::root_of(&realm.dir).to_owned();
+        blocking(move || archive.save(&root, &path)).await?;
+        Ok(true)
+    }
+
+    /// Write the plugin `owner`, whose content hash must still be `base`, in
+    /// `project` as a new one: its files, without credentials, switches or
+    /// permissions.
+    pub async fn copy_to_project(
+        self,
+        owner: Owner,
+        base: String,
+        project: String,
+    ) -> Result<View, PluginError> {
+        let (_editing, realm) = self.begin().await?;
+        let (at, into) = (realm.clone(), project.clone());
+        let made = blocking(move || {
+            let now = now_millis();
+            let plugin = installed(&at, &owner, &base, now)?;
+            let contents = export::portable(&plugin.contents)?;
+            // What came from someone else stays marked in the copy.
+            let skills = skills_dir(&at, &owner, now)?.ok_or(PluginError::NotFound)?;
+            let in_skills = |path: &String| {
+                split_skill_path(path)
+                    .is_some_and(|(name, path)| is_quarantined(&skills.join(name).join(path)))
+            };
+            let paths = contents.files().iter().map(|file| file.path.clone());
+            let marked: Vec<String> = paths.filter(in_skills).collect();
+            let place = Place::of(&at.dir, &into)?;
+            project::create(
+                &at.dir,
+                &place,
+                &contents.manifest.name,
+                contents.edit(),
+                State::new(now),
+                Quarantine::Paths(&marked),
+            )
+        });
+        let plugin = made.await?;
+        let dir = plugin.sidecar.dir.clone();
+        let owner = Owner::Project { project, dir };
         self.run(&realm, &owner, None).await;
         Ok(self.view(owner, Some(plugin)).await)
     }

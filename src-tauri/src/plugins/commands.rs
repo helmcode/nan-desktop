@@ -562,6 +562,67 @@ pub async fn plugins_forget_project(
     changed(&app, editor.forget_project(request.project).await)
 }
 
+#[derive(Deserialize)]
+pub struct ToExport {
+    owner: Owner,
+    base: String,
+    /// The skill to export on its own, by its folder name.
+    skill: Option<String>,
+}
+
+/// Save a plugin as a zip, or one of its skills as a `.skill`, where the user
+/// says. `false` if they cancel.
+#[tauri::command]
+pub async fn plugins_export(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: ToExport,
+) -> Result<bool, PluginError> {
+    let ToExport { owner, base, skill } = request;
+    let realm = manager.realm().await.ok_or(PluginError::NotFound)?;
+    let pick = |name: String, kind: &'static str| {
+        blocking(move || {
+            let title = match kind {
+                "zip" => "Zip",
+                _ => "Skill",
+            };
+            let dialog = app.dialog().file().add_filter(title, &[kind]);
+            let picked = dialog
+                .set_file_name(format!("{name}.{kind}"))
+                .blocking_save_file();
+            let path = picked.map(|picked| picked.into_path());
+            path.transpose().map_err(|_| PluginError::Io)
+        })
+    };
+    let editor = editor(&manager, &plugins);
+    editor.export(&realm, owner, base, skill, pick).await
+}
+
+#[derive(Deserialize)]
+pub struct ToCopy {
+    owner: Owner,
+    base: String,
+    project: String,
+}
+
+/// Write a copy of a plugin in a project.
+#[tauri::command]
+pub async fn plugins_copy_to_project(
+    app: AppHandle,
+    manager: Running<'_>,
+    plugins: Edits<'_>,
+    request: ToCopy,
+) -> Result<View, PluginError> {
+    let ToCopy {
+        owner,
+        base,
+        project,
+    } = request;
+    let editor = editor(&manager, &plugins);
+    changed(&app, editor.copy_to_project(owner, base, project).await)
+}
+
 /// What sharing a plugin of the app with the team sends.
 #[tauri::command]
 pub async fn plugins_share_bundle(

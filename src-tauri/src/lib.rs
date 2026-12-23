@@ -61,7 +61,6 @@ mod preview;
 mod permissions;
 // Issue #57: shared artifact links shown with their content in the pane.
 mod artifact_link;
-// Plugins: folders of connectors and skills, and what is personal of each.
 pub mod plugins;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
@@ -471,7 +470,6 @@ pub fn run() {
             skills::skills_delete,
             skills::skills_bundle,
             skills::install::drafts::chat::skills_chat_candidates,
-            skills::export::skills_export,
             skills::install::drafts::skills_prepare_install,
             skills::install::drafts::skills_confirm_install,
             skills::install::drafts::skills_discard_install,
@@ -581,6 +579,8 @@ pub fn run() {
             plugins::commands::plugins_draft_commit,
             plugins::commands::plugins_import_pick,
             plugins::commands::plugins_import_commit,
+            plugins::commands::plugins_export,
+            plugins::commands::plugins_copy_to_project,
             plugins::commands::plugins_update,
             plugins::commands::plugins_connector_save,
             plugins::commands::plugins_skill_save,

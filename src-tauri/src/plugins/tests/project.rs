@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::fault::{self, Fault};
-use super::{connector, file, sample, skill_md};
+use super::{connector, escaped_secrets, file, sample, skill_md};
 use crate::plugins::PluginError;
 use crate::plugins::folder::{self, Audience, Edit};
 use crate::plugins::manifest::{ConnectorSpec, Manifest};
@@ -638,21 +638,24 @@ fn a_plugin_made_here_is_approved_and_takes_no_used_name() {
 #[test]
 fn a_plugin_with_a_secret_is_not_written_to_the_project() {
     let f = Fixture::new();
-    let mut edit = sample();
     let secret = format!("ghp_{}", "a1B2".repeat(9));
-    let text = format!("{}token {secret}\n", skill_md("triage"));
-    edit.set_skill("triage", vec![file("SKILL.md", text)]);
-    let made = create(&f, "Docs", edit);
-    assert!(
-        matches!(
-            made,
-            Err(PluginError::Skill {
-                error: SkillError::SecretDetected { .. },
-                ..
-            })
-        ),
-        "{made:?}"
-    );
+    let mut texts = escaped_secrets("triage").to_vec();
+    texts.push(format!("{}token {secret}\n", skill_md("triage")));
+    for text in texts {
+        let mut edit = sample();
+        edit.set_skill("triage", vec![file("SKILL.md", &*text)]);
+        let made = create(&f, "Docs", edit);
+        assert!(
+            matches!(
+                made,
+                Err(PluginError::Skill {
+                    error: SkillError::SecretDetected { .. },
+                    ..
+                })
+            ),
+            "{text}: {made:?}"
+        );
+    }
     assert!(entries(&f.root.join(".nan/plugins")).is_empty());
 }
 

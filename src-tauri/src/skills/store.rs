@@ -1699,52 +1699,6 @@ pub fn get(dir: &Path, id: &str) -> Result<Skill, SkillError> {
     get_local(dir, id).map(|local| local.skill)
 }
 
-/// The portable archive carries the exact on-disk manifest and resources.
-/// Ignore unrelated top-level entries. Refuse incomplete resource trees
-/// instead of silently omitting a symlink, duplicate, or over-limit file.
-pub(super) fn portable_files(
-    dir: &Path,
-    id: &str,
-) -> Result<(String, Vec<BundleFile>), SkillError> {
-    let _guard = lock();
-    if !is_folder(dir)
-        || !is_folder(&dir.join(SIDECAR_DIR))
-        || !std::fs::symlink_metadata(sidecar_path(dir, id)?).is_ok_and(|m| m.is_file())
-    {
-        return Err(SkillError::NotFound);
-    }
-    let metadata = read_sidecar(dir, id)?;
-    let root = dir.join(&metadata.dir);
-    let index = scan(&root)?;
-    let root = root.canonicalize().map_err(io)?;
-    if index
-        .carry
-        .iter()
-        .any(|path| layout::ROOTS.iter().any(|name| path.starts_with(name)))
-    {
-        return Err(SkillError::Io);
-    }
-    let mut left = layout::MAX_SKILL_BYTES as u64;
-    let mut files = Vec::new();
-    for entry in &index.files {
-        left = left
-            .checked_sub(entry.bytes)
-            .ok_or(SkillError::BundleTooLarge)?;
-        let path = root.join(&entry.path);
-        crate::tools::grants::reject_symlink_components(&path).map_err(io)?;
-        let bytes = read_in(&root, &entry.path, cap_for(entry))?;
-        crate::tools::grants::verify_stable(&root, &path).map_err(io)?;
-        if bytes.len() as u64 != entry.bytes {
-            return Err(SkillError::Io);
-        }
-        files.push(BundleFile {
-            path: entry.path.clone(),
-            bytes,
-        });
-    }
-    Ok((metadata.dir, files))
-}
-
 /// A local skill as the team library carries it. A skill with files the
 /// form does not edit (scripts, assets, other references) is
 /// `NotShareable`.
