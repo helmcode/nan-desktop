@@ -3,6 +3,7 @@
 import { connector } from "../connectors/testData";
 import type { Project } from "../projects/store";
 import { EMPTY_VIEW, type CacheView, type TeamMeta } from "../skills/team";
+import type { Preview } from "./importing";
 import type { Review } from "./review";
 import type { Owner, PluginView, SkillView } from "./types";
 
@@ -61,6 +62,24 @@ export function review(patch: Partial<Review> = {}): Review {
     skills: [skill()],
     files: [],
     changes: null,
+    ...patch,
+  };
+}
+
+/** What a picked Claude Code plugin has. */
+export function preview(patch: Partial<Preview> = {}): Preview {
+  const { name, description, connectors, skills, files } = review();
+  return {
+    id: "i1",
+    source: "claude",
+    name,
+    description,
+    connectors,
+    skills,
+    files,
+    undescribed: [],
+    left_out: [],
+    notices: [],
     ...patch,
   };
 }

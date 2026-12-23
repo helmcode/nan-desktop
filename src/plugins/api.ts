@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { LocalBundle } from "../skills/team";
+import type { Import, Preview } from "./importing";
 import type { Review } from "./review";
 import type {
   ConnectorSaved,
@@ -57,6 +58,16 @@ export async function shareBundle(id: string | null, base: string | null, name?:
 
 export function getPlugin(owner: Owner): Promise<PluginView> {
   return invoke<PluginView>("plugins_get", { owner });
+}
+
+/** Let the user pick a plugin to import. Null if they cancel. */
+export function pickImport(kind: "folder" | "zip"): Promise<Preview | null> {
+  return invoke<Preview | null>("plugins_import_pick", { request: { kind } });
+}
+
+/** Install a plugin that was picked, as it was then. */
+export function commitImport(request: Import): Promise<PluginView> {
+  return invoke<PluginView>("plugins_import_commit", { request });
 }
 
 /** Start creating a plugin. */

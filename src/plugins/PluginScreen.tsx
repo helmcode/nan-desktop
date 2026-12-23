@@ -1,6 +1,6 @@
-// The screen of one plugin: creating it, installing it, its detail or its review. It opens
-// from the Plugins screen and from the page of a project, and goes back to
-// where it was opened.
+// The screen of one plugin: creating it, importing it, installing it, its
+// detail or its review. It opens from the Plugins screen and from the page of
+// a project, and goes back to where it was opened.
 
 import { useContext } from "react";
 import "../connectors/connectors.css";
@@ -9,6 +9,7 @@ import type { Project } from "../projects/store";
 import type { TeamProps } from "../skills/SkillsView";
 import { AvailableList } from "./AvailableList";
 import { CreatePlugin } from "./CreatePlugin";
+import { ImportPlugin } from "./ImportPlugin";
 import { LeaveGuardContext } from "./leaveGuard";
 import { PluginDetail } from "./PluginDetail";
 import "./plugins.css";
@@ -27,6 +28,7 @@ export type UseSkill = (plugin: PluginView, id: string) => void;
 
 export type PluginRoute =
   | { kind: "create"; project: string | null; seed?: Seed }
+  | { kind: "import"; project: string | null }
   /** What can be installed in `project`. */
   | { kind: "available"; project: string }
   | { kind: "detail"; owner: Owner; authorize: string | null }
@@ -79,6 +81,15 @@ export function PluginScreen({
             seed={route.seed ?? null}
             onCancel={leave}
             onCreated={onDone}
+          />
+        )}
+        {route.kind === "import" && (
+          <ImportPlugin
+            plugins={plugins}
+            projects={projects}
+            project={route.project}
+            onCancel={leave}
+            onImported={onDone}
           />
         )}
         {route.kind === "available" && (

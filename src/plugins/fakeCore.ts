@@ -5,8 +5,9 @@ import { connector } from "../connectors/testData";
 import type { ConnectorStatus, DraftWire, TestResult } from "../connectors/types";
 import { emit, resetTauri } from "../test/tauriMock";
 import { PLUGINS_CHANGED_EVENT } from "./api";
+import type { Preview } from "./importing";
 import type { Review } from "./review";
-import { plugin, projectPlugin, review, skill } from "./testData";
+import { plugin, preview, projectPlugin, review, skill } from "./testData";
 import { keyOf, ownerOf, type InProject, type Owner, type Piece, type PluginView, type SkillRequest, type Unmigrated, type Unreadable } from "./types";
 
 type Handler = (args: Record<string, unknown> | undefined) => unknown;
@@ -21,6 +22,8 @@ export interface FakeCore {
   damaged: Partial<InProject> & { project?: string };
   review: Review;
   draft: PluginView | null;
+  /** What the user picks to import; null is a dialog they close. */
+  picked: Preview | null;
   /** What connecting to a server gives. */
   test: TestResult;
 }
@@ -55,6 +58,7 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
     damaged: {},
     review: review(),
     draft: null,
+    picked: preview(),
     test: { state: "connected", tools: [] },
     ...patch,
   };
@@ -116,6 +120,14 @@ export function fakeCore(patch: Partial<FakeCore> = {}, handlers: Record<string,
       const made = project === null ? plugin({ id, ...pieces }) : { ...projectPlugin({ dir: id, ...pieces }), project };
       core.plugins = [...core.plugins, made];
       core.draft = null;
+      return made;
+    },
+    plugins_import_pick: () => core.picked,
+    plugins_import_commit: (args) => {
+      const { id, name, description, project } = asked(args);
+      if (id !== core.picked?.id) throw { code: "not_found" };
+      const made = project === null ? plugin({ id, name, description }) : { ...projectPlugin({ dir: id, name, description }), project };
+      core.plugins = [...core.plugins, made];
       return made;
     },
     plugins_update: (args) => {

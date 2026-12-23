@@ -77,16 +77,16 @@ export function visible(text: string): string {
   });
 }
 
-/** The review with every text as it has to be read: nothing in it can look
- *  like something else. */
-export function readable(review: Review): Review {
+/** `value` with every text in it as it has to be read: nothing can look like
+ *  something else. */
+export function readable<T>(value: T): T {
   return JSON.parse(
-    JSON.stringify(review, (_, value: unknown) => (typeof value === "string" ? visible(value) : value)),
-  ) as Review;
+    JSON.stringify(value, (_, one: unknown) => (typeof one === "string" ? visible(one) : one)),
+  ) as T;
 }
 
 /** The files of a skill, apart from the instructions the screen shows. */
-export function filesOf(review: Review, skill: string): ReviewedFile[] {
+export function filesOf(review: Pick<Review, "files">, skill: string): ReviewedFile[] {
   const folder = `skills/${skill}/`;
   return review.files.filter(
     ({ path, role }) => path.startsWith(folder) && path !== `${folder}SKILL.md` && role !== "other",

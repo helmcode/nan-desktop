@@ -68,10 +68,15 @@ export function PluginsView({
     );
   }
 
-  const create = (
-    <button type="button" className="btn btn-primary" onClick={() => setRoute({ kind: "create", project: null })}>
-      {p.create}
-    </button>
+  const add = (
+    <>
+      <button type="button" className="btn btn-secondary" onClick={() => setRoute({ kind: "import", project: null })}>
+        {p.import.action}
+      </button>
+      <button type="button" className="btn btn-primary" onClick={() => setRoute({ kind: "create", project: null })}>
+        {p.create}
+      </button>
+    </>
   );
   const list = () => {
     if (failed) {
@@ -100,7 +105,7 @@ export function PluginsView({
             <button type="button" className="btn btn-secondary" onClick={() => setTab("available")}>
               {p.available.see}
             </button>
-            {create}
+            {add}
           </div>
         </div>
       );
@@ -127,7 +132,7 @@ export function PluginsView({
         </div>
         <div className="plugin-head">
           <h1>{p.title}</h1>
-          {create}
+          <div className="plugin-actions">{add}</div>
         </div>
         {migrated && (
           <p className="skills-notice" role="status">

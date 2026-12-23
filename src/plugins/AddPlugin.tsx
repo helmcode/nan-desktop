@@ -23,6 +23,9 @@ export function AddPlugin({
         <button type="button" className="btn btn-secondary" onClick={() => onRoute({ kind: "create", project })}>
           {p.create}
         </button>
+        <button type="button" className="btn btn-secondary" onClick={() => onRoute({ kind: "import", project })}>
+          {p.import.title}
+        </button>
       </div>
     </Dialog>
   );

@@ -3,6 +3,7 @@
 import type { TestResult } from "../connectors/types";
 import type { Strings } from "../i18n";
 import { folderErrorText } from "../skills/skills";
+import { visible } from "./review";
 import type { PluginStrings } from "./strings";
 import type { Approval, Owner, PluginError } from "./types";
 
@@ -11,7 +12,8 @@ function asPluginError(err: unknown): PluginError | null {
   return typeof err.code === "string" ? { ...err, code: err.code } : null;
 }
 
-function invalidText(e: PluginStrings["errors"], err: PluginError): string {
+function invalidText(p: PluginStrings, err: PluginError): string {
+  const e = p.errors;
   const tooLong = err.reason === "too_long";
   switch (err.field) {
     case "name":
@@ -24,6 +26,8 @@ function invalidText(e: PluginStrings["errors"], err: PluginError): string {
       return err.reason === "too_many" ? e.tooManyConnectors : e.generic;
     case "skills":
       return err.reason === "too_many" ? e.tooManySkills : e.generic;
+    case "source":
+      return p.import.source[err.reason === "catalog" || err.reason === "archive" || err.reason === "manifest" ? err.reason : "nothing"];
     default:
       return e.generic;
   }
@@ -50,15 +54,18 @@ export function pluginErrorText(t: Strings, p: PluginStrings, err: unknown, scop
   const core = asPluginError(err);
   switch (core?.code) {
     case "invalid":
-      return invalidText(e, core);
+      return invalidText(p, core);
     case "path_invalid":
-      return core.path === "plugin.json" ? e.wholePlugin : e.generic;
+      if (core.path === "plugin.json") return e.wholePlugin;
+      return core.path ? e.path(visible(core.path)) : e.generic;
+    case "newer_format":
+      return e.newer;
     case "skill":
-      return folderErrorText(t, core.error);
+      return visible(folderErrorText(t, core.error));
     case "too_large":
       return e.tooLarge;
     case "secret_detected":
-      return e.secret(core.path ?? "");
+      return e.secret(visible(core.path ?? ""));
     case "stale":
       return e.stale;
     case "vault":

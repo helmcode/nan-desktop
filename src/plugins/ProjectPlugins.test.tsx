@@ -103,6 +103,18 @@ describe("the plugins of a project", () => {
     expect(invokedWith("plugins_draft_commit")).toMatchObject([{ request: { project: "web", name: "Linear" } }]);
   });
 
+  it("imports a plugin into the project it was opened from", async () => {
+    show({});
+    await section();
+    click("Añadir plugin");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Importar plugin" }));
+    click("Elegir carpeta");
+    await screen.findByRole("heading", { name: /Importar «/ });
+    click("Importar plugin");
+    await waitFor(() => expect(invokedWith("plugins_import_commit")).toMatchObject([{ request: { project: "web" } }]));
+    await section();
+  });
+
   it("creates a plugin in the project it was opened from", async () => {
     show({});
     await section();

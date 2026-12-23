@@ -18,7 +18,7 @@ import {
 } from "./review";
 import { usePluginStrings } from "./strings";
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="plugin-section" aria-label={title}>
       <h2>{title}</h2>
@@ -36,7 +36,24 @@ function Badge({ change }: { change: Change }) {
   );
 }
 
-function ConnectorToReview({ spec, change = "unchanged" }: { spec: ConnectorSpec; change?: Change }) {
+/** Things to know about a piece. */
+function Notes({ notes }: { notes: readonly string[] }) {
+  return notes.map((note) => (
+    <p key={note} className="skill-hint">
+      {note}
+    </p>
+  ));
+}
+
+export function ConnectorToReview({
+  spec,
+  change = "unchanged",
+  notes = [],
+}: {
+  spec: ConnectorSpec;
+  change?: Change;
+  notes?: readonly string[];
+}) {
   const s = usePluginStrings().review;
   return (
     <li className="plugin-piece">
@@ -49,11 +66,12 @@ function ConnectorToReview({ spec, change = "unchanged" }: { spec: ConnectorSpec
         </div>
         <Badge change={change} />
       </div>
+      <Notes notes={notes} />
     </li>
   );
 }
 
-function FileToRead({ file }: { file: ReviewedFile }) {
+export function FileToRead({ file }: { file: ReviewedFile }) {
   const s = usePluginStrings().review;
   return (
     <details className="plugin-file">
@@ -65,7 +83,15 @@ function FileToRead({ file }: { file: ReviewedFile }) {
   );
 }
 
-function SkillToReview({ review, skill }: { review: Review; skill: ReviewedSkill }) {
+export function SkillToReview({
+  review,
+  skill,
+  notes = [],
+}: {
+  review: Pick<Review, "files">;
+  skill: ReviewedSkill;
+  notes?: readonly string[];
+}) {
   const p = usePluginStrings();
   const files = filesOf(review, skill.name);
   return (
@@ -78,6 +104,7 @@ function SkillToReview({ review, skill }: { review: Review; skill: ReviewedSkill
           <span className="skill-hint">{skill.description}</span>
         </div>
       </div>
+      <Notes notes={notes} />
       <details className="plugin-file">
         <summary>{p.skill.instructions}</summary>
         <pre>{skill.instructions}</pre>
@@ -106,7 +133,7 @@ function Scripts({ review }: { review: Review }) {
   );
 }
 
-function Pieces({ children }: { children: ReactNode }) {
+export function Pieces({ children }: { children: ReactNode }) {
   return <ul className="plugin-pieces">{children}</ul>;
 }
 

@@ -277,8 +277,8 @@ export function uses(plugin: PluginView, url: string): boolean {
 }
 
 /** The name of a plugin other than `except` that uses the address `url`. */
-export function pluginUsing(url: string, plugins: readonly PluginView[], except: Owner): string | null {
-  const other = (plugin: PluginView): boolean => keyOf(ownerOf(plugin)) !== keyOf(except);
+export function pluginUsing(url: string, plugins: readonly PluginView[], except?: Owner): string | null {
+  const other = (plugin: PluginView): boolean => !except || keyOf(ownerOf(plugin)) !== keyOf(except);
   return plugins.find((plugin) => other(plugin) && uses(plugin, url))?.name ?? null;
 }
 
