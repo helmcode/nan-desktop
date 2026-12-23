@@ -6,7 +6,7 @@ use super::migrate;
 use super::project::{PROFILE, approve_as_skill, link};
 use super::sample;
 use crate::connectors::manager::tests::{bearer, draft};
-use crate::connectors::manager::{CallError, Change, SaveOutcome, SaveRequest};
+use crate::connectors::manager::{CallError, Change};
 use crate::connectors::model::Status as Connection;
 use crate::connectors::test_support::{MockConfig, MockMode, MockServer, run};
 use crate::plugins::PluginError;
@@ -425,13 +425,7 @@ fn an_account_of_a_version_without_plugins_opens_with_everything_working() {
     approve_as_skill(realm, &web, "deploy", true);
     migrate::skill(realm, 2, "triage", true);
     run(async {
-        let request = SaveRequest {
-            draft: bearer("Docs", &server.url, "one"),
-            force: false,
-        };
-        let SaveOutcome::Saved { id, .. } = h.manager.save(request).await.unwrap() else {
-            panic!("not saved");
-        };
+        let id = h.add(bearer("Docs", &server.url, "one")).await;
         site.app.wait_until(Connection::Connected).await;
 
         let start = Start::default();

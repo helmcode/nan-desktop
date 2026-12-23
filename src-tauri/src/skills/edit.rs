@@ -263,6 +263,70 @@ mod tests {
     }
 
     #[test]
+    fn an_import_at_the_byte_limit_keeps_its_text() {
+        let taken = ["notes".to_owned()];
+        for (prefix, description, taken, name, expected) in [
+            ("", "Write notes.", &[][..], "notes", "Write notes."),
+            (
+                "",
+                "\"Write notes.\"",
+                &taken[..],
+                "notes-2",
+                "Write notes.",
+            ),
+            (
+                " #\n",
+                "Write notes.",
+                &taken[..],
+                "notes-2",
+                "Write notes.",
+            ),
+            ("", "Cafe\u{301}", &[][..], "notes", "Café"),
+            ("", "\"Cafe\u{301}\"", &taken[..], "notes-2", "Café"),
+            ("", r"Read a\b.", &[][..], "notes", r"Read a\b."),
+            ("", r"Read a\b.", &taken[..], "notes-2", r"Read a\b."),
+        ] {
+            let front = format!(
+                "---\n{prefix}name: notes\ndescription: {description}\nmetadata:\n  title: \"Notes\"\n---\n\n"
+            );
+            let body = "x".repeat(MAX_SKILL_MD_BYTES - front.len() - 1);
+            let source = format!("{front}{body}\n");
+            let made = from_import(vec![file(SKILL_MD, &source)], taken).unwrap();
+            assert_eq!(made.name, name);
+            assert!(text(&made).len() <= MAX_SKILL_MD_BYTES);
+            assert_eq!(
+                parse_skill_md_strict(text(&made)).unwrap(),
+                (name.into(), expected.into(), body)
+            );
+            assert_eq!(skill_md_extras(text(&made)).title.as_deref(), Some("Notes"));
+            assert!(matches!(
+                from_import(vec![file(SKILL_MD, &format!("{source}x"))], taken),
+                Err(SkillError::FileTooLarge { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn an_escaped_secret_in_an_import_at_the_byte_limit_is_refused() {
+        let escaped = format!(r#""\u0073k-{}""#, "x".repeat(12));
+        // Quoting the other field makes the file longer even without the
+        // optional newlines.
+        let path = r"one\two\three\four\five\six\seven\eight";
+        for (description, title) in [(escaped.as_str(), path), (path, escaped.as_str())] {
+            let front = format!(
+                "---\nname: notes\ndescription: {description}\nmetadata:\n  title: {title}\n---\n\n"
+            );
+            let body = "x".repeat(MAX_SKILL_MD_BYTES - front.len() - 1);
+            let files = vec![file(SKILL_MD, &format!("{front}{body}\n"))];
+            layout::check_files(&files).unwrap();
+            assert!(matches!(
+                from_import(files, &[]),
+                Err(SkillError::SecretDetected { path }) if path == SKILL_MD
+            ));
+        }
+    }
+
+    #[test]
     fn a_file_with_a_name_in_use_gets_another() {
         let mut files = vec![file("references/a.md", "1")];
         let picked = vec![("a.md".to_owned(), b"2".to_vec())];

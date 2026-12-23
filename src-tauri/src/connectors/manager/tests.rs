@@ -5,6 +5,7 @@ use super::*;
 use crate::connectors::model::AuthKind;
 use crate::connectors::oauth::mock::{FakeBrowser, Follow};
 use crate::connectors::test_support::{MemoryStore, MockConfig, MockMode, MockServer, run};
+use crate::connectors::validate;
 use crate::permissions::Risk;
 
 mod apps;
@@ -21,6 +22,22 @@ type Hook = Arc<StdMutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 type Migration = Arc<StdMutex<Option<MigrateFn>>>;
 
+/// Every connector as the app shows it.
+#[derive(Debug, Serialize)]
+pub(crate) struct Snapshot {
+    pub(crate) connectors: Vec<ConnectorView>,
+}
+
+impl Snapshot {
+    /// How many tools the connected connectors offer.
+    fn enabled_tools(&self) -> usize {
+        let connected = self.connectors.iter();
+        let connected = connected.filter(|c| c.enabled && c.status == Status::Connected);
+        let tools = connected.flat_map(|c| &c.tools);
+        tools.filter(|tool| tool.enabled).count()
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) manager: Manager,
     pub(crate) vault: &'static MemoryStore,
@@ -31,8 +48,6 @@ pub(crate) struct Harness {
     after_realm: Hook,
     /// What turns the connectors into plugins. Nothing until it is set.
     pub(crate) migrate: Migration,
-    /// The connector named in each write, in order.
-    written: Arc<StdMutex<Vec<String>>>,
     pub(crate) realm_a: tempfile::TempDir,
     realm_b: tempfile::TempDir,
 }
@@ -56,9 +71,6 @@ impl Harness {
         let browser = FakeBrowser::new(Follow::Redirects);
         let after_realm = Hook::default();
         let hook = Arc::clone(&after_realm);
-        let written = Arc::new(StdMutex::new(Vec::new()));
-        let writes = Arc::clone(&written);
-        let in_plugins = Arc::clone(&written);
         let migrate: Migration = Arc::default();
         let moving = Arc::clone(&migrate);
         let manager = Manager::new(Deps {
@@ -77,14 +89,8 @@ impl Harness {
                 None => own,
             }),
             load_plugins: Box::new(|realm| live::load(&realm.dir)),
-            save: Box::new(move |realm, id, file| {
-                writes.lock().unwrap().push(id.to_owned());
-                store::save_one(&realm.dir, id, file)
-            }),
-            save_in_plugin: Box::new(move |realm, id, file| {
-                in_plugins.lock().unwrap().push(id.to_owned());
-                live::save(&realm.dir, id, file)
-            }),
+            save: Box::new(|realm, id, file| store::save_one(&realm.dir, id, file)),
+            save_in_plugin: Box::new(|realm, id, file| live::save(&realm.dir, id, file)),
             notify: Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
@@ -99,7 +105,6 @@ impl Harness {
             browser,
             after_realm,
             migrate,
-            written,
             realm_a,
             realm_b,
         }
@@ -130,15 +135,72 @@ impl Harness {
         self.manager.sync().await;
     }
 
-    async fn save(&self, draft: Draft, force: bool) -> SaveOutcome {
-        self.manager
-            .save(SaveRequest { draft, force })
-            .await
-            .unwrap()
+    /// Store `draft` as a connector that is in no plugin, on and with the
+    /// credentials it types. Returns its id.
+    pub(crate) async fn add(&self, draft: Draft) -> String {
+        let def = validate::to_def(&draft, store::new_id(), None);
+        let id = def.id.clone();
+        self.edit(&id, move |realm, vault, file| {
+            Secrets::new(vault, &realm.hash).save(&def, &draft).unwrap();
+            let prefs = file.prefs.entry(def.id.clone()).or_default();
+            prefs.enabled = true;
+            file.connectors.push(def);
+        })
+        .await;
+        id
+    }
+
+    /// What a chat that uses every connector gets.
+    async fn offer(&self) -> calls::ReplyTools {
+        let all = self.all().await.connectors;
+        let ids = all.into_iter().map(|connector| connector.id).collect();
+        self.manager.reply_tools(&ids).await
+    }
+
+    async fn set_enabled(&self, id: &str, enabled: bool) -> Snapshot {
+        self.edit(id, |_, _, file| {
+            file.prefs.get_mut(id).unwrap().enabled = enabled;
+        })
+        .await
+    }
+
+    async fn remove(&self, id: &str) -> Snapshot {
+        let realm = self.active.lock().unwrap().clone().unwrap();
+        let def = find_def(&store::load(&realm.dir), id).unwrap();
+        let gone = def.clone();
+        let snapshot = self
+            .edit(id, |_, _, file| {
+                file.connectors.retain(|def| def.id != id);
+                file.prefs.remove(id);
+            })
+            .await;
+        let deleted =
+            self.manager
+                .delete_credentials(&realm, std::slice::from_ref(&def), move |secrets| {
+                    secrets.delete_all(&gone)
+                });
+        deleted.await.unwrap().unwrap();
+        snapshot
+    }
+
+    /// Change the connector `id` in the file of the ones in no plugin, and
+    /// give them to the manager again.
+    async fn edit(
+        &self,
+        id: &str,
+        change: impl FnOnce(&RealmRef, &'static MemoryStore, &mut ConnectorsFile),
+    ) -> Snapshot {
+        let realm = self.active.lock().unwrap().clone().unwrap();
+        let mut file = store::load(&realm.dir);
+        change(&realm, self.vault, &mut file);
+        store::save_one(&realm.dir, id, &file).unwrap();
+        self.manager.supply(&realm, Scope::Own, file).await;
+        self.all().await
     }
 
     pub(crate) async fn change(&self, change: Change) -> Snapshot {
-        self.manager.change(change).await.unwrap()
+        self.manager.change(change).await.unwrap();
+        self.all().await
     }
 
     pub(crate) fn sign_out(&self) {
@@ -147,8 +209,10 @@ impl Harness {
 
     /// The connectors of every set.
     pub(crate) async fn all(&self) -> Snapshot {
-        let state = self.manager.inner.state.lock().await;
-        snapshot_of(&state, &state.file)
+        let file = self.manager.inner.state.lock().await.file.clone();
+        Snapshot {
+            connectors: self.manager.views(&file).await,
+        }
     }
 
     /// Poll the snapshot until `done` holds (5 s at most).
@@ -181,13 +245,6 @@ pub(crate) fn bearer(name: &str, url: &str, token: &str) -> Draft {
     }
 }
 
-fn saved_id(outcome: &SaveOutcome) -> String {
-    match outcome {
-        SaveOutcome::Saved { id, .. } => id.clone(),
-        other => panic!("not saved: {other:?}"),
-    }
-}
-
 fn status_of(snapshot: &Snapshot, index: usize) -> Option<Status> {
     snapshot.connectors.get(index).map(|c| c.status.clone())
 }
@@ -202,101 +259,25 @@ fn backoff_doubles_up_to_the_cap() {
 }
 
 #[test]
-fn saving_a_reachable_connector_turns_it_on_and_lists_its_tools() {
+fn a_connector_that_is_on_connects_and_lists_its_tools() {
     let server =
         MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["search", "fetch"]));
     let h = Harness::new();
     run(async {
-        let outcome = h.save(draft("Docs", &server.url), false).await;
-        let SaveOutcome::Saved { test, .. } = &outcome else {
-            panic!("not saved: {outcome:?}");
-        };
-        let TestResult::Connected { tools } = test else {
-            panic!("not connected: {test:?}");
-        };
-        assert_eq!(tools.len(), 2);
-
+        h.add(draft("Docs", &server.url)).await;
         let snapshot = h
             .wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         let card = &snapshot.connectors[0];
-        assert!(card.enabled && card.owner);
+        assert!(card.enabled);
         assert_eq!(card.origin, Origin::Mine);
         assert_eq!(card.tools.len(), 2);
-        assert_eq!(snapshot.enabled_tools, 2);
-        assert_eq!(snapshot.tool_warning_limit, TOOL_WARNING_LIMIT);
+        assert_eq!(snapshot.enabled_tools(), 2);
         assert!(h.notified.load(Ordering::SeqCst) > 0);
 
         let stored = store::load(h.realm_a.path());
         assert_eq!(stored.connectors.len(), 1);
         assert!(stored.prefs[&card.id].enabled);
-    });
-}
-
-#[test]
-fn a_saved_connector_starts_on() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["search"]));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        let snapshot = h
-            .wait_for(|s| status_of(s, 0) == Some(Status::Connected))
-            .await;
-        assert!(snapshot.connectors[0].enabled);
-        let stored = store::load(h.realm_a.path());
-        assert!(stored.prefs[&id].enabled);
-        assert!(stored.prefs[&id].disabled_tools.is_empty());
-    });
-}
-
-#[test]
-fn invalid_drafts_come_back_as_field_errors() {
-    let h = Harness::new();
-    run(async {
-        let outcome = h.save(draft("", "http://example.com"), false).await;
-        let SaveOutcome::Invalid { errors } = outcome else {
-            panic!("expected errors");
-        };
-        let fields: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
-        assert_eq!(fields, vec!["name", "url"]);
-        assert!(h.manager.snapshot().await.connectors.is_empty());
-    });
-}
-
-#[test]
-fn a_failed_test_saves_nothing_and_save_anyway_stores_it() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    server.set_down(true);
-    let url = server.url.clone();
-    let h = Harness::new();
-    run(async {
-        let outcome = h.save(draft("Down", &url), false).await;
-        assert_eq!(
-            outcome,
-            SaveOutcome::NotSaved {
-                test: TestResult::Failed {
-                    reason: FailReason::Unreachable
-                }
-            }
-        );
-        assert!(h.manager.snapshot().await.connectors.is_empty());
-        assert!(!h.realm_a.path().join("connectors.json").exists());
-
-        let outcome = h.save(draft("Down", &url), true).await;
-        assert!(matches!(
-            outcome,
-            SaveOutcome::Saved {
-                test: TestResult::Skipped,
-                ..
-            }
-        ));
-        h.wait_for(|s| {
-            status_of(s, 0)
-                == Some(Status::Error {
-                    reason: FailReason::Unreachable,
-                })
-        })
-        .await;
     });
 }
 
@@ -307,7 +288,7 @@ fn an_unreachable_server_recovers_when_it_comes_back() {
     let url = server.url.clone();
     let h = Harness::new();
     run(async {
-        h.save(draft("Later", &url), true).await;
+        h.add(draft("Later", &url)).await;
         h.wait_for(|s| {
             status_of(s, 0)
                 == Some(Status::Error {
@@ -332,14 +313,7 @@ fn automatic_auth_reports_needs_authorization() {
             auth: AuthKind::Automatic,
             ..draft("OAuth", &server.url)
         };
-        let outcome = h.save(automatic, false).await;
-        assert!(matches!(
-            outcome,
-            SaveOutcome::Saved {
-                test: TestResult::NeedsAuthorization,
-                ..
-            }
-        ));
+        h.add(automatic).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
             .await;
         assert!(h.browser.opened().is_empty());
@@ -353,7 +327,7 @@ fn secrets_go_to_the_vault_under_the_realm_and_never_to_the_file() {
     );
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "s3cret"), false).await);
+        let id = h.add(bearer("Api", &server.url, "s3cret")).await;
         assert_eq!(
             h.vault
                 .get(&format!("connector:realmA:{id}:bearer"))
@@ -369,38 +343,18 @@ fn secrets_go_to_the_vault_under_the_realm_and_never_to_the_file() {
 }
 
 #[test]
-fn a_wrong_token_is_reported_and_not_saved() {
-    let server = MockServer::start(
-        MockConfig::new(MockMode::Streamable).require("authorization", "Bearer right"),
-    );
-    let h = Harness::new();
-    run(async {
-        assert_eq!(
-            h.save(bearer("Api", &server.url, "wrong"), false).await,
-            SaveOutcome::NotSaved {
-                test: TestResult::Failed {
-                    reason: FailReason::CredentialsRejected
-                }
-            }
-        );
-        assert!(h.vault.is_empty());
-    });
-}
-
-#[test]
 fn another_account_sees_only_its_own_connectors() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable));
     let h = Harness::new();
     run(async {
-        h.save(draft("Mine", &server.url), false).await;
+        h.add(draft("Mine", &server.url)).await;
         h.use_realm_b();
         h.manager.sync().await;
-        assert!(h.manager.snapshot().await.connectors.is_empty());
-        let outcome = h.save(draft("Mine", &server.url), false).await;
-        assert!(matches!(outcome, SaveOutcome::Saved { .. }));
+        assert!(h.all().await.connectors.is_empty());
+        h.add(draft("Mine", &server.url)).await;
         h.use_realm_a();
         h.manager.sync().await;
-        assert_eq!(h.manager.snapshot().await.connectors.len(), 1);
+        assert_eq!(h.all().await.connectors.len(), 1);
     });
 }
 
@@ -411,7 +365,7 @@ fn after_a_vault_reset_connectors_stay_but_need_credentials() {
     );
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
+        let id = h.add(bearer("Api", &server.url, "tok")).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         h.vault.clear();
@@ -435,7 +389,7 @@ fn sign_out_forgets_the_credentials_and_keeps_the_connector() {
     );
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
+        let id = h.add(bearer("Api", &server.url, "tok")).await;
         h.change(Change::SignOut { id }).await;
         assert!(h.vault.is_empty());
         h.wait_for(|s| {
@@ -449,49 +403,12 @@ fn sign_out_forgets_the_credentials_and_keeps_the_connector() {
 }
 
 #[test]
-fn editing_with_a_blank_token_keeps_the_stored_one() {
-    let server = MockServer::start(
-        MockConfig::new(MockMode::Streamable).require("authorization", "Bearer tok"),
-    );
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
-        let edit = Draft {
-            id: Some(id.clone()),
-            bearer: None,
-            ..bearer("Api renamed", &server.url, "")
-        };
-        let outcome = h.save(edit, false).await;
-        assert_eq!(saved_id(&outcome), id);
-        let snapshot = h
-            .wait_for(|s| status_of(s, 0) == Some(Status::Connected))
-            .await;
-        assert_eq!(snapshot.connectors[0].name, "Api renamed");
-    });
-}
-
-#[test]
-fn delete_removes_the_connector_and_its_secrets() {
-    let server = MockServer::start(
-        MockConfig::new(MockMode::Streamable).require("authorization", "Bearer tok"),
-    );
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
-        let snapshot = h.change(Change::Delete { id }).await;
-        assert!(snapshot.connectors.is_empty());
-        assert!(h.vault.is_empty());
-        assert!(store::load(h.realm_a.path()).connectors.is_empty());
-    });
-}
-
-#[test]
 fn switches_are_stored_in_the_realm() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["a", "b"]));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.wait_for(|s| s.enabled_tools == 2).await;
+        let id = h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 2).await;
         let snapshot = h
             .change(Change::SetTool {
                 id: id.clone(),
@@ -499,7 +416,7 @@ fn switches_are_stored_in_the_realm() {
                 enabled: false,
             })
             .await;
-        assert_eq!(snapshot.enabled_tools, 1);
+        assert_eq!(snapshot.enabled_tools(), 1);
         assert!(!snapshot.connectors[0].tools[0].enabled);
         let stored = store::load(h.realm_a.path());
         assert!(stored.prefs[&id].disabled_tools.contains("a"));
@@ -511,19 +428,14 @@ fn turning_a_connector_off_ends_its_session() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        let id = h.add(draft("Docs", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
-        let snapshot = h
-            .change(Change::SetEnabled {
-                id: id.clone(),
-                enabled: false,
-            })
-            .await;
+        let snapshot = h.set_enabled(&id, false).await;
         assert_eq!(status_of(&snapshot, 0), Some(Status::Off));
         assert!(!snapshot.connectors[0].tools.is_empty(), "the tools it had");
-        assert_eq!(snapshot.enabled_tools, 0);
-        h.change(Change::SetEnabled { id, enabled: true }).await;
+        assert_eq!(snapshot.enabled_tools(), 0);
+        h.set_enabled(&id, true).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
     });
@@ -534,12 +446,12 @@ fn refresh_lists_the_tools_again() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["a"]));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        let id = h.add(draft("Docs", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         server.set_tools(&["a", "b", "c"]);
         h.change(Change::RefreshTools { id }).await;
-        h.wait_for(|s| s.enabled_tools == 3).await;
+        h.wait_for(|s| s.enabled_tools() == 3).await;
     });
 }
 
@@ -548,12 +460,12 @@ fn a_tools_list_changed_notification_refreshes_the_tools() {
     let server = MockServer::start(MockConfig::new(MockMode::LegacySse).tools(&["a"]));
     let h = Harness::new();
     run(async {
-        h.save(draft("Legacy", &server.sse_url()), false).await;
-        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected) && s.enabled_tools == 1)
+        h.add(draft("Legacy", &server.sse_url())).await;
+        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected) && s.enabled_tools() == 1)
             .await;
         server.set_tools(&["a", "b"]);
         server.notify_tools_changed();
-        h.wait_for(|s| s.enabled_tools == 2).await;
+        h.wait_for(|s| s.enabled_tools() == 2).await;
     });
 }
 
@@ -563,13 +475,10 @@ fn signed_out_there_is_nothing_to_manage() {
     *h.active.lock().unwrap() = None;
     run(async {
         h.manager.sync().await;
-        assert!(h.manager.snapshot().await.connectors.is_empty());
+        assert!(h.all().await.connectors.is_empty());
         assert!(
             h.manager
-                .save(SaveRequest {
-                    draft: draft("Docs", "https://a.test"),
-                    force: true,
-                })
+                .change(Change::Reconnect { id: "docs".into() })
                 .await
                 .is_err()
         );
@@ -577,7 +486,7 @@ fn signed_out_there_is_nothing_to_manage() {
 }
 
 /// Poll `done` for up to 5 s.
-async fn eventually(done: impl Fn() -> bool) {
+pub(crate) async fn eventually(done: impl Fn() -> bool) {
     for _ in 0..250 {
         if done() {
             return;
@@ -585,88 +494,6 @@ async fn eventually(done: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("condition never held");
-}
-
-#[test]
-fn editing_to_a_new_origin_needs_the_secrets_again_and_never_sends_the_old_ones() {
-    let first = MockServer::start(
-        MockConfig::new(MockMode::Streamable).require("authorization", "Bearer old"),
-    );
-    let second = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(bearer("Api", &first.url, "old"), false).await);
-        for force in [false, true] {
-            let moved = Draft {
-                id: Some(id.clone()),
-                bearer: None,
-                ..bearer("Api", &second.url, "")
-            };
-            let SaveOutcome::Invalid { errors } = h.save(moved, force).await else {
-                panic!("a blank token was accepted for a new origin");
-            };
-            assert_eq!(errors[0].field, "bearer");
-            assert_eq!(errors[0].code, "required");
-        }
-        assert!(second.header_values("authorization").is_empty());
-
-        let moved = Draft {
-            id: Some(id.clone()),
-            ..bearer("Api", &second.url, "new")
-        };
-        assert_eq!(saved_id(&h.save(moved, false).await), id);
-        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
-            .await;
-        assert!(
-            second
-                .header_values("authorization")
-                .iter()
-                .all(|v| v == "Bearer new")
-        );
-        assert_eq!(
-            h.vault
-                .get(&format!("connector:realmA:{id}:bearer"))
-                .unwrap()
-                .as_deref(),
-            Some("new")
-        );
-    });
-}
-
-#[test]
-fn editing_a_connector_that_is_off_keeps_it_off() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.change(Change::SetEnabled {
-            id: id.clone(),
-            enabled: false,
-        })
-        .await;
-        // Requests the stopped session had already sent may still arrive.
-        let mut before = server.posts_to("/mcp");
-        loop {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let now = server.posts_to("/mcp");
-            if now == before {
-                break;
-            }
-            before = now;
-        }
-        let edit = Draft {
-            id: Some(id.clone()),
-            ..draft("Docs renamed", &server.url)
-        };
-        assert_eq!(saved_id(&h.save(edit, true).await), id);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let snapshot = h.manager.snapshot().await;
-        assert_eq!(snapshot.connectors[0].name, "Docs renamed");
-        assert!(!snapshot.connectors[0].enabled);
-        assert_eq!(status_of(&snapshot, 0), Some(Status::Off));
-        assert!(!store::load(h.realm_a.path()).prefs[&id].enabled);
-        assert_eq!(server.posts_to("/mcp"), before);
-    });
 }
 
 #[cfg(unix)]
@@ -679,27 +506,27 @@ fn a_failed_write_changes_nothing() {
     );
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
+        let id = h.add(bearer("Api", &server.url, "tok")).await;
+        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
+            .await;
+        let before = h.offer().await.tools.len();
+        assert!(before > 0);
         let dir = h.realm_a.path();
         let stored = std::fs::read_to_string(dir.join("connectors.json")).unwrap();
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-        let off = Change::SetEnabled {
+        let off = Change::SetTool {
             id: id.clone(),
+            tool: "echo".into(),
             enabled: false,
         };
         assert!(h.manager.change(off).await.is_err());
-        assert!(
-            h.manager
-                .change(Change::Delete { id: id.clone() })
-                .await
-                .is_err()
-        );
-        let snapshot = h.manager.snapshot().await;
+        let snapshot = h.all().await;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(snapshot.connectors.len(), 1);
-        assert!(snapshot.connectors[0].enabled);
+        assert!(snapshot.connectors[0].tools.iter().all(|tool| tool.enabled));
+        assert_eq!(h.offer().await.tools.len(), before);
         assert_eq!(
             std::fs::read_to_string(dir.join("connectors.json")).unwrap(),
             stored
@@ -713,140 +540,32 @@ fn a_failed_write_changes_nothing() {
     });
 }
 
-#[cfg(unix)]
-#[test]
-fn a_failed_write_after_an_edit_never_sends_the_new_token_to_the_old_server() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let first = MockServer::start(
-        MockConfig::new(MockMode::Streamable).require("authorization", "Bearer old"),
-    );
-    let second = MockServer::start(MockConfig::new(MockMode::Streamable));
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(bearer("Api", &first.url, "old"), false).await);
-        h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
-            .await;
-        let dir = h.realm_a.path();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-
-        let moved = Draft {
-            id: Some(id.clone()),
-            ..bearer("Api", &second.url, "new")
-        };
-        let saved = h
-            .manager
-            .save(SaveRequest {
-                draft: moved,
-                force: false,
-            })
-            .await;
-        let snapshot = h
-            .wait_for(|s| {
-                status_of(s, 0)
-                    == Some(Status::Error {
-                        reason: FailReason::MissingCredentials,
-                    })
-            })
-            .await;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        assert!(saved.is_err());
-        assert_eq!(snapshot.connectors[0].url, first.url);
-        assert!(
-            first
-                .header_values("authorization")
-                .iter()
-                .all(|v| v == "Bearer old")
-        );
-        assert!(
-            h.vault
-                .get(&format!("connector:realmA:{id}:bearer"))
-                .unwrap()
-                .is_none()
-        );
-    });
-}
-
-#[test]
-fn an_edit_of_a_connector_deleted_meanwhile_is_not_found() {
-    let server = MockServer::start(
-        MockConfig::new(MockMode::Streamable)
-            .require("authorization", "Bearer tok")
-            .delay_lists(400),
-    );
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
-        let edit = Draft {
-            id: Some(id.clone()),
-            ..bearer("Api renamed", &server.url, "tok")
-        };
-        let editing = h.manager.save(SaveRequest {
-            draft: edit,
-            force: false,
-        });
-        let deleting = async {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            h.manager.change(Change::Delete { id: id.clone() }).await
-        };
-        let (edited, deleted) = tokio::join!(editing, deleting);
-        assert!(deleted.is_ok());
-        assert_eq!(edited.err().as_deref(), Some(NOT_FOUND));
-        assert!(h.manager.snapshot().await.connectors.is_empty());
-        assert!(store::load(h.realm_a.path()).connectors.is_empty());
-        assert!(h.vault.is_empty());
-    });
-}
-
-#[test]
-fn two_saves_with_the_same_name_store_one_connector() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable).delay_lists(200));
-    let h = Harness::new();
-    run(async {
-        let (a, b) = tokio::join!(
-            h.save(draft("Docs", &server.url), false),
-            h.save(draft("docs", &server.url), false)
-        );
-        let saved = [&a, &b]
-            .iter()
-            .filter(|o| matches!(o, SaveOutcome::Saved { .. }))
-            .count();
-        assert_eq!(saved, 1, "{a:?} {b:?}");
-        assert!([&a, &b].iter().any(|o| matches!(
-            o,
-            SaveOutcome::Invalid { errors } if errors[0].code == "taken"
-        )));
-        assert_eq!(store::load(h.realm_a.path()).connectors.len(), 1);
-    });
-}
-
 #[test]
 fn a_hanging_tools_changed_refresh_does_not_keep_the_session_alive() {
-    let server = MockServer::start(MockConfig::new(MockMode::LegacySse).hang_lists_after(2));
+    let server = MockServer::start(MockConfig::new(MockMode::LegacySse).hang_lists_after(1));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Legacy", &server.sse_url()), false).await);
+        let id = h.add(draft("Legacy", &server.sse_url())).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         server.notify_tools_changed();
-        eventually(|| server.lists() == 3).await;
-        h.change(Change::SetEnabled { id, enabled: false }).await;
-        eventually(|| server.streams_closed() == 2).await;
+        eventually(|| server.lists() == 2).await;
+        h.set_enabled(&id, false).await;
+        eventually(|| server.streams_closed() == 1).await;
     });
 }
 
 #[test]
 fn a_hanging_refresh_does_not_keep_the_session_alive() {
-    let server = MockServer::start(MockConfig::new(MockMode::Streamable).hang_lists_after(2));
+    let server = MockServer::start(MockConfig::new(MockMode::Streamable).hang_lists_after(1));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        let id = h.add(draft("Docs", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         h.change(Change::RefreshTools { id: id.clone() }).await;
-        eventually(|| server.lists() == 3).await;
-        h.change(Change::SetEnabled { id, enabled: false }).await;
+        eventually(|| server.lists() == 2).await;
+        h.set_enabled(&id, false).await;
         eventually(|| server.abandoned() == 1).await;
     });
 }
@@ -856,7 +575,7 @@ fn a_stateless_server_that_went_away_is_noticed_on_refresh() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
+        let id = h.add(draft("Docs", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         server.set_down(true);
@@ -883,13 +602,7 @@ fn authorization_asked_on_tools_list_is_not_retried() {
             auth: AuthKind::Automatic,
             ..draft("OAuth", &server.url)
         };
-        assert!(matches!(
-            h.save(automatic, false).await,
-            SaveOutcome::Saved {
-                test: TestResult::NeedsAuthorization,
-                ..
-            }
-        ));
+        h.add(automatic).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
             .await;
         let lists = server.lists();
@@ -903,13 +616,13 @@ fn signing_out_of_the_app_ends_every_session() {
     let server = MockServer::start(MockConfig::new(MockMode::LegacySse));
     let h = Harness::new();
     run(async {
-        h.save(draft("Legacy", &server.sse_url()), false).await;
+        h.add(draft("Legacy", &server.sse_url())).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         h.sign_out();
         h.manager.sync().await;
-        assert!(h.manager.snapshot().await.connectors.is_empty());
-        eventually(|| server.streams_closed() == 2).await;
+        assert!(h.all().await.connectors.is_empty());
+        eventually(|| server.streams_closed() == 1).await;
     });
 }
 
@@ -918,15 +631,7 @@ fn without_an_http_client_nothing_connects() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable));
     let h = Harness::with_http(None);
     run(async {
-        assert_eq!(
-            h.save(draft("Docs", &server.url), false).await,
-            SaveOutcome::NotSaved {
-                test: TestResult::Failed {
-                    reason: FailReason::Other
-                }
-            }
-        );
-        h.save(draft("Docs", &server.url), true).await;
+        h.add(draft("Docs", &server.url)).await;
         h.wait_for(|s| {
             status_of(s, 0)
                 == Some(Status::Error {
@@ -943,7 +648,7 @@ fn a_session_that_drops_at_once_backs_off_to_an_error() {
     let server = MockServer::start(MockConfig::new(MockMode::LegacySse).hang_up_after_lists());
     let h = Harness::new();
     run(async {
-        h.save(draft("Legacy", &server.sse_url()), true).await;
+        h.add(draft("Legacy", &server.sse_url())).await;
         h.wait_for(|s| {
             status_of(s, 0)
                 == Some(Status::Error {
@@ -962,7 +667,7 @@ fn an_unreadable_vault_is_retried_and_not_reported_as_missing_credentials() {
     );
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(bearer("Api", &server.url, "tok"), false).await);
+        let id = h.add(bearer("Api", &server.url, "tok")).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         h.vault.set_failing(true);
@@ -985,7 +690,7 @@ fn a_no_auth_challenge_disables_only_the_current_session_and_survives_reload() {
     let h = Harness::with_http(None);
     run(async {
         let draft = draft("Docs", "https://example.test/mcp");
-        let id = saved_id(&h.save(draft, true).await);
+        let id = h.add(draft).await;
         let inner = &h.manager.inner;
         let state = inner.state.lock().await;
         let def = state.file.connectors[0].clone();
@@ -993,19 +698,14 @@ fn a_no_auth_challenge_disables_only_the_current_session_and_survives_reload() {
         drop(state);
         h.change(Change::Reconnect { id: id.clone() }).await;
         inner.needs_authorization(&def, generation).await;
-        assert!(h.manager.snapshot().await.connectors[0].enabled);
+        assert!(h.all().await.connectors[0].enabled);
 
         let current = inner.state.lock().await.live[&id].generation;
         inner.needs_authorization(&def, current).await;
         assert!(!store::load(h.realm_a.path()).prefs[&id].enabled);
-        assert!(h.manager.reply_tools(None).await.unavailable.is_empty());
+        assert!(h.offer().await.unavailable.is_empty());
         h.reload_realm_a().await;
-        let snapshot = h
-            .change(Change::SetEnabled {
-                id: id.clone(),
-                enabled: true,
-            })
-            .await;
+        let snapshot = h.all().await;
         assert_eq!(status_of(&snapshot, 0), Some(Status::NeedsAuthorization));
         assert!(!snapshot.connectors[0].enabled);
         assert!(!inner.state.lock().await.live.contains_key(&id));
@@ -1022,18 +722,12 @@ fn a_no_auth_401_stays_off_across_reload_even_when_the_server_opens() {
     let h = Harness::new();
     run(async {
         let draft = draft("Locked", &server.url);
-        assert_eq!(
-            h.save(draft.clone(), false).await,
-            SaveOutcome::NotSaved {
-                test: TestResult::NeedsAuthorization
-            }
-        );
-        let id = saved_id(&h.save(draft.clone(), true).await);
+        let id = h.add(draft.clone()).await;
         let snapshot = h
             .wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
             .await;
         assert!(!snapshot.connectors[0].enabled);
-        assert!(h.manager.reply_tools(None).await.unavailable.is_empty());
+        assert!(h.offer().await.unavailable.is_empty());
 
         server.allow_anonymous();
         h.reload_realm_a().await;
@@ -1041,20 +735,11 @@ fn a_no_auth_401_stays_off_across_reload_even_when_the_server_opens() {
         assert_eq!(status_of(&snapshot, 0), Some(Status::NeedsAuthorization));
         assert!(!snapshot.connectors[0].enabled);
         assert!(!h.manager.inner.state.lock().await.live.contains_key(&id));
-        let offer = h.manager.reply_tools(None).await;
+        let offer = h.offer().await;
         assert!(
             offer.tools.is_empty() && offer.connecting.is_empty() && offer.unavailable.is_empty()
         );
         assert_eq!(server.lists(), 0);
-
-        let edited = Draft {
-            id: Some(id.clone()),
-            ..draft
-        };
-        assert_eq!(saved_id(&h.save(edited, false).await), id);
-        assert_eq!(status_of(&h.manager.snapshot().await, 0), Some(Status::Off));
-        h.change(Change::SetEnabled { id, enabled: true }).await;
-        h.wait_for(|s| s.enabled_tools == 1).await;
     });
 }
 
@@ -1069,8 +754,8 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
     let pending = MockServer::start(MockConfig::new(MockMode::Streamable).hang_lists_after(0));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.wait_for(|s| s.enabled_tools == 3).await;
+        let id = h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 3).await;
         h.change(Change::SetTool {
             id: id.clone(),
             tool: "hidden".into(),
@@ -1081,11 +766,11 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
             auth: AuthKind::Automatic,
             ..draft("Locked", &down.url)
         };
-        h.save(automatic, true).await;
+        h.add(automatic).await;
         h.wait_for(|s| status_of(s, 1) == Some(Status::NeedsAuthorization))
             .await;
 
-        let offer = h.manager.reply_tools(None).await;
+        let offer = h.offer().await;
         let names: Vec<&str> = offer.tools.iter().map(|t| t.tool.name.as_ref()).collect();
         assert_eq!(names, ["search", "delete_all"]);
         assert!(
@@ -1107,10 +792,10 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
         assert_eq!(risk("search").await, Some(Risk::ConnectorWrite));
         assert_eq!(risk("nope").await, None);
 
-        h.save(draft("Pending", &pending.url), true).await;
+        h.add(draft("Pending", &pending.url)).await;
         h.wait_for(|s| status_of(s, 2) == Some(Status::Connecting))
             .await;
-        assert_eq!(h.manager.reply_tools(None).await.connecting, ["Pending"]);
+        assert_eq!(h.offer().await.connecting, ["Pending"]);
     });
 }
 
@@ -1121,8 +806,8 @@ fn tool_calls_reach_the_server_and_errors_come_back() {
     );
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.wait_for(|s| s.enabled_tools == 4).await;
+        let id = h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 4).await;
         let timeout = Duration::from_secs(5);
         let mut arguments = rmcp::model::JsonObject::new();
         arguments.insert("q".into(), "hello".into());
@@ -1168,11 +853,7 @@ fn tool_calls_reach_the_server_and_errors_come_back() {
             .await;
         assert_eq!(off, Err(CallError::Unavailable));
 
-        h.change(Change::SetEnabled {
-            id: id.clone(),
-            enabled: false,
-        })
-        .await;
+        h.set_enabled(&id, false).await;
         let disabled = h
             .manager
             .call_tool(&id, "echo", Default::default(), timeout)
@@ -1187,8 +868,8 @@ fn turning_a_connector_off_lets_a_call_end_and_refuses_the_next() {
     let server = MockServer::start(config);
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.wait_for(|s| s.enabled_tools == 1).await;
+        let id = h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 1).await;
         let timeout = Duration::from_secs(10);
         let call = || {
             h.manager
@@ -1198,11 +879,7 @@ fn turning_a_connector_off_lets_a_call_end_and_refuses_the_next() {
             while server.received("tools/call") == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            let change = Change::SetEnabled {
-                id: id.clone(),
-                enabled: false,
-            };
-            h.change(change).await;
+            h.set_enabled(&id, false).await;
             let next = call().await;
             tokio::time::sleep(Duration::from_millis(100)).await;
             server.release();
@@ -1221,8 +898,8 @@ fn deleting_a_connector_or_leaving_its_account_cuts_its_calls() {
         let server = MockServer::start(config);
         let h = Harness::new();
         run(async {
-            let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-            h.wait_for(|s| s.enabled_tools == 1).await;
+            let id = h.add(draft("Docs", &server.url)).await;
+            h.wait_for(|s| s.enabled_tools() == 1).await;
             let timeout = Duration::from_secs(10);
             let call = h
                 .manager
@@ -1232,11 +909,10 @@ fn deleting_a_connector_or_leaving_its_account_cuts_its_calls() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 if off {
-                    let (id, enabled) = (id.clone(), false);
-                    h.change(Change::SetEnabled { id, enabled }).await;
+                    h.set_enabled(&id, false).await;
                 }
                 if deleted {
-                    h.change(Change::Delete { id: id.clone() }).await;
+                    h.remove(&id).await;
                 } else {
                     h.use_realm_b();
                     h.manager.sync().await;
@@ -1254,8 +930,8 @@ fn the_account_left_stops_before_the_new_one_is_ready() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["held"]));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.wait_for(|s| s.enabled_tools == 1).await;
+        let id = h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 1).await;
         let (started, starts) = std::sync::mpsc::channel();
         let (go, gone) = std::sync::mpsc::channel::<()>();
         let gone = StdMutex::new(gone);
@@ -1289,8 +965,8 @@ fn a_dropped_call_is_cancelled_on_the_server() {
     let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["slow"]));
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Docs", &server.url), false).await);
-        h.wait_for(|s| s.enabled_tools == 1).await;
+        let id = h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 1).await;
         let call = h
             .manager
             .call_tool(&id, "slow", Default::default(), Duration::from_secs(30));

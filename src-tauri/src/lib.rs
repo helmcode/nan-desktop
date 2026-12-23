@@ -28,7 +28,7 @@ mod chat_store;
 // Older attachments of long conversations: references and read_attachment.
 mod compaction;
 mod conn_test;
-// MCP connectors (issue #99): Settings → Connectors and their sessions.
+// MCP connectors (issue #99): the services of the plugins and their sessions.
 pub mod connectors;
 mod context;
 // Credential vault: one encrypted file, one master key (round 5).
@@ -309,7 +309,7 @@ pub fn run() {
         .manage(chat::ChatState::default())
         .manage(subagents::SubagentState::default())
         .manage(attachments::AttachmentsState::default())
-        .manage(skills::install::drafts::Registry::default())
+        .manage(skills::chat::Registry::default())
         .manage(image_edit::EditDropState::default())
         .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
@@ -461,20 +461,7 @@ pub fn run() {
             memory::memory_settings_get,
             memory::memory_set_mode,
             memory::memory_sync,
-            skills::skills_list,
-            skills::scope::skills_project_list,
-            skills::scope::skills_project_approve,
-            skills::skills_unreadable,
-            skills::skills_create,
-            skills::skills_update,
-            skills::skills_delete,
-            skills::skills_bundle,
-            skills::install::drafts::chat::skills_chat_candidates,
-            skills::install::drafts::skills_prepare_install,
-            skills::install::drafts::skills_confirm_install,
-            skills::install::drafts::skills_discard_install,
-            skills::import::skills_add_files,
-            skills::import::skills_remove_file,
+            skills::chat::skills_chat_candidates,
             skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
             skills_team::skills_team_parse_draft,
@@ -557,8 +544,6 @@ pub fn run() {
             // Browser extension UX (F5).
             tools::tools_set_browser_backend,
             // MCP connectors (issue #99).
-            connectors::commands::connectors_list,
-            connectors::commands::connectors_save,
             connectors::commands::connectors_change,
             connectors::commands::connectors_authorize,
             connectors::commands::connectors_authorize_cancel,

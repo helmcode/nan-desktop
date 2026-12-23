@@ -456,6 +456,68 @@ fn a_reply_loads_only_what_is_still_approved() {
 }
 
 #[test]
+fn a_subagent_loads_a_project_skill_only_while_its_chat_can() {
+    use crate::subagents::{SkillRun, SubagentState, agents::SkillMode};
+    use crate::tools::ToolsState;
+    use tauri::async_runtime::block_on;
+
+    let f = Fixture::new();
+    f.approve(&f.base.place(), "Web", "deploy");
+    let chat = f.in_project();
+    let scope = chat.scope.clone().unwrap();
+    let reply = f.skills(&chat, None);
+    let (state, tools) = (SubagentState::default(), ToolsState::default());
+    let selected = scope.grant_id.clone().map(|id| vec![id]);
+    tools.set_conversation_scope(1, selected.clone());
+    state.set_scope(1, Some(scope.clone()));
+    let auto = std::sync::Arc::new(reply.child(None));
+    let loader = SkillRun {
+        state: &state,
+        tools: &tools,
+        conversation_id: 1,
+        realm_dir: f.realm(),
+        profile_id: PROFILE,
+        reply: &auto,
+        active: || true,
+    };
+    let explicit = std::sync::Arc::new(reply.child(Some("deploy")));
+    let paired = SkillRun {
+        reply: &explicit,
+        ..loader
+    };
+    let mode = SkillMode::With("deploy".into());
+    let labels = r#"{"key":"deploy","file":"references/labels.md"}"#;
+    let load = |args: &str| block_on(loader.load_skill(args));
+    let run = || block_on(paired.first_messages("system", "verify", &mode));
+
+    let first = block_on(loader.first_messages("system", "verify", &SkillMode::Auto)).unwrap();
+    assert!(!first[1].to_string().contains("Do deploy."));
+    assert!(load(r#"{"key":"deploy"}"#).contains("Do deploy."));
+    assert!(load(labels).contains("# Labels"));
+    assert!(run().unwrap()[1].to_string().contains("Do deploy."));
+    assert!(!reply.is_loaded("deploy"));
+
+    let other = Scope {
+        project_id: "other".into(),
+        ..scope.clone()
+    };
+    state.set_scope(1, Some(other));
+    assert_eq!(load(labels), GONE);
+    assert!(run().is_err());
+    state.set_scope(1, Some(scope));
+    tools.set_conversation_scope(1, Some(Vec::new()));
+    assert_eq!(load(labels), GONE);
+    assert!(run().is_err());
+    tools.set_conversation_scope(1, selected);
+    assert!(load(labels).contains("# Labels"));
+
+    // The app no longer has access to the folder.
+    let grants = crate::tools::grants::default_store();
+    crate::tools::grants::save(f.realm(), &grants).unwrap();
+    assert_eq!(load(labels), UNREADABLE);
+}
+
+#[test]
 fn a_new_project_plugin_adds_nothing_to_a_reply() {
     let f = Fixture::new();
     install(&f.app(), "Web", "triage");

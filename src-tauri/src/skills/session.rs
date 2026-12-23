@@ -11,14 +11,12 @@
 //! out of that reply.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::catalog::Catalog;
 use super::context::ActiveSkill;
-use super::skills_dir_in;
 
 /// The most bytes the recorded skill blocks of one request take together.
 pub const RECORDED_BUDGET_BYTES: usize = 64 * 1024;
@@ -212,63 +210,6 @@ impl ReplySkills {
             }
         }
         child
-    }
-
-    /// Recheck a manual project selection against this reply's approved
-    /// snapshot. A change between send and prompt construction invalidates it.
-    pub fn build_scoped(
-        realm_dir: &Path,
-        conn: &Connection,
-        profile_id: &str,
-        conversation_id: i64,
-        forced: Option<ActiveSkill>,
-        scope: Option<super::scope::Scope>,
-    ) -> Self {
-        let Some(scope) = scope else {
-            return Self::build(realm_dir, conn, profile_id, conversation_id, forced);
-        };
-        let rows = scope.try_approved(realm_dir, profile_id);
-        let project_failed = rows.is_err();
-        let approved = rows.unwrap_or_default();
-        let forced = forced.and_then(|picked| {
-            if !picked.is_project() {
-                return Some(picked);
-            }
-            approved
-                .iter()
-                .find(|candidate| candidate.skill.skill.id == picked.skill.id)
-                .map(|candidate| candidate.skill.clone())
-        });
-        let team_dir = super::catalog::team_dir(realm_dir, profile_id);
-        let mut catalog = Catalog::build_in(
-            &skills_dir_in(realm_dir),
-            team_dir.as_deref(),
-            Some(&scope.project_id),
-        )
-        .with_project(approved, forced.as_ref());
-        catalog.project_failed = project_failed;
-        Self {
-            scope: Some(scope),
-            ..Self::from_catalog(catalog, conn, conversation_id, forced)
-        }
-    }
-
-    /// Build the reply's skills from the stores.
-    pub fn build(
-        realm_dir: &Path,
-        conn: &Connection,
-        profile_id: &str,
-        conversation_id: i64,
-        forced: Option<ActiveSkill>,
-    ) -> Self {
-        let team_dir = super::catalog::team_dir(realm_dir, profile_id);
-        let catalog = Catalog::build(&skills_dir_in(realm_dir), team_dir.as_deref());
-        Self::from_catalog(
-            catalog,
-            conn,
-            conversation_id,
-            forced.filter(|p| !p.is_project()),
-        )
     }
 
     /// The picked skill takes its catalog key. A recorded skill is resolved
@@ -502,17 +443,6 @@ mod tests {
             assert!(reply.recorded.is_empty());
             assert!(keys(&conn, 1).is_empty());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn stale_manual_project_picks_are_discarded_before_building_context()
-    -> Result<(), std::io::Error> {
-        let dir = tempfile::tempdir()?;
-        let conn = conn_with(&[1]);
-        let picked = candidate("project:aa", "weekly", true, false).skill;
-        let reply = ReplySkills::build_scoped(dir.path(), &conn, "nan", 1, Some(picked), None);
-        assert!(reply.forced.is_none());
         Ok(())
     }
 

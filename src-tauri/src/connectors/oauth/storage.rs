@@ -47,18 +47,6 @@ pub fn generation(account: &str) -> u64 {
     *slot(account).lock_generation()
 }
 
-/// Move `account` to a new generation, deleting its tokens when `forget`.
-/// Writes still running for the old generation are dropped.
-pub fn invalidate(vault: &dyn Vault, account: &str, forget: bool) -> Result<(), CredError> {
-    let slot = slot(account);
-    let mut current = slot.lock_generation();
-    *current = next_generation();
-    if forget {
-        vault.delete(account)?;
-    }
-    Ok(())
-}
-
 /// Delete the vault accounts `tokens`, which move to a new generation, and
 /// `others` in one step: if the vault refuses, everything stays.
 pub fn forget(
@@ -327,12 +315,17 @@ mod tests {
         );
     }
 
+    /// Move `account` to a new generation, with its tokens as they are.
+    fn renew(account: &str) {
+        *slot(account).lock_generation() = next_generation();
+    }
+
     #[test]
     fn writes_for_an_older_generation_are_dropped() {
         let vault = vault();
         let account = "connector:r:stale:oauth";
         let before = generation(account);
-        invalidate(vault, account, false).unwrap();
+        renew(account);
         assert!(!commit(vault, account, before, &entry("http://a.test/mcp")).unwrap());
         assert!(vault.is_empty());
 
@@ -345,14 +338,14 @@ mod tests {
         .unwrap();
         let now = generation(account);
         let store = VaultCredentials::new(vault, account.into(), now, &entry("http://a.test/mcp"));
-        invalidate(vault, account, false).unwrap();
+        renew(account);
         assert!(run(store.load()).unwrap().is_none());
         let refreshed = StoredCredentials::new("app".into(), None, Vec::new(), Some(2));
         assert!(run(store.save(refreshed)).is_err());
         run(store.clear()).unwrap();
         assert!(!vault.is_empty());
 
-        invalidate(vault, account, true).unwrap();
+        forget(vault, [account.to_owned()].into(), &[]).unwrap();
         assert!(vault.is_empty());
     }
 

@@ -26,7 +26,7 @@ pub mod share;
 mod start;
 pub mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use serde::Serialize;
 

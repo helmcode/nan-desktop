@@ -14,9 +14,50 @@ mod share;
 mod start;
 mod store;
 
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
 use super::folder::Edit;
 use super::manifest::{ConnectorSpec, Manifest};
+use super::runtime::{Installed, ReplyPlugins};
+use super::store::{self as plugin_store, State};
 use crate::skills::BundleFile;
+use crate::skills::session::ReplySkills;
+use crate::skills::store::Quarantine;
+
+/// The folder of the only skill of the app's plugin `name`.
+pub fn app_skill_dir(realm: &Path, name: &str) -> PathBuf {
+    plugin_store::dir_in(realm)
+        .join(name)
+        .join("skills")
+        .join(name)
+}
+
+/// Add to the whole app a plugin whose only piece is the skill `name`, and
+/// give the id of the skill.
+pub fn install_skill(realm: &Path, name: &str, files: &[(&str, &str)]) -> String {
+    let mut edit = Edit::new(Manifest::new(name, None));
+    let files = files.iter().map(|(path, text)| file(path, text)).collect();
+    edit.set_skill(name, files);
+    let (id, none) = (plugin_store::new_id(), Quarantine::Paths(&[]));
+    let (root, state) = (plugin_store::dir_in(realm), State::new(1));
+    let plugin = plugin_store::create(&root, &id, name, &[], edit, state, none).unwrap();
+    plugin.sidecar.state.skills[name].id.clone()
+}
+
+/// The skills of a reply outside any project, with the one the user picked.
+pub fn app_skills(
+    realm: &Path,
+    conn: &Connection,
+    profile_id: &str,
+    conversation_id: i64,
+    picked: Option<&str>,
+) -> ReplySkills {
+    let plugins = ReplyPlugins::of(&Installed::app(realm), None);
+    let picked = picked.and_then(|id| plugins.pick(id));
+    plugins.skills(realm, conn, profile_id, conversation_id, picked, None)
+}
 
 fn file(path: &str, bytes: impl AsRef<[u8]>) -> BundleFile {
     BundleFile {

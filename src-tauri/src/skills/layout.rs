@@ -36,13 +36,6 @@ const ASSET_TEXT_EXTENSIONS: [&str; 3] = ["html", "css", "xml"];
 /// Binary extensions under `assets/`.
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
-/// The extensions the "Add files" picker offers: everything the form's
-/// reference picker does not already cover.
-pub const ADDABLE_EXTENSIONS: [&str; 17] = [
-    "py", "sh", "bash", "js", "mjs", "cjs", "ts", "sql", "csv", "html", "css", "xml", "png", "jpg",
-    "jpeg", "gif", "webp",
-];
-
 /// File names Windows cannot create, whatever the extension.
 pub const WINDOWS_RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -547,19 +540,6 @@ pub(crate) mod tests {
         assert_eq!(folder_for("Makefile"), None);
         assert_eq!(addable_folder("logo.svg"), None);
         assert_eq!(addable_folder("Makefile"), None);
-        for ext in ADDABLE_EXTENSIONS {
-            assert!(addable_folder(&format!("a.{ext}")).is_some(), "{ext}");
-        }
-        let known = TEXT_EXTENSIONS
-            .iter()
-            .chain(&SCRIPT_EXTENSIONS)
-            .chain(&ASSET_TEXT_EXTENSIONS)
-            .chain(&IMAGE_EXTENSIONS);
-        for ext in known {
-            if addable_folder(&format!("a.{ext}")).is_some() {
-                assert!(ADDABLE_EXTENSIONS.contains(ext), "{ext}");
-            }
-        }
     }
 
     #[test]

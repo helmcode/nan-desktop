@@ -372,8 +372,7 @@ fn stop_realm_tasks(app: &AppHandle) {
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();
-    app.state::<crate::skills::install::drafts::Registry>()
-        .clear();
+    app.state::<crate::skills::chat::Registry>().clear();
     if let Some(plugins) = app.try_state::<crate::plugins::editor::Plugins>() {
         plugins.forget_imports();
     }
@@ -966,7 +965,7 @@ mod tests {
     // surface the renderer can reach is checked after each login:
     //   * sidebar conversations + transcripts      (chat.db, conversation_list/messages_list)
     //   * memory tombstones                        (chat.db, memory_sync)
-    //   * local skills                             (skills/, skills_list)
+    //   * plugins                                  (plugins/, plugins_list)
     //   * org skills offline cache                 (skills-cache/<profile>, skills_team_cache_load)
     //   * folder grants + run_command switch       (tools.json, tools_grant_list/settings)
     //   * memory settings                          (memory.json, memory_settings_get)
@@ -1053,7 +1052,9 @@ mod tests {
         fn visible(dir: &Path) -> (Vec<String>, usize, usize, usize, usize) {
             let conn = chat_store::open_db(dir).unwrap();
             let tombstones = chat_store::list_tombstones(&conn, "nan").unwrap().len();
-            let skills = skills::list(&skills::skills_dir_in(dir)).unwrap().len();
+            let skills = skills::store::list_local(&skills::skills_dir_in(dir))
+                .unwrap()
+                .len();
             let team = skills_team::view(&skills_team::cache_dir_in(dir, "nan").unwrap())
                 .skills
                 .len();
@@ -1082,7 +1083,7 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            skills::create_at(
+            skills::store::create_local(
                 &root.join(skills::SKILLS_DIR),
                 &skills::SkillInput {
                     title: "A skill".into(),

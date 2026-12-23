@@ -2588,16 +2588,16 @@ mod tests {
         store_list(&dir, None, vec![meta(REMOTE, APPROVED, "v1")])?;
         adopt_in(&dir, wire(REMOTE, "Private."), Some(vec!["p".into()]))?;
         let picked = |project| TeamRead::of(Some(&dir), project).pick(REMOTE).is_some();
+        let listed = |project| {
+            let team = TeamRead::of(Some(&dir), project);
+            let catalog = Catalog::with_team(Vec::new(), &BTreeSet::new(), team);
+            catalog.listed_keys().len()
+        };
         assert!(picked(Some("p")));
-        assert_eq!(
-            Catalog::build_in(realm, Some(&dir), Some("p"))
-                .listed_keys()
-                .len(),
-            1
-        );
+        assert_eq!(listed(Some("p")), 1);
         assert!(!picked(Some("other")));
         assert!(!picked(None));
-        assert!(Catalog::build(realm, Some(&dir)).listed_keys().is_empty());
+        assert_eq!(listed(None), 0);
         Ok(())
     }
 

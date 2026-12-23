@@ -1,9 +1,9 @@
 //! Session-only proof of what the assistant wrote and presented. The renderer
 //! may select a recorded artifact, never authorize reading a path on its own.
-use super::{Registry, import, layout, manifest, store};
+use super::edit::from_import;
+use super::{BundleFile, SKILL_MD, blocking, import, layout, store};
 use crate::{
     chat_store::{self, Artifact, ArtifactKind},
-    skills::{BundleFile, SKILL_MD, blocking},
     tools::{ToolsState, Writes, show_files},
 };
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tauri::{AppHandle, Manager};
 
@@ -22,7 +22,16 @@ mod tests;
 const MAX_CARDS: usize = 24;
 const MAX_CHECKS_PER_TURN: usize = 6;
 type Fingerprints = BTreeMap<String, [u8; 32]>;
-pub(super) type Index = VecDeque<Arc<Proof>>;
+
+#[derive(Default)]
+struct State {
+    generation: u64,
+    chats: VecDeque<Arc<Proof>>,
+}
+
+/// The skills offered by the chats of the signed-in session.
+#[derive(Default)]
+pub(crate) struct Registry(Mutex<State>);
 
 #[derive(Clone)]
 pub(crate) struct Owner {
@@ -154,7 +163,7 @@ impl Turn {
             }
         }
         let files = read(&self.owner, tools, path, &writes)?;
-        let name = manifest(&files).ok()?.name;
+        let name = from_import(files.clone(), &[]).ok()?.name;
         let hashes = fingerprints(&files);
         if !inherited.is_empty() {
             let prior = previous?;
@@ -268,7 +277,7 @@ fn read(
     Some(files)
 }
 
-pub(super) struct Proof {
+struct Proof {
     owner: Owner,
     path: PathBuf,
     writes: Writes,
@@ -277,11 +286,11 @@ pub(super) struct Proof {
 }
 
 impl Proof {
-    pub(super) fn conversation(&self) -> i64 {
+    fn conversation(&self) -> i64 {
         self.owner.conversation_id
     }
 
-    pub(super) fn read(&self, tools: &ToolsState) -> Option<Vec<BundleFile>> {
+    fn read(&self, tools: &ToolsState) -> Option<Vec<BundleFile>> {
         if !self.owner.live() {
             return None;
         }
@@ -298,17 +307,23 @@ pub(crate) struct Card {
 }
 
 impl Registry {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forget every offer: the account changes. A check that was running
+    /// for the previous one is not stored.
+    pub(crate) fn clear(&self) {
+        let mut state = self.lock();
+        state.chats.clear();
+        state.generation = state.generation.wrapping_add(1);
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.lock().generation
     }
 
-    pub(super) fn find(
-        &self,
-        dir: &Path,
-        conversation: i64,
-        message: i64,
-        path: &str,
-    ) -> Option<Arc<Proof>> {
+    fn find(&self, dir: &Path, conversation: i64, message: i64, path: &str) -> Option<Arc<Proof>> {
         self.lock()
             .chats
             .iter()

@@ -20,7 +20,7 @@ fn the_client_announces_the_mcp_apps_extension() {
     let server = app_server();
     let h = Harness::new();
     run(async {
-        h.save(draft("Charts", &server.url), false).await;
+        h.add(draft("Charts", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
     });
@@ -36,10 +36,10 @@ fn app_only_tools_are_hidden_from_the_model_but_listed_for_the_view() {
     let server = app_server();
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Charts", &server.url), false).await);
+        let id = h.add(draft("Charts", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
-        let offer = h.manager.reply_tools(None).await;
+        let offer = h.offer().await;
         let names: Vec<&str> = offer.tools.iter().map(|t| t.tool.name.as_ref()).collect();
         assert_eq!(names, ["echo", "show_chart"]);
 
@@ -72,7 +72,7 @@ fn the_view_is_read_over_the_session_with_the_declared_policy() {
     let server = app_server();
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Charts", &server.url), false).await);
+        let id = h.add(draft("Charts", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         let timeout = Duration::from_secs(5);
@@ -91,11 +91,7 @@ fn the_view_is_read_over_the_session_with_the_declared_policy() {
         let missing = h.manager.read_resource(&id, "ui://other", timeout).await;
         assert!(matches!(missing, Err(CallError::Server(_))));
 
-        h.change(Change::SetEnabled {
-            id: id.clone(),
-            enabled: false,
-        })
-        .await;
+        h.set_enabled(&id, false).await;
         let off = h.manager.read_resource(&id, APP_URI, timeout).await;
         assert_eq!(off.err(), Some(CallError::Unavailable));
     });
@@ -106,7 +102,7 @@ fn the_recorder_keeps_the_raw_result_of_an_app_only_tool() {
     let server = app_server();
     let h = Harness::new();
     run(async {
-        let id = saved_id(&h.save(draft("Charts", &server.url), false).await);
+        let id = h.add(draft("Charts", &server.url)).await;
         h.wait_for(|s| status_of(s, 0) == Some(Status::Connected))
             .await;
         let slot = StdMutex::new(None);

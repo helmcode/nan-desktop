@@ -14,10 +14,10 @@ use serde::Deserialize;
 
 use super::catalog;
 use super::context::ActiveSkill;
+use super::layout;
 use super::session::{self, LoadRecord, ReplySkills};
 use super::store;
 use super::team as skills_team;
-use super::{layout, skills_dir_in};
 use crate::plugins::{PluginError, runtime};
 
 pub const TOOL_NAME: &str = "load_skill";
@@ -60,7 +60,6 @@ struct Arguments {
 pub struct Stores<'a> {
     pub realm_dir: &'a Path,
     pub profile_id: &'a str,
-    pub skills_dir: &'a Path,
     pub team_dir: Option<&'a Path>,
 }
 
@@ -102,24 +101,10 @@ fn fresh(
         }
         skill
     } else {
-        let candidate = if target.plugin.is_some() {
-            plugins(stores, reply)
-                .skill(target)
-                .map_err(plugin_refusal)?
-                .ok_or(NOT_PERMITTED)?
-        } else if target.is_project() {
-            reply
-                .scope
-                .as_ref()
-                .ok_or(GONE)?
-                .approved(stores.realm_dir, stores.profile_id)
-                .into_iter()
-                .find(|candidate| candidate.skill.skill.id == id)
-                .ok_or(GONE)?
-        } else {
-            let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
-            catalog::local_candidate(stores.skills_dir, local)
-        };
+        let candidate = plugins(stores, reply)
+            .skill(target)
+            .map_err(plugin_refusal)?
+            .ok_or(NOT_PERMITTED)?;
         if !picked && !candidate.connected {
             return Err(NOT_PERMITTED);
         }
@@ -151,20 +136,9 @@ fn read_text(
             .map(str::to_string)
             .ok_or(NOT_IN_INDEX);
     }
-    let bytes = if skill.plugin.is_some() {
-        plugins(stores, reply)
-            .file(skill, path)
-            .map_err(plugin_refusal)?
-    } else if skill.is_project() {
-        reply
-            .scope
-            .as_ref()
-            .ok_or(GONE)?
-            .read_file(stores.realm_dir, stores.profile_id, &skill.skill.id, path)
-            .map_err(|_| GONE)?
-    } else {
-        store::read_file(stores.skills_dir, &skill.skill.id, path).map_err(|_| GONE)?
-    };
+    let bytes = plugins(stores, reply)
+        .file(skill, path)
+        .map_err(plugin_refusal)?;
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => Ok(text),
         _ => Err(BINARY),
@@ -216,12 +190,10 @@ pub fn run_at(
     reply: &ReplySkills,
     arguments: &str,
 ) -> String {
-    let skills_dir = skills_dir_in(realm_dir);
     let team_dir = catalog::team_dir(realm_dir, profile_id);
     let stores = Stores {
         realm_dir,
         profile_id,
-        skills_dir: &skills_dir,
         team_dir: team_dir.as_deref(),
     };
     let Some(id) = conversation_id else {
@@ -281,9 +253,10 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::{ReferenceFile, SkillInput};
     use rusqlite::params;
     use tempfile::TempDir;
+
+    use crate::plugins::tests::{app_skill_dir, app_skills, install_skill};
 
     const PROFILE: &str = "nan";
 
@@ -299,18 +272,6 @@ mod tests {
         conn
     }
 
-    fn input(title: &str) -> SkillInput {
-        SkillInput {
-            title: title.into(),
-            description: format!("{title}. Use when: {title}."),
-            instructions: format!("{title} steps."),
-            references: vec![ReferenceFile {
-                name: "plantilla.md".into(),
-                content: "# Plantilla".into(),
-            }],
-        }
-    }
-
     struct Fixture {
         tmp: TempDir,
         conn: Connection,
@@ -324,28 +285,45 @@ mod tests {
             }
         }
 
-        fn skills_dir(&self) -> std::path::PathBuf {
-            skills_dir_in(self.tmp.path())
+        fn skill_dir(&self, name: &str) -> std::path::PathBuf {
+            app_skill_dir(self.tmp.path(), name)
         }
 
+        /// The id of a new skill, the only one of its plugin.
         fn create(&self, title: &str) -> String {
-            store::create_local(&self.skills_dir(), &input(title), 1)
-                .unwrap()
-                .skill
-                .id
+            self.create_with(title, &format!("{title}. Use when: {title}."))
         }
 
-        fn reply(&self, forced: Option<ActiveSkill>) -> ReplySkills {
-            ReplySkills::build(self.tmp.path(), &self.conn, PROFILE, 1, forced)
+        fn create_with(&self, title: &str, description: &str) -> String {
+            let text = crate::skills::skill_md(
+                &title.to_lowercase(),
+                description,
+                &format!("{title} steps."),
+            );
+            let files = [
+                ("SKILL.md", text.as_str()),
+                ("references/plantilla.md", "# Plantilla"),
+            ];
+            install_skill(self.tmp.path(), &title.to_lowercase(), &files)
+        }
+
+        fn reply(&self, forced: Option<&str>) -> ReplySkills {
+            app_skills(self.tmp.path(), &self.conn, PROFILE, 1, forced)
+        }
+
+        /// Leave the skill `name` for the user to pick.
+        fn only_by_hand(&self, name: &str) {
+            let path = self.skill_dir(name).join("SKILL.md");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let by_hand = "---\ndisable-model-invocation: true\n";
+            std::fs::write(path, text.replacen("---\n", by_hand, 1)).unwrap();
         }
 
         fn run(&self, reply: &ReplySkills, arguments: serde_json::Value) -> String {
-            let skills_dir = self.skills_dir();
             let team_dir = self.tmp.path().join("team");
             let stores = Stores {
                 realm_dir: self.tmp.path(),
                 profile_id: PROFILE,
-                skills_dir: &skills_dir,
                 team_dir: Some(&team_dir),
             };
             run(
@@ -369,7 +347,7 @@ mod tests {
     fn a_stale_project_candidate_cannot_read_instructions_or_resources() {
         let f = Fixture::new();
         let id = f.create("Informe");
-        let mut picked = catalog::forced(f.tmp.path(), PROFILE, &id).ok();
+        let mut picked = f.reply(Some(&id)).forced;
         if let Some(skill) = picked.as_mut() {
             skill.skill.id = "project:lost".into();
         }
@@ -390,7 +368,7 @@ mod tests {
         f.create("Informe");
         let long = format!("{}{}", "ñ".repeat(MAX_FILE_CHARS), "tail");
         std::fs::write(
-            f.skills_dir().join("informe/references/plantilla.md"),
+            f.skill_dir("informe").join("references/plantilla.md"),
             &long,
         )
         .unwrap();
@@ -413,9 +391,8 @@ mod tests {
     fn a_skill_left_out_of_the_catalog_budget_still_loads() {
         let f = Fixture::new();
         for n in 0..80 {
-            let mut skill = input(&format!("S{n:02}"));
-            skill.description = format!("{}. Use when: {}.", "d".repeat(1000), n);
-            store::create_local(&f.skills_dir(), &skill, 1).unwrap();
+            let description = format!("{}. Use when: {}.", "d".repeat(1000), n);
+            f.create_with(&format!("S{n:02}"), &description);
         }
         let reply = f.reply(None);
         assert!(!reply.catalog.listed_keys().contains(&"s79".to_string()));
@@ -434,7 +411,7 @@ mod tests {
         assert!(out.contains("Informe steps."));
         assert!(out.contains(&format!(
             "Skill directory: {}",
-            f.skills_dir().join("informe").display()
+            f.skill_dir("informe").display()
         )));
         assert!(out.contains("<file path=\"references/plantilla.md\" bytes=\"11\"/>"));
         assert!(!out.contains("# Plantilla"));
@@ -465,8 +442,7 @@ mod tests {
     fn the_picked_skill_is_already_loaded_and_not_recorded() {
         let f = Fixture::new();
         let id = f.create("Informe");
-        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).unwrap();
-        let reply = f.reply(Some(picked));
+        let reply = f.reply(Some(&id));
         let out = f.run(&reply, serde_json::json!({ "key": "informe" }));
         assert!(out.starts_with(ALREADY_LOADED));
         assert!(out.contains("references/plantilla.md"));
@@ -476,10 +452,10 @@ mod tests {
     #[test]
     fn a_file_is_read_by_its_index_path_and_never_sticks() {
         let f = Fixture::new();
-        let id = f.create("Informe");
-        std::fs::create_dir_all(f.skills_dir().join("informe/assets")).unwrap();
+        f.create("Informe");
+        std::fs::create_dir_all(f.skill_dir("informe").join("assets")).unwrap();
         std::fs::write(
-            f.skills_dir().join("informe/assets/logo.png"),
+            f.skill_dir("informe").join("assets/logo.png"),
             [0x89, b'P', b'N', b'G', 0, 1, 2],
         )
         .unwrap();
@@ -508,14 +484,14 @@ mod tests {
             serde_json::json!({ "key": "informe", "file": "references/other.md" }),
         );
         assert_eq!(missing, NOT_IN_INDEX);
-        assert!(!id.is_empty());
     }
 
     #[test]
     fn unknown_disconnected_and_deleted_skills_are_refused() {
         let f = Fixture::new();
-        let id = f.create("Informe");
-        let other = f.create("Notas");
+        f.create("Informe");
+        f.create("Notas");
+        let plugins = crate::plugins::store::dir_in(f.tmp.path());
         let reply = f.reply(None);
         assert_eq!(
             f.run(&reply, serde_json::json!({ "key": "nope" })),
@@ -526,7 +502,7 @@ mod tests {
             "load_skill needs a key"
         );
 
-        store::set_connected(&f.skills_dir(), &id, false).unwrap();
+        f.only_by_hand("informe");
         assert_eq!(
             f.run(&reply, serde_json::json!({ "key": "informe" })),
             NOT_PERMITTED
@@ -537,7 +513,9 @@ mod tests {
             "a disconnected skill is not in the next catalog even if the key is guessed"
         );
 
-        store::delete(&f.skills_dir(), &other).unwrap();
+        let (installed, _) = crate::plugins::store::list(&plugins, 1).unwrap();
+        let notas = installed.iter().find(|p| p.sidecar.dir == "notas").unwrap();
+        crate::plugins::store::delete(&plugins, &notas.sidecar.id).unwrap();
         assert_eq!(f.run(&reply, serde_json::json!({ "key": "notas" })), GONE);
     }
 
@@ -546,13 +524,12 @@ mod tests {
         let f = Fixture::new();
         let id = f.create("Informe");
         f.run(&f.reply(None), serde_json::json!({ "key": "informe" }));
-        store::set_connected(&f.skills_dir(), &id, false).unwrap();
+        f.only_by_hand("informe");
         let next = f.reply(None);
         assert!(next.messages().is_empty());
         assert!(!next.offers_tool());
         assert!(recorded_keys(&f.conn).is_empty());
-        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).unwrap();
-        let with_picker = f.reply(Some(picked));
+        let with_picker = f.reply(Some(&id));
         assert_eq!(with_picker.messages().len(), 1);
         let out = f.run(
             &with_picker,
@@ -690,11 +667,10 @@ mod tests {
         assert_eq!(load(&trial, r#"{"key":"notas"}"#), UNKNOWN_KEY);
         let file = r#"{"key":"informe","file":"references/plantilla.md"}"#;
         assert!(load(&trial, file).contains("# Plantilla"));
-        store::set_connected(&f.skills_dir(), &id, false).map_err(|e| format!("{e:?}"))?;
+        f.only_by_hand("informe");
         assert_eq!(load(&trial, file), NOT_PERMITTED);
         assert_eq!(recorded_keys(&f.conn), ["informe"]);
-        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).map_err(|e| format!("{e:?}"))?;
-        let manual = f.reply(Some(picked));
+        let manual = f.reply(Some(&id));
         assert_eq!(load(&manual.child(None), args), UNKNOWN_KEY);
         assert!(load(&manual.child(Some("informe")), args).contains("Informe steps."));
         Ok(())

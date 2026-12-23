@@ -577,5 +577,5 @@ fn a_single_file_record_becomes_a_plugin_and_stays_in_the_skills_store() {
     assert_eq!(plugin.sidecar.dir, "notes");
     assert_eq!(plugin.contents.manifest.name, "Notes");
     assert_eq!(plugin.contents.skills[0].instructions, record.instructions);
-    assert_eq!(skill_store::get(&dir, &id(8)).unwrap(), record);
+    assert_eq!(skill_store::get_local(&dir, &id(8)).unwrap().skill, record);
 }

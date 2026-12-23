@@ -9,8 +9,6 @@ use serde::{Deserialize, Serialize};
 pub const MAX_NAME_LEN: usize = 50;
 /// Longest URL the dialog accepts (in bytes).
 pub const MAX_URL_LEN: usize = 2048;
-/// Above this many enabled tools the section shows a soft warning.
-pub const TOOL_WARNING_LIMIT: usize = 40;
 
 /// Who a connector belongs to. Only `Mine` is created in this phase; the
 /// other origins arrive with shared and organization connectors.
@@ -154,30 +152,19 @@ pub struct ToolView {
     pub enabled: bool,
 }
 
-/// One card of Settings → Connectors.
+/// A connector as the window shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConnectorView {
     pub id: String,
     pub name: String,
     pub url: String,
     pub origin: Origin,
-    /// The signed-in user may edit and delete it.
-    pub owner: bool,
     pub auth: AuthKind,
     pub header_names: Vec<String>,
     pub oauth: OAuthSettings,
     pub enabled: bool,
     pub status: Status,
     pub tools: Vec<ToolView>,
-}
-
-/// Everything the section renders.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Snapshot {
-    pub connectors: Vec<ConnectorView>,
-    /// Enabled tools of connected, enabled connectors.
-    pub enabled_tools: usize,
-    pub tool_warning_limit: usize,
 }
 
 #[cfg(test)]

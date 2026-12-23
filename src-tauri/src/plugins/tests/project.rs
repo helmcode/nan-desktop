@@ -9,6 +9,8 @@ use crate::plugins::project::{self, Found, Place, Places, Record, Status};
 use crate::plugins::store::{self, Plugin, State};
 use crate::skills::BundleFile;
 use crate::skills::SkillError;
+use crate::skills::import::read_folder;
+use crate::skills::project::{approval_id, approvals, skills_dir};
 use crate::skills::scope::Scope;
 use crate::skills::store::Quarantine;
 use crate::tools::grants::{self, Grant, GrantScope};
@@ -1052,10 +1054,15 @@ fn legacy_with(f: &Fixture, name: &str, text: &str, on: bool) -> Place {
 pub fn approve_as_skill(realm: &Path, scope: &Scope, name: &str, on: bool) {
     let project = scope.project_id.as_str();
     let (conn, root) = scope.resolve(realm, PROFILE).unwrap();
-    let skills = crate::skills::project::list(&conn, project, &root).unwrap();
-    let skill = skills.iter().find(|row| row.local.skill.name == name);
-    let id = &skill.unwrap().local.skill.id;
-    crate::skills::project::approve(&conn, project, &root, id, on).unwrap();
+    let files = read_folder(&skills_dir(&root).join(name)).unwrap();
+    let id = approval_id(project, &root, name, &files);
+    approvals(&conn, project, &root).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO project_skill_approvals (project,root,name,skill_id,connected)
+         VALUES (?1,?2,?3,?4,?5)",
+        rusqlite::params![project, root.as_os_str().as_encoded_bytes(), name, id, on],
+    )
+    .unwrap();
 }
 
 #[test]

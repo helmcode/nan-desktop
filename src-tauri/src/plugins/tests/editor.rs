@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use super::migrate::{connector, on, save};
 use super::{file, skill_md};
 use crate::connectors::manager::tests::authorization::{
-    AuthorizeOutcome, MockAuth, automatic, oauth_server,
+    AuthorizeOutcome, MockAuth, authorize_in_background, automatic, oauth_server,
+    refresh_in_background,
 };
-use crate::connectors::manager::tests::{Harness, bearer, draft};
+use crate::connectors::manager::tests::{Harness, bearer, draft, eventually};
 use crate::connectors::manager::{Change, SaveRequest, TestResult};
 use crate::connectors::model::{AuthKind, Status};
 use crate::connectors::test_support::{MockConfig, MockMode, MockServer, run};
@@ -387,6 +388,104 @@ fn new_credentials_replace_the_old_ones_only_when_they_work() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn an_edit_that_cannot_be_written_keeps_the_connector_and_its_token() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (app, first, second) = (App::new(), private("old"), server());
+    run(async {
+        let view = app.plugin("Docs", bearer("Docs", &first.url, "old")).await;
+        app.wait_until(Status::Connected).await;
+        let old = view.connectors[0].id.clone();
+        let mode = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(app.folder(), mode).unwrap();
+        };
+        let moved = SaveRequest {
+            draft: Draft {
+                id: Some(old.clone()),
+                ..bearer("Docs", &second.url, "new")
+            },
+            force: false,
+        };
+        let editor = app.editor();
+        let save = editor.save_connector(view.owner.clone(), view.base.clone(), moved);
+        // The folder stops taking changes once the new token is on its way to
+        // the vault.
+        app.h.vault.pause_writes();
+        let block = async {
+            eventually(|| app.h.vault.waiting_writes() > 0).await;
+            mode(0o500);
+            app.h.vault.resume_writes();
+        };
+        let (outcome, ()) = tokio::join!(save, block);
+        mode(0o700);
+        assert!(outcome.is_err());
+        let written = app.h.vault.written();
+        assert_eq!(written.len(), 2);
+        assert!(!written[1].contains(&old));
+
+        let reconnect = Change::Reconnect { id: old.clone() };
+        app.h.manager.change(reconnect).await.unwrap();
+        app.wait_until(Status::Connected).await;
+        let stored = &app.listed().await[0].connectors[0];
+        assert_eq!((&stored.id, &stored.url), (&old, &first.url));
+        assert_eq!(
+            app.h.vault.accounts(),
+            [format!("connector:realmA:{old}:bearer")]
+        );
+        let sent = first.header_values("authorization");
+        assert!(sent.iter().all(|value| value == "Bearer old"), "{sent:?}");
+        let sent = second.header_values("authorization");
+        assert!(sent.iter().all(|value| value == "Bearer new"), "{sent:?}");
+    });
+}
+
+#[test]
+fn tokens_on_their_way_to_a_connector_that_moves_are_never_stored() {
+    for refreshing in [false, true] {
+        // Without revocation the server still honors the refresh token.
+        let (server, auth) = oauth_server(MockAuth::new().without_revocation());
+        let (elsewhere, _) = oauth_server(MockAuth::new());
+        let app = App::new();
+        run(async {
+            let view = app.plugin("Docs", automatic(&server.url)).await;
+            app.wait_until(Status::NeedsAuthorization).await;
+            let old = view.connectors[0].id.clone();
+            if refreshing {
+                let done = app.h.manager.authorize(&old).await;
+                assert_eq!(done, Ok(AuthorizeOutcome::Authorized));
+                app.wait_until(Status::Connected).await;
+            }
+            auth.hold_tokens();
+            let (mut authorize, mut refresh) = (None, None);
+            match refreshing {
+                true => refresh = Some(refresh_in_background(&app.h, &old, &server.url).await),
+                false => authorize = Some(authorize_in_background(&app.h, &old)),
+            }
+            eventually(|| auth.held() > 0).await;
+            let moved = Draft {
+                id: Some(old.clone()),
+                ..automatic(&elsewhere.url)
+            };
+            let after = saved(app.connect(&view, moved).await);
+            assert_ne!(after.connectors[0].id, old);
+            auth.release_tokens();
+            if let Some(task) = authorize {
+                let outcome = task.await.unwrap();
+                assert_eq!(outcome, Ok(AuthorizeOutcome::Cancelled));
+            }
+            if let Some(task) = refresh {
+                assert!(task.await.unwrap().is_err());
+            }
+            eventually(|| auth.held() == 0).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(app.h.vault.is_empty());
+        });
+    }
+}
+
 #[test]
 fn a_header_left_blank_goes_along_when_another_is_added() {
     let app = App::new();
@@ -439,6 +538,79 @@ fn two_connectors_of_a_plugin_cannot_share_a_name() {
         let view = app.plugin("Docs", draft("Docs", &server.url)).await;
         let outcome = app.connect(&view, draft("docs", &server.url)).await;
         assert!(matches!(outcome, ConnectorSaved::Invalid { .. }));
+    });
+}
+
+#[test]
+fn two_saves_at_once_store_one_connector() {
+    let app = App::new();
+    let server = MockServer::start(MockConfig::new(MockMode::Streamable).delay_lists(200));
+    run(async {
+        let view = app.plugin("Docs", draft("Docs", &server.url)).await;
+        let save = |name: &str| {
+            let request = SaveRequest {
+                draft: draft(name, &server.url),
+                force: false,
+            };
+            app.editor()
+                .save_connector(view.owner.clone(), view.base.clone(), request)
+        };
+        let (one, two) = tokio::join!(save("Other"), save("other"));
+        let mut outcomes = [one, two];
+        outcomes.sort_by_key(Result::is_err);
+        assert!(matches!(outcomes[0], Ok(ConnectorSaved::Saved { .. })));
+        assert_eq!(outcomes[1], Err(PluginError::Stale));
+        assert_eq!(app.listed().await[0].connectors.len(), 2);
+    });
+}
+
+#[test]
+fn an_edit_of_a_connector_that_is_not_in_the_plugin_is_not_found() {
+    let (app, server) = (App::new(), server());
+    run(async {
+        let view = app.plugin("Docs", draft("Docs", &server.url)).await;
+        let request = SaveRequest {
+            draft: Draft {
+                id: Some("gone".into()),
+                ..draft("Docs", &server.url)
+            },
+            force: false,
+        };
+        let outcome = app
+            .editor()
+            .save_connector(view.owner.clone(), view.base.clone(), request);
+        assert_eq!(outcome.await, Err(PluginError::NotFound));
+    });
+}
+
+#[test]
+fn a_connector_deleted_while_its_edit_is_tested_does_not_come_back() {
+    let (app, first) = (App::new(), private("old"));
+    let slow = MockConfig::new(MockMode::Streamable).delay_lists(1000);
+    let second = MockServer::start(slow);
+    run(async {
+        let view = app.plugin("Docs", bearer("Docs", &first.url, "old")).await;
+        app.wait_until(Status::Connected).await;
+        let request = SaveRequest {
+            draft: Draft {
+                id: Some(view.connectors[0].id.clone()),
+                ..bearer("Docs", &second.url, "new")
+            },
+            force: false,
+        };
+        let editor = app.editor();
+        let save = editor.save_connector(view.owner.clone(), view.base.clone(), request);
+        let delete = async {
+            eventually(|| second.lists() > 0).await;
+            let editor = app.editor();
+            editor.delete(view.owner.clone(), view.base.clone()).await
+        };
+        let (saved, deleted) = tokio::join!(save, delete);
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(saved, Err(PluginError::NotFound));
+        assert!(app.listed().await.is_empty());
+        assert!(app.h.all().await.connectors.is_empty());
+        assert!(app.h.vault.is_empty());
     });
 }
 
@@ -540,7 +712,14 @@ fn a_plugin_that_is_off_has_no_sessions() {
             .await
             .unwrap();
         app.wait_until(Status::Off).await;
-        assert!(!app.listed().await[0].enabled);
+        let off = app.listed().await.remove(0);
+        assert!(!off.enabled);
+        let renamed = Draft {
+            id: Some(off.connectors[0].id.clone()),
+            ..draft("Renamed", &server.url)
+        };
+        assert!(!saved(app.connect(&off, renamed).await).enabled);
+        app.wait_until(Status::Off).await;
         app.editor()
             .set_enabled(view.owner.clone(), true)
             .await
@@ -646,6 +825,35 @@ fn a_deleted_connector_does_not_come_back_from_an_original_that_stays() {
         let again = migrate::run(&realm, &own, &BTreeMap::new(), now_millis());
         assert_eq!(again.failed, []);
         assert!(app.listed().await.is_empty());
+    });
+}
+
+#[test]
+fn renaming_an_authorized_connector_keeps_it_connected() {
+    let (server, auth) = oauth_server(MockAuth::new().client("app", "s3cret-cs"));
+    let app = App::new();
+    let form = |secret: Option<&str>| Draft {
+        oauth_client_id: Some("app".into()),
+        oauth_client_secret: secret.map(Into::into),
+        ..automatic(&server.url)
+    };
+    run(async {
+        let view = app.plugin("Docs", form(Some("s3cret-cs"))).await;
+        let connector = &view.connectors[0].id;
+        let done = app.h.manager.authorize(connector).await;
+        assert_eq!(done, Ok(AuthorizeOutcome::Authorized));
+        app.wait_until(Status::Connected).await;
+        let grants = auth.grants();
+        let renamed = Draft {
+            id: Some(connector.clone()),
+            name: "Renamed".into(),
+            ..form(None)
+        };
+        let after = saved(app.connect(&view, renamed).await);
+        assert_eq!(&after.connectors[0].id, connector);
+        assert_eq!(after.connectors[0].name, "Renamed");
+        app.wait_until(Status::Connected).await;
+        assert_eq!(auth.grants(), grants);
     });
 }
 

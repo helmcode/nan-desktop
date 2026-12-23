@@ -119,29 +119,6 @@ fn a_known_id_never_takes_its_credentials_to_another_server() {
 }
 
 #[test]
-fn a_connector_added_in_the_dialog_is_in_no_plugin_and_a_deleted_one_leaves_every_set() {
-    let (added, shared) = (server(), server());
-    let h = Harness::new();
-    run(async {
-        let id = saved_id(&h.save(draft("Added", &added.sse_url()), false).await);
-        h.connected(&[&id]).await;
-        h.supply(Scope::Own, set(&[])).await;
-        h.connected(&[]).await;
-        assert_eq!(h.written.lock().unwrap().last(), Some(&id));
-
-        let b = def("b", &shared);
-        h.supply(Scope::Own, set(std::slice::from_ref(&b))).await;
-        h.supply(project("p"), set(&[b])).await;
-        h.connected(&["b"]).await;
-        let snapshot = h.change(Change::Delete { id: "b".into() }).await;
-        assert!(snapshot.connectors.is_empty());
-        assert_eq!(h.written.lock().unwrap().last().unwrap(), "b");
-        let state = h.manager.inner.state.lock().await;
-        assert!(state.sets.values().all(|set| set.is_empty()));
-    });
-}
-
-#[test]
 fn a_connector_that_is_off_stops_and_starts_again() {
     let server = server();
     let h = Harness::new();
@@ -227,22 +204,20 @@ fn a_reply_gets_the_tools_of_its_connectors_only() {
         h.supply(Scope::Draft("d".into()), set(&[def("d1", &drafted)]))
             .await;
         h.supply(Scope::Own, set(&[def("own", &own)])).await;
-        h.wait_for(|s| s.enabled_tools == 4 && status_of(s, 2) == Some(Status::NeedsAuthorization))
-            .await;
-        let offer = async |only: Option<&[&str]>| {
-            let ids = only.map(|ids| ids.iter().map(|id| id.to_string()).collect());
-            let offer = h.manager.reply_tools(ids.as_ref()).await;
+        h.wait_for(|s| {
+            s.enabled_tools() == 4 && status_of(s, 2) == Some(Status::NeedsAuthorization)
+        })
+        .await;
+        let offer = async |ids: &[&str]| {
+            let ids = ids.iter().map(|id| id.to_string()).collect();
+            let offer = h.manager.reply_tools(&ids).await;
             let from: Vec<String> = offer.tools.into_iter().map(|t| t.connector_id).collect();
             (from, offer.unavailable)
         };
         let of = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        assert_eq!(offer(None).await, (of(&["own"]), of(&[])));
-        let shown = h.manager.snapshot().await;
-        assert_eq!(shown.connectors.len(), 1);
-        assert_eq!((&*shown.connectors[0].id, shown.enabled_tools), ("own", 1));
-        assert_eq!(offer(Some(&["app"])).await, (of(&["app"]), of(&[])));
-        assert_eq!(offer(Some(&["p1", "p2"])).await, (of(&["p1"]), of(&["p2"])));
-        assert_eq!(offer(Some(&[])).await, (of(&[]), of(&[])));
+        assert_eq!(offer(&["app"]).await, (of(&["app"]), of(&[])));
+        assert_eq!(offer(&["p1", "p2"]).await, (of(&["p1"]), of(&["p2"])));
+        assert_eq!(offer(&[]).await, (of(&[]), of(&[])));
     });
 }
 
@@ -324,36 +299,5 @@ fn reading_the_same_set_again_announces_nothing() {
         let before = h.notified.load(Ordering::SeqCst);
         h.supply(Scope::App, connectors).await;
         assert_eq!(h.notified.load(Ordering::SeqCst), before);
-    });
-}
-
-#[test]
-fn the_old_dialog_does_not_touch_the_connectors_of_a_plugin() {
-    let server = server();
-    let h = Harness::new();
-    run(async {
-        h.supply(Scope::App, set(&[def("a", &server)])).await;
-        h.connected(&["a"]).await;
-        let id = || "a".to_owned();
-        for change in [
-            Change::Delete { id: id() },
-            Change::SetEnabled {
-                id: id(),
-                enabled: false,
-            },
-        ] {
-            assert!(h.manager.change(change).await.is_err());
-        }
-        let edited = Draft {
-            id: Some(id()),
-            ..draft("Other", &server.sse_url())
-        };
-        let save = SaveRequest {
-            draft: edited,
-            force: true,
-        };
-        assert!(h.manager.save(save).await.is_err());
-        h.connected(&["a"]).await;
-        assert!(h.written.lock().unwrap().is_empty());
     });
 }

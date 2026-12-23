@@ -1,17 +1,12 @@
-//! Bringing files into the skill store: a whole skill from a folder or a
-//! zip, or single files added to an existing skill. Every file is read with
+//! Reading a skill from a folder or a zip, or single files to add to one. Every file is read with
 //! a size cap and checked against the layout before anything is written;
 //! the native dialogs run in the core, so the renderer never names a path.
 
 use std::path::Path;
 
-use serde::Deserialize;
-use tauri::AppHandle;
-use tauri_plugin_dialog::DialogExt as _;
-
 use super::layout;
-use super::store::{self, LocalSkill, io, read_capped};
-use super::{BundleFile, SKILL_MD, SkillError, now_millis, skills_dir};
+use super::store::{io, read_capped};
+use super::{BundleFile, SKILL_MD, SkillError};
 
 /// The largest zip file the importer opens, in bytes.
 const MAX_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
@@ -23,17 +18,6 @@ const FOOTER_SIZE: usize = 22;
 const LOCATOR: (&[u8], usize) = (b"PK\x06\x07", 20);
 /// The most entries (folders included) a zip may list.
 pub const MAX_ARCHIVE_ENTRIES: usize = 4 * layout::MAX_FILES;
-
-#[derive(Debug, Deserialize)]
-pub struct AddFilesRequest {
-    pub id: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RemoveFileRequest {
-    pub id: String,
-    pub path: String,
-}
 
 /// What a zip may hold.
 pub(crate) struct ZipLimits {
@@ -334,66 +318,6 @@ pub(crate) fn top_folder(paths: &[String]) -> Option<String> {
     (shared && !paths.iter().any(|path| path == SKILL_MD)).then_some(top)
 }
 
-/// Read the picked files for "Add files": names and bytes, each capped.
-fn read_picked(paths: &[std::path::PathBuf]) -> Result<Vec<(String, Vec<u8>)>, SkillError> {
-    let mut total = 0;
-    paths
-        .iter()
-        .map(|path| {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string)
-                .ok_or_else(|| SkillError::PathInvalid {
-                    path: path.display().to_string(),
-                })?;
-            let bytes = read_regular_file(path, &name, &mut total)?;
-            Ok((name, bytes))
-        })
-        .collect()
-}
-
-/// "Add files" in the skill form: scripts, data and assets picked with the
-/// native dialog. `None` when the user cancels the dialog.
-#[tauri::command]
-pub async fn skills_add_files(
-    app: AppHandle,
-    request: AddFilesRequest,
-) -> Result<Option<LocalSkill>, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || {
-        let picked = app
-            .dialog()
-            .file()
-            .add_filter("Skill files", &layout::ADDABLE_EXTENSIONS)
-            .blocking_pick_files();
-        let paths: Vec<std::path::PathBuf> = picked
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|file| file.into_path().ok())
-            .collect();
-        if paths.is_empty() {
-            return Ok(None);
-        }
-        let picked = read_picked(&paths)?;
-        store::add_files_local(&dir, &request.id, picked, now_millis()).map(Some)
-    })
-    .await
-}
-
-/// Remove one file (never SKILL.md) from a skill.
-#[tauri::command]
-pub async fn skills_remove_file(
-    app: AppHandle,
-    request: RemoveFileRequest,
-) -> Result<LocalSkill, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || {
-        store::remove_file_local(&dir, &request.id, &request.path, now_millis())
-    })
-    .await
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::Write as _;
@@ -402,6 +326,7 @@ pub(crate) mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::*;
+    use crate::skills::edit::{Edited, from_import};
     use crate::skills::layout::tests::SKILL_TEXT;
 
     pub(crate) enum Entry<'a> {
@@ -427,9 +352,9 @@ pub(crate) mod tests {
         writer.finish().unwrap();
     }
 
-    /// Import the zip at `path` into `dir` the way the command does.
-    fn import_zip(dir: &Path, path: &Path) -> Result<LocalSkill, SkillError> {
-        store::import_files(dir, read_zip(path)?, 1)
+    /// The skill in the zip at `path`.
+    fn import_zip(path: &Path) -> Result<Edited, SkillError> {
+        from_import(read_zip(path)?, &[])
     }
 
     #[test]
@@ -487,21 +412,16 @@ pub(crate) mod tests {
                 Entry::File("weekly/.DS_Store", b"\0\0"),
             ],
         );
-        let dir = tmp.path().join("skills");
-        let imported = import_zip(&dir, &archive).unwrap();
-        assert_eq!(imported.skill.name, "weekly");
-        assert_eq!(imported.skill.title, "weekly");
-        assert_eq!(imported.files.len(), 1);
-        assert_eq!(
-            std::fs::read(dir.join("weekly/scripts/run.py")).unwrap(),
-            b"print(1)\n"
-        );
+        let imported = import_zip(&archive).unwrap();
+        assert_eq!(imported.name, "weekly");
+        let paths: Vec<&str> = imported.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, [SKILL_MD, "scripts/run.py"]);
+        assert_eq!(imported.files[1].bytes, b"print(1)\n");
     }
 
     #[test]
-    fn refuses_zip_slip_symlinks_and_oversized_zips_writing_nothing() {
+    fn refuses_zip_slip_symlinks_and_oversized_zips() {
         let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join("skills");
         let big = vec![b'a'; layout::MAX_BINARY_BYTES + 1];
         let large = vec![b'a'; layout::MAX_TEXT_BYTES];
         let many: Vec<String> = (0..40).map(|n| format!("references/{n}.md")).collect();
@@ -555,28 +475,27 @@ pub(crate) mod tests {
         for (name, entries) in &cases {
             let archive = tmp.path().join(name);
             zip_of(&archive, entries);
-            assert!(import_zip(&dir, &archive).is_err(), "{name}");
+            assert!(import_zip(&archive).is_err(), "{name}");
         }
         assert_eq!(
-            import_zip(&dir, &tmp.path().join("bomb.zip")),
+            import_zip(&tmp.path().join("bomb.zip")),
             Err(SkillError::FileTooLarge {
                 path: "assets/a.png".into()
             })
         );
         assert_eq!(
-            import_zip(&dir, &tmp.path().join("bomb-in-folder.zip")),
+            import_zip(&tmp.path().join("bomb-in-folder.zip")),
             Err(SkillError::FileTooLarge {
                 path: "assets/img/a.png".into()
             })
         );
         assert_eq!(
-            import_zip(&dir, &tmp.path().join("heavy.zip")),
+            import_zip(&tmp.path().join("heavy.zip")),
             Err(SkillError::BundleTooLarge)
         );
         let not_zip = tmp.path().join("not.zip");
         std::fs::write(&not_zip, b"plain text").unwrap();
-        assert_eq!(import_zip(&dir, &not_zip), Err(SkillError::ArchiveInvalid));
-        assert!(!dir.exists());
+        assert_eq!(import_zip(&not_zip), Err(SkillError::ArchiveInvalid));
     }
 
     #[test]
@@ -587,12 +506,9 @@ pub(crate) mod tests {
         std::fs::write(source.join("SKILL.md"), SKILL_TEXT).unwrap();
         std::fs::write(source.join("references/a.md"), "A").unwrap();
         std::fs::write(source.join(".DS_Store"), [0u8, 0]).unwrap();
-        let dir = tmp.path().join("skills");
         let files = read_folder(&source).unwrap();
         assert_eq!(files.len(), 2);
-        let imported = store::import_files(&dir, files, 1).unwrap();
-        assert!(imported.connected);
-        assert_eq!(imported.skill.references.len(), 1);
+        assert!(from_import(files, &[]).is_ok());
 
         #[cfg(unix)]
         {

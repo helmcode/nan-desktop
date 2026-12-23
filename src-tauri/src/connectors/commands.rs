@@ -1,11 +1,10 @@
-//! Tauri commands of Settings → Connectors. All async: connecting and the
+//! Tauri commands for the connectors of plugins. All async: connecting and the
 //! vault never run on the main thread.
 
 use serde::Deserialize;
 use tauri::State;
 
-use super::manager::{Change, Manager, SaveOutcome, SaveRequest};
-use super::model::Snapshot;
+use super::manager::{Change, Manager};
 use super::oauth::AuthorizeOutcome;
 
 /// The connector to authorize, or to stop authorizing.
@@ -14,29 +13,9 @@ pub struct AuthorizeRequest {
     pub id: String,
 }
 
-/// The active realm's connectors with their live status and tools.
+/// Change one connector.
 #[tauri::command]
-pub async fn connectors_list(manager: State<'_, Manager>) -> Result<Snapshot, String> {
-    manager.sync().await;
-    Ok(manager.snapshot().await)
-}
-
-/// Add or edit a connector: validate, test the connection, then store it
-/// and turn it on (`force` skips the test).
-#[tauri::command]
-pub async fn connectors_save(
-    manager: State<'_, Manager>,
-    request: SaveRequest,
-) -> Result<SaveOutcome, String> {
-    manager.save(request).await
-}
-
-/// One change from a card or the section header.
-#[tauri::command]
-pub async fn connectors_change(
-    manager: State<'_, Manager>,
-    change: Change,
-) -> Result<Snapshot, String> {
+pub async fn connectors_change(manager: State<'_, Manager>, change: Change) -> Result<(), String> {
     manager.change(change).await
 }
 

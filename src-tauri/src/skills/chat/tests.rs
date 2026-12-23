@@ -235,7 +235,7 @@ fn linked_resources_never_grant_a_skill_action() -> Test {
 }
 
 #[test]
-fn confirmation_rechecks_the_chat_and_the_bytes_after_review() -> Test {
+fn a_candidate_that_changes_after_its_card_is_not_read() -> Test {
     let f = Fixture::new()?;
     std::fs::write(f.root.join("SKILL.md"), TEXT)?;
     f.remember("SKILL.md", &[]);
@@ -249,50 +249,8 @@ fn confirmation_rechecks_the_chat_and_the_bytes_after_review() -> Test {
             &path,
         )
         .ok_or("missing proof")?;
-    let files = proof.read(&f.tools).ok_or("missing bytes")?;
-    let draft = f
-        .registry
-        .prepare(
-            &f.owner.dir,
-            0,
-            files,
-            Some(super::super::Origin::Chat(proof)),
-        )
-        .map_err(|e| e.to_string())?;
-    assert!(!draft.connected);
-    let save = |chat| f.registry.consume(&f.owner.dir, &draft.draft_id, chat, Ok);
-    assert!(save(None).is_err());
-    assert!(save(Some((&f.tools, f.owner.conversation_id + 1))).is_err());
+    assert!(proof.read(&f.tools).is_some());
     std::fs::write(f.root.join("SKILL.md"), "changed")?;
-    assert_eq!(
-        save(Some((&f.tools, f.owner.conversation_id))),
-        Err("stale".into())
-    );
-    Ok(())
-}
-
-#[test]
-fn distilled_forms_are_bound_to_the_source_chat() -> Test {
-    let f = Fixture::new()?;
-    let draft = f
-        .registry
-        .prepare(
-            &f.owner.dir,
-            0,
-            vec![BundleFile {
-                path: SKILL_MD.into(),
-                bytes: TEXT.as_bytes().into(),
-            }],
-            Some(super::super::Origin::FormChat(f.owner.conversation_id)),
-        )
-        .map_err(|e| e.to_string())?;
-    let save = |id| {
-        f.registry
-            .consume(&f.owner.dir, &draft.draft_id, Some((&f.tools, id)), Ok)
-    };
-    assert!(save(f.owner.conversation_id + 1).is_err());
-    let conn = chat_store::open_db(&f.owner.dir)?;
-    chat_store::delete_conversation(&conn, f.owner.conversation_id)?;
-    assert_eq!(save(f.owner.conversation_id), Err("stale".into()));
+    assert!(proof.read(&f.tools).is_none());
     Ok(())
 }

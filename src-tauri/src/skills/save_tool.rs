@@ -4,7 +4,7 @@
 //! "Save as skill" used to copy the first message of the chat verbatim. Now
 //! the model is offered this tool and told (see [`GUIDANCE`]) to codify the
 //! whole conversation the skill-creator way: a description that says what
-//! the skill does and when to use it ([`skills::DESCRIPTION_GUIDE`]) and a
+//! the skill does and when to use it and a
 //! body that is the working order ([`skills::BODY_ORDER_HEADING`]) with the
 //! decisions and gotchas the conversation surfaced.
 //!
@@ -177,11 +177,7 @@ mod tests {
         assert!(!GUIDANCE.contains("show_files"));
         assert!(GUIDANCE.contains("never copy the first message"));
         assert!(GUIDANCE.contains("Distill the WHOLE conversation"));
-        // The description rule is the same one the form shows.
         assert!(GUIDANCE.contains("\"<What it does>. Use when: <trigger phrases>.\""));
-        assert!(
-            skills::DESCRIPTION_GUIDE.ends_with("\"<What it does>. Use when: <trigger phrases>.\"")
-        );
         // The body is the working order; the app adds the heading.
         assert!(GUIDANCE.contains("numbered steps (the working order)"));
         assert!(GUIDANCE.contains("Working order\" heading: the app adds it"));

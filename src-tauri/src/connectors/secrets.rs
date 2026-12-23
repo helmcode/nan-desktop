@@ -7,8 +7,6 @@
 //! another origin, the stored ones are deleted. OAuth tokens also belong to
 //! the exact URL, client ID and scopes they were granted for.
 
-use std::collections::BTreeSet;
-
 use crate::credentials::{CredError, CredentialStore};
 
 use super::model::{AuthKind, ConnectorDef, Origin};
@@ -121,69 +119,35 @@ impl<'a> Secrets<'a> {
         }
     }
 
-    /// Store the secrets typed in `draft` for `def` and delete the ones
-    /// `def` no longer uses (`previous` is the stored version, if any). When
-    /// the origin changed, every stored secret not typed again is deleted.
-    pub fn save(
-        &self,
-        def: &ConnectorDef,
-        draft: &Draft,
-        previous: Option<&ConnectorDef>,
-    ) -> Result<(), CredError> {
-        let mut writes: Vec<(String, String)> = Vec::new();
-        let mut keep: BTreeSet<String> = BTreeSet::new();
-        let keeps_stored = secrets_kept(draft, previous).is_some();
-        match def.auth {
-            AuthKind::Bearer => {
-                let account = self.bearer_account(&def.id);
-                if let Some(token) = filled(&draft.bearer) {
-                    writes.push((account.clone(), token.to_owned()));
-                    keep.insert(account);
-                } else if keeps_stored {
-                    keep.insert(account);
-                }
-            }
+    /// Store the secrets typed in `draft` for `def`.
+    pub fn save(&self, def: &ConnectorDef, draft: &Draft) -> Result<(), CredError> {
+        let one = |account: String, typed: &Option<String>| {
+            let value = filled(typed).map(|value| (account, value.to_owned()));
+            value.into_iter().collect()
+        };
+        let writes: Vec<(String, String)> = match def.auth {
+            AuthKind::Bearer => one(self.bearer_account(&def.id), &draft.bearer),
             AuthKind::Headers => {
-                for name in &def.header_names {
-                    let account = self.header_account(&def.id, name);
-                    if let Some(value) = typed_header(Some(draft), name) {
-                        writes.push((account.clone(), value));
-                        keep.insert(account);
-                    } else if keeps_stored {
-                        keep.insert(account);
-                    }
-                }
+                let typed = |name: &String| {
+                    let value = typed_header(Some(draft), name)?;
+                    Some((self.header_account(&def.id, name), value))
+                };
+                def.header_names.iter().filter_map(typed).collect()
             }
-            AuthKind::Automatic => {
-                let account = self.client_secret_account(&def.id);
-                if let Some(secret) = filled(&draft.oauth_client_secret) {
-                    writes.push((account.clone(), secret.to_owned()));
-                    keep.insert(account);
-                } else if def.oauth.has_secret {
-                    keep.insert(account);
-                }
-            }
-            AuthKind::None => {}
+            AuthKind::Automatic => one(
+                self.client_secret_account(&def.id),
+                &draft.oauth_client_secret,
+            ),
+            AuthKind::None => Vec::new(),
+        };
+        if writes.is_empty() {
+            return Ok(());
         }
-
         let pairs: Vec<(&str, &str)> = writes
             .iter()
             .map(|(account, value)| (account.as_str(), value.as_str()))
             .collect();
-        if !pairs.is_empty() {
-            self.store.set_many(&pairs)?;
-        }
-        let stale: Vec<String> = previous
-            .map(|p| self.accounts(p))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|account| !keep.contains(account))
-            .collect();
-        let stale: Vec<&str> = stale.iter().map(String::as_str).collect();
-        if !stale.is_empty() {
-            self.store.delete_many(&stale)?;
-        }
-        Ok(())
+        self.store.set_many(&pairs)
     }
 
     /// Type in `draft` the secrets it leaves blank to keep the ones stored
@@ -213,18 +177,6 @@ impl<'a> Secrets<'a> {
             _ => {}
         }
         Ok(())
-    }
-
-    /// Once `def` replaced `previous` in `connectors.json`: move its OAuth
-    /// tokens to a new generation, so operations started for the previous
-    /// settings store nothing, and delete them unless they still apply.
-    pub fn saved(
-        &self,
-        def: &ConnectorDef,
-        previous: Option<&ConnectorDef>,
-    ) -> Result<(), CredError> {
-        let forget = !tokens_kept(def, previous);
-        oauth::invalidate(self.store, &self.oauth_account(&def.id), forget)
     }
 
     /// The vault account of the OAuth client secret of `def`, if it has
@@ -305,7 +257,6 @@ mod tests {
     use super::*;
     use crate::connectors::model::OAuthSettings;
     use crate::connectors::test_support::MemoryStore;
-    use crate::connectors::validate::HeaderInput;
 
     fn def(auth: AuthKind, headers: &[&str]) -> ConnectorDef {
         ConnectorDef {
@@ -364,7 +315,7 @@ mod tests {
         let store = MemoryStore::default();
         let d = def(AuthKind::Bearer, &[]);
         Secrets::new(&store, "realmA")
-            .save(&d, &bearer_draft(Some("tok")), None)
+            .save(&d, &bearer_draft(Some("tok")))
             .unwrap();
         assert_eq!(
             store.get("connector:realmA:c1:bearer").unwrap().as_deref(),
@@ -396,7 +347,7 @@ mod tests {
             oauth_client_secret: Some("s3cret".into()),
             ..bearer_draft(None)
         };
-        secrets.save(&previous, &typed, None).unwrap();
+        secrets.save(&previous, &typed).unwrap();
         let filled_with = |client: &str, url: &str| {
             let mut draft = Draft {
                 url: url.into(),
@@ -419,7 +370,7 @@ mod tests {
         let store = MemoryStore::default();
         let d = def(AuthKind::Bearer, &[]);
         let secrets = Secrets::new(&store, "r");
-        secrets.save(&d, &bearer_draft(Some("old")), None).unwrap();
+        secrets.save(&d, &bearer_draft(Some("old"))).unwrap();
         let creds = secrets
             .credentials(&d, Some(&bearer_draft(Some("new"))))
             .unwrap()
@@ -447,82 +398,6 @@ mod tests {
                 ("x-a".to_string(), "1".to_string()),
                 ("x-b".to_string(), "2".to_string())
             ]
-        );
-    }
-
-    #[test]
-    fn switching_auth_deletes_the_secrets_no_longer_used() {
-        let store = MemoryStore::default();
-        let secrets = Secrets::new(&store, "r");
-        let before = def(AuthKind::Bearer, &[]);
-        secrets
-            .save(&before, &bearer_draft(Some("tok")), None)
-            .unwrap();
-        let after = def(AuthKind::Headers, &["x-key"]);
-        let draft = Draft {
-            auth: AuthKind::Headers,
-            headers: vec![HeaderInput {
-                name: "X-Key".into(),
-                value: Some("v".into()),
-            }],
-            ..bearer_draft(None)
-        };
-        secrets.save(&after, &draft, Some(&before)).unwrap();
-        assert_eq!(store.get("connector:r:c1:bearer").unwrap(), None);
-        assert_eq!(
-            store.get("connector:r:c1:header:x-key").unwrap().as_deref(),
-            Some("v")
-        );
-    }
-
-    #[test]
-    fn a_new_origin_deletes_the_secrets_not_typed_again() {
-        let store = MemoryStore::default();
-        let secrets = Secrets::new(&store, "r");
-        let before = def(AuthKind::Headers, &["x-a", "x-b"]);
-        store.set("connector:r:c1:header:x-a", "1").unwrap();
-        store.set("connector:r:c1:header:x-b", "2").unwrap();
-        let mut after = before.clone();
-        after.url = "https://other.test/mcp".into();
-        let draft = Draft {
-            url: after.url.clone(),
-            auth: AuthKind::Headers,
-            headers: vec![
-                HeaderInput {
-                    name: "x-a".into(),
-                    value: Some("new".into()),
-                },
-                HeaderInput {
-                    name: "x-b".into(),
-                    value: None,
-                },
-            ],
-            ..bearer_draft(None)
-        };
-        secrets.save(&after, &draft, Some(&before)).unwrap();
-        assert_eq!(
-            store.get("connector:r:c1:header:x-a").unwrap().as_deref(),
-            Some("new")
-        );
-        assert_eq!(store.get("connector:r:c1:header:x-b").unwrap(), None);
-    }
-
-    #[test]
-    fn the_same_origin_keeps_a_blank_secret() {
-        let store = MemoryStore::default();
-        let secrets = Secrets::new(&store, "r");
-        let before = def(AuthKind::Bearer, &[]);
-        secrets
-            .save(&before, &bearer_draft(Some("tok")), None)
-            .unwrap();
-        let mut after = before.clone();
-        after.url = "https://x.test/other".into();
-        secrets
-            .save(&after, &bearer_draft(None), Some(&before))
-            .unwrap();
-        assert_eq!(
-            store.get("connector:r:c1:bearer").unwrap().as_deref(),
-            Some("tok")
         );
     }
 
@@ -608,7 +483,7 @@ mod tests {
         let store = MemoryStore::default();
         let secrets = Secrets::new(&store, "r");
         let d = automatic(Some("app"), true);
-        secrets.save(&d, &oauth_draft(Some("cs")), None).unwrap();
+        secrets.save(&d, &oauth_draft(Some("cs"))).unwrap();
         store.set("connector:r:c1:oauth", "{}").unwrap();
         assert_eq!(secrets.client_secret(&d).unwrap().as_deref(), Some("cs"));
         secrets.sign_out(&d).unwrap();
@@ -620,29 +495,14 @@ mod tests {
 
     #[test]
     fn tokens_stay_only_for_the_same_url_and_client() {
-        let store = MemoryStore::default();
-        let secrets = Secrets::new(&store, "r");
         let before = automatic(Some("app"), false);
-        store.set("connector:r:c1:oauth", "{}").unwrap();
-        secrets
-            .save(&before, &oauth_draft(None), Some(&before))
-            .unwrap();
-        secrets.saved(&before, Some(&before)).unwrap();
-        assert!(store.get("connector:r:c1:oauth").unwrap().is_some());
-
+        assert!(tokens_kept(&before, Some(&before)));
+        assert!(!tokens_kept(&before, None));
         let other_client = automatic(Some("other"), false);
-        secrets
-            .save(&other_client, &oauth_draft(None), Some(&before))
-            .unwrap();
-        assert!(store.get("connector:r:c1:oauth").unwrap().is_some());
-        secrets.saved(&other_client, Some(&before)).unwrap();
-        assert_eq!(store.get("connector:r:c1:oauth").unwrap(), None);
-
-        store.set("connector:r:c1:oauth", "{}").unwrap();
+        assert!(!tokens_kept(&other_client, Some(&before)));
         let mut moved = before.clone();
         moved.url = "https://x.test/other".into();
-        secrets.saved(&moved, Some(&before)).unwrap();
-        assert_eq!(store.get("connector:r:c1:oauth").unwrap(), None);
+        assert!(!tokens_kept(&moved, Some(&before)));
     }
 
     #[test]

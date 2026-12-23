@@ -31,6 +31,8 @@ pub const APP_HTML: &str = "<!doctype html><html><head><title>Chart</title></hea
 #[derive(Default)]
 pub struct MemoryStore {
     entries: Mutex<HashMap<String, String>>,
+    /// Every account written, even if it was deleted later.
+    written: Mutex<Vec<String>>,
     /// While set, every read fails as a locked keychain would.
     failing: AtomicBool,
     /// While set, every delete fails.
@@ -110,6 +112,16 @@ impl MemoryStore {
         self.entries.lock().unwrap().is_empty()
     }
 
+    /// The accounts that hold something.
+    pub fn accounts(&self) -> Vec<String> {
+        self.entries.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// The accounts written so far, in order.
+    pub fn written(&self) -> Vec<String> {
+        self.written.lock().unwrap().clone()
+    }
+
     /// Whether it holds something for the connector `id`.
     pub fn has(&self, id: &str) -> bool {
         let entries = self.entries.lock().unwrap();
@@ -139,6 +151,7 @@ impl CredentialStore for MemoryStore {
             .lock()
             .unwrap()
             .insert(account.to_owned(), secret.to_owned());
+        self.written.lock().unwrap().push(account.to_owned());
         Ok(())
     }
 

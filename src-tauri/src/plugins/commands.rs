@@ -21,7 +21,7 @@ use super::manifest::PLUGIN_JSON;
 use super::project::{self, Place};
 use super::{PluginError, invalid, share, store};
 use crate::connectors::manager::{Manager, SaveRequest};
-use crate::skills::install::drafts::Registry;
+use crate::skills::chat::Registry;
 use crate::skills::{BundleFile, SkillInput, WireBundle, import, now_millis};
 use crate::tools::ToolsState;
 

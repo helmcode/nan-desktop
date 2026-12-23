@@ -4,8 +4,9 @@
 //! credentials that it left without use are deleted.
 //!
 //! Locks are taken in this order: `editing`, the connector manager's own, the
-//! one of the plugins folder. Nothing waits for the network or for the user
-//! while holding `editing`.
+//! one of the plugins folder. While holding `editing` nothing waits for the user,
+//! and the network only to revoke the tokens of a connector that is gone, which
+//! gives up after a few seconds.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1060,9 +1061,7 @@ impl<'a> Editor<'a> {
             };
             let secure = || match kept {
                 true => Ok(()),
-                false => secrets
-                    .save(&def, &draft, None)
-                    .map_err(|_| PluginError::Vault),
+                false => secrets.save(&def, &draft).map_err(|_| PluginError::Vault),
             };
             edit(&at, &of, base.as_deref(), now_millis(), change, secure)
         });

@@ -11,8 +11,10 @@ use super::folder::Edit;
 use super::manifest::Manifest;
 use super::store::{self, Plugin, SkillState, State};
 use crate::skills::defaults::{self, DEFAULTS, DefaultSkill, UNVERIFIED};
-use crate::skills::store::{Quarantine, fingerprint, skill_md_extras};
-use crate::skills::{BundleFile, SKILL_MD, SkillError, edit, parse_skill_md_strict, skills_dir_in};
+use crate::skills::store::{Quarantine, skill_md_extras};
+use crate::skills::{
+    BundleFile, SKILL_MD, SkillError, edit, hash_parts, parse_skill_md_strict, skills_dir_in,
+};
 
 /// Give the account in `realm` the defaults that it never had. What fails is
 /// tried again the next time.
@@ -122,7 +124,10 @@ fn upgrade(
     if files == next {
         return Ok(true);
     }
-    let previous = fingerprint(&files, None);
+    let parts = files
+        .iter()
+        .flat_map(|file| [file.path.as_bytes(), &file.bytes]);
+    let previous = hash_parts(parts);
     if !verified || !default.previous.contains(&previous.as_str()) {
         return Ok(false);
     }
