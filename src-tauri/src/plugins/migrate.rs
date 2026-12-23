@@ -187,6 +187,10 @@ fn migrate_skills(
 
 fn migrate_skill(dir: &Path, plugins: &Path, local: &LocalSkill) -> Result<(), PluginError> {
     let skill = &local.skill;
+    let title = match skill.title.chars().all(char::is_control) {
+        true => &skill.name,
+        false => &skill.title,
+    };
     let create = |files: Vec<BundleFile>| {
         let root = dir.join(&skill.name);
         let marked: Vec<String> = files
@@ -194,11 +198,7 @@ fn migrate_skill(dir: &Path, plugins: &Path, local: &LocalSkill) -> Result<(), P
             .filter(|file| is_quarantined(&root.join(&file.path)))
             .map(|file| format!("{}/{}/{}", folder::SKILLS_DIR, skill.name, file.path))
             .collect();
-        let mut edit = Edit::new(manifest(
-            &skill.title,
-            &skill.name,
-            Some(&skill.description),
-        ));
+        let mut edit = Edit::new(manifest(title, Some(&skill.description)));
         edit.set_skill(&skill.name, files);
         let mut state = State::new(skill.created_at);
         state.enabled = local.connected;
@@ -244,7 +244,7 @@ fn migrate_connector(
     now: i64,
 ) -> Result<(), PluginError> {
     let spec = ConnectorSpec::from_def(def);
-    let mut manifest = manifest(&def.name, "plugin", description);
+    let mut manifest = manifest(&def.name, description);
     let slug = manifest.add_connector(spec.clone());
     let mut state = State::new(now);
     state.enabled = prefs.enabled;
@@ -266,17 +266,14 @@ fn migrate_connector(
     store::create(plugins, &def.id, &def.name, reserved, edit, state, none).map(drop)
 }
 
-/// A manifest for a piece called `name`, or `fallback` if that says nothing,
-/// with both texts cut to what a manifest takes.
-fn manifest(name: &str, fallback: &str, description: Option<&str>) -> Manifest {
+/// A manifest for a piece called `name`, with both texts cut to what a
+/// manifest takes.
+fn manifest(name: &str, description: Option<&str>) -> Manifest {
     let cut = |text: &str, max: usize| -> String {
         let text: String = one_line(text).chars().filter(|c| !c.is_control()).collect();
         text.chars().take(max).collect()
     };
-    let mut name = cut(name, MAX_PLUGIN_NAME_CHARS);
-    if name.trim().is_empty() {
-        name = fallback.to_owned();
-    }
+    let name = cut(name, MAX_PLUGIN_NAME_CHARS);
     let description = description.map(|text| cut(text, MAX_DESCRIPTION_CHARS));
     Manifest::new(&name, description.as_deref())
 }

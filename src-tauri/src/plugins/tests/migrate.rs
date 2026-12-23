@@ -334,6 +334,19 @@ fn a_skill_whose_texts_are_too_long_for_a_manifest_has_them_cut() {
 }
 
 #[test]
+fn a_skill_whose_title_has_nothing_to_show_gives_its_name_to_the_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    skill(tmp.path(), 3, "notes", true);
+    let text =
+        "---\nname: notes\ndescription: Takes notes\nmetadata:\n  title: \u{1}\n---\n\nDo it.\n";
+    std::fs::write(tmp.path().join("skills/notes/SKILL.md"), text).unwrap();
+    assert_eq!(run(tmp.path()), []);
+    let contents = plugin(tmp.path(), 3).contents;
+    assert_eq!(contents.skills[0].title, "\u{1}");
+    assert_eq!(contents.manifest.name, "notes");
+}
+
+#[test]
 fn a_damaged_ledger_is_rebuilt_from_the_plugins_even_unreadable_ones() {
     let tmp = tempfile::tempdir().unwrap();
     account(tmp.path());
