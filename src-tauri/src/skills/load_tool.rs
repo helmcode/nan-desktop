@@ -14,10 +14,11 @@ use serde::Deserialize;
 
 use super::catalog;
 use super::context::ActiveSkill;
-use super::session::{self, ReplySkills};
+use super::session::{self, LoadRecord, ReplySkills};
 use super::store;
 use super::team as skills_team;
 use super::{layout, skills_dir_in};
+use crate::plugins::{PluginError, runtime};
 
 pub const TOOL_NAME: &str = "load_skill";
 
@@ -25,6 +26,7 @@ pub const UNKNOWN_KEY: &str = "load_skill: unknown key. Use a key from the avail
 pub const NOT_PERMITTED: &str =
     "load_skill: this skill cannot be loaded (the user disconnected it).";
 pub const GONE: &str = "load_skill: this skill is no longer available.";
+pub const UNREADABLE: &str = "load_skill: this skill cannot be read right now.";
 pub const NOT_IN_INDEX: &str = "load_skill: that file is not in the skill's resource list.";
 pub const BINARY: &str = "load_skill: that file is binary; only text files can be read.";
 /// The longest file text a result carries, in characters.
@@ -62,13 +64,21 @@ pub struct Stores<'a> {
     pub team_dir: Option<&'a Path>,
 }
 
-/// The skill `key` read again from its store. The picked skill loads
+fn plugin_refusal(err: PluginError) -> &'static str {
+    match err {
+        PluginError::NotFound => GONE,
+        _ => UNREADABLE,
+    }
+}
+
+/// `target` read again from its store. The skill the user `picked` loads
 /// whether it is connected or not; any other must still be connected.
-fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill, &'static str> {
-    let picked = reply.forced.as_ref().filter(|skill| skill.key == key);
-    let target = picked
-        .or_else(|| reply.catalog.find(key))
-        .ok_or(UNKNOWN_KEY)?;
+fn fresh(
+    stores: &Stores,
+    reply: &ReplySkills,
+    target: &ActiveSkill,
+    picked: bool,
+) -> Result<ActiveSkill, &'static str> {
     let id = target.skill.id.as_str();
     let skill = if target.is_team() {
         let dir = stores.team_dir.ok_or(GONE)?;
@@ -77,12 +87,16 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
         if !skills_team::allowed_in(dir, id, project) {
             return Err(NOT_PERMITTED);
         }
-        if picked.is_none() && !catalog::connected(skills_team::is_connected(dir, id), true) {
+        if !picked && !catalog::connected(skills_team::is_connected(dir, id), true) {
             return Err(NOT_PERMITTED);
         }
         skill
     } else {
-        let candidate = if target.is_project() {
+        let candidate = if let Some(plugin) = &target.plugin {
+            runtime::skill(stores.realm_dir, plugin, id)
+                .map_err(plugin_refusal)?
+                .ok_or(NOT_PERMITTED)?
+        } else if target.is_project() {
             reply
                 .scope
                 .as_ref()
@@ -95,12 +109,12 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
             let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
             catalog::local_candidate(stores.skills_dir, local)
         };
-        if picked.is_none() && !candidate.connected {
+        if !picked && !candidate.connected {
             return Err(NOT_PERMITTED);
         }
         candidate.skill
     };
-    Ok(skill.with_key(key.to_string()))
+    Ok(skill.with_key(target.key.clone()))
 }
 
 /// The text of `path` in `skill`: it must be in the index, pass the layout
@@ -126,7 +140,9 @@ fn read_text(
             .map(str::to_string)
             .ok_or(NOT_IN_INDEX);
     }
-    let bytes = if skill.is_project() {
+    let bytes = if let Some(plugin) = &skill.plugin {
+        runtime::file(stores.realm_dir, plugin, &skill.skill.name, path).map_err(plugin_refusal)?
+    } else if skill.is_project() {
         reply
             .scope
             .as_ref()
@@ -214,13 +230,17 @@ pub fn run(
     let Ok(args) = serde_json::from_str::<Arguments>(arguments) else {
         return "load_skill needs a key".to_string();
     };
-    let skill = match fresh(stores, reply, &args.key) {
+    let picked = reply.forced.as_ref().filter(|skill| skill.key == args.key);
+    let Some(target) = picked.or_else(|| reply.catalog.find(&args.key)) else {
+        return UNKNOWN_KEY.to_string();
+    };
+    let skill = match fresh(stores, reply, target, picked.is_some()) {
         Ok(skill) => skill,
         Err(refusal) => {
-            if refusal != UNKNOWN_KEY
+            if refusal != UNREADABLE
                 && let Some((conn, conversation_id)) = history
             {
-                let _ = session::forget(conn, conversation_id, &args.key);
+                let _ = session::forget(conn, conversation_id, &LoadRecord::of(target));
             }
             return refusal.to_string();
         }
@@ -234,11 +254,9 @@ pub fn run(
             format!("{ALREADY_LOADED}\n{}", skill.resources())
         }
         None => {
-            let is_picked = reply
-                .forced
-                .as_ref()
-                .is_some_and(|forced| forced.key == skill.key);
-            if !is_picked && let Some((conn, conversation_id)) = history {
+            if picked.is_none()
+                && let Some((conn, conversation_id)) = history
+            {
                 let _ = session::record(conn, conversation_id, &skill);
             }
             reply.mark_loaded(&skill.key);

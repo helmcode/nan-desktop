@@ -2,6 +2,7 @@
 //! risk class a call needs, and the tool calls themselves over the
 //! connector's running session.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -70,8 +71,9 @@ pub struct Listed {
 
 impl Manager {
     /// The enabled tools of every connector that is on and connected, and
-    /// the names of those that are on but unusable.
-    pub async fn reply_tools(&self) -> ReplyTools {
+    /// the names of those that are on but unusable: of the connectors `only`,
+    /// or of all of them.
+    pub async fn reply_tools(&self, only: Option<&BTreeSet<String>>) -> ReplyTools {
         self.sync().await;
         let state = self.inner.state.lock().await;
         let mut offer = ReplyTools {
@@ -79,7 +81,7 @@ impl Manager {
             ..ReplyTools::default()
         };
         for def in &state.file.connectors {
-            if !is_enabled(&state.file, &def.id) {
+            if !is_enabled(&state.file, &def.id) || only.is_some_and(|ids| !ids.contains(&def.id)) {
                 continue;
             }
             let Some(live) = state.live.get(&def.id) else {

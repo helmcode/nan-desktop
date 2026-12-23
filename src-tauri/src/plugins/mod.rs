@@ -9,6 +9,7 @@ mod disk;
 pub mod folder;
 pub mod manifest;
 pub mod migrate;
+pub mod runtime;
 pub mod store;
 #[cfg(test)]
 mod tests;

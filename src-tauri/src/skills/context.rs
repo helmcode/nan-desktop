@@ -131,6 +131,14 @@ pub struct TeamSource {
     pub scope: TeamScope,
 }
 
+/// The plugin a skill is part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSource {
+    pub id: String,
+    /// The plugin's folder name.
+    pub dir: String,
+}
+
 /// A skill as the context sees it: its text, its provenance, its key, its
 /// folder (none for a team bundle or a single-file record) and the index of
 /// its files other than SKILL.md.
@@ -140,6 +148,8 @@ pub struct ActiveSkill {
     /// The provenance of a skill shared by the user's team; `None` for a
     /// local skill.
     pub team: Option<TeamSource>,
+    /// `None` for a team skill and for one in the skills store.
+    pub plugin: Option<PluginSource>,
     /// The catalog key: the name of a local skill, `team:<name>` for a
     /// team one.
     pub key: String,
@@ -175,6 +185,7 @@ impl ActiveSkill {
             files: reference_index(&skill),
             skill,
             team: None,
+            plugin: None,
             dir: None,
             mine: true,
             sha: None,
@@ -189,6 +200,7 @@ impl ActiveSkill {
             files: reference_index(&skill),
             skill,
             team: Some(TeamSource { author, scope }),
+            plugin: None,
             dir: None,
             mine,
             sha: None,
@@ -200,6 +212,11 @@ impl ActiveSkill {
     pub fn with_folder(mut self, dir: PathBuf, files: Vec<FileEntry>) -> Self {
         self.dir = Some(dir);
         self.files = files;
+        self
+    }
+
+    pub fn with_plugin(mut self, plugin: PluginSource) -> Self {
+        self.plugin = Some(plugin);
         self
     }
 

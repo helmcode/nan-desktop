@@ -1,20 +1,20 @@
 //! Skills in a conversation (SPEC section 9): the skills the model loaded,
 //! recorded per conversation, and the skills of one reply.
 //!
-//! A skill the model loads is recorded with its key, its origin, its id
-//! and, for a team skill the user did not write, the hash of its bundle.
+//! A skill the model loads is recorded by its origin and id, with its key and,
+//! for a team skill the user did not write, the hash of its bundle.
 //! From the next request on, every recorded skill is its own system block
-//! after the catalog, sorted by key, so it stays in context after the tool
-//! result leaves the replay window. A record whose skill is gone,
-//! disconnected, another skill under the same key or a changed team bundle
-//! is forgotten: the model has to load it again. A record whose store
-//! could not be read is kept and left out of that reply.
+//! after the catalog, sorted by the key it has in that reply, so it stays in
+//! context after the tool result leaves the replay window. A record whose skill
+//! is gone, disconnected or a changed team bundle is forgotten: the model has
+//! to load it again. A record whose store could not be read is kept and left
+//! out of that reply.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Mutex;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::catalog::Catalog;
 use super::context::ActiveSkill;
@@ -27,18 +27,46 @@ const ORIGIN_PROJECT: &str = "project";
 const ORIGIN_TEAM: &str = "team";
 
 /// The table of loaded skills; a conversation's rows go with it.
+/// `key` is the one the skill had in the last reply that found it.
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS skill_loads (
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     key TEXT NOT NULL,
     origin TEXT NOT NULL,
     skill_id TEXT NOT NULL,
     sha TEXT,
-    PRIMARY KEY (conversation_id, key)
+    PRIMARY KEY (conversation_id, origin, skill_id)
 );";
 
-/// Create the table if missing. Called from `chat_store::ensure_schema`.
+/// Create the table if missing, and rebuild one that holds a single skill per
+/// key. Called from `chat_store::ensure_schema`.
 pub fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch(SCHEMA)
+    conn.execute_batch(SCHEMA)?;
+    if !keyed_by_name(conn)? {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Another connection can have rebuilt it while this one waited.
+    if keyed_by_name(&tx)? {
+        tx.execute_batch("ALTER TABLE skill_loads RENAME TO skill_loads_by_key;")?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO skill_loads (conversation_id, key, origin, skill_id, sha)
+                 SELECT conversation_id, key, origin, skill_id, sha FROM skill_loads_by_key
+                 WHERE conversation_id IN (SELECT id FROM conversations);
+             DROP TABLE skill_loads_by_key;",
+        )?;
+    }
+    tx.commit()
+}
+
+/// Whether the key is part of the table's primary key.
+fn keyed_by_name(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('skill_loads')
+             WHERE name = 'key' AND pk > 0)",
+        [],
+        |row| row.get(0),
+    )
 }
 
 /// One recorded load.
@@ -69,12 +97,18 @@ impl LoadRecord {
         self.origin == ORIGIN_TEAM
     }
 
-    /// Whether `skill` is still the skill that was loaded.
-    fn matches(&self, skill: &ActiveSkill) -> bool {
-        *self == LoadRecord::of(skill)
+    /// Whether this is a load of `skill`, whatever its key and content.
+    fn is_of(&self, skill: &ActiveSkill) -> bool {
+        self.origin == skill.origin() && self.skill_id == skill.skill.id
     }
 
-    /// Whether the store this record comes from could not be read.
+    /// Whether `skill` is still the skill that was loaded.
+    fn matches(&self, skill: &ActiveSkill) -> bool {
+        self.is_of(skill) && self.sha == LoadRecord::of(skill).sha
+    }
+
+    /// Whether the skill may be missing only because its store, or a part of
+    /// it, could not be read.
     fn unreadable(&self, catalog: &Catalog) -> bool {
         if self.is_team() {
             catalog.team_failed || catalog.team_unreadable.contains(&self.skill_id)
@@ -127,11 +161,16 @@ pub fn recorded(
     rows.collect()
 }
 
-/// Drop a recorded key.
-pub fn forget(conn: &Connection, conversation_id: i64, key: &str) -> Result<(), rusqlite::Error> {
+/// Drop the record of the skill that `record` names.
+pub fn forget(
+    conn: &Connection,
+    conversation_id: i64,
+    record: &LoadRecord,
+) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "DELETE FROM skill_loads WHERE conversation_id = ?1 AND key = ?2",
-        params![conversation_id, key],
+        "DELETE FROM skill_loads \
+         WHERE conversation_id = ?1 AND origin = ?2 AND skill_id = ?3",
+        params![conversation_id, record.origin, record.skill_id],
     )
     .map(|_| ())
 }
@@ -248,31 +287,33 @@ impl ReplySkills {
             None => skill,
         });
         let forced_key = forced.as_ref().map(|skill| skill.key.clone());
+        let mut current = Vec::new();
+        for load in recorded(conn, conversation_id).unwrap_or_default() {
+            let picked = forced.as_ref().filter(|picked| load.is_of(picked));
+            let skill = picked.or_else(|| catalog.by_id(&load.origin, &load.skill_id));
+            let Some(skill) = skill.filter(|skill| load.matches(skill)) else {
+                if !load.unreadable(&catalog) {
+                    let _ = forget(conn, conversation_id, &load);
+                }
+                continue;
+            };
+            if skill.key != load.key {
+                let _ = record(conn, conversation_id, skill);
+            }
+            if picked.is_none() {
+                current.push(skill);
+            }
+        }
+        current.sort_by(|a, b| a.key.cmp(&b.key));
         let mut kept = Vec::new();
         let mut left_out = Vec::new();
         let mut bytes = 0;
-        for record in recorded(conn, conversation_id).unwrap_or_default() {
-            if record.unreadable(&catalog) {
-                continue;
-            }
-            if let Some(picked) = forced.as_ref().filter(|p| p.key == record.key) {
-                if !record.matches(picked) {
-                    let _ = forget(conn, conversation_id, &record.key);
-                }
-                continue;
-            }
-            match catalog.find(&record.key) {
-                Some(skill) if record.matches(skill) => {
-                    bytes += skill.block(false).len();
-                    if bytes <= RECORDED_BUDGET_BYTES && left_out.is_empty() {
-                        kept.push(skill.clone());
-                    } else {
-                        left_out.push(record.key);
-                    }
-                }
-                _ => {
-                    let _ = forget(conn, conversation_id, &record.key);
-                }
+        for skill in current {
+            bytes += skill.block(false).len();
+            if bytes <= RECORDED_BUDGET_BYTES && left_out.is_empty() {
+                kept.push(skill.clone());
+            } else {
+                left_out.push(skill.key.clone());
             }
         }
         let loaded: BTreeSet<String> = kept
@@ -492,7 +533,8 @@ mod tests {
             }
         );
         assert!(recorded(&conn, 2).unwrap().is_empty());
-        forget(&conn, 1, "a").unwrap();
+        let a = LoadRecord::of(&candidate("a", "a", true, false).skill);
+        forget(&conn, 1, &a).unwrap();
         assert_eq!(keys(&conn, 1), ["b"]);
         conn.execute("DELETE FROM conversations WHERE id = 1", [])
             .unwrap();
@@ -561,6 +603,71 @@ mod tests {
         assert!(reply.offers_tool());
         assert_eq!(reply.keys(), ["a"]);
         assert_eq!(reply.messages().len(), 1);
+    }
+
+    #[test]
+    fn a_loaded_skill_whose_key_changes_stays_loaded_next_to_the_one_that_takes_it() {
+        let conn = conn_with(&[1]);
+        let first = team("sk_1", "weekly", true, "s1", TeamScope::Org);
+        let second = team("sk_2", "weekly", true, "s2", TeamScope::Org);
+        let alone = Catalog::from_candidates(vec![second.clone()]);
+        record(&conn, 1, alone.find("team:weekly").unwrap()).unwrap();
+
+        let both = Catalog::from_candidates(vec![second, first]);
+        let taker = both.find("team:weekly").unwrap().clone();
+        assert_eq!(taker.skill.id, "sk_1");
+        let reply = ReplySkills::from_catalog(both.clone(), &conn, 1, None);
+        assert!(reply.is_loaded("team:weekly-2"));
+        assert!(!reply.is_loaded("team:weekly"));
+        assert_eq!(keys(&conn, 1), ["team:weekly-2"]);
+
+        record(&conn, 1, &taker).unwrap();
+        let reply = ReplySkills::from_catalog(both, &conn, 1, None);
+        let loaded: Vec<_> = reply.recorded.iter().map(|s| s.skill.id.as_str()).collect();
+        assert_eq!(loaded, ["sk_1", "sk_2"]);
+    }
+
+    #[test]
+    fn a_table_with_one_skill_per_key_is_rebuilt_with_its_records() {
+        let conn = conn_with(&[1]);
+        conn.execute_batch(
+            "DROP TABLE skill_loads;
+             CREATE TABLE skill_loads (
+                 conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                 key TEXT NOT NULL,
+                 origin TEXT NOT NULL,
+                 skill_id TEXT NOT NULL,
+                 sha TEXT,
+                 PRIMARY KEY (conversation_id, key)
+             );
+             INSERT INTO skill_loads VALUES (1, 'a', 'local', '1', NULL);
+             INSERT INTO skill_loads VALUES (1, 'old-a', 'local', '1', NULL);
+             INSERT INTO skill_loads VALUES (1, 'team:b', 'team', 'sk_1', 's1');
+             PRAGMA foreign_keys = OFF;
+             INSERT INTO skill_loads VALUES (9, 'a', 'local', '1', NULL);
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            migrate(&conn).unwrap();
+            assert!(!keyed_by_name(&conn).unwrap());
+            let ids: Vec<_> = recorded(&conn, 1)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.origin, r.skill_id, r.sha))
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    ("local".to_string(), "1".to_string(), None),
+                    ("team".into(), "sk_1".into(), Some("s1".into())),
+                ]
+            );
+        }
+        conn.execute("DELETE FROM conversations WHERE id = 1", [])
+            .unwrap();
+        assert!(recorded(&conn, 1).unwrap().is_empty());
+        assert!(recorded(&conn, 9).unwrap().is_empty());
     }
 
     #[test]

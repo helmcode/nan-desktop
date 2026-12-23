@@ -207,3 +207,33 @@ fn an_account_left_while_its_connectors_start_connects_nothing() {
         });
     }
 }
+
+#[test]
+fn a_reply_gets_the_tools_of_its_connectors_only() {
+    let (mine, other) = (server(), server());
+    let down = MockServer::start(MockConfig::new(MockMode::Streamable).require("x-key", "k"));
+    let h = Harness::new();
+    let locked = Draft {
+        auth: AuthKind::Automatic,
+        ..draft("p2", &down.url)
+    };
+    let locked = validate::to_def(&locked, "p2".into(), None);
+    run(async {
+        h.supply(Scope::App, set(&[def("app", &mine)])).await;
+        h.supply(project("p"), set(&[def("p1", &other), locked]))
+            .await;
+        h.wait_for(|s| s.enabled_tools == 2 && status_of(s, 2) == Some(Status::NeedsAuthorization))
+            .await;
+        let offer = async |only: Option<&[&str]>| {
+            let ids = only.map(|ids| ids.iter().map(|id| id.to_string()).collect());
+            let offer = h.manager.reply_tools(ids.as_ref()).await;
+            let from: Vec<String> = offer.tools.into_iter().map(|t| t.connector_id).collect();
+            (from, offer.unavailable)
+        };
+        let of = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(offer(None).await, (of(&["app", "p1"]), of(&["p2"])));
+        assert_eq!(offer(Some(&["app"])).await, (of(&["app"]), of(&[])));
+        assert_eq!(offer(Some(&["p1", "p2"])).await, (of(&["p1"]), of(&["p2"])));
+        assert_eq!(offer(Some(&[])).await, (of(&[]), of(&[])));
+    });
+}

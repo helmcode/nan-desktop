@@ -7,7 +7,7 @@
 //! byte-identical while the skills do not change (prompt caching). Every
 //! value taken from a skill is one-lined and delimiter-neutralized.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -73,8 +73,10 @@ pub struct Candidate {
 }
 
 /// Give every candidate its key: a local skill its name, a team skill
-/// `team:<name>`, with `-2`, `-3`, ... when a key is taken. Locals first,
-/// each kind in (name, id) order, so the keys do not depend on list order.
+/// `team:<name>`. Of the local skills that share a name, those of a plugin get
+/// `<plugin folder>:<name>`. Any other key that is taken gets `-2`, `-3`, ...
+/// Locals first, each kind in (name, id) order, so the keys do not depend on
+/// list order.
 fn assign_keys(candidates: &mut [Candidate]) {
     candidates.sort_by(|a, b| {
         (a.skill.is_team(), &a.skill.skill.name, &a.skill.skill.id).cmp(&(
@@ -83,12 +85,19 @@ fn assign_keys(candidates: &mut [Candidate]) {
             &b.skill.skill.id,
         ))
     });
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for candidate in candidates.iter().filter(|c| !c.skill.is_team()) {
+        *names.entry(candidate.skill.skill.name.clone()).or_default() += 1;
+    }
     let mut taken: BTreeSet<String> = BTreeSet::new();
     for candidate in candidates.iter_mut() {
-        let base = if candidate.skill.is_team() {
-            format!("{TEAM_PREFIX}{}", candidate.skill.skill.name)
-        } else {
-            candidate.skill.skill.name.clone()
+        let name = &candidate.skill.skill.name;
+        let base = match &candidate.skill.plugin {
+            _ if candidate.skill.is_team() => format!("{TEAM_PREFIX}{name}"),
+            Some(plugin) if names.get(name).is_some_and(|count| *count > 1) => {
+                format!("{}:{name}", plugin.dir)
+            }
+            _ => name.clone(),
         };
         let mut key = base.clone();
         let mut counter = 2;
@@ -120,13 +129,25 @@ pub enum TeamRead {
     Read(skills_team::Adopted),
 }
 
+impl TeamRead {
+    /// The skills of the cache `dir` that a chat of `project` can use, or a
+    /// chat outside any project.
+    pub fn of(dir: Option<&Path>, project: Option<&str>) -> Self {
+        match dir.map(|dir| skills_team::adopted_in(dir, project)) {
+            None => Self::NoCache,
+            Some(Err(_)) => Self::Failed,
+            Some(Ok(adopted)) => Self::Read(adopted),
+        }
+    }
+}
+
 /// The skills of one reply: every candidate with its key, the catalog
 /// message (the connected ones sorted by key; the budget may leave the
 /// last ones out) and which stores could not be read.
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     pub all: Vec<Candidate>,
-    /// The local skills could not be listed.
+    /// The local skills, or some of them, could not be read.
     pub local_failed: bool,
     pub project_failed: bool,
     /// The team cache index could not be read.
@@ -147,26 +168,35 @@ impl Catalog {
         Self::from_stores(
             skills_dir,
             store::list_local(skills_dir).ok(),
-            match team_dir.map(|dir| skills_team::adopted_in(dir, project)) {
-                None => TeamRead::NoCache,
-                Some(Err(_)) => TeamRead::Failed,
-                Some(Ok(adopted)) => TeamRead::Read(adopted),
-            },
+            TeamRead::of(team_dir, project),
         )
     }
 
     /// The catalog of what the stores answered (`locals` is `None` when the
-    /// local skills could not be listed). A team skill the user published
-    /// is left out when a local skill is linked to it: the local copy is the
-    /// one listed.
+    /// local skills could not be listed).
     pub fn from_stores(skills_dir: &Path, locals: Option<Vec<LocalSkill>>, team: TeamRead) -> Self {
         let local_failed = locals.is_none();
-        let mut all: Vec<Candidate> = locals
+        let locals: Vec<Candidate> = locals
             .unwrap_or_default()
             .into_iter()
             .map(|local| local_candidate(skills_dir, local))
             .collect();
-        let local_ids: BTreeSet<&str> = all.iter().map(|c| c.skill.skill.id.as_str()).collect();
+        let ids = locals.iter().map(|c| c.skill.skill.id.clone()).collect();
+        Self {
+            local_failed,
+            ..Self::with_team(locals, &ids, team)
+        }
+    }
+
+    /// The catalog of `all` and the team's skills. `local_ids` are the skills
+    /// the user has, also the ones that `all` leaves out. A team skill the user
+    /// published is left out when one of them is linked to it: the local copy
+    /// is the one that counts.
+    pub fn with_team(
+        mut all: Vec<Candidate>,
+        local_ids: &BTreeSet<String>,
+        team: TeamRead,
+    ) -> Self {
         let team_failed = matches!(team, TeamRead::Failed);
         let adopted = match team {
             TeamRead::Read(adopted) => adopted,
@@ -175,7 +205,7 @@ impl Catalog {
         let linked: BTreeSet<&str> = adopted
             .links
             .iter()
-            .filter(|(local, _)| local_ids.contains(local.as_str()))
+            .filter(|(local, _)| local_ids.contains(*local))
             .map(|(_, remote)| remote.as_str())
             .collect();
         let team: Vec<Candidate> = adopted
@@ -189,7 +219,6 @@ impl Catalog {
             .collect();
         all.extend(team);
         Catalog {
-            local_failed,
             team_failed,
             team_unreadable: adopted.unreadable,
             ..Self::from_candidates(all)
@@ -273,6 +302,15 @@ impl Catalog {
             .collect();
         keys.sort();
         keys
+    }
+
+    /// The connected skill with this origin and id.
+    pub fn by_id(&self, origin: &str, id: &str) -> Option<&ActiveSkill> {
+        self.all
+            .iter()
+            .filter(|candidate| candidate.connected)
+            .map(|candidate| &candidate.skill)
+            .find(|skill| skill.origin() == origin && skill.skill.id == id)
     }
 
     /// The key this reply gives the skill `skill` (matched by origin and
@@ -766,10 +804,17 @@ mod tests {
         let catalog = Catalog::from_stores(
             Path::new("/skills"),
             Some(vec![local_skill("a", "report", false)]),
-            TeamRead::Read(adopted),
+            TeamRead::Read(adopted.clone()),
         );
         assert_eq!(catalog.connected_keys(), ["report", "team:notes"]);
         assert!(catalog.team_unreadable.contains("sk_gone"));
+        // The copy the user has is there, but this reply cannot use it.
+        let off = Catalog::with_team(
+            Vec::new(),
+            &BTreeSet::from(["a".to_string()]),
+            TeamRead::Read(adopted),
+        );
+        assert_eq!(off.connected_keys(), ["team:notes"]);
         let unlinked = Catalog::from_stores(
             Path::new("/skills"),
             Some(Vec::new()),

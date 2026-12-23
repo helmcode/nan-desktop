@@ -15,6 +15,7 @@
 //! outside content: once one reached the model, connector tools that write
 //! ask in Automatic until the user's next message.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -245,12 +246,18 @@ pub struct ChatTools {
 
 impl ChatTools {
     /// The tools on offer for a reply with `model`, stored in the chat
-    /// database in `store_dir`.
-    pub async fn for_reply(app: &AppHandle, model: &str, store_dir: &Path) -> Self {
+    /// database in `store_dir`: those of the connectors `only`, or of all of
+    /// them.
+    pub async fn for_reply(
+        app: &AppHandle,
+        model: &str,
+        store_dir: &Path,
+        only: Option<&BTreeSet<String>>,
+    ) -> Self {
         let Some(manager) = app.try_state::<Manager>() else {
             return Self::default();
         };
-        let offer = manager.reply_tools().await;
+        let offer = manager.reply_tools(only).await;
         Self {
             map: ToolMap::new(&offer.tools),
             unavailable: offer.unavailable,

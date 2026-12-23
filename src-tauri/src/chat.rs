@@ -1441,7 +1441,8 @@ pub(crate) async fn run_chat_stream(
             rows = fresh;
         }
     }
-    let connector_tools = crate::connectors::chat::ChatTools::for_reply(&app, &model, &dir).await;
+    let connector_tools =
+        crate::connectors::chat::ChatTools::for_reply(&app, &model, &dir, None).await;
     // ---- tools offered this reply ------------------------------------------
     // Web search is always offered (provider-invisible, silent when the
     // platform cannot serve it). File tools only exist when the user picked

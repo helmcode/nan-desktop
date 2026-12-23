@@ -975,7 +975,7 @@ fn a_no_auth_challenge_disables_only_the_current_session_and_survives_reload() {
         let current = inner.state.lock().await.live[&id].generation;
         inner.needs_authorization(&def, current).await;
         assert!(!store::load(h.realm_a.path()).prefs[&id].enabled);
-        assert!(h.manager.reply_tools().await.unavailable.is_empty());
+        assert!(h.manager.reply_tools(None).await.unavailable.is_empty());
         h.reload_realm_a().await;
         let snapshot = h
             .change(Change::SetEnabled {
@@ -1010,7 +1010,7 @@ fn a_no_auth_401_stays_off_across_reload_even_when_the_server_opens() {
             .wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
             .await;
         assert!(!snapshot.connectors[0].enabled);
-        assert!(h.manager.reply_tools().await.unavailable.is_empty());
+        assert!(h.manager.reply_tools(None).await.unavailable.is_empty());
 
         server.allow_anonymous();
         h.reload_realm_a().await;
@@ -1018,7 +1018,7 @@ fn a_no_auth_401_stays_off_across_reload_even_when_the_server_opens() {
         assert_eq!(status_of(&snapshot, 0), Some(Status::NeedsAuthorization));
         assert!(!snapshot.connectors[0].enabled);
         assert!(!h.manager.inner.state.lock().await.live.contains_key(&id));
-        let offer = h.manager.reply_tools().await;
+        let offer = h.manager.reply_tools(None).await;
         assert!(
             offer.tools.is_empty() && offer.connecting.is_empty() && offer.unavailable.is_empty()
         );
@@ -1062,7 +1062,7 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
         h.wait_for(|s| status_of(s, 1) == Some(Status::NeedsAuthorization))
             .await;
 
-        let offer = h.manager.reply_tools().await;
+        let offer = h.manager.reply_tools(None).await;
         let names: Vec<&str> = offer.tools.iter().map(|t| t.tool.name.as_ref()).collect();
         assert_eq!(names, ["search", "delete_all"]);
         assert!(
@@ -1087,7 +1087,7 @@ fn the_chat_gets_the_enabled_tools_of_connected_connectors() {
         h.save(draft("Pending", &pending.url), true).await;
         h.wait_for(|s| status_of(s, 2) == Some(Status::Connecting))
             .await;
-        assert_eq!(h.manager.reply_tools().await.connecting, ["Pending"]);
+        assert_eq!(h.manager.reply_tools(None).await.connecting, ["Pending"]);
     });
 }
 

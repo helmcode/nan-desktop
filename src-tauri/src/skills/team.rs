@@ -994,7 +994,7 @@ pub fn set_connected(dir: &Path, id: &str, connected: bool) -> Result<(), TeamEr
 /// its cached bundle (with whether the user left it connected), the ids in
 /// use whose bundle could not be read, and the remote ids local skills are
 /// linked to.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Adopted {
     pub skills: Vec<(ActiveSkill, bool)>,
     pub unreadable: BTreeSet<String>,
