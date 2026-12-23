@@ -52,6 +52,17 @@ it("asks before leaving a plugin being created with pieces, from any link", asyn
   expect(screen.getByRole("button", { name: "Plugins" }).getAttribute("aria-current")).toBeNull();
 });
 
+it("goes to the list from any screen of Plugins", async () => {
+  fakeCore({ plugins: [plugin()] }, app);
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Plugins" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Issues/ }));
+  await screen.findByRole("heading", { level: 1, name: "Issues" });
+  click("Plugins");
+  expect(await screen.findByRole("switch", { name: "Usar Issues" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { level: 1, name: "Issues" })).toBeNull();
+});
+
 it("has one section in Settings instead of Skills and Connectors, that leads to Plugins", async () => {
   fakeCore({ plugins: [plugin()] }, app);
   show();

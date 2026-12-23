@@ -24,6 +24,8 @@ import type { InChat } from "./useChatPlugins";
 
 export interface PluginsMenu {
   plugins: InChat;
+  /** The project to create a plugin in, or `null` for the whole app. */
+  createIn: string | null;
   /** Open the Plugins screen, or one inside it. */
   onOpen: (route: PluginRoute | null) => void;
   /** The team's library as the chat sees it. */
@@ -41,7 +43,14 @@ export function PluginsSubmenu({ disabled, ...menu }: PluginsMenu & { disabled: 
   );
 }
 
-function PluginList({ plugins, team, onTeamEnabled, onOpen, focusFirst }: PluginsMenu & { focusFirst: boolean }) {
+function PluginList({
+  plugins,
+  createIn,
+  team,
+  onTeamEnabled,
+  onOpen,
+  focusFirst,
+}: PluginsMenu & { focusFirst: boolean }) {
   const t = useT();
   const p = usePluginStrings();
   const m = p.menu;
@@ -165,7 +174,7 @@ function PluginList({ plugins, team, onTeamEnabled, onOpen, focusFirst }: Plugin
         icon={<IconPlus size={18} />}
         label={p.create}
         autoFocus={focusFirst && empty}
-        onClick={() => onOpen({ kind: "create", project: null })}
+        onClick={() => onOpen({ kind: "create", project: createIn })}
       />
       <SubmenuAction icon={<IconGear size={18} />} label={m.manage} onClick={() => onOpen(null)} />
     </>

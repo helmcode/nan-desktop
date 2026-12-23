@@ -332,6 +332,17 @@ describe("Save as plugin", () => {
     );
   });
 
+  it("keeps the template until its conversation is on screen", async () => {
+    start(handlers([], chatRows()));
+    renderApp();
+    await clickSave();
+    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    expect(screen.queryByRole("heading", { name: "Add skill to the plugin" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { name: "Add skill to the plugin" })).toBeTruthy();
+  });
+
   it("round 15 (F4): a failed turn and an unsendable request both fall back to the template", async () => {
     start(handlers([], chatRows()));
     renderApp();

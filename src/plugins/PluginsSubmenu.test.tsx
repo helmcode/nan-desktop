@@ -26,7 +26,7 @@ function Menu({ onOpen, team = EMPTY_VIEW, onTeamEnabled = () => undefined }: Me
   return (
     <ComposerAddMenu
       imageMode={false}
-      plugins={{ plugins, onOpen, team, onTeamEnabled }}
+      plugins={{ plugins, createIn: "web", onOpen, team, onTeamEnabled }}
       onUpload={() => undefined}
       onSavePlugin={() => undefined}
       onToggleImage={() => undefined}
@@ -78,7 +78,7 @@ it("leads to creating one and to all of them", async () => {
   const onOpen = await open();
   expect(await screen.findByText("Aún no tienes plugins")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "Crear plugin" }));
-  expect(onOpen).toHaveBeenLastCalledWith({ kind: "create", project: null });
+  expect(onOpen).toHaveBeenLastCalledWith({ kind: "create", project: "web" });
   await open(onOpen);
   fireEvent.click(screen.getByRole("menuitem", { name: "Gestionar plugins" }));
   expect(onOpen).toHaveBeenLastCalledWith(null);

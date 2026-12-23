@@ -841,7 +841,15 @@ function ChatShell({
   const [projectPage, setProjectPage] = useState<string>();
   const [view, showView] = useState<AppView>("chat");
   const pluginsGuard = useContext(LeaveGuardContext);
-  const setView = useCallback((next: AppView) => pluginsGuard.leave(() => showView(next)), [pluginsGuard]);
+  /** Show `next` and run `then`, once the user agrees to leave what is on screen. */
+  const setView = useCallback(
+    (next: AppView, then?: () => void): void =>
+      pluginsGuard.leave(() => {
+        showView(next);
+        then?.();
+      }),
+    [pluginsGuard],
+  );
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
   // Titles of the user's videos, for the chips under the replies.
@@ -853,7 +861,9 @@ function ChatShell({
   // Which Settings section the surface shows (the sidebar picks it).
   const [settingsSection, setSettingsSection] = useState<SettingsPane>("account");
   // What the Plugins view opens on; null is its list.
-  const [pluginRoute, setPluginRoute] = useState<PluginRoute | null>(null);
+  /** Where the Plugins screen starts. `opened` counts the times it was asked
+   *  for: each one starts it again, also while it is on screen. */
+  const [pluginsOpen, setPluginsOpen] = useState<{ route: PluginRoute | null; opened: number }>({ route: null, opened: 0 });
   // R19-A: "Retry" on the main surface's fallback re-mounts it.
   const [surfaceRetry, setSurfaceRetry] = useState(0);
   const [askComputerWide, setAskComputerWide] = useState(false);
@@ -1656,15 +1666,15 @@ function ChatShell({
   }, []);
 
   const selectConversation = useCallback(
-    (conversationId: number): void => {
-      setView("chat");
-      selectDraft(conversationId);
-      setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
-      setInlineError("");
-      setSessionExpired(false);
-      void loadMessages(conversationId);
-    },
-    [loadMessages, selectDraft],
+    (conversationId: number): void =>
+      setView("chat", () => {
+        selectDraft(conversationId);
+        setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
+        setInlineError("");
+        setSessionExpired(false);
+        void loadMessages(conversationId);
+      }),
+    [loadMessages, selectDraft, setView],
   );
 
   const toggleSpeak = useCallback(
@@ -1760,8 +1770,7 @@ function ChatShell({
     }
   }, [recording, finishRecording, t]);
 
-  const openUnsavedChat = useCallback((key: string | null): void => {
-    setView("chat");
+  const openUnsavedChat = useCallback((key: string | null): void => setView("chat", () => {
     selectDraft(key);
     setMessages([]);
     setInlineError("");
@@ -1779,7 +1788,7 @@ function ChatShell({
     });
     setImageModes((prev) => withoutKey(prev, NEW_CHAT_KEY));
     composerRef.current?.focus();
-  }, [selectDraft]);
+  }), [selectDraft, setView]);
 
   const newChatBtnRef = useRef<HTMLButtonElement | null>(null);
   const sidebar = useSidebarPrefs();
@@ -2402,9 +2411,8 @@ function ChatShell({
   );
 
   const openPlugins = useCallback((route: PluginRoute | null = null): void => {
-    setPluginRoute(route);
-    setView("plugins");
-  }, []);
+    setView("plugins", () => setPluginsOpen(({ opened }) => ({ route, opened: opened + 1 })));
+  }, [setView]);
   // Settings opens on a section; `null` opens Account, which is what the
   // menu's own "Settings" entry means.
   const openSettings = useCallback((target: SettingsSection): void => {
@@ -2709,7 +2717,7 @@ function ChatShell({
   // Round 15 (F4): a settled "Save as skill" draft opens the save form once
   // its conversation is on screen and no longer running.
   useEffect(() => {
-    if (activeConvId === null || streamingIds.has(activeConvId)) return;
+    if (view !== "chat" || activeConvId === null || streamingIds.has(activeConvId)) return;
     const draft = readySkillDrafts.get(activeConvId);
     if (!draft || draft.distilled) return;
     setReadySkillDrafts((prev) => {
@@ -2718,7 +2726,7 @@ function ChatShell({
       return next;
     });
     openSkill(draft);
-  }, [activeConvId, streamingIds, readySkillDrafts, openSkill]);
+  }, [view, activeConvId, streamingIds, readySkillDrafts, openSkill]);
 
   // "Save as skill": ask the model to distill the whole chat (it answers by
   // calling save_chat_as_skill); the template is the fallback when it does
@@ -2730,9 +2738,10 @@ function ChatShell({
     const sent = await send(t.skills.distillPrompt);
     if (!sent) {
       awaitingSkillRef.current.delete(id);
-      openSkill({ ...draftFromConversation(messages), origin: "fallback" });
+      const draft: SkillFormDraft = { ...draftFromConversation(messages), origin: "fallback" };
+      setReadySkillDrafts((prev) => new Map(prev).set(id, draft));
     }
-  }, [streamingActive, send, t, openSkill, messages]);
+  }, [streamingActive, send, t, messages]);
 
   // Turn continuity: resume a reply that stopped before finishing (the
   // composer text, if any, is left untouched).
@@ -3337,7 +3346,7 @@ function ChatShell({
         <Gallery profileId={overview.active_profile} chats={conversations} onOpen={openResult}
           onVideo={openVideos} onClose={() => setView("chat")} />
       ) : view === "plugins" && overview.active_profile ? (
-        <PluginsView key={overview.active_profile} initial={pluginRoute} team={team} onClose={() => setView("chat")}
+        <PluginsView key={`${overview.active_profile} ${pluginsOpen.opened}`} initial={pluginsOpen.route} team={team} onClose={() => setView("chat")}
           onUse={startChatWith} onTextUsed={dismiss}
           onOpenProject={(id) => { setProjectPage(id); setView("projects"); }} />
       ) : view === "projects" && overview.active_profile ? (
@@ -3805,7 +3814,7 @@ function ChatShell({
                   {!editingImage && (
                     <ComposerAddMenu
                       imageMode={imageMode}
-                      plugins={{ plugins: inChat, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setTeamEnabled }}
+                      plugins={{ plugins: inChat, createIn: grantId ? projectId : null, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setTeamEnabled }}
                       disabled={imageGeneratingActive}
                       uploadOnly={streamingActive || !!videoAsk}
                       onUpload={() => void attach.pick()}
