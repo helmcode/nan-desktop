@@ -87,7 +87,7 @@ fn plugin(realm: &Path, n: u8) -> Plugin {
     store::get(&store::dir_in(realm), &id(n), NOW).unwrap()
 }
 
-/// Every file under `root` with its bytes.
+/// Every file under `root` with its bytes, by its path with `/`.
 fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
@@ -98,7 +98,8 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 pending.push(path);
             } else {
                 let name = path.strip_prefix(root).unwrap().to_str().unwrap();
-                files.insert(name.to_owned(), std::fs::read(&path).unwrap());
+                let name = name.replace(std::path::MAIN_SEPARATOR, "/");
+                files.insert(name, std::fs::read(&path).unwrap());
             }
         }
     }
