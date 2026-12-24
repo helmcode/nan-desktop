@@ -330,12 +330,12 @@ fn what_cannot_be_read_is_listed_with_its_reason() {
         std::fs::create_dir(f.dir(name)).unwrap();
     }
     std::fs::write(f.dir("README.md"), "x").unwrap();
-    let mut expected = vec!["Bad Name", "broken", "team"];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(f.dir("good"), f.dir("link")).unwrap();
-        expected.insert(2, "link");
-    }
+    std::os::unix::fs::symlink(f.dir("good"), f.dir("link")).unwrap();
+    let expected: &[&str] = match cfg!(unix) {
+        true => &["Bad Name", "broken", "link", "team"],
+        false => &["Bad Name", "broken", "team"],
+    };
     let (found, refused) = project::list(&f.realm, &f.place(), 1).unwrap();
     assert_eq!(found.len(), 1);
     let names: Vec<_> = refused.iter().map(|refused| refused.dir.as_str()).collect();

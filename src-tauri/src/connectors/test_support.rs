@@ -113,11 +113,13 @@ impl MemoryStore {
     }
 
     /// The accounts that hold something.
+    #[cfg(unix)]
     pub fn accounts(&self) -> Vec<String> {
         self.entries.lock().unwrap().keys().cloned().collect()
     }
 
     /// The accounts written so far, in order.
+    #[cfg(unix)]
     pub fn written(&self) -> Vec<String> {
         self.written.lock().unwrap().clone()
     }
