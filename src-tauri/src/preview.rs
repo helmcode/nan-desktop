@@ -294,7 +294,7 @@ pub fn reveal_preview_file(
 ///   then the OpenURI portal; when neither is available, the PARENT folder
 ///   is opened with the default handler (xdg-open on the directory, never
 ///   on the file).
-fn os_reveal(path: &Path) -> Result<(), Rejection> {
+pub(crate) fn os_reveal(path: &Path) -> Result<(), Rejection> {
     let failed = || Rejection::new("io", "could not open the containing folder");
     match tauri_plugin_opener::reveal_item_in_dir(path) {
         Ok(()) => Ok(()),

@@ -53,7 +53,6 @@ const HANDLERS: Parameters<typeof resetTauri>[0] = {
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 200, body: {} }),
     video_preview: () => PREVIEW,
     video_get: () => project(),

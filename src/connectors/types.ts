@@ -1,4 +1,4 @@
-// Settings → Connectors: the shapes the core sends and receives
+// The connectors of the plugins: the shapes the core sends and receives
 // (src-tauri/src/connectors) and the pure helpers the dialog and the cards
 // use. Secrets only travel renderer → core inside a save request; the core
 // never sends them back.
@@ -9,6 +9,8 @@ export type FailReason = "unreachable" | "credentials_rejected" | "not_mcp" | "m
 
 export type ConnectorStatus =
   | { state: "off" }
+  /** On, in a project that is not in use. */
+  | { state: "idle" }
   | { state: "connecting" }
   | { state: "connected" }
   | { state: "needs_authorization" }
@@ -31,19 +33,12 @@ export interface ConnectorView {
   name: string;
   url: string;
   origin: Origin;
-  owner: boolean;
   auth: AuthKind;
   header_names: string[];
   oauth: OAuthView;
   enabled: boolean;
   status: ConnectorStatus;
   tools: ToolView[];
-}
-
-export interface Snapshot {
-  connectors: ConnectorView[];
-  enabled_tools: number;
-  tool_warning_limit: number;
 }
 
 export interface ToolInfo {
@@ -69,11 +64,6 @@ export interface Invalid {
   code: InvalidCode;
 }
 
-export type SaveOutcome =
-  | { result: "saved"; id: string; test: TestResult }
-  | { result: "invalid"; errors: Invalid[] }
-  | { result: "not_saved"; test: TestResult };
-
 export interface HeaderInput {
   name: string;
   value: string | null;
@@ -94,18 +84,11 @@ export interface DraftWire {
   scopes: string | null;
 }
 
-export interface SaveRequest {
-  draft: DraftWire;
-  force: boolean;
-}
-
 export type Change =
-  | { kind: "set_enabled"; id: string; enabled: boolean }
   | { kind: "set_tool"; id: string; tool: string; enabled: boolean }
   | { kind: "reconnect"; id: string }
   | { kind: "refresh_tools"; id: string }
-  | { kind: "sign_out"; id: string }
-  | { kind: "delete"; id: string };
+  | { kind: "sign_out"; id: string };
 
 /** How an authorization in the browser ended (`AuthorizeOutcome` in
  *  src-tauri/src/connectors/oauth/mod.rs). */
@@ -282,10 +265,4 @@ export function isConnectorAction(action: string): boolean {
  *  browser: its switch shows off, and turning it on starts the authorization. */
 export function awaitsAuthorization(connector: ConnectorView): boolean {
   return connector.auth === "automatic" && connector.status.state === "needs_authorization";
-}
-
-/** Whether the total of enabled tools is past the point where the model
- *  starts picking worse. */
-export function overToolLimit(snapshot: Snapshot): boolean {
-  return snapshot.enabled_tools > snapshot.tool_warning_limit;
 }

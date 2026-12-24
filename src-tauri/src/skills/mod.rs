@@ -1,9 +1,8 @@
 //! Local skills (T14, slice S1 of the skills-sharing design).
 //!
 //! A skill is a reusable set of instructions the user writes once and turns
-//! on in any conversation. The user only ever sees three fields (title,
-//! "what it is for", instructions) plus up to five optional reference text
-//! files; the app GENERATES the agentskills bundle from them:
+//! on in any conversation. It is part of a plugin (`crate::plugins`). The app
+//! GENERATES the agentskills bundle from what the user writes:
 //!
 //! ```text
 //! SKILL.md               frontmatter: name (slug) + description, body: instructions
@@ -14,17 +13,17 @@
 //! talks to an LLM), and the template follows the skill-creator
 //! methodology: the frontmatter is exactly `name` + `description` on one
 //! physical line, the description says what the skill does and when to use
-//! it (see [`DESCRIPTION_GUIDE`]), the body is the user's instructions as the
+//! it, the body is the user's instructions as the
 //! working order under one heading, references are only the files the user
 //! attached (never invented), and a credential-shaped token refuses the save
 //! outright, because a skill is injected into every context and can be shared
 //! with the user's team.
 //!
-//! Records live one JSON file per skill under `app_data/skills/`, written
-//! atomically (temp file in the same dir, `fsync`, `rename`). The bundle
-//! validation rules (name regex, NFC paths, no dotfiles, no `..`, UTF-8, no
-//! NUL, size and count caps, no credentials) are pure functions shared by
-//! every save, every published bundle and every imported team bundle.
+//! `skills/` is the store of skills that are not in a plugin yet: it is only
+//! read to migrate them. The bundle validation rules (name regex, NFC paths,
+//! no dotfiles, no `..`, UTF-8, no NUL, size and count caps, no credentials)
+//! are pure functions shared by every save, every published bundle and every
+//! imported team bundle.
 //!
 //! Security posture (design section 5): a skill is TEXT. Turning it on adds
 //! one delimited, labeled system block to the request context
@@ -34,11 +33,12 @@
 //! pins that.
 
 pub mod catalog;
+pub(crate) mod chat;
 pub mod context;
 pub mod defaults;
+pub mod edit;
 pub mod export;
 pub mod import;
-pub mod install;
 pub mod layout;
 pub mod load_tool;
 pub mod project;
@@ -54,9 +54,8 @@ use std::path::{Path, PathBuf};
 
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
-/// Folder under the user's realm folder holding one `<id>.json` per skill.
+/// Folder under the user's realm folder with the skills not migrated yet.
 pub const SKILLS_DIR: &str = "skills";
 /// The generated instructions file at the bundle root.
 pub const SKILL_MD: &str = "SKILL.md";
@@ -87,20 +86,8 @@ pub const REFERENCE_EXTENSIONS: [&str; 5] = ["md", "txt", "json", "yaml", "yml"]
 /// wall, so the instructions get one predictable place to be read from.
 pub const BODY_ORDER_HEADING: &str = "## Working order";
 
-/// The skill-creator rule for `description`, worded for the form to show
-/// above the field: what the skill does, then when to use it, with the
-/// trigger phrases the user actually types. Generation never invents those
-/// phrases (the description is the user's text); it only keeps the result on
-/// one physical line inside [`MAX_DESCRIPTION_CHARS`]. This is the copy
-/// contract for the form in `src/skills`, which reads it as a literal, and
-/// for the `save_chat_as_skill` guidance (`save_tool::GUIDANCE`
-/// repeats it verbatim; a test pins the two together).
-#[cfg_attr(not(test), allow(dead_code))]
-pub const DESCRIPTION_GUIDE: &str = "Say what it does, then when to use it, with the \
-trigger phrases the user actually types: \"<What it does>. Use when: <trigger phrases>.\"";
-
-/// One description written the way [`DESCRIPTION_GUIDE`] asks, used by the
-/// tests that pin the frontmatter round trip.
+/// A description that says what the skill does and when to use it, used by
+/// the tests that pin the frontmatter round trip.
 #[cfg(test)]
 const DESCRIPTION_EXAMPLE: &str =
     "Escribe el informe semanal. Use when: informe semanal, weekly report.";
@@ -252,6 +239,12 @@ pub fn is_valid_name(name: &str) -> bool {
 /// Always valid ([`is_valid_name`]); a title with nothing usable gives
 /// `skill`.
 pub fn slugify(title: &str) -> String {
+    slug_or(title, "skill")
+}
+
+/// [`slugify`] with its own `fallback`, a valid name, for a title with
+/// nothing usable.
+pub(crate) fn slug_or(title: &str, fallback: &str) -> String {
     let folded: String = nfd()
         .normalize(title)
         .chars()
@@ -272,15 +265,10 @@ pub fn slugify(title: &str) -> String {
             pending_hyphen = true;
         }
     }
-    truncate_name(&slug)
-}
-
-/// Cut a slug to [`MAX_NAME_CHARS`] without leaving a trailing hyphen.
-fn truncate_name(slug: &str) -> String {
     let cut: String = slug.chars().take(MAX_NAME_CHARS).collect();
     let cut = cut.trim_end_matches('-');
     if cut.is_empty() {
-        "skill".to_string()
+        fallback.to_string()
     } else {
         cut.to_string()
     }
@@ -301,29 +289,6 @@ pub fn unique_name(base: &str, taken: &[String]) -> String {
         })
         .find(|candidate| !taken.iter().any(|name| name == candidate))
         .expect("an unbounded range always yields a free name")
-}
-
-/// The title a NEW skill gets so the picker stays unambiguous: `title`, or
-/// `title 2`, `title 3`... until no other skill shows the same title
-/// (compared trimmed, whitespace-collapsed, NFC and case-insensitively). At
-/// most [`MAX_TITLE_CHARS`]; the slug then follows the suffixed title
-/// (`Informe 2` -> `informe-2`). Edits never pass through here.
-pub fn unique_title(title: &str, taken: &[String]) -> String {
-    let key = |text: &str| to_nfc(&one_line(text)).to_lowercase();
-    let taken: Vec<String> = taken.iter().map(|other| key(other)).collect();
-    let free = |candidate: &str| !taken.contains(&key(candidate));
-    if free(title) {
-        return title.to_string();
-    }
-    (2..)
-        .map(|n| {
-            let suffix = format!(" {n}");
-            let room = MAX_TITLE_CHARS - suffix.chars().count();
-            let stem: String = title.chars().take(room).collect();
-            format!("{}{suffix}", stem.trim_end())
-        })
-        .find(|candidate| free(candidate))
-        .expect("an unbounded range always yields a free title")
 }
 
 // ----------------------------------------------------- pure: the bundle --
@@ -707,18 +672,25 @@ pub fn canonical_bundle(skill: &Skill) -> Vec<WireFile> {
     files
 }
 
-/// Hex SHA-256 of a bundle in canonical order (each path and content is
-/// length-prefixed, so no two different bundles share a preimage).
+/// Hex SHA-256 of a bundle in canonical order.
 pub fn bundle_sha(files: &[WireFile]) -> String {
-    use sha2::Digest as _;
     let mut sorted = files.to_vec();
     canonical_order(&mut sorted);
+    hash_parts(
+        sorted
+            .iter()
+            .flat_map(|file| [file.path.as_bytes(), file.content.as_bytes()]),
+    )
+}
+
+/// Hex SHA-256 of `parts`, each one length-prefixed, so that no two different
+/// lists share a preimage.
+pub(crate) fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
-    for file in &sorted {
-        for part in [file.path.as_bytes(), file.content.as_bytes()] {
-            hasher.update((part.len() as u64).to_be_bytes());
-            hasher.update(part);
-        }
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
     }
     hasher
         .finalize()
@@ -812,8 +784,14 @@ pub fn parse_skill_md(text: &str) -> Result<(String, String, String), SkillError
 /// `FrontMatterInvalid`.
 pub fn parse_skill_md_strict(text: &str) -> Result<(String, String, String), SkillError> {
     let (front, body) = split_skill_md(text)?;
-    let mut name = String::new();
-    let mut description = String::new();
+    let [name, description] = front_scalars(&front, ["name", "description"])?;
+    skill_md_parts(name, &description, &body)
+}
+
+/// The text of each of the top-level `keys` of a front matter, blank for the
+/// ones it does not have.
+fn front_scalars<const N: usize>(front: &str, keys: [&str; N]) -> Result<[String; N], SkillError> {
+    let mut found = std::array::from_fn(|_| String::new());
     let lines: Vec<&str> = front.lines().collect();
     let mut index = 0;
     while let Some(line) = lines.get(index) {
@@ -850,13 +828,15 @@ pub fn parse_skill_md_strict(text: &str) -> Result<(String, String, String), Ski
                 _ => yaml_scalar(value),
             }
         };
-        match key.trim() {
-            "name" => name = read()?,
-            "description" => description = read()?,
-            _ => {}
+        let wanted = keys.iter().zip(&mut found);
+        if let Some((_, text)) = wanted
+            .into_iter()
+            .find(|(wanted, _)| **wanted == key.trim())
+        {
+            *text = read()?;
         }
     }
-    skill_md_parts(name, &description, &body)
+    Ok(found)
 }
 
 /// One YAML scalar on a single line: double-quoted (read as JSON),
@@ -998,11 +978,6 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub use context::{ActiveSkill, TeamScope};
-pub use store::delete;
-
-// Test helpers: the store's form functions without the folder details.
-#[cfg(test)]
-pub use store::{create_at, get, list, update_at};
 
 /// The name an edit keeps: when the new title's slug matches the current
 /// name's base (the name without a trailing `-N` counter), the current name
@@ -1026,73 +1001,7 @@ pub fn skills_dir_in(realm_dir: &Path) -> PathBuf {
     realm_dir.join(SKILLS_DIR)
 }
 
-/// The signed-in user's skills folder (privacy fix: local skills are per
-/// user realm, never shared across accounts on the device). Signed out →
-/// an I/O refusal (no realm is readable).
-pub fn skills_dir(app: &AppHandle) -> Result<PathBuf, SkillError> {
-    crate::realm::active_dir(app)
-        .map(|dir| skills_dir_in(&dir))
-        .map_err(|_| SkillError::Io)
-}
-
-// ------------------------------------------------------------ commands --
-
-#[tauri::command]
-pub async fn skills_list(app: AppHandle) -> Result<Vec<defaults::Listed>, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || defaults::list(&dir, now_millis())).await
-}
-
-/// The skills the store knows of but cannot read, so the user can see
-/// them and delete them.
-#[tauri::command]
-pub async fn skills_unreadable(app: AppHandle) -> Result<Vec<store::UnreadableSkill>, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || Ok(store::unreadable(&dir))).await
-}
-
-#[tauri::command]
-pub async fn skills_create(
-    app: AppHandle,
-    input: SkillInput,
-) -> Result<store::LocalSkill, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || store::create_local(&dir, &input, now_millis())).await
-}
-
-#[tauri::command]
-pub async fn skills_update(
-    app: AppHandle,
-    id: String,
-    input: SkillInput,
-) -> Result<store::LocalSkill, SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || store::update_local(&dir, &id, &input, now_millis())).await
-}
-
-#[tauri::command]
-pub async fn skills_delete(app: AppHandle, id: String) -> Result<(), SkillError> {
-    let dir = skills_dir(&app)?;
-    store::blocking(move || delete(&dir, &id)).await
-}
-
-/// S4 "Share with my team": the canonical bundle of a local skill and its
-/// hash, generated by the core from the stored record with the SAME
-/// generator as every save (the renderer never assembles SKILL.md).
-///
-/// `name` (optional) overrides the SKILL.md frontmatter name: a reshare must
-/// carry the slug the library row was first published under, which a later
-/// title edit no longer matches locally. Omitted, the local slug is used.
-#[tauri::command]
-pub async fn skills_bundle(
-    app: AppHandle,
-    id: String,
-    name: Option<String>,
-) -> Result<WireBundle, SkillError> {
-    let dir = skills_dir(&app)?;
-    let skill = store::blocking(move || store::bundle_local(&dir, &id)).await?;
-    wire_bundle_as(&skill, name.as_deref())
-}
+// ------------------------------------------------------------- bundles --
 
 /// The validated canonical bundle of `skill` and its hash, with the
 /// frontmatter `name` replaced by `name` when given. Only the frontmatter
@@ -1198,53 +1107,6 @@ mod tests {
         assert!(is_valid_name(&slug));
         assert_eq!(slugify(&"word ".repeat(40)).len(), 64);
         assert!(is_valid_name(&slugify(&"word ".repeat(40))));
-    }
-
-    #[test]
-    fn unique_title_suffixes_only_real_collisions() {
-        let taken = vec![
-            "Informe".to_string(),
-            "Informe 2".to_string(),
-            "Otro".to_string(),
-        ];
-        assert_eq!(unique_title("Nuevo", &taken), "Nuevo");
-        assert_eq!(unique_title("Informe", &taken), "Informe 3");
-        // Case, outer/inner whitespace and NFC/NFD do not make it different.
-        assert_eq!(unique_title("informe", &taken), "informe 3");
-        assert_eq!(unique_title("otro", &taken), "otro 2");
-        let nfd = vec!["Revisio\u{301}n".to_string()];
-        assert_eq!(unique_title("Revisión", &nfd), "Revisión 2");
-        let spaced = vec!["Informe  semanal".to_string()];
-        assert_eq!(
-            unique_title("Informe semanal", &spaced),
-            "Informe semanal 2"
-        );
-        // A prefix is not a collision.
-        assert_eq!(unique_title("Info", &taken), "Info");
-        // Long titles stay within the limit.
-        let long = "a".repeat(MAX_TITLE_CHARS);
-        let suffixed = unique_title(&long, std::slice::from_ref(&long));
-        assert_eq!(suffixed.chars().count(), MAX_TITLE_CHARS);
-        assert!(suffixed.ends_with(" 2"));
-    }
-
-    #[test]
-    fn three_new_skills_with_one_title_stay_distinct() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(SKILLS_DIR);
-        let made: Vec<Skill> = (0..3)
-            .map(|n| create_at(&dir, &input("Weekly report", "Writes it", "Step"), n).unwrap())
-            .collect();
-        let titles: Vec<&str> = made.iter().map(|s| s.title.as_str()).collect();
-        let names: Vec<&str> = made.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            titles,
-            ["Weekly report", "Weekly report 2", "Weekly report 3"]
-        );
-        assert_eq!(
-            names,
-            ["weekly-report", "weekly-report-2", "weekly-report-3"]
-        );
     }
 
     #[test]
@@ -1555,12 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn the_description_guide_asks_for_what_it_does_and_when_to_use_it() {
-        assert!(DESCRIPTION_GUIDE.contains("what it does"));
-        assert!(DESCRIPTION_GUIDE.contains("when to use it"));
-        assert!(DESCRIPTION_GUIDE.contains("trigger phrases"));
-        assert_eq!(DESCRIPTION_GUIDE.lines().count(), 1);
-        // A description written that way survives generation unchanged.
+    fn a_description_with_when_to_use_it_survives_generation_unchanged() {
         let skill = built("Informe", DESCRIPTION_EXAMPLE, "1. Lee las notas.");
         assert_eq!(skill.description, DESCRIPTION_EXAMPLE);
         let (_, description, _) = parse_skill_md(&generated_skill_md(&skill)).unwrap();
@@ -1605,11 +1462,6 @@ mod tests {
             ),
             expected
         );
-        // The store writes nothing and lists nothing.
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(SKILLS_DIR);
-        assert!(create_at(&dir, &input("Deploy", "Hace despliegues", leaked), 1).is_err());
-        assert_eq!(list(&dir).unwrap(), Vec::new());
         // Any field counts: the title and the description are emitted too.
         assert_eq!(
             build(&input("sk-abc123def456ghi", "d", "i"), "id", &[], 0, 0),
@@ -1742,61 +1594,6 @@ mod tests {
     // ---- store ---------------------------------------------------------
 
     #[test]
-    fn store_crud_roundtrip() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(SKILLS_DIR);
-        assert_eq!(list(&dir).unwrap(), Vec::new());
-
-        let a = create_at(&dir, &input("Informe", "Hace informes", "Paso 1"), 10).unwrap();
-        let b = create_at(&dir, &input("Informe", "Otro", "Paso 2"), 20).unwrap();
-        assert!(is_valid_id(&a.id));
-        assert_eq!(a.name, "informe");
-        assert_eq!(b.name, "informe-2");
-        // Round 15 (F2): the duplicate title is suffixed too, matching its slug.
-        assert_eq!(a.title, "Informe");
-        assert_eq!(b.title, "Informe 2");
-        assert_eq!(
-            list(&dir)
-                .unwrap()
-                .iter()
-                .map(|s| &s.id)
-                .collect::<Vec<_>>(),
-            [&b.id, &a.id]
-        );
-        assert_eq!(get(&dir, &a.id).unwrap(), a);
-
-        let edited = update_at(&dir, &a.id, &input("Resumen", "Resume", "Paso 9"), 30).unwrap();
-        assert_eq!(edited.id, a.id);
-        assert_eq!(edited.name, "resumen");
-        assert_eq!(edited.created_at, 10);
-        assert_eq!(edited.updated_at, 30);
-        assert_eq!(list(&dir).unwrap()[0], edited);
-
-        // Re-saving keeps its own name (not "informe-3" against itself), and
-        // an edit is never re-titled (name_kept semantics stay).
-        let same = update_at(&dir, &b.id, &input("Informe", "Otro", "Paso 2"), 40).unwrap();
-        assert_eq!(same.name, "informe-2");
-        assert_eq!(same.title, "Informe");
-
-        delete(&dir, &a.id).unwrap();
-        assert_eq!(get(&dir, &a.id), Err(SkillError::NotFound));
-        assert_eq!(delete(&dir, &a.id), Err(SkillError::NotFound));
-        assert_eq!(list(&dir).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn store_refuses_invalid_input_without_writing() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(SKILLS_DIR);
-        let big = "a".repeat(100 * 1024);
-        assert!(create_at(&dir, &input("t", "d", &big), 1).is_err());
-        assert_eq!(list(&dir).unwrap(), Vec::new());
-        let ok = create_at(&dir, &input("t", "d", "i"), 1).unwrap();
-        assert!(update_at(&dir, &ok.id, &input("t", "d", &big), 2).is_err());
-        assert_eq!(get(&dir, &ok.id).unwrap(), ok);
-    }
-
-    #[test]
     fn store_ids_never_name_a_path() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join(SKILLS_DIR);
@@ -1807,12 +1604,8 @@ mod tests {
             "ABCDEF0123456789abcdef0123456789",
             "a/b",
         ] {
-            assert_eq!(get(&dir, id), Err(SkillError::NotFound));
-            assert_eq!(delete(&dir, id), Err(SkillError::NotFound));
-            assert_eq!(
-                update_at(&dir, id, &input("t", "d", "i"), 1),
-                Err(SkillError::NotFound)
-            );
+            assert_eq!(store::get_local(&dir, id), Err(SkillError::NotFound));
+            assert_eq!(store::delete(&dir, id), Err(SkillError::NotFound));
         }
     }
 
@@ -1820,7 +1613,9 @@ mod tests {
     fn store_skips_temp_corrupt_and_foreign_files() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join(SKILLS_DIR);
-        let ok = create_at(&dir, &input("t", "d", "i"), 1).unwrap();
+        let ok = store::create_local(&dir, &input("t", "d", "i"), 1)
+            .unwrap()
+            .skill;
         std::fs::write(
             dir.join("0123456789abcdef0123456789abcdef.json"),
             "{not json",
@@ -1836,7 +1631,9 @@ mod tests {
             serde_json::to_string(&moved).unwrap(),
         )
         .unwrap();
-        assert_eq!(list(&dir).unwrap(), vec![ok]);
+        let listed = store::list_local(&dir).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].skill, ok);
     }
 
     #[test]
@@ -1879,23 +1676,13 @@ mod tests {
 
     #[test]
     fn a_reshare_after_a_title_edit_keeps_the_first_slug() {
-        // QA round 16: share "Weekly report", rename it, share again. The
-        // local slug follows the new title; the library row keeps the first.
-        let dir = TempDir::new().unwrap();
-        let first = create_at(
-            dir.path(),
-            &input("Weekly report", "Writes it", "Use bullets."),
-            1,
-        )
-        .unwrap();
-        assert_eq!(first.name, "weekly-report");
-        let edited = update_at(
-            dir.path(),
-            &first.id,
-            &input("Weekly report v2", "Writes it", "Use bullets."),
-            2,
-        )
-        .unwrap();
+        // The slug follows the new title; the library row keeps the first.
+        let id = "0123456789abcdef0123456789abcdef";
+        let titled = |title: &str| {
+            let form = input(title, "Writes it", "Use bullets.");
+            build(&form, id, &[], 0, 0).unwrap()
+        };
+        let (first, edited) = (titled("Weekly report"), titled("Weekly report v2"));
         assert_ne!(edited.name, first.name);
 
         let shared = wire_bundle_as(&edited, Some(&first.name)).unwrap();

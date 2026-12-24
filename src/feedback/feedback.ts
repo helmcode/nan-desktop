@@ -136,8 +136,11 @@ export function shotBlob(shot: Shot): Blob {
   return new Blob([bytes], { type: shot.mime });
 }
 
+/// What the window shows next to the sidebar.
+export type AppView = "chat" | "settings" | "videos" | "projects" | "gallery" | "plugins";
+
 /// The coarse app view the report is about (never a path or an id).
-export function pageFor(view: "chat" | "settings" | "videos" | "projects" | "gallery", section: string | null): string {
+export function pageFor(view: AppView, section: string | null): string {
   if (view === "settings") return `/settings/${section ?? "account"}`;
   return `/${view}`;
 }

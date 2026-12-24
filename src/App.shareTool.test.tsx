@@ -37,7 +37,6 @@ function setup(me: Record<string, unknown> | null, messages: ChatMessageRow[] = 
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     chat_send: () => undefined,
     artifacts_request: (args) => {
       if (args?.path === "/api/auth/me") return me ? { status: 200, body: me } : { status: 401, body: null };

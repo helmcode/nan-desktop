@@ -45,7 +45,6 @@ function setup(extra: Record<string, () => unknown> = {}) {
     models_catalog: () => CATALOG,
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
     chat_send: () => undefined,
     ...extra,

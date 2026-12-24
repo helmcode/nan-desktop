@@ -36,13 +36,6 @@ const ASSET_TEXT_EXTENSIONS: [&str; 3] = ["html", "css", "xml"];
 /// Binary extensions under `assets/`.
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
-/// The extensions the "Add files" picker offers: everything the form's
-/// reference picker does not already cover.
-pub const ADDABLE_EXTENSIONS: [&str; 17] = [
-    "py", "sh", "bash", "js", "mjs", "cjs", "ts", "sql", "csv", "html", "css", "xml", "png", "jpg",
-    "jpeg", "gif", "webp",
-];
-
 /// File names Windows cannot create, whatever the extension.
 pub const WINDOWS_RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -129,6 +122,17 @@ pub fn addable_folder(file_name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The root folder of any file a skill can have, from its extension: what
+/// [`addable_folder`] says, and the documents go with the references.
+pub fn folder_for(file_name: &str) -> Option<&'static str> {
+    addable_folder(file_name).or_else(|| {
+        let ext = extension_of(file_name)?;
+        super::REFERENCE_EXTENSIONS
+            .contains(&ext.as_str())
+            .then_some(REFERENCES_DIR)
+    })
 }
 
 /// Check where a file may live and how its bytes are checked: `SKILL.md` at
@@ -531,21 +535,11 @@ pub(crate) mod tests {
         assert_eq!(addable_folder("data.CSV"), Some(REFERENCES_DIR));
         assert_eq!(addable_folder("logo.png"), Some(ASSETS_DIR));
         assert_eq!(addable_folder("notes.md"), None);
+        assert_eq!(folder_for("notes.md"), Some(REFERENCES_DIR));
+        assert_eq!(folder_for("build.py"), Some(SCRIPTS_DIR));
+        assert_eq!(folder_for("Makefile"), None);
         assert_eq!(addable_folder("logo.svg"), None);
         assert_eq!(addable_folder("Makefile"), None);
-        for ext in ADDABLE_EXTENSIONS {
-            assert!(addable_folder(&format!("a.{ext}")).is_some(), "{ext}");
-        }
-        let known = TEXT_EXTENSIONS
-            .iter()
-            .chain(&SCRIPT_EXTENSIONS)
-            .chain(&ASSET_TEXT_EXTENSIONS)
-            .chain(&IMAGE_EXTENSIONS);
-        for ext in known {
-            if addable_folder(&format!("a.{ext}")).is_some() {
-                assert!(ADDABLE_EXTENSIONS.contains(ext), "{ext}");
-            }
-        }
     }
 
     #[test]

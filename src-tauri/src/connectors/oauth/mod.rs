@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-pub use flow::{Authorization, ClientSettings, Login, authorize};
+pub use flow::{Authorization, ClientSettings, Login, Revocation, authorize};
 pub use limit::Limiter;
-pub use storage::{generation, invalidate};
+pub use storage::{forget, generation};
 
 /// How long the user has to finish in the browser.
 pub const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(300);

@@ -2,7 +2,9 @@
 //! risk class a call needs, and the tool calls themselves over the
 //! connector's running session.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{
@@ -70,8 +72,8 @@ pub struct Listed {
 
 impl Manager {
     /// The enabled tools of every connector that is on and connected, and
-    /// the names of those that are on but unusable.
-    pub async fn reply_tools(&self) -> ReplyTools {
+    /// the names of those that are on but unusable, of the connectors `ids`.
+    pub async fn reply_tools(&self, ids: &BTreeSet<String>) -> ReplyTools {
         self.sync().await;
         let state = self.inner.state.lock().await;
         let mut offer = ReplyTools {
@@ -79,7 +81,7 @@ impl Manager {
             ..ReplyTools::default()
         };
         for def in &state.file.connectors {
-            if !is_enabled(&state.file, &def.id) {
+            if !ids.contains(&def.id) || !is_enabled(&state.file, &def.id) {
                 continue;
             }
             let Some(live) = state.live.get(&def.id) else {
@@ -109,7 +111,7 @@ impl Manager {
                     offer.unavailable.push(def.name.clone());
                 }
                 Status::Connecting => offer.connecting.push(def.name.clone()),
-                Status::Off => {}
+                Status::Off | Status::Idle => {}
             }
         }
         offer
@@ -134,7 +136,8 @@ impl Manager {
     /// Call `tool` of connector `id` with `arguments`. The tool must still
     /// be enabled and listed by a connected session. A transport failure
     /// asks the supervisor to list the tools again, which ends a dead
-    /// session and reconnects.
+    /// session and reconnects. The session lasts until the answer even if the
+    /// connector is turned off meanwhile.
     pub async fn call_tool(
         &self,
         id: &str,
@@ -142,7 +145,7 @@ impl Manager {
         arguments: JsonObject,
         timeout: Duration,
     ) -> Result<CallToolResult, CallError> {
-        let (peer, refresh) = {
+        let (peer, refresh, _running) = {
             let state = self.inner.state.lock().await;
             let disabled = state
                 .file
@@ -156,7 +159,9 @@ impl Manager {
                 .filter(|live| live.tools.iter().any(|t| t.name == tool));
             let peer = live.and_then(|live| live.peer.clone());
             match (disabled, live, peer) {
-                (false, Some(live), Some(peer)) => (peer, live.refresh.clone()),
+                (false, Some(live), Some(peer)) => {
+                    (peer, live.refresh.clone(), Arc::clone(&live.stop))
+                }
                 _ => return Err(CallError::Unavailable),
             }
         };

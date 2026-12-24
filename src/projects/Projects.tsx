@@ -6,6 +6,9 @@ import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconArrowLeft, IconFolder, IconPlus, IconX } from "../icons";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
+import type { PluginRoute, UseInChat } from "../plugins/PluginScreen";
+import { ProjectPlugins, ProjectPluginScreen } from "../plugins/ProjectPlugins";
+import type { PluginView } from "../plugins/types";
 import type { ChatMessageRow, ConversationView, GrantView } from "../types";
 import { videoList } from "../video/api";
 import { hasProjectTitle, kinds, type Kind, type Project } from "./store";
@@ -27,6 +30,8 @@ type Props = {
   onBindFolder?: (id: string, grantId: string | null) => Promise<void>;
   folderError?: boolean;
   onNewChat?: (project: Project) => void;
+  onOpenPlugins?: () => void;
+  onUseSkill: UseInChat;
   onChat: (id: number, project: Project) => void;
   onClose: () => void;
 };
@@ -102,7 +107,7 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile, onClose,
-  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat }: Props) {
+  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const { projects, save } = useProjectLibrary()!;
@@ -116,13 +121,15 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
   const binding = useRef(false);
   const [selected, setSelected] = useState(activeChat);
   const [image, setImage] = useState<Item | null>(null);
+  const [plugin, setPlugin] = useState<PluginRoute | null>(null);
+  const [createdPlugin, setCreatedPlugin] = useState<PluginView | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const source = chats.find(c => c.id === selected)?.id ?? chats[0]?.id;
   const media = useMedia(profileId, project, action === "image" || action === "file" ? source : undefined, chats);
   const cancel = () => { setSaveError(""); setAction(null); };
-  const show = (next: string | null) => { cancel(); setId(next); };
+  const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); };
   const back = () => project ? show(null) : onClose();
-  useEscape(!image, e => {
+  useEscape(!image && !plugin, e => {
     e.preventDefault();
     if (binding.current) return;
     if (action) cancel();
@@ -184,6 +191,9 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
   const choices = picker ? items[picker].filter(item =>
     ((picker !== "image" && picker !== "file") || item.id.startsWith(source + ":")) &&
     !project?.links.some(link => link.kind === picker && link.id === item.id)) : [];
+
+  if (project && plugin) return <ProjectPluginScreen route={plugin} project={project} projects={projects}
+    onRoute={setPlugin} onUse={(_, skill) => onUseSkill(skill, project)} onDone={created => { setPlugin(null); setCreatedPlugin(created ?? null); }} />;
 
   return <section className="projects" aria-label={s.title} aria-busy={saving} inert={saving}>
     <div className="projects-body">
@@ -259,6 +269,8 @@ function ProjectLibrary({ profileId, chats, activeChat, onVideo, onChat, onFile,
             {!choices.length && <p role="status">{media.loading(picker) ? s.loading : s.none[picker]}</p>}
           </div>
         </div>}
+        {!action && <ProjectPlugins project={project} projects={projects} created={createdPlugin}
+          onRoute={setPlugin} onOpenAll={onOpenPlugins} />}
         {!project.links.length && !action && <p>{s.hint}</p>}
         <div>
           {project.links.map(link => {

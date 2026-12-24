@@ -28,8 +28,8 @@ mod chat_store;
 // Older attachments of long conversations: references and read_attachment.
 mod compaction;
 mod conn_test;
-// MCP connectors (issue #99): Settings → Connectors and their sessions.
-mod connectors;
+// MCP connectors (issue #99): the services of the plugins and their sessions.
+pub mod connectors;
 mod context;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
@@ -61,6 +61,7 @@ mod preview;
 mod permissions;
 // Issue #57: shared artifact links shown with their content in the pane.
 mod artifact_link;
+pub mod plugins;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;
@@ -209,6 +210,7 @@ fn profiles_load(app: AppHandle) -> Result<ProfileOverview, String> {
     let store = profile::load_or_seed(&dir)?;
     purge_legacy_credentials();
     connectors::sync_in_background(&app);
+    plugins::commands::open_in_background(&app);
     store_overview(&store)
 }
 
@@ -307,7 +309,7 @@ pub fn run() {
         .manage(chat::ChatState::default())
         .manage(subagents::SubagentState::default())
         .manage(attachments::AttachmentsState::default())
-        .manage(skills::install::drafts::Registry::default())
+        .manage(skills::chat::Registry::default())
         .manage(image_edit::EditDropState::default())
         .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
@@ -317,6 +319,7 @@ pub fn run() {
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
         .manage(connectors::apps::Results::default())
+        .manage(plugins::editor::Plugins::default())
         .manage(browser::BrowserState::default())
         .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
@@ -458,21 +461,7 @@ pub fn run() {
             memory::memory_settings_get,
             memory::memory_set_mode,
             memory::memory_sync,
-            skills::skills_list,
-            skills::scope::skills_project_list,
-            skills::scope::skills_project_approve,
-            skills::skills_unreadable,
-            skills::skills_create,
-            skills::skills_update,
-            skills::skills_delete,
-            skills::skills_bundle,
-            skills::install::drafts::chat::skills_chat_candidates,
-            skills::export::skills_export,
-            skills::install::drafts::skills_prepare_install,
-            skills::install::drafts::skills_confirm_install,
-            skills::install::drafts::skills_discard_install,
-            skills::import::skills_add_files,
-            skills::import::skills_remove_file,
+            skills::chat::skills_chat_candidates,
             skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
             skills_team::skills_team_parse_draft,
@@ -555,15 +544,36 @@ pub fn run() {
             // Browser extension UX (F5).
             tools::tools_set_browser_backend,
             // MCP connectors (issue #99).
-            connectors::commands::connectors_list,
-            connectors::commands::connectors_save,
             connectors::commands::connectors_change,
             connectors::commands::connectors_authorize,
             connectors::commands::connectors_authorize_cancel,
             connectors::history::connectors_call_history,
             connectors::apps::connectors_app_open,
             connectors::apps::connectors_app_call,
-            connectors::apps::connectors_app_open_link
+            connectors::apps::connectors_app_open_link,
+            plugins::commands::plugins_list,
+            plugins::commands::plugins_describe,
+            plugins::commands::plugins_show_projects,
+            plugins::commands::plugins_forget_project,
+            plugins::commands::plugins_in_projects,
+            plugins::commands::plugins_review,
+            plugins::commands::plugins_approve,
+            plugins::commands::plugins_get,
+            plugins::commands::plugins_draft_open,
+            plugins::commands::plugins_draft_discard,
+            plugins::commands::plugins_draft_commit,
+            plugins::commands::plugins_import_pick,
+            plugins::commands::plugins_import_commit,
+            plugins::commands::plugins_export,
+            plugins::commands::plugins_copy_to_project,
+            plugins::commands::plugins_update,
+            plugins::commands::plugins_connector_save,
+            plugins::commands::plugins_skill_save,
+            plugins::commands::plugins_piece_remove,
+            plugins::commands::plugins_set_enabled,
+            plugins::commands::plugins_delete,
+            plugins::commands::plugins_reveal,
+            plugins::commands::plugins_share_bundle
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

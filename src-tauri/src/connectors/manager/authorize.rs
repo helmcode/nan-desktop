@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use super::{Inner, Manager, RealmRef, SIGNED_OUT, State, find_def, is_enabled};
 use crate::connectors::model::{AuthKind, ConnectorDef};
 use crate::connectors::oauth::{
-    self, Authorization, AuthorizeOutcome, ClientSettings, Limiter, Login,
+    self, Authorization, AuthorizeOutcome, ClientSettings, Limiter, Login, Revocation,
 };
 use crate::connectors::secrets::Secrets;
 use crate::credentials::CredentialStore;
@@ -38,8 +38,7 @@ pub(super) struct Authorizations {
 }
 
 impl Authorizations {
-    /// Stop the authorization of `id`, if one is running. Saving, deleting
-    /// and signing out of a connector call this.
+    /// Stop the authorization of `id`, if one is running.
     pub(super) fn cancel(&mut self, id: &str) {
         self.pending.remove(id);
     }
@@ -134,7 +133,7 @@ impl Manager {
         drop(state);
         if let Some(file) = completed {
             // The vault confirms completion on reload if the marker remains on disk.
-            let _ = Inner::persist(&realm, file).await;
+            let _ = self.inner.persist(&realm, id, file).await;
         }
         (self.inner.deps.notify)();
         Ok(outcome)
@@ -245,6 +244,15 @@ impl Inner {
         if let (Some(login), Some(http)) = (self.login(realm, def), &self.deps.http) {
             login.revoke(http, &def.url).await;
         }
+    }
+
+    /// What revoking the stored tokens of `def` takes after deleting them.
+    pub(super) async fn revocation(
+        &self,
+        realm: &RealmRef,
+        def: &ConnectorDef,
+    ) -> Option<Revocation> {
+        self.login(realm, def)?.revocation(&def.url).await
     }
 
     /// The stored authorization of an automatic connector, for connecting.

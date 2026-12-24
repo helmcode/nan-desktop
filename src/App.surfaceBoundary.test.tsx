@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// R19-A at the APP level: "Save as skill" switches the main surface from the
-// chat to Settings by itself when the distillation turn ends. That deletes
+// R19-A at the APP level: installing a skill made in the chat switches the main
+// surface from the chat to the Plugins screen. That deletes
 // the whole chat area, preview pane and its regional boundary included, so
 // a throw while that subtree tears down skips every boundary deleted with
 // it. The always-mounted surface boundary in App.tsx must hold it: the
@@ -11,7 +11,8 @@
 // first test fails (the root recovery screen shows, the sidebar is gone).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { emit, resetTauri } from "./test/tauriMock";
+import { emit } from "./test/tauriMock";
+import { fakeCore } from "./plugins/fakeCore";
 
 const failure = vi.hoisted(() => ({ onUnmount: false }));
 
@@ -65,7 +66,7 @@ const distilled = {
 };
 
 function setup(): void {
-  resetTauri({
+  fakeCore({}, {
     profiles_load: () => ({
       profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: "sk-…abcd" }],
       active_profile: "nan",
@@ -78,7 +79,6 @@ function setup(): void {
     preview_read_file: () => ({ base64: "JVBERi0=" }),
     tts_stop: () => undefined,
     chat_send: () => undefined,
-    skills_list: () => [],
   });
   // The real app runs under the root boundary (main.tsx -> startApp): if the
   // surface boundary let the error through, its recovery screen would show.
@@ -92,7 +92,7 @@ function setup(): void {
 }
 
 /// Chat with a PDF open in the preview pane, then "Save as skill" until the
-/// turn ends and the user chooses to edit the draft in Settings.
+/// turn ends and the user chooses to install the skill.
 async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   await screen.findByText("weekly report please");
   messages.push(row(2, "assistant", "PDF listo.", { artifacts: [{ path: "/Users/ana/informe.pdf", kind: "file" }] }));
@@ -102,12 +102,12 @@ async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   failure.onUnmount = throwOnTeardown;
   openAddMenu("Add files and more");
   await act(async () => {
-    fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save as plugin" }));
   });
   await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
   await act(async () => emit("chat://done", { conversation_id: 7 }));
-  const edit = await screen.findByRole("button", {name: "Edit"});
-  await act(async () => fireEvent.click(edit));
+  const install = await screen.findByRole("button", { name: `Install the skill ${distilled.title}` });
+  await act(async () => fireEvent.click(install));
 }
 
 function rootRecoveryAbsent(): void {
@@ -130,41 +130,40 @@ afterEach(() => {
   consoleError.mockRestore();
 });
 
-describe("chat -> Settings surface switch (R19-A)", () => {
+describe("chat -> Plugins surface switch (R19-A)", () => {
   it("a chat-area teardown throw is contained by the surface boundary; the root never sees it", async () => {
     setup();
     await saveAsSkillWithPdfOpen(true);
 
-    // (a) The sidebar stays (in Settings it lists the sections) and the
-    // surface shows the inline alert.
-    expect(screen.getByRole("complementary", { name: "Settings sections" })).toBeTruthy();
+    // (a) The sidebar stays and the surface shows the inline alert.
+    expect(screen.getByRole("navigation", { name: "History" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Account menu/ })).toBeTruthy();
     expect(
       (await screen.findByRole("alert")).textContent,
     ).toContain("This section stopped working. Your work is saved; try again.");
-    // The chat area is gone (the switch happened), Settings is not shown yet.
+    // The chat area is gone (the switch happened), the Plugins screen is not shown yet.
     expect(screen.queryByText(/PDF READY/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Create plugin" })).toBeNull();
 
     // (b) The error did not reach the root boundary.
     rootRecoveryAbsent();
 
-    // (c) Try again restores Settings with the distilled draft.
+    // (c) Try again opens the Plugins screen with the distilled draft.
     failure.onUnmount = false;
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe(distilled.title);
+    expect(await screen.findByRole("heading", { name: "Create plugin" })).toBeTruthy();
+    expect(await screen.findByText(distilled.title)).toBeTruthy();
     expect(screen.queryByText("This section stopped working. Your work is saved; try again.")).toBeNull();
-    expect(screen.getByRole("complementary", { name: "Settings sections" })).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "History" })).toBeTruthy();
     rootRecoveryAbsent();
   });
 
   it("baseline: without a throw the switch goes straight to the draft, no alert", async () => {
     setup();
     await saveAsSkillWithPdfOpen(false);
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Create plugin" })).toBeTruthy();
     expect(screen.queryByText("This section stopped working. Your work is saved; try again.")).toBeNull();
     rootRecoveryAbsent();
   });

@@ -6,13 +6,18 @@
 //! reconnects with exponential backoff. Every state change emits
 //! `connectors://changed`.
 //!
-//! The `writing` lock serializes changes to `connectors.json`. User edits
-//! take effect after a successful write. Authentication outcomes apply
-//! even when their markers cannot be saved.
+//! The connectors come in sets, one per [`Scope`], and a connector is kept
+//! alive while some set has it. The app's set is read through `Deps::load`
+//! when the realm changes; [`Manager::supply`] replaces any set. `Deps::save`
+//! stores what the manager itself changes.
+//!
+//! The `writing` lock serializes changes to the connectors. User edits take
+//! effect after a successful write. Authentication outcomes apply even when
+//! their markers cannot be saved.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use std::future::Future;
@@ -25,18 +30,21 @@ use tauri::{AppHandle, Emitter, Manager as _};
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::credentials::{CredError, CredentialStore};
+use crate::plugins::editor::Plugins;
+use crate::plugins::live;
 
 use super::client::{self, ConnectError, Target};
 use super::model::{
     AuthKind, ConnectorDef, ConnectorPrefs, ConnectorView, ConnectorsFile, FailReason, Origin,
-    Snapshot, Status, TOOL_WARNING_LIMIT, ToolInfo, ToolView,
+    Status, ToolInfo, ToolView,
 };
 use super::oauth;
 use super::secrets::{self, Credentials, Secrets};
 use super::store;
-use super::validate::{self, Draft, Invalid};
+use super::validate::Draft;
 
-/// Emitted to the main window whenever the snapshot may have changed.
+/// Emitted to the main window whenever the connectors or their status may have
+/// changed.
 pub const CHANGED_EVENT: &str = "connectors://changed";
 /// Longest any `tools/list` may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -76,7 +84,24 @@ impl Backoff {
 
 type VaultFn = Box<dyn Fn() -> Result<&'static dyn CredentialStore, CredError> + Send + Sync>;
 type RealmFn = Box<dyn Fn() -> Option<RealmRef> + Send + Sync>;
+type LoadFn = Box<dyn Fn(&RealmRef) -> ConnectorsFile + Send + Sync>;
+type MigrateFn = Box<dyn Fn(&RealmRef, ConnectorsFile) -> ConnectorsFile + Send + Sync>;
+type SaveFn = Box<dyn Fn(&RealmRef, &str, &ConnectorsFile) -> Result<(), String> + Send + Sync>;
 type NotifyFn = Box<dyn Fn() + Send + Sync>;
+
+/// Who needs a set of connectors running.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    /// The connectors that are in no plugin (`connectors.json`), while their
+    /// realm is active.
+    Own,
+    /// The plugins of the app, while their realm is active.
+    App,
+    /// One project, by a key of the caller's choice.
+    Project(String),
+    /// A plugin being created, by its id.
+    Draft(String),
+}
 
 /// What the manager needs from the app; tests pass their own.
 pub struct Deps {
@@ -84,6 +109,19 @@ pub struct Deps {
     pub http: Option<reqwest::Client>,
     pub vault: VaultFn,
     pub realm: RealmFn,
+    /// The connectors of [`Scope::Own`] in a realm.
+    pub load: LoadFn,
+    /// Turn the connectors of [`Scope::Own`] into plugins, each time a realm
+    /// becomes the active one. Returns the ones that stay in that set.
+    pub migrate: MigrateFn,
+    /// The connectors of [`Scope::App`] in a realm.
+    pub load_plugins: LoadFn,
+    /// Store connector `id`, of [`Scope::Own`], as it is in the given
+    /// connectors, or remove it when it is not there.
+    pub save: SaveFn,
+    /// Store what the user chose for connector `id` in the plugin that has
+    /// it. Fails when no plugin does.
+    pub save_in_plugin: SaveFn,
     pub notify: NotifyFn,
     pub backoff: Backoff,
     pub browser: oauth::Browser,
@@ -112,30 +150,10 @@ pub enum TestResult {
     Skipped,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-pub enum SaveOutcome {
-    Saved {
-        id: String,
-        test: TestResult,
-    },
-    Invalid {
-        errors: Vec<Invalid>,
-    },
-    /// The test did not connect; nothing was stored.
-    NotSaved {
-        test: TestResult,
-    },
-}
-
-/// A change from a card or the section header.
+/// A change of one connector.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
-    SetEnabled {
-        id: String,
-        enabled: bool,
-    },
     SetTool {
         id: String,
         tool: String,
@@ -150,9 +168,6 @@ pub enum Change {
     SignOut {
         id: String,
     },
-    Delete {
-        id: String,
-    },
 }
 
 #[derive(Clone)]
@@ -163,20 +178,92 @@ pub struct Manager {
 struct Inner {
     deps: Deps,
     state: Mutex<State>,
-    /// Held while the realm or `connectors.json` changes.
+    /// Held while the realm or its connectors change.
     writing: Mutex<()>,
 }
 
 #[derive(Default)]
 struct State {
     realm: Option<RealmRef>,
+    /// The connectors of every set.
     file: ConnectorsFile,
+    /// The connector ids of each set.
+    sets: BTreeMap<Scope, BTreeSet<String>>,
     live: HashMap<String, Live>,
+    /// The `stop` of the supervisors that were turned off, by connector: they
+    /// last while a call has it.
+    draining: Vec<(String, Weak<watch::Sender<()>>)>,
+    /// The tools each connector listed last, to show them while it is off.
+    listed: HashMap<String, Vec<Tool>>,
     next_generation: u64,
     authorizations: authorize::Authorizations,
 }
 
-/// A running supervisor. Dropping it (its `_stop` sender) stops the task.
+impl State {
+    /// Whether connector `id` is only in plugins.
+    fn in_plugin(&self, id: &str) -> bool {
+        let has = |set: &BTreeSet<String>| set.contains(id);
+        self.sets.values().any(has) && !self.sets.get(&Scope::Own).is_some_and(has)
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.file.connectors.retain(|def| def.id != id);
+        self.file.prefs.remove(id);
+        self.cut(id);
+        self.listed.remove(id);
+        self.authorizations.cancel(id);
+    }
+
+    /// Stop every supervisor of `id`, with the calls they have.
+    fn cut(&mut self, id: &str) {
+        self.cut_live(id);
+        self.draining.retain(|(of, stop)| {
+            if of == id
+                && let Some(stop) = stop.upgrade()
+            {
+                let _ = stop.send(());
+            }
+            of != id
+        });
+    }
+
+    /// Stop the supervisor of `id` that is on, with the calls it has.
+    fn cut_live(&mut self, id: &str) {
+        if let Some(live) = self.live.remove(id) {
+            let _ = live.stop.send(());
+        }
+    }
+
+    /// Stop the supervisor of `id` once the calls it has are answered. There
+    /// are no new ones.
+    fn turn_off(&mut self, id: &str) {
+        self.draining.retain(|(_, stop)| stop.strong_count() > 0);
+        if let Some(live) = self.live.remove(id) {
+            let stop = Arc::downgrade(&live.stop);
+            self.draining.push((id.to_owned(), stop));
+        }
+    }
+
+    /// Stop everything of the account and forget it.
+    fn leave(&mut self) {
+        let draining = self.draining.iter().filter_map(|(_, stop)| stop.upgrade());
+        for stop in self
+            .live
+            .values()
+            .map(|live| Arc::clone(&live.stop))
+            .chain(draining)
+        {
+            let _ = stop.send(());
+        }
+        *self = Self {
+            next_generation: self.next_generation,
+            ..Self::default()
+        };
+    }
+}
+
+/// A running supervisor. It stops when `stop` sends, or when nobody has it:
+/// each call in flight keeps one.
 struct Live {
     generation: u64,
     status: Status,
@@ -185,7 +272,7 @@ struct Live {
     peer: Option<Peer<RoleClient>>,
     /// Asks the supervisor to list the tools again.
     refresh: mpsc::UnboundedSender<()>,
-    _stop: watch::Sender<()>,
+    stop: Arc<watch::Sender<()>>,
 }
 
 /// How a session ended.
@@ -217,170 +304,171 @@ impl Manager {
         self.inner.sync_locked().await;
     }
 
-    pub async fn snapshot(&self) -> Snapshot {
-        let state = self.inner.state.lock().await;
-        snapshot_of(&state)
+    /// Replace the connectors of `scope`: start the ones that are on and not
+    /// running or whose definition changed, and stop the ones that no set
+    /// has or that are off. The others keep their session. A connector that
+    /// goes to another server or signs in another way needs a new id.
+    /// Ignored when `realm` is no longer the active one.
+    pub async fn supply(&self, realm: &RealmRef, scope: Scope, connectors: ConnectorsFile) {
+        self.supply_keeping(realm, scope, connectors, &[]).await;
     }
 
-    /// Add or edit a connector from the dialog. A new connector starts on.
-    pub async fn save(&self, request: SaveRequest) -> Result<SaveOutcome, String> {
-        self.sync().await;
-        let SaveRequest { draft, force } = request;
-        let (realm, current, others) = {
-            let state = self.inner.state.lock().await;
-            let realm = state.realm.clone().ok_or(SIGNED_OUT)?;
-            let (current, others) = editing(&state.file, &draft)?;
-            (realm, current, others)
-        };
-        if let Err(errors) = validate::validate(&draft, &others, current.as_ref()) {
-            return Ok(SaveOutcome::Invalid { errors });
-        }
-        let id = current
-            .as_ref()
-            .map(|c| c.id.clone())
-            .unwrap_or_else(store::new_id);
-        let def = validate::to_def(&draft, id.clone(), current.as_ref());
-
-        let test = if force {
-            TestResult::Skipped
-        } else {
-            let (test_def, test_draft) = (def.clone(), draft.clone());
-            let credentials = self
-                .inner
-                .vault_task(&realm, move |secrets| {
-                    secrets.credentials(&test_def, Some(&test_draft))
-                })
-                .await?;
-            let login = secrets::tokens_kept(&def, current.as_ref())
-                .then(|| self.inner.login(&realm, &def))
-                .flatten();
-            let test = match credentials {
-                Some(credentials) => self.inner.test_connection(&def, credentials, login).await,
-                None => TestResult::Failed {
-                    reason: FailReason::MissingCredentials,
-                },
-            };
-            // An automatic connector is saved first and authorized after.
-            let authorize_next =
-                def.auth == AuthKind::Automatic && test == TestResult::NeedsAuthorization;
-            if !matches!(test, TestResult::Connected { .. }) && !authorize_next {
-                return Ok(SaveOutcome::NotSaved { test });
-            }
-            test
-        };
-
+    /// Like [`Manager::supply`], and the connectors `kept` that `scope` has and
+    /// are not in `connectors` stay as they are now.
+    pub async fn supply_keeping(
+        &self,
+        realm: &RealmRef,
+        scope: Scope,
+        mut connectors: ConnectorsFile,
+        kept: &[String],
+    ) {
         let _writing = self.inner.writing.lock().await;
         self.inner.sync_locked().await;
-        let mut next = {
-            let state = self.inner.state.lock().await;
-            if state.realm.as_ref() != Some(&realm) {
-                return Err(SIGNED_OUT.into());
+        let mut state = self.inner.state.lock().await;
+        if state.realm.as_ref() != Some(realm) {
+            return;
+        }
+        let has = |id: &String| state.sets.get(&scope).is_some_and(|set| set.contains(id));
+        for id in kept.iter().filter(|id| has(id)) {
+            let def = state.file.connectors.iter().find(|def| def.id == *id);
+            if let Some(def) = def
+                && connectors.connectors.iter().all(|new| new.id != *id)
+            {
+                let prefs = state.file.prefs.get(id).cloned().unwrap_or_default();
+                connectors.connectors.push(def.clone());
+                connectors.prefs.insert(id.clone(), prefs);
             }
-            state.file.clone()
-        };
-        let (current, others) = editing(&next, &draft)?;
-        if let Err(errors) = validate::validate(&draft, &others, current.as_ref()) {
-            return Ok(SaveOutcome::Invalid { errors });
         }
-        match next.connectors.iter_mut().find(|c| c.id == id) {
-            Some(slot) => *slot = def.clone(),
-            None => next.connectors.push(def.clone()),
-        }
-        let prefs = next
-            .prefs
-            .entry(def.id.clone())
-            .or_insert_with(|| ConnectorPrefs {
-                enabled: true,
-                ..ConnectorPrefs::default()
-            });
-        prefs.pending_setup =
-            (current.is_none() || prefs.pending_setup) && test == TestResult::NeedsAuthorization;
-        if def.auth != AuthKind::None
-            || matches!(test, TestResult::Connected { .. })
-            || current.as_ref().is_some_and(|old| old.url != def.url)
-        {
-            prefs.auth_blocked = false;
-        }
-        let enabled = prefs.enabled;
-
-        let (stored_def, stored_draft, previous) = (def.clone(), draft, current.clone());
-        let stored = self
-            .inner
-            .vault_task(&realm, move |secrets| {
-                secrets.save(&stored_def, &stored_draft, previous.as_ref())
-            })
-            .await;
-        stored?;
-        let mut state = match self.inner.commit(&realm, next).await {
-            Ok(state) => state,
-            Err(error) => {
-                // The vault may already hold the new secrets while the file
-                // keeps the old definition, so neither set is trusted: both
-                // are deleted and the card asks for them again.
-                let (written, stored) = (def.clone(), current.clone());
-                let _ = self
-                    .inner
-                    .vault_task(&realm, move |secrets| {
-                        secrets.delete_all(&written)?;
-                        stored.map_or(Ok(()), |stored| secrets.delete_all(&stored))
-                    })
-                    .await;
-                self.inner.state.lock().await.authorizations.cancel(&id);
-                if current.is_some() {
-                    let mut state = self.inner.state.lock().await;
-                    if is_enabled(&state.file, &id) {
-                        self.inner.start(&mut state, &id);
-                    }
-                    drop(state);
-                    (self.inner.deps.notify)();
-                }
-                return Err(error);
-            }
-        };
-        let (saved, previous) = (def.clone(), current.clone());
-        // The generation moves even if deleting the old tokens fails, and
-        // tokens stored for another URL are never read for this one.
-        let _ = self
-            .inner
-            .vault_task(&realm, move |secrets| {
-                secrets.saved(&saved, previous.as_ref())
-            })
-            .await;
-        state.authorizations.cancel(&id);
-        if enabled {
-            self.inner.start(&mut state, &id);
-        } else {
-            state.live.remove(&id);
-        }
+        let changed = self.inner.apply(&mut state, scope, connectors);
         drop(state);
-        (self.inner.deps.notify)();
-        Ok(SaveOutcome::Saved { id, test })
+        if changed {
+            (self.inner.deps.notify)();
+        }
     }
 
-    /// Apply a change from the section and return the new snapshot.
-    pub async fn change(&self, change: Change) -> Result<Snapshot, String> {
+    /// Read the connectors of [`Scope::App`] again, after a change made in
+    /// their files. Ignored when `realm` is no longer the active one.
+    pub async fn reload(&self, realm: &RealmRef) {
+        let _writing = self.inner.writing.lock().await;
+        self.inner.sync_locked().await;
+        let (inner, read) = (Arc::clone(&self.inner), realm.clone());
+        let load = tauri::async_runtime::spawn_blocking(move || (inner.deps.load_plugins)(&read));
+        let Ok(file) = load.await else { return };
+        let mut state = self.inner.state.lock().await;
+        if state.realm.as_ref() != Some(realm) {
+            return;
+        }
+        let changed = self.inner.apply(&mut state, Scope::App, file);
+        drop(state);
+        if changed {
+            (self.inner.deps.notify)();
+        }
+    }
+
+    /// End the sessions and the authorizations of the connectors `ids` and
+    /// forget them until their set is read again.
+    pub async fn stop(&self, realm: &RealmRef, ids: &[String]) {
+        let _writing = self.inner.writing.lock().await;
+        self.inner.sync_locked().await;
+        let mut state = self.inner.state.lock().await;
+        if state.realm.as_ref() != Some(realm) {
+            return;
+        }
+        for id in ids {
+            state.sets.values_mut().for_each(|set| {
+                set.remove(id);
+            });
+            state.forget(id);
+        }
+    }
+
+    /// The active realm, if someone is signed in.
+    pub async fn realm(&self) -> Option<RealmRef> {
+        self.sync().await;
+        self.inner.state.lock().await.realm.clone()
+    }
+
+    /// Run work that needs the vault off the async runtime. Fails without
+    /// running it if the vault does not open.
+    pub async fn with_secrets<T, F>(&self, realm: &RealmRef, work: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Secrets<'_>) -> Result<T, CredError> + Send + 'static,
+    {
+        self.inner.vault_task(realm, work).await
+    }
+
+    /// Ask the authorization server to revoke the tokens of `def`, which are
+    /// about to be deleted. Best effort.
+    pub async fn revoke(&self, realm: &RealmRef, def: &ConnectorDef) {
+        self.inner.revoke(realm, def).await;
+    }
+
+    /// Run `delete`, which deletes the credentials of `gone`, and then revoke
+    /// their tokens, best effort: if it fails, what the vault keeps is valid.
+    pub async fn delete_credentials<E: Send + 'static>(
+        &self,
+        realm: &RealmRef,
+        gone: &[ConnectorDef],
+        delete: impl FnOnce(&Secrets<'_>) -> Result<(), E> + Send + 'static,
+    ) -> Result<Result<(), E>, String> {
+        let mut revocations = Vec::new();
+        for def in gone {
+            revocations.extend(self.inner.revocation(realm, def).await);
+        }
+        let work = move |secrets: &Secrets<'_>| Ok(delete(secrets));
+        let done = self.inner.vault_task(realm, work).await?;
+        if done.is_ok()
+            && let Some(http) = &self.inner.deps.http
+        {
+            for revocation in revocations {
+                revocation.send(http).await;
+            }
+        }
+        Ok(done)
+    }
+
+    /// Connect once to `def` with what `draft` types and, for the rest, what
+    /// is stored for its id. `keeps_tokens` also tries its OAuth tokens.
+    pub async fn test(
+        &self,
+        realm: &RealmRef,
+        def: &ConnectorDef,
+        draft: &Draft,
+        keeps_tokens: bool,
+    ) -> Result<TestResult, String> {
+        let (test_def, test_draft) = (def.clone(), draft.clone());
+        let credentials = self
+            .inner
+            .vault_task(realm, move |secrets| {
+                secrets.credentials(&test_def, Some(&test_draft))
+            })
+            .await?;
+        let login = keeps_tokens.then(|| self.inner.login(realm, def)).flatten();
+        Ok(match credentials {
+            Some(credentials) => self.inner.test_connection(def, credentials, login).await,
+            None => TestResult::Failed {
+                reason: FailReason::MissingCredentials,
+            },
+        })
+    }
+
+    /// How the connectors of `file` are doing, whichever set they are in.
+    pub async fn views(&self, file: &ConnectorsFile) -> Vec<ConnectorView> {
+        let state = self.inner.state.lock().await;
+        let views = file.connectors.iter();
+        views.map(|def| view_of(&state, file, def)).collect()
+    }
+
+    /// Apply `change` to its connector.
+    pub async fn change(&self, change: Change) -> Result<(), String> {
         let _writing = self.inner.writing.lock().await;
         self.inner.sync_locked().await;
         let (realm, mut next) = {
             let state = self.inner.state.lock().await;
             (state.realm.clone().ok_or(SIGNED_OUT)?, state.file.clone())
         };
-        let mut cleanup = Ok(());
         let state = match change {
-            Change::SetEnabled { id, enabled } => {
-                let prefs = prefs_mut(&mut next, &id)?;
-                if enabled && prefs.auth_blocked {
-                    return Ok(self.snapshot().await);
-                }
-                prefs.enabled = enabled;
-                let mut state = self.inner.commit(&realm, next).await?;
-                if enabled {
-                    self.inner.start(&mut state, &id);
-                } else {
-                    state.live.remove(&id);
-                }
-                state
-            }
             Change::SetTool { id, tool, enabled } => {
                 let prefs = prefs_mut(&mut next, &id)?;
                 if enabled {
@@ -388,7 +476,7 @@ impl Manager {
                 } else {
                     prefs.disabled_tools.insert(tool);
                 }
-                self.inner.commit(&realm, next).await?
+                self.inner.commit(&realm, &id, next).await?
             }
             Change::Reconnect { id } => {
                 let mut state = self.inner.state.lock().await;
@@ -427,81 +515,116 @@ impl Manager {
                 }
                 state
             }
-            Change::Delete { id } => {
-                let def = find_def(&next, &id)?;
-                if def.origin != Origin::Mine {
-                    return Err("Only the owner can delete this connector.".into());
-                }
-                next.connectors.retain(|c| c.id != id);
-                next.prefs.remove(&id);
-                let mut state = self.inner.commit(&realm, next).await?;
-                state.live.remove(&id);
-                state.authorizations.cancel(&id);
-                drop(state);
-                self.inner.revoke(&realm, &def).await;
-                cleanup = self
-                    .inner
-                    .vault_task(&realm, move |secrets| secrets.delete_all(&def))
-                    .await;
-                self.inner.state.lock().await
-            }
         };
-        let snapshot = snapshot_of(&state);
         drop(state);
         (self.inner.deps.notify)();
-        cleanup.map(|()| snapshot)
+        Ok(())
     }
 }
 
 impl Inner {
-    /// `sync` for a caller that holds `writing`.
-    async fn sync_locked(self: &Arc<Self>) {
+    /// The active realm. `None` if it could not be read, which says nothing
+    /// about it: that is not a sign-out.
+    async fn active_realm(self: &Arc<Self>) -> Option<Option<RealmRef>> {
         let inner = Arc::clone(self);
-        // A failed task says nothing about the realm, so the current one
-        // stays rather than being taken as a sign-out.
-        let Ok(realm) = tauri::async_runtime::spawn_blocking(move || (inner.deps.realm)()).await
-        else {
-            return;
-        };
-        if self.state.lock().await.realm == realm {
-            return;
-        }
-        let file = match &realm {
-            Some(realm) => {
-                let inner = Arc::clone(self);
-                let realm = realm.clone();
-                let Ok(file) =
-                    tauri::async_runtime::spawn_blocking(move || inner.load_realm(&realm)).await
-                else {
+        tauri::async_runtime::spawn_blocking(move || (inner.deps.realm)())
+            .await
+            .ok()
+    }
+
+    /// `sync` for a caller that holds `writing`. What the account that was
+    /// left had stops first: getting the new one ready can take a while, and
+    /// the account can change again meanwhile.
+    async fn sync_locked(self: &Arc<Self>) {
+        loop {
+            let Some(realm) = self.active_realm().await else {
+                return;
+            };
+            {
+                let mut state = self.state.lock().await;
+                if state.realm == realm {
                     return;
-                };
-                file
+                }
+                state.leave();
             }
-            None => ConnectorsFile::default(),
-        };
-        let mut state = self.state.lock().await;
-        state.live.clear();
-        state.authorizations = Default::default();
-        state.file = file;
-        state.realm = realm;
-        let enabled: Vec<String> = state
-            .file
-            .connectors
-            .iter()
-            .filter(|c| is_enabled(&state.file, &c.id))
-            .map(|c| c.id.clone())
-            .collect();
-        for id in enabled {
-            self.start(&mut state, &id);
+            (self.deps.notify)();
+            let Some(realm) = realm else {
+                return;
+            };
+            let (inner, of) = (Arc::clone(self), realm.clone());
+            let load = tauri::async_runtime::spawn_blocking(move || {
+                let own = (inner.deps.migrate)(&of, inner.load_realm(&of));
+                (own, (inner.deps.load_plugins)(&of))
+            });
+            let Ok((own, plugins)) = load.await else {
+                return;
+            };
+            if self.active_realm().await.flatten().as_ref() != Some(&realm) {
+                continue;
+            }
+            let mut state = self.state.lock().await;
+            state.realm = Some(realm);
+            self.apply(&mut state, Scope::Own, own);
+            self.apply(&mut state, Scope::App, plugins);
+            drop(state);
+            (self.deps.notify)();
+            return;
         }
-        drop(state);
-        (self.deps.notify)();
+    }
+
+    /// Make `file` the set of `scope` and start and stop sessions to
+    /// match. The vault keeps credentials by connector id, so a known id
+    /// stays with its server: a definition that would take its credentials
+    /// somewhere else is not used. Returns whether anything changed.
+    fn apply(self: &Arc<Self>, state: &mut State, scope: Scope, file: ConnectorsFile) -> bool {
+        let ConnectorsFile {
+            connectors,
+            mut prefs,
+        } = file;
+        let ids = connectors.iter().map(|c| c.id.clone()).collect();
+        let previous = state.sets.insert(scope, ids).unwrap_or_default();
+        let mut any = false;
+        for id in previous {
+            if !state.sets.values().any(|set| set.contains(&id)) {
+                state.forget(&id);
+                any = true;
+            }
+        }
+        for def in connectors {
+            let id = def.id.clone();
+            let wanted = prefs.remove(&id).unwrap_or_default();
+            any |= state.file.prefs.get(&id) != Some(&wanted);
+            state.file.prefs.insert(id.clone(), wanted);
+            let changed = match state.file.connectors.iter_mut().find(|c| c.id == id) {
+                Some(slot) if *slot == def || !secrets::credentials_kept(&def, slot) => false,
+                Some(slot) => {
+                    *slot = def;
+                    state.authorizations.cancel(&id);
+                    true
+                }
+                None => {
+                    state.file.connectors.push(def);
+                    true
+                }
+            };
+            any |= changed;
+            if changed {
+                state.cut(&id);
+            }
+            if !is_enabled(&state.file, &id) {
+                state.turn_off(&id);
+            } else if changed || !state.live.contains_key(&id) {
+                self.start(state, &id);
+                any = true;
+            }
+        }
+        any
     }
 
     /// Discard interrupted additions before starting supervisors. Tokens can
     /// reach the vault just before the completion flag reaches the file.
     fn load_realm(&self, realm: &RealmRef) -> ConnectorsFile {
-        let mut file = store::load(&realm.dir);
+        let mut file = (self.deps.load)(realm);
         if !file.prefs.values().any(|prefs| prefs.pending_setup) {
             return file;
         }
@@ -509,6 +632,7 @@ impl Inner {
             return file;
         };
         let secrets = Secrets::new(vault, &realm.hash);
+        let mut settled = Vec::new();
         file.connectors.retain(|def| {
             let Some(prefs) = file.prefs.get_mut(&def.id) else {
                 return true;
@@ -518,8 +642,12 @@ impl Inner {
                 return true;
             }
             match vault.get(&secrets.oauth_account(&def.id)) {
-                Ok(Some(_)) => prefs.pending_setup = false,
+                Ok(Some(_)) => {
+                    prefs.pending_setup = false;
+                    settled.push(def.id.clone());
+                }
                 Ok(None) if secrets.delete_all(def).is_ok() => {
+                    settled.push(def.id.clone());
                     file.prefs.remove(&def.id);
                     return false;
                 }
@@ -528,28 +656,44 @@ impl Inner {
             true
         });
         // A failed write leaves the marker in place for the next load.
-        let _ = store::save(&realm.dir, &file);
+        for id in settled {
+            let _ = (self.deps.save)(realm, &id, &file);
+        }
         file
     }
 
-    /// Write `next` to the realm, then make it the state. On a failed write
-    /// the state is unchanged. The caller holds `writing`.
+    /// Store connector `id` as it is in `next`, then make `next` the state.
+    /// On a failed write the state is unchanged. The caller holds `writing`.
     async fn commit(
-        &self,
+        self: &Arc<Self>,
         realm: &RealmRef,
+        id: &str,
         next: ConnectorsFile,
     ) -> Result<MutexGuard<'_, State>, String> {
-        Self::persist(realm, next.clone()).await?;
+        self.persist(realm, id, next.clone()).await?;
         let mut state = self.state.lock().await;
         state.file = next;
         Ok(state)
     }
 
-    async fn persist(realm: &RealmRef, file: ConnectorsFile) -> Result<(), String> {
-        let dir = realm.dir.clone();
-        tauri::async_runtime::spawn_blocking(move || store::save(&dir, &file))
-            .await
-            .map_err(|e| e.to_string())?
+    async fn persist(
+        self: &Arc<Self>,
+        realm: &RealmRef,
+        id: &str,
+        file: ConnectorsFile,
+    ) -> Result<(), String> {
+        let in_plugin = self.state.lock().await.in_plugin(id);
+        let inner = Arc::clone(self);
+        let (realm, id) = (realm.clone(), id.to_owned());
+        tauri::async_runtime::spawn_blocking(move || {
+            let save = match in_plugin {
+                true => &inner.deps.save_in_plugin,
+                false => &inner.deps.save,
+            };
+            save(&realm, &id, &file)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Run vault work off the async runtime.
@@ -578,6 +722,7 @@ impl Inner {
         let generation = state.next_generation;
         let (stop, stopped) = watch::channel(());
         let (refresh, refreshes) = mpsc::unbounded_channel();
+        state.cut_live(id);
         state.live.insert(
             id.to_owned(),
             Live {
@@ -586,7 +731,7 @@ impl Inner {
                 tools: Vec::new(),
                 peer: None,
                 refresh: refresh.clone(),
-                _stop: stop,
+                stop: Arc::new(stop),
             },
         );
         let supervisor = Supervisor {
@@ -624,6 +769,10 @@ impl Inner {
                 // An unreadable vault (a locked keychain) is retried.
                 Err(()) => None,
             };
+            // The account can change before the next `sync` stops this
+            // connector, which must not start to connect meanwhile.
+            let active = self.active_realm().await.flatten();
+            let credentials = credentials.filter(|_| active.as_ref() == Some(&sup.realm));
             let error = match credentials {
                 None => ConnectError::Failed(FailReason::Other),
                 Some(credentials) => {
@@ -777,7 +926,7 @@ impl Inner {
 
     /// Automatic connectors can authorize in the browser. A connector with
     /// no authentication stays off until its settings are corrected.
-    async fn needs_authorization(&self, def: &ConnectorDef, generation: u64) {
+    async fn needs_authorization(self: &Arc<Self>, def: &ConnectorDef, generation: u64) {
         let id = &def.id;
         if def.auth != AuthKind::None {
             self.set_status(id, generation, Status::NeedsAuthorization)
@@ -799,10 +948,10 @@ impl Inner {
         let prefs = state.file.prefs.entry(id.clone()).or_default();
         prefs.enabled = false;
         prefs.auth_blocked = true;
-        state.live.remove(id);
+        state.cut(id);
         let file = state.file.clone();
         drop(state);
-        let _ = Self::persist(&realm, file).await;
+        let _ = self.persist(&realm, id, file).await;
         (self.deps.notify)();
     }
 
@@ -855,13 +1004,18 @@ impl Inner {
         generation: u64,
         update: impl FnOnce(&mut Live) -> bool,
     ) -> bool {
-        let mut state = self.state.lock().await;
-        let changed = state
-            .live
-            .get_mut(id)
-            .filter(|live| live.generation == generation)
-            .is_some_and(update);
-        drop(state);
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        let live = state.live.get_mut(id);
+        let live = live.filter(|live| live.generation == generation);
+        let changed = live.is_some_and(|live| {
+            let changed = update(live);
+            if changed && live.status == Status::Connected {
+                state.listed.insert(id.to_owned(), live.tools.clone());
+            }
+            changed
+        });
+        drop(guard);
         if changed {
             (self.deps.notify)();
         }
@@ -903,31 +1057,6 @@ async fn list_or_end<W: Future>(
     }
 }
 
-/// The stored version of the connector `draft` edits (only the user's own)
-/// and every other connector. `NOT_FOUND` when the edited one is gone.
-fn editing(
-    file: &ConnectorsFile,
-    draft: &Draft,
-) -> Result<(Option<ConnectorDef>, Vec<ConnectorDef>), String> {
-    let current = match &draft.id {
-        Some(id) => Some(
-            file.connectors
-                .iter()
-                .find(|c| &c.id == id && c.origin == Origin::Mine)
-                .cloned()
-                .ok_or(NOT_FOUND)?,
-        ),
-        None => None,
-    };
-    let others = file
-        .connectors
-        .iter()
-        .filter(|c| Some(&c.id) != draft.id.as_ref())
-        .cloned()
-        .collect();
-    Ok((current, others))
-}
-
 fn find_def(file: &ConnectorsFile, id: &str) -> Result<ConnectorDef, String> {
     file.connectors
         .iter()
@@ -945,61 +1074,49 @@ fn prefs_mut<'a>(file: &'a mut ConnectorsFile, id: &str) -> Result<&'a mut Conne
     Ok(file.prefs.entry(id.to_owned()).or_default())
 }
 
-fn snapshot_of(state: &State) -> Snapshot {
-    let connectors: Vec<ConnectorView> = state
-        .file
-        .connectors
-        .iter()
-        .map(|def| {
-            let prefs = state.file.prefs.get(&def.id).cloned().unwrap_or_default();
-            let live = state.live.get(&def.id).filter(|_| prefs.enabled);
-            let status = match live {
-                Some(live) => live.status.clone(),
-                None if prefs.auth_blocked => Status::NeedsAuthorization,
-                None if prefs.enabled => Status::Connecting,
-                None => Status::Off,
-            };
-            let tools = live
-                .map(|live| {
-                    live.tools
-                        .iter()
-                        .map(|tool| ToolView {
-                            info: ToolInfo::from(tool),
-                            enabled: !prefs.disabled_tools.contains(tool.name.as_ref()),
-                        })
-                        .collect()
+/// How the connector `def` of `file` is doing.
+fn view_of(state: &State, file: &ConnectorsFile, def: &ConnectorDef) -> ConnectorView {
+    let prefs = file.prefs.get(&def.id).cloned().unwrap_or_default();
+    let live = state.live.get(&def.id).filter(|_| prefs.enabled);
+    let status = match live {
+        Some(live) => live.status.clone(),
+        None if prefs.auth_blocked => Status::NeedsAuthorization,
+        None if !prefs.enabled => Status::Off,
+        None if state.sets.values().any(|set| set.contains(&def.id)) => Status::Connecting,
+        None => Status::Idle,
+    };
+    let listed = state.listed.get(&def.id).filter(|_| !prefs.enabled);
+    let tools = live
+        .map(|live| &live.tools)
+        .or(listed)
+        .map(|tools| {
+            tools
+                .iter()
+                .map(|tool| ToolView {
+                    info: ToolInfo::from(tool),
+                    enabled: !prefs.disabled_tools.contains(tool.name.as_ref()),
                 })
-                .unwrap_or_default();
-            ConnectorView {
-                id: def.id.clone(),
-                name: def.name.clone(),
-                url: def.url.clone(),
-                origin: def.origin,
-                owner: def.origin == Origin::Mine,
-                auth: def.auth,
-                header_names: def.header_names.clone(),
-                oauth: def.oauth.clone(),
-                enabled: prefs.enabled,
-                status,
-                tools,
-            }
+                .collect()
         })
-        .collect();
-    let enabled_tools = connectors
-        .iter()
-        .filter(|c| c.enabled && c.status == Status::Connected)
-        .map(|c| c.tools.iter().filter(|t| t.enabled).count())
-        .sum();
-    Snapshot {
-        connectors,
-        enabled_tools,
-        tool_warning_limit: TOOL_WARNING_LIMIT,
+        .unwrap_or_default();
+    ConnectorView {
+        id: def.id.clone(),
+        name: def.name.clone(),
+        url: def.url.clone(),
+        origin: def.origin,
+        auth: def.auth,
+        header_names: def.header_names.clone(),
+        oauth: def.oauth.clone(),
+        enabled: prefs.enabled,
+        status,
+        tools,
     }
 }
 
 /// Register the manager and start following the active realm.
 pub fn init(app: &AppHandle) {
     let realm_app = app.clone();
+    let migrate_app = app.clone();
     let notify_app = app.clone();
     let http = match client::http_client() {
         Ok(http) => Some(http),
@@ -1012,6 +1129,16 @@ pub fn init(app: &AppHandle) {
         http,
         vault: Box::new(crate::credentials::store),
         realm: Box::new(move || active_realm(&realm_app)),
+        load: Box::new(|realm| store::load(&realm.dir)),
+        migrate: Box::new(move |realm, own| {
+            if let Some(plugins) = migrate_app.try_state::<Plugins>() {
+                plugins.start.run(&realm.dir, &own);
+            }
+            ConnectorsFile::default()
+        }),
+        load_plugins: Box::new(|realm| live::load(&realm.dir)),
+        save: Box::new(|realm, id, file| store::save_one(&realm.dir, id, file)),
+        save_in_plugin: Box::new(|realm, id, file| live::save(&realm.dir, id, file)),
         notify: Box::new(move || {
             let _ = notify_app.emit_to("main", CHANGED_EVENT, ());
         }),
@@ -1041,6 +1168,6 @@ fn active_realm(app: &AppHandle) -> Option<RealmRef> {
 mod authorize;
 mod calls;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use calls::{CallError, CallTarget, Listed};

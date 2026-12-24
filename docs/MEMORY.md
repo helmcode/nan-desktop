@@ -57,7 +57,7 @@ chat never blocks and you are never signed out because of it.
 - **Files you share as artifacts** are uploaded only when you press
   **Share** and confirm the recipients (see the README); "Shared links"
   lets you revoke them.
-- **Your skills** (`<realm>/skills/`), unless you explicitly press
+- **Your skills** (`<realm>/plugins/`), unless you explicitly press
   **Share with my team** on one (Helmcode organizations with sharing on).
   Only that skill's bundle (`SKILL.md` + its reference files) is uploaded,
   after a confirmation that shows exactly what teammates will see.
@@ -69,7 +69,7 @@ chat never blocks and you are never signed out because of it.
   holds `index.json` (the last list, its ETag, which bundles are cached
   and which local skills you shared) and one `<id>/<sha>.json` per cached
   bundle, written atomically.
-- Refreshed on startup, when the Skills view opens and every 15 minutes,
+- Refreshed on startup, when the Plugins view opens and every 15 minutes,
   with `If-None-Match` (a 304 changes nothing). Approved bundles are
   downloaded so **Use** works offline.
 - **Revocation is effective**: a skill no longer listed as approved

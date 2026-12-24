@@ -56,7 +56,6 @@ function handlers(extra: Record<string, (args: Record<string, unknown> | undefin
     models_list: () => ["deepseek-v4-flash", "glm5.3"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     attachments_pick: () => PICKED,
     attachment_read: () => new TextEncoder().encode("# Lista\n- pan").buffer,
     attachment_discard: () => undefined,

@@ -45,7 +45,6 @@ function setup(
       { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: profile, scope: "folder" },
     ],
     tts_stop: () => undefined,
-    skills_list: () => [],
     skills_team_cache_load: () => ({ etag: null, skills: [], cached: {}, links: {} }),
     skills_team_request: () => ({ status: 200, etag: null, body: {} }),
     skills_team_cache_store_list: () => ({ etag: null, skills: [], cached: {}, links: {} }),

@@ -7,7 +7,11 @@
 > model asks for them. Skills are shared with the team as whole folders.
 > Refs #113.
 >
-> **Status: draft.** Open questions are listed in section 15.
+> **A skill is part of a plugin.** [PLUGINS.md](PLUGINS.md) says where skills
+> are stored, how they are created, imported and approved, and which ones a
+> chat has. This document is about the skill folder itself, how a skill
+> reaches the model, and team skills. Section 2 and the plan of section 4
+> describe the starting point and the order of the work.
 
 ## 1. Goal
 
@@ -122,6 +126,10 @@ Later PRs add:
 
 ### 6.1 On disk
 
+The skill folder is the same inside a plugin. `<realm>/skills/` is where an
+account without plugins keeps them: at the first start each one becomes a
+plugin with the same id (PLUGINS.md, section 12).
+
 ```text
 <realm>/skills/
   weekly-report/              the skill, a standard folder
@@ -189,9 +197,12 @@ sidecar:
 
 ### 6.5 Editing and import
 
+The dialogs are those of a plugin (PLUGINS.md, sections 6 and 10). For the
+skill inside:
+
 - The form edits the title, description, instructions and the text files.
   The other files are listed with their size and can be added or removed.
-- **Import a folder or a zip** creates a new skill. Before anything is
+- **Importing a folder or a zip** checks, before anything is
   written: the layout rules, a limit on the uncompressed size, and refusal
   of zip entries that leave the destination or are symlinks.
 - An imported `SKILL.md` with `disable-model-invocation: true` starts with
@@ -214,9 +225,11 @@ A system message after the app's system prompt and before any skill block.
 - **Preamble.** It says that the descriptions were written by the user or a
   teammate, are data and not instructions, and that the model should call
   `load_skill` with a skill's `key` when a task matches its description.
-- **Entries.** Connected skills (section 10).
-- **Keys.** A local skill uses its `name`. A team skill uses `team:<name>`.
-  If two team skills share a `name`, the second one gets `-2`, `-3`…
+- **Entries.** The skills of the plugins that the reply can use: those of the
+  app that are on, and in a project also its approved ones.
+- **Keys.** A local skill uses its `name`. If plugins share a skill `name`,
+  each of those skills uses `<plugin folder>:<name>` instead. A team skill uses
+  `team:<name>`. Any other key that is taken gets `-2`, `-3`…
   The key resolves to a stored id through the catalog built for this reply.
 - **Order.** Sorted by key, so the prefix stays byte-identical between
   requests and the provider's prompt cache keeps working.
@@ -285,14 +298,18 @@ Tool results are replayed only for the last `TRACE_KEEP_TURNS` (2) replies
 and within `REPLAY_BUDGET_BYTES` (32 KB), so a skill loaded in turn N would
 be gone by turn N+3.
 
-1. `load_skill` without `file` records `(conversation_id, key)` in
-   `skills/session.rs`, a table of the chat database removed with its
-   conversation.
+1. `load_skill` without `file` records the skill in `skill_loads`
+   (`skills/session.rs`), a table of the chat database whose rows are removed
+   with their conversation. A row is identified by the conversation, where the
+   skill comes from and its id. It also holds the skill's key, which is updated
+   when it changes, for example because another plugin brings a skill with the
+   same name.
 2. From the next request on, each recorded skill is sent as its own system
    block, built like the forced skill (instructions + directory + index),
    after the catalog, sorted by key.
 3. A recorded skill that is no longer available or allowed is dropped from
-   the block and from the record.
+   the block and from the record. If the place it comes from cannot be read,
+   it is only left out of that reply: the record stays.
 
 The cost stays bounded by what the model used: instructions and indexes.
 
@@ -326,16 +343,14 @@ anything else                            -> connected
 
 ### 10.1 The "Connected" switch
 
-- A small switch on each skill in the Skills view (`role="switch"`,
-  `aria-checked`), labelled "Conectada" / "Connected", **on by default**.
-  Off, the skill shows as "Desconectada" / "Disconnected", with one helper
-  line: the assistant won't see the skill, and the picker still works.
+- An installed skill has no switch of its own: its plugin's switch turns off
+  everything in it, for the model and for the picker. A team skill adopted
+  with Use has its own (`role="switch"`, `aria-checked`), **on by default**.
 - It takes effect on the next request.
-- Stored in the sidecar for a local skill (`connected`, default
-  true) and in the team cache index for a team skill. Never sent to the
-  server, never part of a bundle or its hash.
+- Stored in the plugin's sidecar and, for a team skill, in the team cache
+  index. Never sent to the server, never part of a bundle or its hash.
 - IPC: one `async` command, `skills_set_connected { id, connected }`
-  (`team:<id>` for team skills), called from `src/skills/api.ts`.
+  with `team:<id>`, called from `src/skills/api.ts`.
 
 ### 10.2 The forced skill (picker)
 
