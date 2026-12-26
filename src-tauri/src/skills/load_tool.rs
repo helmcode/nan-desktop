@@ -56,6 +56,8 @@ struct Arguments {
 /// Where the reply's skills live: the local skills folder and the active
 /// profile's team cache.
 pub struct Stores<'a> {
+    pub realm_dir: &'a Path,
+    pub profile_id: &'a str,
     pub skills_dir: &'a Path,
     pub team_dir: Option<&'a Path>,
 }
@@ -71,13 +73,28 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
     let skill = if target.is_team() {
         let dir = stores.team_dir.ok_or(GONE)?;
         let skill = skills_team::active(dir, id).map_err(|_| GONE)?;
+        let project = reply.scope.as_ref().map(|s| s.project_id.as_str());
+        if !skills_team::allowed_in(dir, id, project) {
+            return Err(NOT_PERMITTED);
+        }
         if picked.is_none() && !catalog::connected(skills_team::is_connected(dir, id), true) {
             return Err(NOT_PERMITTED);
         }
         skill
     } else {
-        let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
-        let candidate = catalog::local_candidate(stores.skills_dir, local);
+        let candidate = if target.is_project() {
+            reply
+                .scope
+                .as_ref()
+                .ok_or(GONE)?
+                .approved(stores.realm_dir, stores.profile_id)
+                .into_iter()
+                .find(|candidate| candidate.skill.skill.id == id)
+                .ok_or(GONE)?
+        } else {
+            let local = store::get_local(stores.skills_dir, id).map_err(|_| GONE)?;
+            catalog::local_candidate(stores.skills_dir, local)
+        };
         if picked.is_none() && !candidate.connected {
             return Err(NOT_PERMITTED);
         }
@@ -88,7 +105,12 @@ fn fresh(stores: &Stores, reply: &ReplySkills, key: &str) -> Result<ActiveSkill,
 
 /// The text of `path` in `skill`: it must be in the index, pass the layout
 /// rules and be UTF-8 text.
-fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String, &'static str> {
+fn read_text(
+    stores: &Stores,
+    reply: &ReplySkills,
+    skill: &ActiveSkill,
+    path: &str,
+) -> Result<String, &'static str> {
     let entry = skill
         .files
         .iter()
@@ -104,7 +126,16 @@ fn read_text(stores: &Stores, skill: &ActiveSkill, path: &str) -> Result<String,
             .map(str::to_string)
             .ok_or(NOT_IN_INDEX);
     }
-    let bytes = store::read_file(stores.skills_dir, &skill.skill.id, path).map_err(|_| GONE)?;
+    let bytes = if skill.is_project() {
+        reply
+            .scope
+            .as_ref()
+            .ok_or(GONE)?
+            .read_file(stores.realm_dir, stores.profile_id, &skill.skill.id, path)
+            .map_err(|_| GONE)?
+    } else {
+        store::read_file(stores.skills_dir, &skill.skill.id, path).map_err(|_| GONE)?
+    };
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => Ok(text),
         _ => Err(BINARY),
@@ -125,7 +156,8 @@ fn file_result(skill: &ActiveSkill, path: &str, text: &str) -> String {
 pub struct Call {
     pub realm_dir: PathBuf,
     pub profile_id: String,
-    pub conversation_id: i64,
+    /// Absent for children, whose loads never read or write conversation history.
+    pub conversation_id: Option<i64>,
     pub reply: Arc<ReplySkills>,
     pub arguments: String,
 }
@@ -151,27 +183,31 @@ pub async fn run_in(call: Call) -> String {
 pub fn run_at(
     realm_dir: &Path,
     profile_id: &str,
-    conversation_id: i64,
+    conversation_id: Option<i64>,
     reply: &ReplySkills,
     arguments: &str,
 ) -> String {
-    let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
-        return GONE.to_string();
-    };
     let skills_dir = skills_dir_in(realm_dir);
     let team_dir = catalog::team_dir(realm_dir, profile_id);
     let stores = Stores {
+        realm_dir,
+        profile_id,
         skills_dir: &skills_dir,
         team_dir: team_dir.as_deref(),
     };
-    run(&stores, &conn, conversation_id, reply, arguments)
+    let Some(id) = conversation_id else {
+        return run(&stores, None, reply, arguments);
+    };
+    let Ok(conn) = crate::chat_store::open_db(realm_dir) else {
+        return GONE.to_string();
+    };
+    run(&stores, Some((&conn, id)), reply, arguments)
 }
 
 /// Run one `load_skill` call and return the tool result.
 pub fn run(
     stores: &Stores,
-    conn: &Connection,
-    conversation_id: i64,
+    history: Option<(&Connection, i64)>,
     reply: &ReplySkills,
     arguments: &str,
 ) -> String {
@@ -181,14 +217,16 @@ pub fn run(
     let skill = match fresh(stores, reply, &args.key) {
         Ok(skill) => skill,
         Err(refusal) => {
-            if refusal != UNKNOWN_KEY {
+            if refusal != UNKNOWN_KEY
+                && let Some((conn, conversation_id)) = history
+            {
                 let _ = session::forget(conn, conversation_id, &args.key);
             }
             return refusal.to_string();
         }
     };
     match args.file.as_deref().filter(|file| !file.is_empty()) {
-        Some(path) => match read_text(stores, &skill, path) {
+        Some(path) => match read_text(stores, reply, &skill, path) {
             Ok(text) => file_result(&skill, path, &text),
             Err(refusal) => refusal.to_string(),
         },
@@ -200,7 +238,7 @@ pub fn run(
                 .forced
                 .as_ref()
                 .is_some_and(|forced| forced.key == skill.key);
-            if !is_picked {
+            if !is_picked && let Some((conn, conversation_id)) = history {
                 let _ = session::record(conn, conversation_id, &skill);
             }
             reply.mark_loaded(&skill.key);
@@ -274,10 +312,17 @@ mod tests {
             let skills_dir = self.skills_dir();
             let team_dir = self.tmp.path().join("team");
             let stores = Stores {
+                realm_dir: self.tmp.path(),
+                profile_id: PROFILE,
                 skills_dir: &skills_dir,
                 team_dir: Some(&team_dir),
             };
-            run(&stores, &self.conn, 1, reply, &arguments.to_string())
+            run(
+                &stores,
+                Some((&self.conn, 1)),
+                reply,
+                &arguments.to_string(),
+            )
         }
     }
 
@@ -287,6 +332,25 @@ mod tests {
             .into_iter()
             .map(|record| record.key)
             .collect()
+    }
+
+    #[test]
+    fn a_stale_project_candidate_cannot_read_instructions_or_resources() {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        let mut picked = catalog::forced(f.tmp.path(), PROFILE, &id).ok();
+        if let Some(skill) = picked.as_mut() {
+            skill.skill.id = "project:lost".into();
+        }
+        let reply = ReplySkills::from_catalog(catalog::Catalog::default(), &f.conn, 1, picked);
+        assert_eq!(f.run(&reply, serde_json::json!({"key": "informe"})), GONE);
+        assert_eq!(
+            f.run(
+                &reply,
+                serde_json::json!({"key": "informe", "file": "references/plantilla.md"})
+            ),
+            GONE
+        );
     }
 
     #[test]
@@ -516,6 +580,30 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_team_skill_stops_resource_reads_in_an_existing_reply()
+    -> Result<(), skills_team::TeamError> {
+        let f = Fixture::new();
+        let (team, mut reply) = team_reply(&f, false, "sk_1");
+        let meta = skills_team::view(&team).skills.remove(0);
+        let wire = skills_team::WireSkill {
+            meta,
+            files: vec![crate::skills::WireFile {
+                path: crate::skills::SKILL_MD.into(),
+                content: crate::skills::skill_md("weekly", "Weekly report", "Use bullets."),
+            }],
+        };
+        skills_team::adopt_in(&team, wire, Some(vec!["other".into()]))?;
+        let args = serde_json::json!({"key":"team:weekly","file":"references/b.md"});
+        assert_eq!(f.run(&reply, args.clone()), NOT_PERMITTED);
+        reply.scope = Some(crate::skills::scope::Scope {
+            project_id: "first".into(),
+            grant_id: None,
+        });
+        assert_eq!(f.run(&reply, args), NOT_PERMITTED);
+        Ok(())
+    }
+
+    #[test]
     fn a_team_skill_another_person_wrote_loads_and_reads_its_references() {
         let f = Fixture::new();
         let (_, reply) = team_reply(&f, false, "sk_1");
@@ -544,5 +632,40 @@ mod tests {
             f.run(&reply, serde_json::json!({ "key": "team:weekly" })),
             GONE
         );
+    }
+
+    #[test]
+    fn child_loads_are_private_revalidated_and_omit_parent_context() -> Result<(), String> {
+        let f = Fixture::new();
+        let id = f.create("Informe");
+        f.create("Notas");
+        let parent = f.reply(None);
+        let args = r#"{"key":"informe"}"#;
+        let load = |reply: &ReplySkills, arguments: &str| {
+            run_at(f.tmp.path(), PROFILE, None, reply, arguments)
+        };
+        let child = parent.child(None);
+        assert!(load(&child, args).contains("Informe steps."));
+        assert!(!parent.is_loaded("informe"));
+        assert!(recorded_keys(&f.conn).is_empty());
+        assert!(load(&child, args).contains(ALREADY_LOADED));
+        f.run(&parent, serde_json::json!({"key":"informe"}));
+        let sibling = f.reply(None).child(None);
+        assert!(!sibling.is_loaded("informe"));
+        assert_eq!(sibling.messages().len(), 1);
+        assert!(load(&sibling, args).contains("Informe steps."));
+        let trial = parent.child(Some("informe"));
+        assert_eq!(trial.keys(), ["informe"]);
+        assert_eq!(load(&trial, r#"{"key":"notas"}"#), UNKNOWN_KEY);
+        let file = r#"{"key":"informe","file":"references/plantilla.md"}"#;
+        assert!(load(&trial, file).contains("# Plantilla"));
+        store::set_connected(&f.skills_dir(), &id, false).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(load(&trial, file), NOT_PERMITTED);
+        assert_eq!(recorded_keys(&f.conn), ["informe"]);
+        let picked = catalog::forced(f.tmp.path(), PROFILE, &id).map_err(|e| format!("{e:?}"))?;
+        let manual = f.reply(Some(picked));
+        assert_eq!(load(&manual.child(None), args), UNKNOWN_KEY);
+        assert!(load(&manual.child(Some("informe")), args).contains("Informe steps."));
+        Ok(())
     }
 }

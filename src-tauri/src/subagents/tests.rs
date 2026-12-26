@@ -201,6 +201,10 @@ struct FakeIo {
 }
 
 impl ChildIo for FakeIo {
+    async fn load_skill(&mut self, _arguments: &str) -> String {
+        "private instructions".into()
+    }
+
     fn read_attachment(&self, arguments: &str) -> String {
         self.documents
             .as_ref()
@@ -285,6 +289,7 @@ fn run_child_retrying(
             definition("list_files"),
             definition("read_file"),
             definition("web_search"),
+            definition("load_skill"),
         ],
         child::first_messages("SYSTEM", PROMPT),
     );
@@ -387,6 +392,7 @@ fn attachment_delegation_reads_only_the_parent_conversation()
     }
     let rows = chat_store::list_messages(&db.conn, db.conversation_id)?;
     let parent = Parent {
+        skills: Default::default(),
         has_documents: read_attachment::offer(&rows, &mut Vec::new()),
         dir: db.path,
         profile_id: "nan".into(),
@@ -660,6 +666,7 @@ fn a_childs_action_is_proposed_in_the_parent_conversation() -> Result<(), String
     grants.add_grant("g1".into(), "nan", canonical.clone(), "t".into())?;
     crate::tools::grants::save(data.path(), &grants)?;
     let parent = Parent {
+        skills: Default::default(),
         has_documents: false,
         dir: PathBuf::new(),
         profile_id: "nan".into(),
@@ -2691,5 +2698,166 @@ fn a_realm_switch_closes_the_registry_before_it_aborts_the_streams() -> Result<(
         children < streams,
         "a wake-up that passed its check before the switch is aborted with the streams"
     );
+    Ok(())
+}
+
+#[test]
+fn task_skill_trials_are_explicit_and_never_grant_external_tools() -> Result<(), String> {
+    let parse = |mode: &str, key: Option<&str>, evaluation: bool| {
+        agents::parse_task(
+            &json!({
+                "agent": "general", "description": "Check", "prompt":"Check this.",
+                "skill_mode":mode, "skill_key":key, "evaluation":evaluation
+            })
+            .to_string(),
+        )
+    };
+    for (mode, key) in [
+        ("with", None),
+        ("with", Some(" ")),
+        ("without", Some("x")),
+        ("auto", Some("x")),
+        ("always", None),
+    ] {
+        assert!(parse(mode, key, false).is_err());
+    }
+    let ws = workspace(true);
+    use crate::skills::{
+        Skill,
+        catalog::{Candidate, Catalog},
+        context::ActiveSkill,
+    };
+    let mut parent = ReplySkills::default();
+    let candidate = |name: &str| Candidate {
+        connected: true,
+        skill: ActiveSkill::local(Skill {
+            id: name.into(),
+            name: name.into(),
+            title: name.into(),
+            description: "test".into(),
+            instructions: "private steps".into(),
+            references: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+        }),
+    };
+    parent.catalog = Catalog::from_candidates(vec![candidate("a"), candidate("b")]);
+    let invalid = parse("with", Some("missing"), false).map_err(|e| e.message)?;
+    assert!(invalid.skills(&parent).is_err());
+    for (mode, key, eval, expected) in [
+        ("with", Some("a"), false, vec!["a"]),
+        ("without", None, false, vec![]),
+        ("auto", None, true, vec!["a", "b"]),
+    ] {
+        let task = parse(mode, key, eval).map_err(|e| e.message)?;
+        assert!(task.evaluation);
+        let child = task.skills(&parent).map_err(|e| e.message)?;
+        assert_eq!(child.keys(), expected);
+        assert_eq!(child.messages().len(), usize::from(mode == "auto"));
+        let tools = task.tools(Some(&ws), true, &child);
+        if expected.is_empty() {
+            assert!(tools.is_empty());
+        } else {
+            assert_eq!(tools, [load_tool::tool_definition(&child.keys())]);
+        }
+    }
+    let mut task = parse("auto", None, false).map_err(|e| e.message)?;
+    assert!(!task.evaluation);
+    for agent in Agent::ALL {
+        task.agent = agent;
+        let mut expected = agents::child_tools(Some(&ws), agent, true);
+        expected.push(load_tool::tool_definition(&parent.keys()));
+        assert_eq!(task.tools(Some(&ws), true, &parent), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn wake_uses_the_latest_scope_and_drops_it_when_the_conversation_or_realm_closes() {
+    use crate::skills::scope::Scope;
+    let state = SubagentState::default();
+    let scope = || {
+        Some(Scope {
+            project_id: "demo".into(),
+            grant_id: Some("selected".into()),
+        })
+    };
+    state.set_scope(1, scope());
+    assert_eq!(state.scope(1), scope());
+    assert!(state.scope(2).is_none());
+    state.set_scope(1, None);
+    assert!(state.scope(1).is_none());
+    state.set_scope(1, scope());
+    state.take_conversation(1);
+    assert!(state.scope(1).is_none());
+    state.set_scope(1, scope());
+    state.take_all();
+    assert!(state.scope(1).is_none());
+}
+
+#[test]
+fn child_can_load_a_skill_but_the_transcript_omits_its_text() -> Result<(), String> {
+    let replies = vec![
+        ok(call_reply("load_skill", r#"{"key":"report"}"#)),
+        ok(text_reply("done")),
+    ];
+    let (settlement, log, requests) = run_child(replies, read_ok())?;
+    assert_eq!(
+        last_message(&requests[1])["content"],
+        "private instructions"
+    );
+    assert!(!settlement.transcript.contains("private instructions"));
+    assert!(!log.rounds_done[0].2.contains("private instructions"));
+    assert!(log.actions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn evaluation_dispatch_refuses_unoffered_tools_before_reaching_io() -> Result<(), String> {
+    use crate::{agent_loop::Host, context::TurnBudget};
+    let task = agents::parse_task(
+        r#"{"agent":"general","description":"Compare","prompt":"Check","skill_mode":"without"}"#,
+    )
+    .map_err(|e| e.message)?;
+    let skills = task
+        .skills(&ReplySkills::default())
+        .map_err(|e| e.message)?;
+    let tools = task.tools(Some(&workspace(true)), true, &skills);
+    let config = child::config(
+        reqwest::Client::new(),
+        String::new(),
+        String::new(),
+        "glm5.3".into(),
+        tools,
+        child::first_messages("SYSTEM", PROMPT),
+    );
+    let log = Arc::new(Mutex::new(Log::default()));
+    let io = FakeIo {
+        log: log.clone(),
+        reply: read_ok(),
+        documents: None,
+    };
+    let mut host = ChildHost::new(io, 7, PROMPT, &config);
+    let budget = TurnBudget::default();
+    for name in [
+        "web_search",
+        "read_attachment",
+        "run_command",
+        "write_file",
+        "load_skill",
+    ] {
+        let call = chat::ToolCall {
+            id: "denied".into(),
+            name: name.into(),
+            arguments: r#"{"query":"test","key":"demo","id":"doc","command":"echo 1"}"#.into(),
+        };
+        let result = tauri::async_runtime::block_on(host.dispatch(&call, &budget, 7, false));
+        assert!(
+            result
+                .content
+                .contains(&format!("{name} is not available to this subagent"))
+        );
+    }
+    assert!(log.lock().map_err(|e| e.to_string())?.actions.is_empty());
     Ok(())
 }

@@ -1618,9 +1618,12 @@ pub(crate) struct FileVersion {
 
 impl FileVersion {
     fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(std::fs::symlink_metadata(path).ok()?)
+    }
+
+    pub(crate) fn from_metadata(meta: std::fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(path).ok()?;
         if !meta.is_file() {
             return None;
         }
@@ -1636,7 +1639,7 @@ impl FileVersion {
 
 pub(crate) type Writes = BTreeMap<PathBuf, FileVersion>;
 
-fn written_file(path: &Path) -> Writes {
+pub(crate) fn written_file(path: &Path) -> Writes {
     FileVersion::read(path)
         .map(|version| (path.to_path_buf(), version))
         .into_iter()
@@ -4357,8 +4360,10 @@ mod tests {
         // flat folder cannot be fully buffered. Externally the contract is
         // unchanged: 500 sorted entries + truncated note.
         let (folder, _guard) = tempdir();
-        for i in 0..2000 {
-            fs::write(folder.join(format!("g{i:04}.txt")), "x").expect("write");
+        let expected: std::collections::BTreeSet<_> =
+            (0..2000).map(|i| format!("g{i:04}.txt")).collect();
+        for name in &expected {
+            assert!(fs::write(folder.join(name), "x").is_ok());
         }
         let (dir, _guard2) = granted_dir(&folder);
         let st = state();
@@ -4372,7 +4377,10 @@ mod tests {
         let outcome = execute(&dir, &st, &proposal.id).expect("execute");
         let entries = outcome.entries.expect("entries");
         assert_eq!(entries.len(), MAX_LIST_ENTRIES);
-        assert!(entries[0].starts_with("g0000"), "entries stay sorted");
+        // read_dir may return any subset before the scan budget runs out.
+        // Check the whole returned sample for strict order and membership.
+        assert!(entries.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(entries.iter().all(|entry| expected.contains(entry)));
         assert!(outcome.summary.contains("truncated"));
     }
 

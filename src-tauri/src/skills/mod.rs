@@ -36,10 +36,14 @@
 pub mod catalog;
 pub mod context;
 pub mod defaults;
+pub mod export;
 pub mod import;
+pub mod install;
 pub mod layout;
 pub mod load_tool;
+pub mod project;
 pub mod save_tool;
+pub mod scope;
 pub mod session;
 pub mod store;
 pub mod team;
@@ -1034,13 +1038,9 @@ pub fn skills_dir(app: &AppHandle) -> Result<PathBuf, SkillError> {
 // ------------------------------------------------------------ commands --
 
 #[tauri::command]
-pub async fn skills_list(app: AppHandle) -> Result<Vec<store::LocalSkill>, SkillError> {
+pub async fn skills_list(app: AppHandle) -> Result<Vec<defaults::Listed>, SkillError> {
     let dir = skills_dir(&app)?;
-    store::blocking(move || {
-        defaults::seed(&dir, now_millis());
-        store::list_local(&dir)
-    })
-    .await
+    store::blocking(move || defaults::list(&dir, now_millis())).await
 }
 
 /// The skills the store knows of but cannot read, so the user can see

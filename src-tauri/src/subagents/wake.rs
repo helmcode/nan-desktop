@@ -230,6 +230,11 @@ impl WakeIo for AppWake<'_> {
                 inputs.profile_id,
                 inputs.model,
                 None,
+                super::selected_scope(
+                    &app.state::<SubagentState>(),
+                    &app.state::<crate::tools::ToolsState>(),
+                    conversation_id,
+                ),
                 generation,
                 false,
                 ShareOffer::Off,

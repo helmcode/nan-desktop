@@ -3,7 +3,7 @@
 export const kinds = ["project", "chat", "image", "video", "file"] as const;
 export type Kind = typeof kinds[number];
 export type Link = { kind: Kind; id: string };
-export type Project = { id: string; title: string; links: Link[] };
+export type Project = { id: string; title: string; links: Link[]; folderGrantId?: string };
 
 function titleKey(title: string): string {
   // Fold both forms of sharp S to SS and both Greek sigmas to Σ.
@@ -25,6 +25,7 @@ function key(profileId: string, realm: string) {
 
 function validProject(item: Project): boolean {
   return typeof item?.id === "string" && !!item.id && typeof item.title === "string" && !!item.title.trim()
+    && (item.folderGrantId === undefined || (typeof item.folderGrantId === "string" && !!item.folderGrantId.trim()))
     && Array.isArray(item.links) && item.links.every((link) =>
       kinds.includes(link?.kind) && typeof link.id === "string" && !!link.id);
 }

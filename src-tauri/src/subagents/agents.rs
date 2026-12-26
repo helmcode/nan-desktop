@@ -2,6 +2,7 @@
 //! it may use, on which model it runs and how a bad call is answered.
 
 use crate::compaction::read_attachment;
+use crate::skills::{load_tool, session::ReplySkills};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -43,6 +44,7 @@ impl Agent {
                 "list_files",
                 "read_file",
                 crate::web_search::TOOL_NAME,
+                load_tool::TOOL_NAME,
                 read_attachment::TOOL_NAME,
                 crate::context::read_output::TOOL_NAME,
             ],
@@ -55,12 +57,14 @@ impl Agent {
                 "delete_path",
                 "run_command",
                 crate::web_search::TOOL_NAME,
+                load_tool::TOOL_NAME,
             ],
             Agent::Verifier => &[
                 "list_files",
                 "read_file",
                 "run_command",
                 crate::web_search::TOOL_NAME,
+                load_tool::TOOL_NAME,
             ],
         }
     }
@@ -101,6 +105,48 @@ pub struct Task {
     pub description: String,
     pub prompt: String,
     pub model: Option<String>,
+    pub mode: SkillMode,
+    pub evaluation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillMode {
+    Auto,
+    With(String),
+    Without,
+}
+
+impl Task {
+    pub fn skills(&self, parent: &ReplySkills) -> Result<ReplySkills, ToolError> {
+        match &self.mode {
+            SkillMode::Without => Ok(ReplySkills::default()),
+            SkillMode::Auto => Ok(parent.child(None)),
+            SkillMode::With(key) if parent.keys().contains(key) => Ok(parent.child(Some(key))),
+            SkillMode::With(_) => Err(ToolError::new(
+                "invalid_skill",
+                "Choose a connected skill key or the skill the user picked for this turn.",
+            )),
+        }
+    }
+
+    /// Evaluations take only the prompt as input. A baseline cannot reach
+    /// the tested skill through the workspace, attachments or web search.
+    pub fn tools(
+        &self,
+        workspace: Option<&crate::tools::Workspace>,
+        has_documents: bool,
+        skills: &ReplySkills,
+    ) -> Vec<Value> {
+        let mut tools = if self.evaluation {
+            Vec::new()
+        } else {
+            child_tools(workspace, self.agent, has_documents)
+        };
+        if skills.offers_tool() && self.agent.allowlist().contains(&load_tool::TOOL_NAME) {
+            tools.push(load_tool::tool_definition(&skills.keys()));
+        }
+        tools
+    }
 }
 
 /// A refused `task` call, fed back to the model as
@@ -145,6 +191,10 @@ struct RawTask {
     prompt: String,
     #[serde(default)]
     model: Option<String>,
+    skill_mode: Option<String>,
+    skill_key: Option<String>,
+    #[serde(default)]
+    evaluation: bool,
 }
 
 /// Parse and validate the call's arguments.
@@ -181,7 +231,23 @@ pub fn parse_task(arguments: &str) -> Result<Task, ToolError> {
         .model
         .map(|model| model.trim().to_string())
         .filter(|model| !model.is_empty());
+    let mode = match (
+        raw.skill_mode.as_deref().unwrap_or("auto"),
+        raw.skill_key.as_deref().map(str::trim),
+    ) {
+        ("auto", None) => SkillMode::Auto,
+        ("with", Some(key)) if !key.is_empty() => SkillMode::With(key.to_string()),
+        ("without", None) => SkillMode::Without,
+        _ => {
+            return Err(ToolError::new(
+                "invalid_call",
+                "Use skill_mode auto or without alone, or with plus a non-empty skill_key.",
+            ));
+        }
+    };
     Ok(Task {
+        evaluation: raw.evaluation || mode != SkillMode::Auto,
+        mode,
         agent,
         description,
         prompt,

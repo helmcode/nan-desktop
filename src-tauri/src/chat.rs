@@ -1055,6 +1055,7 @@ pub fn chat_send(
     content: String,
     grant_ids: Option<Vec<String>>,
     skill_id: Option<String>,
+    project_scope: Option<skills::scope::Scope>,
     continuation: Option<bool>,
     attachments: Option<Vec<crate::attachments::AttachmentInput>>,
     artifacts: Option<String>,
@@ -1090,10 +1091,16 @@ pub fn chat_send(
     // Resolved before anything is persisted: an unknown skill sends nothing.
     // A `team:<id>` is a skill shared by the user's org (S4), read from this
     // profile's offline cache (only while it is listed as approved).
+    let project_scope = project_scope.map(|s| s.selected(grant_ids.as_deref()));
     let skill = match skill_id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => Some(
-            skills::catalog::forced(&dir, &conversation.profile_id, id)
-                .map_err(|err| format!("skill:{err}"))?,
+            skills::catalog::forced_scoped(
+                &dir,
+                &conversation.profile_id,
+                id,
+                project_scope.as_ref(),
+            )
+            .map_err(|err| format!("skill:{err}"))?,
         ),
         None => None,
     };
@@ -1245,7 +1252,7 @@ pub fn chat_send(
     // generation so a superseded task is aborted instead of orphaned.
     let superseding = has_active_stream(&state, conversation_id);
     let generation = reserve_stream(&state, conversation_id)?;
-    crate::subagents::user_sent(&app, conversation_id);
+    crate::subagents::user_sent(&app, conversation_id, project_scope.clone());
     if superseding {
         // The replaced turn ends like a Stop: its reply keeps what arrived
         // and records `user_stop` (its task reports the same from Drop), and
@@ -1262,6 +1269,7 @@ pub fn chat_send(
         conversation.profile_id,
         model,
         skill,
+        project_scope,
         generation,
         continuation.unwrap_or(false),
         // The renderer's reading of `/api/auth/me` (artifacts on for this
@@ -1341,6 +1349,7 @@ pub(crate) async fn run_chat_stream(
     profile_id: String,
     model: String,
     skill: Option<skills::ActiveSkill>,
+    project_scope: Option<skills::scope::Scope>,
     generation: u64,
     continued: bool,
     share_offer: tools::share_artifact::ShareOffer,
@@ -1443,12 +1452,13 @@ pub(crate) async fn run_chat_stream(
     let browser_backend = crate::tools::browser_backend(&app);
     // The catalog and the skill blocks are built once: every request of the
     // reply sends the same bytes.
-    let reply_skills = std::sync::Arc::new(skills::session::ReplySkills::build(
+    let reply_skills = std::sync::Arc::new(skills::session::ReplySkills::build_scoped(
         &dir,
         &conn,
         &profile_id,
         conversation_id,
         skill,
+        project_scope,
     ));
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
@@ -1480,6 +1490,9 @@ pub(crate) async fn run_chat_stream(
         sources: Vec::new(),
         artifacts: Vec::new(),
         writes: tools::Writes::new(),
+        draft_generation: app
+            .state::<skills::install::drafts::Registry>()
+            .generation(),
     };
     let session = host.prepare_session(rows);
     let config = crate::agent_loop::Config {
@@ -1490,7 +1503,8 @@ pub(crate) async fn run_chat_stream(
         max_rounds: MAX_TOOL_ROUNDS,
         retry_delays: Vec::new(),
     };
-    crate::agent_loop::run(config, host).await;
+    let (host, outcome) = crate::agent_loop::run(config, host).await;
+    host.finish_reply(outcome).await;
     commands.disarm();
     crate::subagents::wake::end_turn(&app, ticket, conversation_id, generation);
 }
@@ -1535,6 +1549,7 @@ struct TurnHost {
     reply_skills: std::sync::Arc<skills::session::ReplySkills>,
     connector_tools: std::sync::Arc<crate::connectors::chat::ChatTools>,
     writes: tools::Writes,
+    draft_generation: u64,
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
     tracker: TurnTracker,
@@ -1643,7 +1658,7 @@ pub(crate) fn flush_reply(
 }
 
 impl crate::agent_loop::Host for TurnHost {
-    type Output = ();
+    type Output = (Self, crate::agent_loop::Outcome);
 
     /// Settled subagent results join the live request between rounds.
     fn before_round(&mut self, session: &mut Session) {
@@ -1749,6 +1764,7 @@ impl crate::agent_loop::Host for TurnHost {
             (done.content, done.added, Vec::new())
         } else if call.name == crate::subagents::TOOL_NAME {
             let parent = crate::subagents::Parent {
+                skills: self.reply_skills.clone(),
                 has_documents: self.has_documents,
                 dir: self.dir.clone(),
                 profile_id: self.profile_id.clone(),
@@ -1833,7 +1849,13 @@ impl crate::agent_loop::Host for TurnHost {
         let _ = chat_store::mark_images_vision_rejected(&self.conn, images);
     }
 
-    fn finish(self, outcome: crate::agent_loop::Outcome) {
+    fn finish(self, outcome: crate::agent_loop::Outcome) -> Self::Output {
+        (self, outcome)
+    }
+}
+
+impl TurnHost {
+    async fn finish_reply(self, outcome: crate::agent_loop::Outcome) {
         match crate::context::finish_turn(
             &self.conn,
             self.conversation_id,
@@ -1846,6 +1868,24 @@ impl crate::agent_loop::Host for TurnHost {
                 self.tracker.finish(TurnEndReason::Error, Some(kind));
             }
             Ok((reason, error_kind)) => {
+                use skills::install::drafts::chat::{Owner, Turn};
+                if reason == TurnEndReason::Completed
+                    && let Some(message_id) = self.row
+                {
+                    Turn {
+                        owner: Owner {
+                            dir: self.dir,
+                            profile: self.profile_id.clone(),
+                            conversation_id: self.conversation_id,
+                            message_id,
+                        },
+                        generation: self.draft_generation,
+                        artifacts: self.artifacts,
+                        writes: self.writes,
+                    }
+                    .remember(&self.app)
+                    .await;
+                }
                 let _ = self.window.emit(
                     "chat://done",
                     DonePayload {
@@ -2181,7 +2221,7 @@ async fn run_tool_call(
         let load = skills::load_tool::Call {
             realm_dir: app_data.to_path_buf(),
             profile_id: profile_id.to_string(),
-            conversation_id,
+            conversation_id: Some(conversation_id),
             reply: reply_skills.clone(),
             arguments: call.arguments.clone(),
         };
@@ -3249,7 +3289,7 @@ mod tests {
         // A skill the model loads comes back as one more text block.
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
         let load = r#"{"key":"escalate"}"#;
-        let loaded = skills::load_tool::run_at(dir, "nan", 7, &reply, load);
+        let loaded = skills::load_tool::run_at(dir, "nan", Some(7), &reply, load);
         assert!(loaded.contains("Enable run_command"));
         let reply = ReplySkills::build(dir, &conn, "nan", 7, None);
         let recorded = compose_messages(workspace.as_ref(), Some(&reply), history.clone());

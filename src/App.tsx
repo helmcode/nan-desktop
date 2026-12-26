@@ -118,7 +118,9 @@ import { ImageEditPanel } from "./imageEdit/ImageEditPanel";
 import { useImageEdit } from "./imageEdit/useImageEdit";
 import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
-import { SkillsView, type SkillFormDraft } from "./skills/SkillsView";
+import { ChatInstall } from "./skills/ChatInstall";
+import { useChatSkills } from "./chat/useChatSkills";
+import { SkillsView, reviewHintFor, type SkillFormDraft } from "./skills/SkillsView";
 import { ConnectorsSettings } from "./connectors/ConnectorsSettings";
 import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
 import { useConnectorCalls } from "./connectors/useConnectorCalls";
@@ -133,16 +135,17 @@ import {
   TEAM_PROFILE,
   fetchSkillsSharing,
   isTeamSkillId,
-  loadCache,
   planNextSync,
   setLink,
   syncTeam,
   teamAsSkill,
   TEAM_PREFIX,
+  scopedTeamView,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
 } from "./skills/team";
+import { forgetTeamProject } from "./skills/api";
 import { withTeamConnected } from "./skills/connected";
 import {
   activeSkillFor,
@@ -161,6 +164,9 @@ import {
   type Skill,
   type DistilledDraft,
 } from "./skills/skills";
+import { useProjectSkills } from "./skills/useProjectSkills";
+import { ProjectSkillReview } from "./skills/ProjectSkillReview";
+import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
 import { ProjectProvider, ProjectButton, ProjectChatTitle } from "./projects/ProjectButton";
@@ -836,6 +842,7 @@ function ChatShell({
 
   const gallery = useGalleryStrings();
   const projectStrings = useProjectStrings();
+  const [projectPage, setProjectPage] = useState<string>();
   const [view, setView] = useState<"chat" | "settings" | "videos" | "projects" | "gallery">("chat");
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
@@ -986,8 +993,6 @@ function ChatShell({
   const teamProfile = overview.active_profile === TEAM_PROFILE ? TEAM_PROFILE : null;
   const [teamState, setTeamState] = useState<TeamState>({ view: EMPTY_VIEW, problem: null });
   const [skillsSharing, setSkillsSharing] = useState<boolean | null>(null);
-  const pickerSkills = useMemo(() => [...skills, ...usableTeamSkills(teamState.view)], [skills, teamState.view]);
-  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
 
   // Shared artifacts (design 5.1): whether the share action shows for the
   // active profile (Helmcode org flag, community capability) and whether
@@ -996,6 +1001,18 @@ function ChatShell({
   const [accessLoading, setAccessLoading] = useState(true);
   const [accessAttempt, setAccessAttempt] = useState(0);
   const [artifactsAccess, setArtifactsAccess] = useState<ArtifactsAccess>({ availability: "off", admin: false });
+  // The open conversation's folder selection (only folders that exist).
+  const projectSpace = useProjectWorkspace(overview.active_profile, realm,
+    accessLoading ? undefined : artifactsAccess.orgId, activeConvId, () => setInlineError(projectStrings.saveError));
+  const selectedFolders = pruneSelection(projectSpace.folders(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY)), workspace.folders);
+  const projectId = projectSpace.project?.id ?? null;
+  const grant = projectSpace.project?.folderGrantId;
+  const grantId = grant && selectedFolders.includes(grant) ? grant : null;
+  const projectSkills = useProjectSkills(projectId, grantId);
+  const localPicker = useMemo(() => [...projectSkills.skills, ...skills], [projectSkills.skills, skills]);
+  const scopedTeam = useMemo(() => scopedTeamView(teamState.view, projectId), [teamState.view, projectId]);
+  const pickerSkills = useMemo(() => [...localPicker, ...usableTeamSkills(scopedTeam)], [localPicker, scopedTeam]);
+  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
   const [sharingSource, setSharingSource] = useState<ShareSource | null>(null);
   useEffect(() => {
     const profileId = overview.active_profile;
@@ -1342,16 +1359,22 @@ function ChatShell({
   // Round 14/S3: a round stopped by a rate limit or an expired session left
   // the rows listed with no bundles on disk, so it retries in a minute
   // instead of waiting the full 15 minutes.
+  const teamRound = useRef(0);
   const syncTeamLibrary = useCallback(async (): Promise<TeamState | null> => {
     const profileId = activeProfileRef.current;
     if (profileId !== TEAM_PROFILE) return null;
-    const [next, sharing] = await Promise.all([
-      syncTeam(profileId).catch(() => null),
-      fetchSkillsSharing(profileId),
-    ]);
-    if (activeProfileRef.current !== profileId) return next;
+    const round = ++teamRound.current;
+    const current = () => round === teamRound.current && activeProfileRef.current === profileId;
+    // A verified organization change invalidates the old cache in the core.
+    // Wait for that check before showing cached rows or using their ETag.
+    const sharing = await fetchSkillsSharing(profileId);
+    if (!current()) return null;
     setSkillsSharing(sharing);
-    if (!next) return null;
+    const next = await syncTeam(profileId, {
+      current,
+      onCache: view => setTeamState(prev => ({ ...prev, view })),
+    }).catch(() => null);
+    if (!current() || !next) return null;
     setTeamState(next);
     if (next.problem === "expired") setSessionExpired(true);
     return next;
@@ -1378,17 +1401,13 @@ function ChatShell({
       if (alive) scheduleNext(state);
     }
 
-    loadCache(teamProfile)
-      .then((view) => {
-        if (alive) setTeamState((prev) => (prev.view === EMPTY_VIEW ? { view, problem: null } : prev));
-      })
-      .catch(() => {});
     void runRound();
     return () => {
       alive = false;
+      teamRound.current++;
       window.clearTimeout(timer);
     };
-  }, [teamProfile, syncTeamLibrary]);
+  }, [teamProfile, realm, syncTeamLibrary]);
 
   // Chat event transport. Registered once; refs carry the active ids.
   useEffect(() => {
@@ -1942,12 +1961,11 @@ function ChatShell({
     });
   }, []);
 
-  // The open conversation's folder selection (only folders that exist).
-  const selectedFolders = pruneSelection(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY), workspace.folders);
   const changeSelection = useCallback((grantIds: string[]): void => {
     const key = String(activeConvRef.current ?? NEW_CHAT_KEY);
-    setSelections((prev) => ({ ...prev, [key]: grantIds }));
-  }, []);
+    const manual = projectSpace.manual(grantIds);
+    setSelections((prev) => ({ ...prev, [key]: manual }));
+  }, [projectSpace]);
 
   // Stop: abort the stream; what already arrived stays persisted.
   // Stop a conversation's reply: the composer's Stop and the browser bar's
@@ -2229,6 +2247,7 @@ function ChatShell({
         content: text,
         grantIds,
         ...(skillId ? { skillId } : {}),
+        ...(projectId ? { projectScope: { project_id: projectId, grant_id: grantId } } : {}),
         ...(continuation ? { continuation: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         // Offers the share-by-talking tool (whether the core asks first depends on the permission level),
@@ -2301,6 +2320,7 @@ function ChatShell({
         setSkills((prev) => prev.filter((skill) => skill.id !== skillId));
         // A team skill revoked since the last sync: refresh the library.
         if (isTeamSkillId(skillId)) void syncTeamLibrary();
+        if (skillId.startsWith("project:")) projectSkills.refresh();
         if (override === undefined) setComposer(text);
         if (conversationId !== null) {
           const id = conversationId;
@@ -2333,7 +2353,7 @@ function ChatShell({
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
+  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, projectSkills.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
 
   const messageEdit = useMessageEdit({
     conversationId: activeConvId,
@@ -2707,7 +2727,7 @@ function ChatShell({
   useEffect(() => {
     if (activeConvId === null || streamingIds.has(activeConvId)) return;
     const draft = readySkillDrafts.get(activeConvId);
-    if (!draft) return;
+    if (!draft || draft.distilled) return;
     setReadySkillDrafts((prev) => {
       const next = new Map(prev);
       next.delete(activeConvId);
@@ -2943,6 +2963,15 @@ function ChatShell({
     target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
 
+  const { candidates, chatProps, suggestion, dismiss } = useChatSkills({
+    messages, activeConvId, activeConvRef, streamingActive, projectId, grantId, activeSkill,
+    readySkillDrafts, setReadySkillDrafts,
+    installed(skill, destination, use) {
+      if (destination) projectSkills.refresh();
+      else setSkills(prev => upsertSkill(prev, skill));
+      if (use) activateSkill(skill);
+    },
+  });
   const renderMessage = (m: ChatMessageRow): ReactNode => {
     if (m.role === RESULT_ROLE) return null;
     if (m.role !== "assistant") {
@@ -2984,7 +3013,8 @@ function ChatShell({
       );
     }
     const visible = stripToolMarkup(m.content);
-    const files = messageFiles(m.artifacts);
+    const offers = candidates.filter(c => c.message_id === m.id && m.role === "assistant");
+    const files = messageFiles(m.artifacts, offers);
     // Only the latest reply offers to continue, and not while a reply runs.
     // A queued message about to go out replaces it too.
     const offerContinue =
@@ -3037,6 +3067,12 @@ function ChatShell({
         <SharedLinkCards links={m.shares ?? []} />
         <VideoChips ids={files.videos} titles={videoTitles} onOpen={openVideoPreview} />
         <FileChips paths={files.chips} onOpen={openFilePreview} onShare={artifactsOn ? openShare : undefined} />
+        {chatProps && offers.filter(c => files.chips.includes(c.path)).map(candidate => (
+          <section className="chat-skill-offer" key={candidate.path}>
+            <strong title={candidate.path}>{candidate.path.split(/[\\/]/).slice(-2).join("/")}</strong>
+            <ChatInstall candidate={candidate} {...chatProps} />
+          </section>
+        ))}
         {VOICE_UI && visible.trim().length > 0 && (
           <div className="msg-actions">
             <button
@@ -3055,6 +3091,7 @@ function ChatShell({
 
   return (
     <ProjectProvider profileId={overview.active_profile} realm={realm} orgId={artifactsAccess.orgId}
+      workspaceRevision={projectSpace.revision} onProjectsChanged={projectSpace.changed}
       loading={accessLoading} messages={messages} onRetry={() => setAccessAttempt(n => n + 1)}>
     <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
@@ -3099,7 +3136,7 @@ function ChatShell({
                   className={`sidebar-link${view === "projects" ? " active" : ""}`}
                   aria-current={view === "projects" ? "page" : undefined}
                   title={sidebar.collapsed ? projectStrings.title : undefined}
-                  onClick={() => setView("projects")}
+                  onClick={() => { setProjectPage(undefined); setView("projects"); }}
                 >
                   <IconFolder size={16} />
                   <span className="sidebar-label">{projectStrings.title}</span>
@@ -3332,7 +3369,18 @@ function ChatShell({
           orgId={artifactsAccess.orgId}
           chats={conversations}
           activeChat={activeConvId}
-          onChat={selectConversation}
+          folders={workspace.folders} onAddFolder={workspace.pickFolder}
+          initialProjectId={projectPage}
+          onForgetProject={teamProfile ? async id => {
+            const view = await forgetTeamProject(teamProfile, id);
+            setTeamState(prev => ({ ...prev, view }));
+          } : undefined}
+          onBindFolder={projectSpace.bind} folderError={!!workspace.error}
+          onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
+          onNewChat={project => void projectSpace.start(project, id => {
+            void refreshConversations();
+            selectConversation(id);
+          })}
           onFile={(path, id) => openResult(id, { kind: "file", ref: path })}
           onVideo={openVideos}
           onClose={() => setView("chat")}
@@ -3354,6 +3402,9 @@ function ChatShell({
             <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
             <SkillsView
+              activeProjectId={projectId}
+              onProjectInstalled={() => projectSkills.refresh()}
+              projectReview={projectId && <ProjectSkillReview {...projectSkills} />}
               skills={skills}
               loadError={skillsLoadError}
               form={skillForm}
@@ -3366,6 +3417,7 @@ function ChatShell({
               team={
                 teamProfile
                   ? {
+                      activeProjectId: projectId,
                       profileId: teamProfile,
                       sharing: skillsSharing,
                       state: teamState,
@@ -3501,6 +3553,13 @@ function ChatShell({
                     {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
                 ))}
+                {chatProps && suggestion && (
+                  <section className="chat-skill-offer">
+                    <p className="skill-hint">{reviewHintFor(t.skills, suggestion)}</p>
+                    <ChatInstall {...chatProps} input={suggestion} onDismiss={dismiss}
+                      onEdit={() => { dismiss(); openSkills(suggestion); }} />
+                  </section>
+                )}
                 <ApprovalCards
                   cards={placed.tail}
                   onRespond={respondApproval}
@@ -3796,8 +3855,9 @@ function ChatShell({
                     <ComposerAddMenu
                       imageMode={imageMode}
                       skills={{
-                        skills,
-                        team: teamState.view,
+                        skills: localPicker,
+                        onProjectConnected: projectSkills.approve,
+                        team: scopedTeam,
                         onConnected: setConnectedLocally,
                         onCreate: () => openSkills(emptyDraft()),
                         onManage: () => openSkills(null),
@@ -3814,6 +3874,11 @@ function ChatShell({
                       onManageConnectors={() => openSettings("connectors")}
                     />
                   )}
+                  {projectSpace.project && <button className="btn btn-ghost btn-sm" type="button"
+                    aria-label={projectStrings.type.project + " · " + projectSpace.project.title}
+                    onClick={() => { setProjectPage(projectSpace.project?.id); setView("projects"); }}>
+                    {projectSpace.project.title}
+                  </button>}
                   <FolderPicker
                     onAttach={imageMode || editingImage || imageGeneratingActive ? undefined : () => void attach.pick()}
                     workspace={workspace}

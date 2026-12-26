@@ -25,6 +25,7 @@ pub mod wake;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -33,6 +34,7 @@ use tauri::{AppHandle, Manager};
 use crate::chat::{self, ErrorKind};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::process::Owner;
+use crate::skills::{load_tool, scope::Scope, session::ReplySkills};
 use agents::{Agent, ToolError};
 use child::{ChildHost, ChildIo, Failure, Progress, Settlement};
 use events::{DonePayload, Phase, UpdatePayload};
@@ -50,6 +52,7 @@ pub const RESULT_ROLE: &str = "subagent_result";
 
 /// The parent turn that makes a `task` call.
 pub struct Parent {
+    pub skills: Arc<ReplySkills>,
     /// The attachment reader is available before history projection.
     pub has_documents: bool,
     /// The realm folder of the conversation's `chat.db`.
@@ -114,6 +117,9 @@ impl RunScope {
 
 /// What a child task needs.
 struct Job {
+    skills: Arc<ReplySkills>,
+    skill_mode: agents::SkillMode,
+    evaluation: bool,
     app: AppHandle,
     /// Where a wake-up for the run's result begins, taken at launch.
     ticket: Ticket,
@@ -145,9 +151,18 @@ fn offered_model_ids() -> Vec<String> {
 fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent), ToolError> {
     let task = agents::parse_task(arguments)?;
     let model = agents::resolve_model(task.model.as_deref(), &parent.model, &offered_model_ids())?;
-    let workspace = crate::tools::workspace_for(app, &parent.profile_id, parent.conversation_id);
-    let tools = agents::child_tools(workspace.as_ref(), task.agent, parent.has_documents);
-    let system = prompts::system_prompt(task.agent, workspace.as_ref(), &prompts::today(), &tools);
+    let skills = Arc::new(task.skills(&parent.skills)?);
+    let workspace = if task.evaluation {
+        None
+    } else {
+        crate::tools::workspace_for(app, &parent.profile_id, parent.conversation_id)
+    };
+    let tools = task.tools(workspace.as_ref(), parent.has_documents, &skills);
+    let system = if task.evaluation {
+        prompts::evaluation_prompt(task.agent)
+    } else {
+        prompts::system_prompt(task.agent, workspace.as_ref(), &prompts::today(), &tools)
+    };
     let conn = chat_store::open_db(&parent.dir).map_err(|_| unavailable())?;
     let state = app.state::<SubagentState>();
     let ticket = state.ticket(&parent.dir, parent.conversation_id);
@@ -186,6 +201,9 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
             }
         })?;
     let job = Job {
+        skills,
+        skill_mode: task.mode,
+        evaluation: task.evaluation,
         app: app.clone(),
         ticket,
         scope: RunScope::new(&parent, run_id),
@@ -206,7 +224,92 @@ fn start(app: &AppHandle, parent: Parent, arguments: &str) -> Result<(i64, Agent
     Ok((run_id, task.agent))
 }
 
+fn selected_scope(
+    state: &SubagentState,
+    tools: &crate::tools::ToolsState,
+    id: i64,
+) -> Option<Scope> {
+    let scope = state.scope(id)?;
+    let grants = tools.conversation_scope(Some(id));
+    Some(scope.selected(grants.as_deref()))
+}
+
+/// Read only within the selection captured for this child. Revalidate
+/// before and after the blocking read in case the active chat scope moves.
+pub(crate) struct SkillRun<'a, A> {
+    pub state: &'a SubagentState,
+    pub tools: &'a crate::tools::ToolsState,
+    pub conversation_id: i64,
+    pub realm_dir: &'a Path,
+    pub profile_id: &'a str,
+    pub reply: &'a Arc<ReplySkills>,
+    pub active: A,
+}
+
+impl<A: Fn() -> bool> SkillRun<'_, A> {
+    fn scope_is_current(&self) -> bool {
+        selected_scope(self.state, self.tools, self.conversation_id) == self.reply.scope
+            && (self.active)()
+    }
+
+    pub(crate) async fn load_skill(&self, arguments: &str) -> String {
+        if !self.scope_is_current() {
+            return load_tool::GONE.into();
+        }
+        let result = load_tool::run_in(load_tool::Call {
+            realm_dir: self.realm_dir.to_owned(),
+            profile_id: self.profile_id.to_owned(),
+            conversation_id: None,
+            reply: self.reply.clone(),
+            arguments: arguments.into(),
+        })
+        .await;
+        if self.scope_is_current() {
+            result
+        } else {
+            load_tool::GONE.into()
+        }
+    }
+
+    pub(crate) async fn first_messages(
+        &self,
+        system: &str,
+        prompt: &str,
+        mode: &agents::SkillMode,
+    ) -> Result<Vec<Value>, String> {
+        let mut messages = child::first_messages(system, prompt);
+        if let agents::SkillMode::With(key) = mode {
+            let args = serde_json::json!({"key": key}).to_string();
+            let block = self.load_skill(&args).await;
+            if !self.reply.is_loaded(key) || block == load_tool::GONE {
+                return Err(
+                    "Skill unavailable. Check its connection and project before retrying.".into(),
+                );
+            }
+            messages.insert(1, serde_json::json!({"role":"system","content":block}));
+        } else if *mode == agents::SkillMode::Auto && self.scope_is_current() {
+            messages.splice(1..1, self.reply.messages());
+        }
+        Ok(messages)
+    }
+}
+
 impl Job {
+    fn loader(&self) -> SkillRun<'_, impl Fn() -> bool + Sync + '_> {
+        let app = &self.app;
+        let realm_dir = &self.ticket.dir;
+        let profile_id = &self.scope.profile_id;
+        SkillRun {
+            state: app.state::<SubagentState>().inner(),
+            tools: app.state::<crate::tools::ToolsState>().inner(),
+            conversation_id: self.scope.conversation_id,
+            realm_dir,
+            profile_id,
+            reply: &self.skills,
+            active: move || crate::realm::dir_for(app, profile_id).as_ref() == Ok(realm_dir),
+        }
+    }
+
     /// Send a card update while the run is still current (see
     /// [`SubagentState::while_live`]): none follows a stop or a realm switch.
     fn emit(&self, payload: UpdatePayload) {
@@ -252,27 +355,54 @@ fn connect(profile_id: &str) -> Result<(reqwest::Client, String, String), ErrorK
     Ok((client, base, key))
 }
 
+async fn execute(job: Job) -> Settlement {
+    let (client, base, key) = match connect(&job.scope.profile_id) {
+        Ok(connection) => connection,
+        Err(kind) => return Settlement::failed(&job.prompt, kind),
+    };
+    let messages = match job
+        .loader()
+        .first_messages(&job.system, &job.prompt, &job.skill_mode)
+        .await
+    {
+        Ok(messages) => messages,
+        Err(report) => return Settlement::unavailable(&job.prompt, report),
+    };
+    let run_id = job.scope.run_id;
+    let config = child::config(
+        client,
+        base,
+        key,
+        job.model.clone(),
+        job.tools.clone(),
+        messages,
+    );
+    let prompt = job.prompt.clone();
+    let trial = job.evaluation.then(|| job.skills.clone());
+    let host = ChildHost::new(AppIo { job }, run_id, &prompt, &config);
+    let mut result = crate::agent_loop::run(config, host).await;
+    if let Some(skills) = trial
+        && result.status == Status::Completed
+    {
+        let loaded: Vec<_> = skills
+            .keys()
+            .into_iter()
+            .filter(|k| skills.is_loaded(k))
+            .collect();
+        result.report = format!(
+            "Loaded skill keys: {}\n{}",
+            serde_json::json!(loaded),
+            result.report
+        );
+    }
+    result
+}
+
 async fn run_job(job: Job) {
     let app = job.app.clone();
     let ticket = job.ticket.clone();
     let run_id = job.scope.run_id;
-    let settlement = match connect(&job.scope.profile_id) {
-        Ok((client, base, key)) => {
-            let messages = child::first_messages(&job.system, &job.prompt);
-            let config = child::config(
-                client,
-                base,
-                key,
-                job.model.clone(),
-                job.tools.clone(),
-                messages,
-            );
-            let prompt = job.prompt.clone();
-            let host = ChildHost::new(AppIo { job }, run_id, &prompt, &config);
-            crate::agent_loop::run(config, host).await
-        }
-        Err(kind) => Settlement::failed(&job.prompt, kind),
-    };
+    let settlement = execute(job).await;
     // Writing the result may wait between retries: off the async workers.
     let _ = tauri::async_runtime::spawn_blocking(move || {
         if let Some(done) = settle_run(&app.state::<SubagentState>(), run_id, &settlement) {
@@ -289,6 +419,10 @@ struct AppIo {
 }
 
 impl ChildIo for AppIo {
+    async fn load_skill(&mut self, arguments: &str) -> String {
+        self.job.loader().load_skill(arguments).await
+    }
+
     fn read_attachment(&self, arguments: &str) -> String {
         self.job.scope.read_attachment(&self.job.conn, arguments)
     }
@@ -720,8 +854,10 @@ pub fn stop_conversation(app: &AppHandle, conversation_id: i64) {
 
 /// The user sent a message in the conversation (`chat_send`): its
 /// wake-ups count from zero again ([`SubagentState::user_sent`]).
-pub fn user_sent(app: &AppHandle, conversation_id: i64) {
-    app.state::<SubagentState>().user_sent(conversation_id);
+pub fn user_sent(app: &AppHandle, conversation_id: i64, scope: Option<Scope>) {
+    let state = app.state::<SubagentState>();
+    state.set_scope(conversation_id, scope);
+    state.user_sent(conversation_id);
 }
 
 /// After an edit commits, stop the runs launched in the rows it

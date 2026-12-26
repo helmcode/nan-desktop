@@ -64,6 +64,7 @@ mod artifact_link;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;
+mod projects;
 // R20-D: sandboxed preview of the websites write_website built.
 mod site_download;
 mod site_preview;
@@ -306,6 +307,7 @@ pub fn run() {
         .manage(chat::ChatState::default())
         .manage(subagents::SubagentState::default())
         .manage(attachments::AttachmentsState::default())
+        .manage(skills::install::drafts::Registry::default())
         .manage(image_edit::EditDropState::default())
         .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
@@ -457,12 +459,18 @@ pub fn run() {
             memory::memory_set_mode,
             memory::memory_sync,
             skills::skills_list,
+            skills::scope::skills_project_list,
+            skills::scope::skills_project_approve,
             skills::skills_unreadable,
             skills::skills_create,
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
-            skills::import::skills_import,
+            skills::install::drafts::chat::skills_chat_candidates,
+            skills::export::skills_export,
+            skills::install::drafts::skills_prepare_install,
+            skills::install::drafts::skills_confirm_install,
+            skills::install::drafts::skills_discard_install,
             skills::import::skills_add_files,
             skills::import::skills_remove_file,
             skills::catalog::skills_set_connected,
@@ -475,6 +483,7 @@ pub fn run() {
             skills_team::skills_team_cache_clear,
             skills_team::skills_team_link,
             skills_team::skills_team_use,
+            skills_team::skills_team_forget_project,
             skills_team::skills_team_stop_using,
             artifacts::artifacts_request,
             artifacts::artifact_share,
@@ -499,6 +508,8 @@ pub fn run() {
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
+            projects::projects_bind_folder,
+            projects::projects_resolve_folder,
             tools::tools_grant_revoke,
             tools::tools_approval_respond,
             tools::tools_settings_get,

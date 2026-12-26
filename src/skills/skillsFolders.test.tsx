@@ -57,32 +57,57 @@ function renderView(props: Partial<SkillsViewProps>) {
 afterEach(cleanup);
 
 describe("Importing a skill", () => {
+  it("reviews an optional default update through the installer without replacing a custom version on cancel", async () => {
+    const current = { ...skill(), default_update: true, connected: false };
+    resetTauri({
+      skills_prepare_install: () => ({ ...skill(), draft_id: "preview", instructions: "Updated steps." }),
+      skills_discard_install: () => undefined,
+    });
+    const props = renderView({ skills: [current] });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: 'Review update for "Weekly"' })); });
+    expect(invokedWith("skills_prepare_install")).toEqual([{ request: { source: "default", name: "weekly" } }]);
+    expect(screen.getByText("Updated steps.")).toBeTruthy();
+    expect((screen.getByLabelText("Allow automatic use") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(invokedWith("skills_confirm_install")).toEqual([]);
+    expect(props.onSaved).not.toHaveBeenCalled();
+    expect(screen.getByText("Review update")).toBeTruthy();
+  });
+
   it("imports a folder through the core and announces it", async () => {
     const imported = skill([{ path: "scripts/run.py", bytes: 12, binary: false }]);
-    resetTauri({ skills_import: () => imported });
+    resetTauri({
+      skills_prepare_install: () => ({ ...imported, draft_id: "preview" }),
+      skills_confirm_install: () => imported,
+    });
     const props = renderView({});
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Import folder" }));
     });
-    expect(invokedWith("skills_import")).toEqual([{ request: { source: "folder" } }]);
+    expect(invokedWith("skills_prepare_install")).toEqual([{ request: { source: "folder" } }]);
+    expect(props.onSaved).not.toHaveBeenCalled();
+    expect(screen.getByText("scripts/run.py")).toBeTruthy();
+    expect(screen.getByText("Step one.")).toBeTruthy();
+    expect(invokedWith("skills_confirm_install")).toEqual([]);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Install" })); });
     expect(props.onSaved).toHaveBeenCalledWith(imported);
     expect(screen.getByRole("status").textContent).toBe('Imported "Weekly".');
   });
 
   it("does nothing when the dialog is closed, and explains a refused zip", async () => {
     let answer: () => unknown = () => null;
-    resetTauri({ skills_import: () => answer() });
+    resetTauri({ skills_prepare_install: () => answer() });
     const props = renderView({ skills: [skill()] });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import zip" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import ZIP or .skill" }));
     });
-    expect(invokedWith("skills_import")).toEqual([{ request: { source: "zip" } }]);
+    expect(invokedWith("skills_prepare_install")).toEqual([{ request: { source: "zip" } }]);
     expect(props.onSaved).not.toHaveBeenCalled();
     answer = () => {
       throw { code: "archive_invalid" };
     };
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import zip" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import ZIP or .skill" }));
     });
     expect(screen.getByRole("alert").textContent).toBe(en.skills.errors.archiveInvalid);
   });
@@ -92,7 +117,7 @@ describe("Importing a skill", () => {
     const pending = new Promise<null>((resolve) => {
       answer = resolve;
     });
-    resetTauri({ skills_import: () => pending });
+    resetTauri({ skills_prepare_install: () => pending });
     renderView({ skills: [skill()] });
     const folder = screen.getByRole("button", { name: "Import folder" });
     await act(async () => {
@@ -100,12 +125,12 @@ describe("Importing a skill", () => {
     });
     expect(folder.getAttribute("aria-busy")).toBe("true");
     expect(folder.textContent).toBe("Importing…");
-    expect(screen.getByRole("button", { name: "Import zip" }).getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("button", { name: "Import ZIP or .skill" }).getAttribute("aria-busy")).toBe("true");
     await act(async () => {
       fireEvent.click(folder);
-      fireEvent.click(screen.getByRole("button", { name: "Import zip" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import ZIP or .skill" }));
     });
-    expect(invokedWith("skills_import")).toHaveLength(1);
+    expect(invokedWith("skills_prepare_install")).toHaveLength(1);
     await act(async () => {
       answer(null);
       await pending;
@@ -116,7 +141,7 @@ describe("Importing a skill", () => {
 
   it("explains a refused folder with its own texts, naming the full path", async () => {
     resetTauri({
-      skills_import: () => {
+      skills_prepare_install: () => {
         throw { code: "extension_not_allowed", path: "scripts/tools/run.exe" };
       },
     });
@@ -354,4 +379,39 @@ describe("Skills the core cannot read", () => {
     fireEvent.click(screen.getByRole("button", { name: en.skills.duplicateLabel("Weekly") }));
     expect(props.onFormChange).toHaveBeenCalledWith({ ...draftFromSkill(failed), id: null });
   });
+});
+
+describe("Portable exports", () => {
+  it("exports a local copy with only its id, including when team sharing is unavailable", async () => {
+    resetTauri({ skills_export: () => true });
+    renderView({ skills: [skill()] });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: 'Export "Weekly" as .skill' })));
+    expect(invokedWith("skills_export")).toEqual([{ request: { id: ID, project: null } }]);
+    expect(screen.getByText("Skill exported.")).toBeTruthy();
+  });
+
+  it("keeps cancellation quiet, explains failure and re-enables export", async () => {
+    resetTauri({ skills_export: vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce("stale") });
+    renderView({ skills: [skill()] });
+    const button = screen.getByRole("button", { name: 'Export "Weekly" as .skill' }) as HTMLButtonElement;
+    await act(async () => fireEvent.click(button));
+    expect(screen.queryByText("Skill exported.")).toBeNull();
+    await act(async () => fireEvent.click(button));
+    expect(screen.getByRole("alert").textContent).toContain("Could not export");
+    expect(button.disabled).toBe(false);
+  });
+});
+
+it("prevents repeated exports while the native picker is open", async () => {
+  let finish = (_saved: boolean) => {};
+  const picked = new Promise<boolean>(resolve => { finish = resolve; });
+  resetTauri({ skills_export: () => picked });
+  renderView({ skills: [skill()] });
+  const button = screen.getByRole("button", { name: 'Export "Weekly" as .skill' }) as HTMLButtonElement;
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(invokedWith("skills_export")).toHaveLength(1);
+  await act(async () => { finish(true); await picked; });
+  expect(button.disabled).toBe(false);
 });

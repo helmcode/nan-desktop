@@ -79,6 +79,7 @@ pub struct Ticket {
 struct Registry {
     runs: HashMap<i64, Run>,
     inbox: HashMap<i64, Vec<InboxItem>>,
+    scopes: HashMap<i64, crate::skills::scope::Scope>,
     /// Runs taken out whose final row is not written yet: their realm
     /// folder and the realm epoch they were taken in.
     ending: HashMap<i64, (PathBuf, u64)>,
@@ -209,6 +210,7 @@ impl SubagentState {
     pub fn take_conversation(&self, conversation_id: i64) -> Vec<(i64, Run)> {
         self.with(Vec::new(), |registry| {
             registry.inbox.remove(&conversation_id);
+            registry.scopes.remove(&conversation_id);
             let ids: Vec<i64> = registry
                 .runs
                 .iter()
@@ -229,6 +231,7 @@ impl SubagentState {
             registry.realm = None;
             registry.epoch += 1;
             registry.inbox.clear();
+            registry.scopes.clear();
             registry.held.clear();
             registry.spent.clear();
             let ids: Vec<i64> = registry.runs.keys().copied().collect();
@@ -304,6 +307,21 @@ impl SubagentState {
             }
             claimed
         })
+    }
+
+    /// Wake-ups reuse the latest user-selected scope, never a child's skills.
+    pub fn set_scope(&self, id: i64, scope: Option<crate::skills::scope::Scope>) {
+        self.with((), |registry| {
+            if let Some(scope) = scope {
+                registry.scopes.insert(id, scope);
+            } else {
+                registry.scopes.remove(&id);
+            }
+        });
+    }
+
+    pub fn scope(&self, id: i64) -> Option<crate::skills::scope::Scope> {
+        self.with(None, |registry| registry.scopes.get(&id).cloned())
     }
 
     /// The user sent a message in the conversation: the wake-ups count

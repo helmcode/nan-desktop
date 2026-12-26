@@ -1,3 +1,4 @@
+import { projectScope } from "./workspace";
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { ENTERPRISE_PROFILE } from "../artifacts/artifacts";
 import type { ChatMessageRow } from "../types";
@@ -11,6 +12,8 @@ type Props = {
   loading?: boolean;
   onRetry?: () => void;
   messages?: ChatMessageRow[];
+  workspaceRevision?: number;
+  onProjectsChanged?: (before: Project[], after: Project[]) => void;
   children: ReactNode;
 };
 
@@ -29,22 +32,23 @@ export const ChatFilesContext = createContext<ReadonlyMap<string, ChatMessageRow
 export const ChatMediaContext = createContext<ReadonlyMap<string, string>>(new Map());
 export const useProjectLibrary = () => useContext(LibraryContext);
 
-export function ProjectProvider({ profileId, realm, orgId, loading, onRetry, messages = [], children }: Props) {
+export function ProjectProvider({ profileId, realm, orgId, loading, onRetry, messages = [], workspaceRevision, onProjectsChanged, children }: Props) {
   // fetchAccess verifies the organization independently of sharing. Scope
   // changes must invalidate both the visible links and any open picker in
   // the same render, without remounting the chat and losing its draft.
   const enterprise = profileId === ENTERPRISE_PROFILE;
   const waiting = enterprise && !!loading;
-  const unverified = !profileId || !realm || (enterprise && (!orgId || orgId === "00000000-0000-0000-0000-000000000000"));
-  const scope = waiting || unverified ? "" : enterprise ? `${realm}:${orgId}` : realm;
+  const scope = waiting ? "" : projectScope(profileId, realm, orgId);
+  const unverified = !waiting && !scope;
   const [revision, setRevision] = useState(0);
   const projects = useMemo(() => profileId && scope ? readProjects(profileId, scope) : null,
-    [profileId, scope, revision]);
+    [profileId, scope, revision, workspaceRevision]);
   const save = useCallback((next: Project[]) => {
     if (!projects || !profileId || !scope || !writeProjects(profileId, scope, next)) return false;
+    onProjectsChanged?.(projects, next);
     setRevision(n => n + 1);
     return true;
-  }, [projects, profileId, scope]);
+  }, [projects, profileId, scope, onProjectsChanged]);
   const byItem = useMemo(() => {
     const index = new Map<string, Project[]>();
     for (const project of projects ?? []) {

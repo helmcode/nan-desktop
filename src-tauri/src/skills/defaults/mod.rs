@@ -1,10 +1,7 @@
-//! The skills every user starts with. Each one ships inside the app and is
-//! imported into the user's skills folder once, the first time the store
-//! lists that folder. The skills folder remembers which ones it already
-//! received (`.nan/defaults.json`), so a default the user deletes stays
-//! deleted, and one whose name the user already has is never imported over
-//! it.
+//! Ship one copy per account and update only a verified previous release.
+//! A deleted default stays deleted, including across version upgrades.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -17,6 +14,8 @@ use super::{BundleFile, SkillError, write_atomic};
 /// skill folder.
 pub struct DefaultSkill {
     pub name: &'static str,
+    pub version: u32,
+    pub previous: &'static [&'static str],
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
@@ -24,6 +23,9 @@ pub struct DefaultSkill {
 /// for the store: see `skill-creator/references/NOTICE.md`.
 pub const SKILL_CREATOR: DefaultSkill = DefaultSkill {
     name: "skill-creator",
+    version: 2,
+    // v1 as installed in 0.2.28, including the store-normalized front matter.
+    previous: &["65457e1c1bbb3d9b1851d94918d9826748d3cdb5acfd4a1f69698a0ad749f166"],
     files: &[
         ("SKILL.md", include_bytes!("skill-creator/SKILL.md")),
         (
@@ -35,64 +37,12 @@ pub const SKILL_CREATOR: DefaultSkill = DefaultSkill {
             include_bytes!("skill-creator/references/NOTICE.md"),
         ),
         (
-            "references/schemas.md",
-            include_bytes!("skill-creator/references/schemas.md"),
-        ),
-        (
-            "references/agents/analyzer.md",
-            include_bytes!("skill-creator/references/agents/analyzer.md"),
-        ),
-        (
-            "references/agents/comparator.md",
-            include_bytes!("skill-creator/references/agents/comparator.md"),
-        ),
-        (
-            "references/agents/grader.md",
-            include_bytes!("skill-creator/references/agents/grader.md"),
-        ),
-        (
-            "scripts/aggregate_benchmark.py",
-            include_bytes!("skill-creator/scripts/aggregate_benchmark.py"),
-        ),
-        (
-            "scripts/generate_report.py",
-            include_bytes!("skill-creator/scripts/generate_report.py"),
-        ),
-        (
-            "scripts/improve_description.py",
-            include_bytes!("skill-creator/scripts/improve_description.py"),
-        ),
-        (
-            "scripts/package_skill.py",
-            include_bytes!("skill-creator/scripts/package_skill.py"),
-        ),
-        (
-            "scripts/quick_validate.py",
-            include_bytes!("skill-creator/scripts/quick_validate.py"),
-        ),
-        (
-            "scripts/run_eval.py",
-            include_bytes!("skill-creator/scripts/run_eval.py"),
-        ),
-        (
-            "scripts/run_loop.py",
-            include_bytes!("skill-creator/scripts/run_loop.py"),
-        ),
-        (
-            "scripts/utils.py",
-            include_bytes!("skill-creator/scripts/utils.py"),
-        ),
-        (
-            "scripts/eval-viewer/generate_review.py",
-            include_bytes!("skill-creator/scripts/eval-viewer/generate_review.py"),
+            "references/evaluation.md",
+            include_bytes!("skill-creator/references/evaluation.md"),
         ),
         (
             "assets/eval_review.html",
             include_bytes!("skill-creator/assets/eval_review.html"),
-        ),
-        (
-            "assets/eval-viewer/viewer.html",
-            include_bytes!("skill-creator/assets/eval-viewer/viewer.html"),
         ),
     ],
 };
@@ -108,21 +58,24 @@ const RECEIVED_FILE: &str = "defaults.json";
 /// listing at once never import the same default twice.
 static SEED_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Received {
     #[serde(default)]
     names: Vec<String>,
+    #[serde(default)]
+    versions: BTreeMap<String, u32>,
 }
 
 fn received_path(dir: &Path) -> PathBuf {
     dir.join(SIDECAR_DIR).join(RECEIVED_FILE)
 }
 
-fn read_received(dir: &Path) -> Received {
-    std::fs::read_to_string(received_path(dir))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+fn read_received(dir: &Path) -> Result<Received, SkillError> {
+    match std::fs::read_to_string(received_path(dir)) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(store::io),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Received::default()),
+        Err(_) => Err(SkillError::Io),
+    }
 }
 
 fn write_received(dir: &Path, received: &Received) -> Result<(), SkillError> {
@@ -141,49 +94,117 @@ fn bundle(default: &DefaultSkill) -> Vec<BundleFile> {
         .collect()
 }
 
-/// Import into `dir` every default in `defaults` it has not received yet,
-/// at `now` (unix ms). A default whose name a skill in `dir` already has is
-/// counted as received without importing it. A default that fails to import
-/// is tried again on the next call, and the first such failure is returned
-/// after the others were tried.
-pub fn seed_with(dir: &Path, defaults: &[DefaultSkill], now: i64) -> Result<(), SkillError> {
-    let _guard = SEED_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut received = read_received(dir);
-    let pending: Vec<&DefaultSkill> = defaults
+/// The installer only accepts names in this release, never filesystem paths.
+pub(super) fn bundled(name: &str) -> Result<Vec<BundleFile>, SkillError> {
+    DEFAULTS
         .iter()
-        .filter(|default| !received.names.iter().any(|name| name == default.name))
-        .collect();
-    if pending.is_empty() {
-        return Ok(());
+        .find(|d| d.name == name)
+        .map(bundle)
+        .ok_or(SkillError::NotFound)
+}
+
+// Before versioning the receipt had names only. Distinguish that legacy
+// case from a same-name user skill, even on the next launch.
+const UNVERIFIED: u32 = 0;
+
+fn upgrade(
+    dir: &Path,
+    current: &store::LocalSkill,
+    default: &DefaultSkill,
+    known: bool,
+) -> Result<bool, SkillError> {
+    let Ok(files) = super::install::snapshot(&dir.join(default.name), default.name) else {
+        return Ok(false);
+    };
+    let mut next = bundle(default);
+    next.sort_by(|a, b| a.path.cmp(&b.path));
+    if files == next {
+        return Ok(true);
     }
-    let existing: Vec<String> = store::list_local(dir)?
-        .into_iter()
-        .map(|local| local.skill.name)
-        .collect();
+    if !known
+        || !default
+            .previous
+            .contains(&store::fingerprint(&files, None).as_str())
+    {
+        return Ok(false);
+    }
+    let digest = store::fingerprint(&files, Some((current.skill.updated_at, current.connected)));
+    let token = format!("{}@{digest}", current.skill.id);
+    store::install_global(dir, default.name, &next, current.connected, Some(&token))
+        .map(|_| true)
+        .map_err(store::io)
+}
+
+/// Return the names left for optional review. A failed install is retried
+/// later and never prevents the other defaults from being processed.
+fn seed_with(dir: &Path, defaults: &[DefaultSkill], now: i64) -> Result<Vec<String>, SkillError> {
+    let _guard = SEED_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    if [dir, &dir.join(SIDECAR_DIR)]
+        .iter()
+        .any(|path| std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir()))
+    {
+        return Err(SkillError::Io);
+    }
+    let mut received = read_received(dir)?;
+    let before = received.clone();
+    let mut review = Vec::new();
     let mut failure = None;
-    for default in pending {
-        let imported = if existing.iter().any(|name| name == default.name) {
-            Ok(())
-        } else {
-            store::import_files(dir, bundle(default), now).map(|_| ())
+    for default in defaults {
+        let version = received.versions.get(default.name).copied();
+        if version.is_some_and(|v| v >= default.version) {
+            continue;
+        }
+        let known = received.names.iter().any(|n| n == default.name);
+        let all = store::list_local(dir)?;
+        let result = match all.iter().find(|s| s.skill.name == default.name) {
+            Some(local) => upgrade(dir, local, default, known && version != Some(UNVERIFIED)),
+            None if known || dir.join(default.name).exists() => Ok(true),
+            None => store::import_files(dir, bundle(default), now).map(|_| true),
         };
-        match imported {
-            Ok(()) => received.names.push(default.name.to_string()),
+        match result {
+            Ok(installed) => {
+                let name = default.name.to_owned();
+                if !known {
+                    received.names.push(name.clone());
+                }
+                let revision = if installed {
+                    default.version
+                } else {
+                    review.push(name.clone());
+                    UNVERIFIED
+                };
+                received.versions.insert(name, revision);
+            }
             Err(err) => {
                 failure.get_or_insert(err);
             }
         }
     }
-    write_received(dir, &received)?;
-    failure.map_or(Ok(()), Err)
+    if received != before {
+        write_received(dir, &received)?;
+    }
+    failure.map_or(Ok(review), Err)
 }
 
-/// [`seed_with`] for the app's [`DEFAULTS`]. A failure is reported on
-/// stderr and never stops the listing that called it.
-pub fn seed(dir: &Path, now: i64) {
-    if let Err(err) = seed_with(dir, DEFAULTS, now) {
+#[derive(Serialize)]
+pub struct Listed {
+    #[serde(flatten)]
+    local: store::LocalSkill,
+    default_update: bool,
+}
+
+pub fn list(dir: &Path, now: i64) -> Result<Vec<Listed>, SkillError> {
+    let review = seed_with(dir, DEFAULTS, now).unwrap_or_else(|err| {
         eprintln!("helmcode-desktop: default skills not imported ({err:?})");
-    }
+        Vec::new()
+    });
+    Ok(store::list_local(dir)?
+        .into_iter()
+        .map(|local| Listed {
+            default_update: review.contains(&local.skill.name),
+            local,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -211,21 +232,25 @@ mod tests {
         layout::check_files(&bundle(&SKILL_CREATOR)).unwrap();
         let skill_md = String::from_utf8(SKILL_CREATOR.files[0].1.to_vec()).unwrap();
         assert!(skill_md.starts_with("---\nname: skill-creator\n"));
-        for path in [
-            "references/agents/grader.md",
-            "references/agents/comparator.md",
-            "references/agents/analyzer.md",
-            "references/schemas.md",
-            "scripts/eval-viewer/generate_review.py",
-            "assets/eval_review.html",
-        ] {
+        for path in ["references/evaluation.md", "assets/eval_review.html"] {
             assert!(skill_md.contains(path), "SKILL.md names {path}");
-            assert!(
-                SKILL_CREATOR.files.iter().any(|(file, _)| *file == path),
-                "{path} ships"
-            );
+            assert!(SKILL_CREATOR.files.iter().any(|(file, _)| *file == path));
         }
-        assert!(!skill_md.contains("`agents/"));
+        let exercise = bundled("skill-creator").map_err(|e| format!("{e:?}"));
+        assert!(exercise.is_ok());
+        assert!(bundled("../skill-creator").is_err());
+        assert!(
+            SKILL_CREATOR
+                .files
+                .iter()
+                .all(|(name, _)| !name.starts_with("scripts/"))
+        );
+        let template = include_str!("skill-creator/assets/eval_review.html");
+        for external in [
+            "<script", "http:", "https:", "<form", "<iframe", "src=", "href=",
+        ] {
+            assert!(!template.contains(external));
+        }
     }
 
     #[test]
@@ -237,13 +262,8 @@ mod tests {
         let creator = &skills[0];
         assert_eq!(creator.skill.name, "skill-creator");
         assert!(creator.connected);
-        assert!(
-            creator
-                .skill
-                .description
-                .starts_with("Create new skills, modify and improve existing skills")
-        );
-        for (path, bytes) in SKILL_CREATOR.files.iter().skip(1) {
+        assert!(creator.skill.description.contains("evaluate"));
+        for (path, bytes) in SKILL_CREATOR.files {
             assert_eq!(
                 std::fs::read(dir.join("skill-creator").join(path)).unwrap(),
                 bytes.to_vec(),
@@ -290,10 +310,14 @@ mod tests {
     fn a_default_that_fails_is_tried_again_and_does_not_stop_the_others() {
         const BROKEN: DefaultSkill = DefaultSkill {
             name: "broken",
+            version: 1,
+            previous: &[],
             files: &[("SKILL.md", b"no front matter")],
         };
         const TINY: DefaultSkill = DefaultSkill {
             name: "tiny",
+            version: 1,
+            previous: &[],
             files: &[(
                 "SKILL.md",
                 b"---\nname: tiny\ndescription: Tiny. Use when: tiny.\n---\n\nTiny.\n",
@@ -302,8 +326,98 @@ mod tests {
         let (_tmp, dir) = skills_dir();
         assert!(seed_with(&dir, &[BROKEN, TINY], 5).is_err());
         assert_eq!(names(&dir), vec!["tiny"]);
-        assert_eq!(read_received(&dir).names, vec!["tiny"]);
+        assert_eq!(
+            read_received(&dir)
+                .ok()
+                .map(|r| r.names)
+                .unwrap_or_default(),
+            vec!["tiny"]
+        );
         assert!(seed_with(&dir, &[BROKEN, TINY], 6).is_err());
         assert_eq!(names(&dir), vec!["tiny"]);
+    }
+
+    const OLD: DefaultSkill = DefaultSkill {
+        name: "skill-creator",
+        version: 1,
+        previous: &[],
+        files: &[
+            (
+                "SKILL.md",
+                b"---\nname: skill-creator\ndescription: Old.\n---\n\nOld.\n",
+            ),
+            ("references/old.md", b"old reference"),
+        ],
+    };
+
+    fn replacement() -> DefaultSkill {
+        DefaultSkill {
+            previous: &["efd84b8c4330b93eb37956af213d54945c91a3e8d766d55a87ff54521b9e13d2"],
+            ..SKILL_CREATOR
+        }
+    }
+
+    #[test]
+    fn only_a_known_original_is_upgraded_and_keeps_identity_and_preferences()
+    -> Result<(), SkillError> {
+        let (_tmp, dir) = skills_dir();
+        seed_with(&dir, &[OLD], 1)?;
+        let original = store::list_local(&dir)?.remove(0);
+        let id = &original.skill.id;
+        store::set_connected(&dir, id, false)?;
+        std::fs::write(received_path(&dir), br#"{"names":["skill-creator"]}"#)
+            .map_err(store::io)?;
+        assert!(seed_with(&dir, &[replacement()], 2)?.is_empty());
+        let next = store::get_local(&dir, id)?;
+        assert!(!next.connected);
+        assert_eq!(next.skill.created_at, 1);
+        assert!(!dir.join("skill-creator/references/old.md").exists());
+        assert!(dir.join("skill-creator/assets/eval_review.html").exists());
+        assert_eq!(read_received(&dir)?.versions["skill-creator"], 2);
+        store::delete(&dir, id)?;
+        seed_with(&dir, DEFAULTS, 3)?;
+        assert!(names(&dir).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn keep_modified_resources_unknown_files_and_unverified_origins_for_review()
+    -> Result<(), SkillError> {
+        for extra in [Some("references/old.md"), Some("notes.txt"), None] {
+            let (_tmp, dir) = skills_dir();
+            seed_with(&dir, &[OLD], 1)?;
+            if let Some(extra) = extra {
+                std::fs::write(dir.join("skill-creator").join(extra), "personal")
+                    .map_err(store::io)?;
+            } else {
+                std::fs::remove_file(received_path(&dir)).map_err(store::io)?;
+            }
+            assert_eq!(seed_with(&dir, &[replacement()], 2)?, ["skill-creator"]);
+            assert_eq!(seed_with(&dir, &[replacement()], 3)?, ["skill-creator"]);
+            assert_eq!(store::list_local(&dir)?[0].skill.description, "Old.");
+            if let Some(extra) = extra {
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("skill-creator").join(extra))
+                        .map_err(store::io)?,
+                    "personal"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_and_corrupt_receipts_never_reinstall_a_recorded_deletion() -> Result<(), SkillError>
+    {
+        let (_tmp, dir) = skills_dir();
+        seed_with(&dir, &[OLD], 1)?;
+        let id = store::list_local(&dir)?.remove(0).skill.id;
+        store::delete(&dir, &id)?;
+        seed_with(&dir, DEFAULTS, 2)?;
+        assert!(names(&dir).is_empty());
+        std::fs::write(received_path(&dir), b"bad").map_err(store::io)?;
+        assert!(seed_with(&dir, DEFAULTS, 3).is_err());
+        assert!(names(&dir).is_empty());
+        Ok(())
     }
 }

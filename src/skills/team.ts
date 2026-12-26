@@ -110,6 +110,8 @@ export type CacheView = {
   disconnected?: string[];
   /** Team skills the user pressed "Use" on (absent: none). */
   adopted?: string[];
+  /** A missing entry for an adopted skill means it is global. */
+  project_ids?: Record<string, string[]>;
 };
 
 /** A cached team skill (View, Use, Duplicate). */
@@ -658,11 +660,12 @@ async function fetchBundle(
 export async function startUsingTeamSkill(
   profileId: string,
   id: string,
+  projectIds: string[] | null = null,
 ): Promise<{ view: CacheView } | { problem: TeamProblem }> {
   const fetched = await fetchWire(profileId, id, APPROVED_VERSION);
   if ("problem" in fetched) return fetched;
   try {
-    return { view: await cacheAndStartUsing(profileId, fetched.wire) };
+    return { view: await cacheAndStartUsing(profileId, fetched.wire, projectIds) };
   } catch (err) {
     return { problem: problemForError(err) };
   }
@@ -678,14 +681,20 @@ export async function startUsingTeamSkill(
  * 404 (the org turned sharing off) clears the cache. Other failures keep
  * the cache.
  */
-export async function syncTeam(profileId: string): Promise<TeamState> {
+export async function syncTeam(
+  profileId: string,
+  round?: { current: () => boolean; onCache: (view: CacheView) => void },
+): Promise<TeamState> {
   let view = await loadCache(profileId);
+  if (round && !round.current()) return { view, problem: null };
+  round?.onCache(view);
   let res: TeamResponse;
   try {
     res = await request(profileId, "GET", SKILLS_PATH, null, view.etag);
   } catch (err) {
     return { view, problem: problemForError(err) };
   }
+  if (round && !round.current()) return { view, problem: null };
   if (res.status === 404) {
     await cacheClear(profileId);
     return { view: await loadCache(profileId), problem: "disabled" };
@@ -699,6 +708,7 @@ export async function syncTeam(profileId: string): Promise<TeamState> {
   }
   let problem: TeamProblem | null = null;
   for (const meta of bundlesToFetch(view)) {
+    if (round && !round.current()) return { view, problem: null };
     const fetched = await fetchBundle(profileId, meta.id);
     if ("problem" in fetched) {
       // A rate limit or an expired session stops the round; a single bad
@@ -958,6 +968,17 @@ export function shareStateFor(skill: Skill, view: CacheView): ShareState {
 export function teamLibrary(view: CacheView): TeamMeta[] {
   const approved = view.skills.filter(isServed);
   return [...approved.filter((meta) => meta.featured), ...approved.filter((meta) => !meta.featured)];
+}
+
+/** Restrict adoption to the current project for chat use. Settings and sync
+ * keep the full library and cache, including skills used in other projects. */
+export function scopedTeamView(view: CacheView, projectId: string | null): CacheView {
+  if (!view.adopted || !view.project_ids) return view;
+  const adopted = view.adopted.filter(id => {
+    const ids = view.project_ids?.[id];
+    return ids === undefined || (Array.isArray(ids) && !!projectId && ids.includes(projectId));
+  });
+  return { ...view, adopted };
 }
 
 /** Team skills in use with a cached bundle, as activatable entries for the

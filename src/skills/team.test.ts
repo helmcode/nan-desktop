@@ -95,6 +95,20 @@ function api(listReplies: ApiReply[], extra: (req: ApiRequest) => ApiReply | nul
 beforeEach(() => resetTauri());
 
 describe("syncTeam", () => {
+  it("discards a superseded response before writing to another organization's cache", async () => {
+    let current = true;
+    const onCache = vi.fn();
+    const core = fakeTeamCore(() => {
+      current = false;
+      return { status: 200, body: { skills: [meta("old")] } };
+    });
+    resetTauri(core.handlers);
+    await syncTeam(P, { onCache, current: () => current });
+    expect(onCache).toHaveBeenCalledTimes(1);
+    expect(core.state.skills).toEqual([]);
+    expect(invoke.mock.calls.map(call => call[0])).not.toContain("skills_team_cache_store_list");
+  });
+
   it("downloads no bundle on its own: a list refresh only stores titles, descriptions and status", async () => {
     const core = fakeTeamCore(
       api([{ status: 200, etag: '"v1"', body: { skills: [meta("a"), meta("b", { title: "New title" })], etag: '"v1"' } }]),

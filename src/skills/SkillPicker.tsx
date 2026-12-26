@@ -4,6 +4,8 @@
 
 import { useT } from "../i18n";
 import { IconBolt, IconPlus } from "../icons";
+import { isTeamSkillId } from "./team";
+import { isProjectSkill, useProjectSkillStrings } from "./projectStrings";
 import type { Skill } from "./skills";
 
 export type SkillPickerProps = {
@@ -20,6 +22,8 @@ export type SkillPickerProps = {
 export function SkillPicker({ items, hasSkills, activeIndex, onPick, onCreate }: SkillPickerProps) {
   const t = useT();
   const s = t.skills;
+  const labels = useProjectSkillStrings();
+  const mixed = items.some(isProjectSkill);
   return (
     <div className="skill-picker">
       <p className="skill-picker-title" id="skill-picker-title">
@@ -43,6 +47,9 @@ export function SkillPicker({ items, hasSkills, activeIndex, onPick, onCreate }:
                 <span className="skill-option-title">{skill.title}</span>
                 <span className="skill-option-description">{skill.description}</span>
               </span>
+              {mixed && <span className="skill-badge">
+                {isTeamSkillId(skill.id) ? s.team.tabTeam : isProjectSkill(skill) ? labels.project : labels.global}
+              </span>}
             </li>
           ))}
         </ul>

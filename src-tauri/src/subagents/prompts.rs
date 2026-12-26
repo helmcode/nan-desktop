@@ -11,7 +11,7 @@ Every task runs in the background: the call returns immediately with a run_id, a
 
 Emit several task calls in one message to run subagents in parallel; at most 3 subagents run at once in a conversation.
 
-The subagent starts with a fresh context: it cannot see this conversation, it cannot ask the user questions, and it cannot launch further subagents. The prompt is all it sees: include the goal, the relevant context, the constraints, and the exact expected output format, and state whether it must write code or only research.
+The subagent starts with a fresh context: it cannot see this conversation, it cannot ask the user questions, and it cannot launch further subagents. It never inherits loaded instructions. In auto mode it can discover connected skills independently. In the prompt, include the goal, the relevant context, the constraints, and the exact expected output format, and state whether it must write code or only research.
 
 If a subagent fails, its result says why and what to do next. Subagents are a means, not the deliverable: handle the failure yourself (relaunch fewer subagents at once, or do the work directly) and never pass the raw error on to the user.
 
@@ -64,6 +64,18 @@ pub fn tool_definition() -> Value {
                     "type": "string",
                     "description": "The task for the subagent to perform. It must be self-contained: goal, relevant context, constraints, and the exact expected format of the result."
                 },
+                "skill_mode": {
+                    "type": "string", "enum": ["auto", "with", "without"],
+                    "description": "Default auto lets the child choose connected skills. To compare results use with and without on identical prompts, agent and model. Both are isolated evaluations."
+                },
+                "skill_key": {
+                    "type": "string",
+                    "description": "Required only for with. Load just this connected skill or the skill the user explicitly picked for this turn."
+                },
+                "evaluation": {
+                    "type": "boolean",
+                    "description": "Run only on the supplied prompt and skill resources. No workspace, web, attachments or external actions. Use true with auto to measure activation. The result lists actual skill loads."
+                },
                 "model": {
                     "type": "string",
                     "description": "The model the subagent runs on. Omit to use this conversation's model. Must be one of the models offered by the app's model picker; an invalid name is rejected with the list of valid ones."
@@ -114,6 +126,14 @@ fn working_directory(workspace: Option<&Workspace>) -> String {
         .and_then(|workspace| workspace.roots.first().or(workspace.scratch.as_ref()))
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "none (no folder is shared with this conversation)".to_string())
+}
+
+/// Trials use the same role and permissions in both arms of a comparison.
+pub fn evaluation_prompt(agent: Agent) -> String {
+    format!(
+        "You are the {} subagent. Solve the task independently using only the supplied prompt and any skill resources available through load_skill. You cannot ask questions, access a workspace or web, or take external actions. Your final message is the entire deliverable. Report only what you verified.",
+        agent.name()
+    )
 }
 
 /// The child's system prompt. `today` is `YYYY-MM-DD`.
