@@ -6,7 +6,8 @@
 //! JWT (sent here as a bearer) is the `app` channel; any other credential
 //! answers 403 `channel_unavailable`.
 //!
-//! Five commands; an unknown profile is refused before any network call:
+//! Five commands; an unknown profile, and any profile that is not the ACTIVE
+//! one (or a signed-out app), is refused before any network call:
 //!
 //! - [`notify_unseen`]  `GET  /api/notifications/unseen`
 //! - [`notify_history`] `GET  /api/notifications?cursor=&limit=`
@@ -23,6 +24,11 @@
 //! [`NotifyError::Unavailable`]: the renderer shows nothing and stays quiet.
 //! A 404 on one notification (`get`, `seen`, `clicks`) is
 //! [`NotifyError::NotFound`] (that notification is gone).
+//!
+//! **Active profile only.** As every other per-realm command, the notify
+//! commands pin the profile to the active, bound one
+//! (`realm::dir_for_in`): with two profiles linked, a renderer naming the
+//! other one reads and marks nothing of that account.
 //!
 //! **Images (fail closed).** The app CSP only allows `asset:` images, so an
 //! item image is downloaded by the core and served through the asset
@@ -51,7 +57,9 @@ use tauri::{AppHandle, Manager};
 use crate::profile::{HELMCODE_ID, NAN_ID};
 
 /// The public domain of each platform's notify images. The single place to
-/// change if one moves; every other host fails closed (no image).
+/// change if one moves; every other host fails closed (no image). Each host
+/// is a deploy precondition of its platform (DNS record, bucket and
+/// `NOTIFY_ASSETS_PUBLIC_BASE_URL`, see `docs/NOTIFY.md`).
 const NAN_ASSETS_HOST: &str = "assets.nan.builders";
 const HELMCODE_ASSETS_HOST: &str = "assets.helmcode.com";
 
@@ -652,18 +660,32 @@ fn images_from(profile_id: &str) -> Result<&'static str, NotifyError> {
     assets_host(profile_id).ok_or(NotifyError::Unavailable)
 }
 
-/// Platform base and session JWT of the profile. One without notifications
-/// is `Unavailable` before anything is read.
-fn session(profile_id: &str) -> Result<(String, String), NotifyError> {
+/// The gate every notify command passes with the active, bound profile only,
+/// as the other per-realm commands do (`realm::dir_for_in`): a stale or
+/// forged `profileId` reads and marks nothing of another account. Signed
+/// out, the other profile or an unreadable store: `Unavailable`, the code
+/// that makes the renderer stay quiet.
+fn active_realm(root: &Path, profile_id: &str) -> Result<(), NotifyError> {
+    crate::realm::dir_for_in(root, profile_id)
+        .map(|_| ())
+        .map_err(|_| NotifyError::Unavailable)
+}
+
+/// Platform base and session JWT of the profile. One without notifications,
+/// or one that is not the active profile, is `Unavailable` before the vault
+/// or the network is touched.
+fn session(root: &Path, profile_id: &str) -> Result<(String, String), NotifyError> {
     images_from(profile_id)?;
+    active_realm(root, profile_id)?;
     let base = crate::device_flow::platform_base(profile_id).ok_or(NotifyError::Unavailable)?;
     let token = crate::chat::read_session_token(profile_id).ok_or(NotifyError::NoSession)?;
     Ok((base, token))
 }
 
-fn images_dir_of(app: &AppHandle) -> Result<PathBuf, NotifyError> {
-    let app_data = app.path().app_data_dir().map_err(|_| NotifyError::Server)?;
-    Ok(notify_images_dir(&app_data))
+/// The app data ROOT: realms hang off it and notify images live in its
+/// shared `images` folder.
+fn app_data(app: &AppHandle) -> Result<PathBuf, NotifyError> {
+    app.path().app_data_dir().map_err(|_| NotifyError::Server)
 }
 
 #[tauri::command]
@@ -671,19 +693,21 @@ pub async fn notify_unseen(
     app: AppHandle,
     profile_id: String,
 ) -> Result<UnseenResponse, NotifyError> {
-    let (base, token) = session(&profile_id)?;
-    let dir = images_dir_of(&app)?;
+    let root = app_data(&app)?;
+    let (base, token) = session(&root, &profile_id)?;
+    let dir = notify_images_dir(&root);
     let host = images_from(&profile_id)?;
     fetch_unseen(&base, &token, &dir, &|raw| allowed_image_url(host, raw)).await
 }
 
 #[tauri::command]
 pub async fn notify_history(
+    app: AppHandle,
     profile_id: String,
     cursor: Option<String>,
     limit: Option<u32>,
 ) -> Result<HistoryPage, NotifyError> {
-    let (base, token) = session(&profile_id)?;
+    let (base, token) = session(&app_data(&app)?, &profile_id)?;
     fetch_history(&base, &token, cursor.as_deref(), limit).await
 }
 
@@ -693,8 +717,9 @@ pub async fn notify_get(
     profile_id: String,
     id: String,
 ) -> Result<Notification, NotifyError> {
-    let (base, token) = session(&profile_id)?;
-    let dir = images_dir_of(&app)?;
+    let root = app_data(&app)?;
+    let (base, token) = session(&root, &profile_id)?;
+    let dir = notify_images_dir(&root);
     let host = images_from(&profile_id)?;
     fetch_one(&base, &token, &id, &dir, &|raw| {
         allowed_image_url(host, raw)
@@ -703,14 +728,23 @@ pub async fn notify_get(
 }
 
 #[tauri::command]
-pub async fn notify_seen(profile_id: String, id: String) -> Result<(), NotifyError> {
-    let (base, token) = session(&profile_id)?;
+pub async fn notify_seen(
+    app: AppHandle,
+    profile_id: String,
+    id: String,
+) -> Result<(), NotifyError> {
+    let (base, token) = session(&app_data(&app)?, &profile_id)?;
     post_seen(&base, &token, &id).await
 }
 
 #[tauri::command]
-pub async fn notify_click(profile_id: String, id: String, item: u8) -> Result<(), NotifyError> {
-    let (base, token) = session(&profile_id)?;
+pub async fn notify_click(
+    app: AppHandle,
+    profile_id: String,
+    id: String,
+    item: u8,
+) -> Result<(), NotifyError> {
+    let (base, token) = session(&app_data(&app)?, &profile_id)?;
     post_click(&base, &token, &id, item).await
 }
 
@@ -925,11 +959,56 @@ mod tests {
         );
     }
 
+    /// A root with `profile` bound to a user and active, as a finished
+    /// login leaves it. No vault is installed in the test process, so
+    /// [`session`] stops at the missing token.
+    fn bound_root(profile: &str) -> TempDir {
+        let root = TempDir::new().unwrap();
+        let identity = crate::realm::Identity {
+            id: "user-a".into(),
+            email: Some("ana@example.com".into()),
+        };
+        let (store, _) =
+            crate::realm::bind_login_in(root.path(), profile, &identity).expect("bind");
+        crate::profile::save(root.path(), &store).expect("save");
+        root
+    }
+
     #[test]
     fn an_unknown_profile_is_refused_before_any_lookup() {
+        let root = TempDir::new().unwrap();
         for profile in ["", "other", "NAN", "helmcode "] {
-            assert_eq!(session(profile), Err(NotifyError::Unavailable));
+            assert_eq!(session(root.path(), profile), Err(NotifyError::Unavailable));
         }
+    }
+
+    #[test]
+    fn helmcode_passes_the_gate_up_to_the_session() {
+        // Bound, active and without a vault session: the gate lets the
+        // profile through and only the token is missing. A host or match
+        // edit must not silently turn Helmcode off.
+        let root = bound_root("helmcode");
+        assert_eq!(
+            session(root.path(), "helmcode"),
+            Err(NotifyError::NoSession)
+        );
+    }
+
+    #[test]
+    fn only_the_active_profile_is_served() {
+        let root = bound_root("nan");
+        assert_eq!(session(root.path(), "nan"), Err(NotifyError::NoSession));
+        // The other linked profile has notifications, but it is not active:
+        // nothing of that account is read.
+        assert_eq!(
+            session(root.path(), "helmcode"),
+            Err(NotifyError::Unavailable)
+        );
+        // Signed out: not even the bound profile is served.
+        let mut store = crate::profile::load_or_seed(root.path()).expect("load");
+        store.clear_active_profile();
+        crate::profile::save(root.path(), &store).expect("save");
+        assert_eq!(session(root.path(), "nan"), Err(NotifyError::Unavailable));
     }
 
     #[test]

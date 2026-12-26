@@ -177,6 +177,13 @@
   color: var(--text);
 }
 
+/* The browser hop next to an external CTA: visible copy, not icon-only. */
+.notify-cta-browser {
+  font-size: 0.85em;
+  font-weight: normal;
+  opacity: 0.75;
+}
+
 .notify-list {
   margin: 0;
   padding: 0;

@@ -8,21 +8,40 @@ active profile, with that profile's session.
 
 | Surface | Where | Notes |
 |---|---|---|
-| Core commands | `src-tauri/src/notifications.rs` | `notify_unseen`, history, fetch one, `notify_seen`, clicks. NaN and Helmcode profiles; any other is refused before the token is read. The session JWT stays in the core; the renderer only gets data or a fixed `{code}`. Replies are capped at 256 KB, redirects are off. |
-| Images | `<app data>/images/notify` | Downloaded only from the profile's own host (`assets.nan.builders` or `assets.helmcode.com`), under `/notify/`, no credentials, no redirects, https only. 600 KB cap (also for streamed replies), content type and magic bytes checked (`image_edit::sniff_format`), re-checked on every cache hit. File name is `sha256(url)`. |
-| Modal | `src/notify/NotifyModal.tsx` | `single` / `featured` / `flat`. A `critical` is an `alertdialog` with no ✕, no Esc and no outside click, only «Entendido»; any non-dismissible notification gets «Entendido». Bodies are sanitized markdown, never raw HTML. |
-| Session cycle | `src/notify/NotifyHost.tsx` | Once per account and session, criticals first; `seen` on close. The guard is cleared on sign-out and on boot without a session. |
+| Core commands | `src-tauri/src/notifications.rs` | `notify_unseen`, history, fetch one, `notify_seen`, clicks. NaN and Helmcode profiles; any other is refused before the token is read. Only the active, bound profile is served (`realm::dir_for_in`), so naming the other linked profile answers `unavailable` and reads nothing. The session JWT stays in the core; the renderer only gets data or a fixed `{code}`. Replies are capped at 256 KB, redirects are off. |
+| Images | `<app data>/images/notify` | Downloaded only from the profile's own host (`assets.nan.builders` or `assets.helmcode.com`), under `/notify/`, no credentials, no redirects, https only. 600 KB cap (also for streamed replies), content type and magic bytes checked (`image_edit::sniff_format`), re-checked on every cache hit. File name is `sha256(url)`. Each host is a deploy precondition of its platform (see Deploy). |
+| Modal | `src/notify/NotifyModal.tsx` | `single` / `featured` / `flat`. A `critical` is an `alertdialog` with no ✕, no Esc and no outside click, only «Entendido»; any non-dismissible notification gets «Entendido». Bodies are sanitized markdown, never raw HTML. A CTA that opens the system browser says so in visible copy (en and es), not only with its icon. |
+| Session cycle | `src/notify/NotifyHost.tsx` | Once per account and session, criticals first; `seen` on close. At most 3 criticals per cycle (`MAX_CRITICALS`), and a repeated id ends it, so a platform that keeps answering cannot trap the user. The guard is cleared on sign-out and on boot without a session. |
 | History | bell next to the account chip | Paginated, unseen dot on the bell, reopens a notification; a gone one is dropped in place. |
 
 ## Deploy
 
 - No VERSION file in this repo: the notify code ships with the next desktop
   release.
-- While a platform's API has the module off, every notify endpoint answers 404
-  and the app shows nothing for that profile.
-- Each profile's image host is a constant in `notifications.rs`
-  (`assets_host`). If one moves, change it before the release; otherwise every
-  image of that profile is dropped (fail closed).
+- **Release order per platform (a precondition).** One desktop binary serves
+  both profiles, and a profile whose half is missing stays quiet
+  (`unavailable`, no bell, no modal). The order to keep is:
+
+  1. **API module.** The platform serves `/api/notifications/*`. While it is
+     off, every notify endpoint answers 404 and the app shows nothing for
+     that profile.
+  2. **Image host.** The profile's host exists and serves
+     `/notify/<sha256>.webp`: DNS record, bucket, and the platform's
+     `NOTIFY_ASSETS_PUBLIC_BASE_URL` pointing at it. The host is a constant
+     in `src-tauri/src/notifications.rs` (`assets_host`); change it there
+     before the release if it moves. Until the bucket serves that path every
+     image of the profile is dropped silently (`image: null`, fail closed),
+     including the `featured` layout.
+  3. **Desktop release.**
+
+- Checked 2026-12-26: `cloud-api.nan.builders/api/notifications/*` and
+  `cloud-api.helmcode.com/api/notifications/*` answer 401 without a session
+  (both modules live), and `assets.nan.builders` and `assets.helmcode.com`
+  both resolve. What is left to confirm before the desktop release reaches
+  Helmcode users is step 2: a bucket behind `assets.helmcode.com` and
+  `NOTIFY_ASSETS_PUBLIC_BASE_URL` pointing at it.
+- The bucket and `NOTIFY_ASSETS_PUBLIC_BASE_URL` live in each platform's
+  infra, not in this repo.
 - The modal shows the existing BrandMark: the repo has no NaN logo asset yet.
 
 ## Known follow-ups

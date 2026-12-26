@@ -3,7 +3,7 @@
 // the client cycle, the modal's layouts and critical rules, CTA safety,
 // image handling (asset URLs only), sanitized markdown and the history.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { invokedWith, resetTauri } from "../test/tauriMock";
 
@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).
 import { I18nProvider } from "../i18n";
 import { resetForTests as resetEscapeLayers } from "../escapeLayers";
 import { notifyProfile, type HistoryRow, type Notification, type NotifyItem } from "./api";
+import { useNotifyUnseen } from "./useNotifyUnseen";
 import { clearNotifyCycle, notifyCycleStorageKey, resetNotifyCycleForTests, resetNotifyCycleMemory } from "./cycle";
 import { NotifyHistory } from "./NotifyHistory";
 import { NotifyHost } from "./NotifyHost";
@@ -91,6 +92,22 @@ describe("CTA safety", () => {
     expect(route("/settings")).toEqual({ kind: "view", view: "settings" });
     expect(route("/billing")).toEqual({ kind: "external", url: "https://cloud.helmcode.com/billing" });
     expect(route("//evil.example")).toBeNull();
+  });
+
+  it("refuses Helmcode routes that could leave cloud.helmcode.com", () => {
+    for (const route of [
+      "//evil.example",
+      "/@evil.example",
+      "/\t/evil.example",
+      "/\\evil.example",
+      "https://evil.example",
+      "chat",
+      "",
+    ]) {
+      const target = resolveCta("helmcode", { label: "x", kind: "route", route });
+      if (target?.kind === "external") expect(new URL(target.url).origin, route).toBe("https://cloud.helmcode.com");
+      else expect(target, route).toBeNull();
+    }
   });
 
   it("opens only plain https URLs externally", () => {
@@ -385,6 +402,34 @@ describe("NotifyModal", () => {
     expect(document.querySelector("a[href]")).toBeNull();
   });
 
+  it("an external CTA says it opens the browser in visible copy, en and es", () => {
+    const copies = [
+      ["es", "(se abre en el navegador)"],
+      ["en", "(opens in your browser)"],
+    ] as const;
+    for (const [locale, copy] of copies) {
+      render(
+        <I18nProvider initial={locale}>
+          <NotifyModal
+            profile="helmcode"
+            notification={notification({
+              items: [item({ cta: { label: "Ver", kind: "url", url: "https://helmcode.com/blog" } })],
+            })}
+            onClose={vi.fn()}
+            onOpenView={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      const cta = screen.getByRole("button", { name: (name) => name.startsWith("Ver") && name.includes(copy) });
+      const hint = cta.querySelector(".notify-cta-browser");
+      expect(hint?.textContent?.trim(), locale).toBe(copy);
+      // Visible: not the screen-reader-only utility, not aria-hidden.
+      expect(hint?.classList.contains("visually-hidden")).toBe(false);
+      expect(hint?.getAttribute("aria-hidden")).toBeNull();
+      cleanup();
+    }
+  });
+
   it("offers 'Ver todas (n)' on a normal notification with something pending", () => {
     const onShowAll = vi.fn();
     wrap(<NotifyModal profile="nan" notification={notification()} onClose={vi.fn()} onOpenView={vi.fn()} pending={2} onShowAll={onShowAll} />);
@@ -550,6 +595,39 @@ describe("NotifyHost: the session cycle", () => {
     expect(invokedWith("notify_seen")).toEqual([]);
   });
 
+  it("stops after 3 criticals in one session when the server keeps answering new ones", async () => {
+    const ids = [ID1, ID2, ID3, ID4];
+    let turn = 0;
+    resetTauri({
+      notify_unseen: () => ({
+        notification: notification({
+          id: ids[turn] ?? ID4,
+          priority: "critical",
+          dismissible: false,
+          items: [item({ title: `Crítico ${turn + 1}` })],
+        }),
+        pending: 0,
+      }),
+      notify_seen: () => {
+        turn += 1;
+      },
+    });
+    wrap(<NotifyHost profile="nan" userKey="realm-a" onOpenView={vi.fn()} />);
+    await screen.findByText("Crítico 1");
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await screen.findByText("Crítico 2");
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await screen.findByText("Crítico 3");
+    fireEvent.click(screen.getByRole("button", { name: "Entendido" }));
+    await waitFor(() => expect(invokedWith("notify_unseen")).toHaveLength(4));
+    await act(async () => {});
+    expect(screen.queryByText("Crítico 4")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(invokedWith("notify_seen")).toHaveLength(3);
+    // The cap ends the cycle for this session: a reload does not resume it.
+    expect(window.sessionStorage.getItem(notifyCycleStorageKey("realm-a"))).toBe("1");
+  });
+
   it("stops when a critical whose seen failed comes back", async () => {
     const critical = notification({ priority: "critical", dismissible: false });
     resetTauri({
@@ -576,6 +654,26 @@ describe("NotifyHost: the session cycle", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Ver todas (3)" }));
     expect(onShowAll).toHaveBeenCalled();
     await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID1 }]));
+  });
+});
+
+// ------------------------------------------------------------ unseen hook --
+
+describe("useNotifyUnseen", () => {
+  it("a profile change drops the previous profile's dot until the new one answers", async () => {
+    resetTauri({
+      notify_unseen: (args) =>
+        args?.profileId === "nan" ? { notification: notification(), pending: 0 } : new Promise(() => {}),
+    });
+    const { result, rerender } = renderHook(
+      ({ profile }: { profile: "nan" | "helmcode" }) => useNotifyUnseen(profile),
+      { initialProps: { profile: "nan" } },
+    );
+    await waitFor(() => expect(result.current.unseen).toBe(true));
+    expect(result.current.available).toBe(true);
+    rerender({ profile: "helmcode" });
+    expect(result.current.available).toBe(false);
+    expect(result.current.unseen).toBe(false);
   });
 });
 

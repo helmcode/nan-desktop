@@ -5,7 +5,7 @@
 // opens that view in place.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { emit, invokedWith, resetTauri } from "./test/tauriMock";
+import { emit, invoke, invokedWith, resetTauri } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
@@ -17,10 +17,12 @@ import { resetNotifyCycleForTests } from "./notify/cycle";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 
-function setup(profile: "nan" | "helmcode", notify: Record<string, (args: Record<string, unknown> | undefined) => unknown> = {}) {
+const LABEL: Record<string, string> = { nan: "NaN", helmcode: "Helmcode", other: "Otra" };
+
+function setup(profile: "nan" | "helmcode" | "other", notify: Record<string, (args: Record<string, unknown> | undefined) => unknown> = {}) {
   resetTauri({
     profiles_load: () => ({
-      profiles: [{ id: profile, name: profile === "nan" ? "NaN" : "Helmcode", has_key: true, key_mask: "sk-…abcd" }],
+      profiles: [{ id: profile, name: LABEL[profile], has_key: true, key_mask: "sk-…abcd" }],
       active_profile: profile,
       active_user: { email: "ana@example.com", realm: "realm-ana" },
     }),
@@ -136,6 +138,18 @@ describe("notifications in the shell", () => {
     await act(async () => {});
     expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a profile without notifications mounts no bell and calls no notify command", async () => {
+    setup("other");
+    await screen.findByRole("textbox", { name: "Mensaje" });
+    await act(async () => {});
+    expect(invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("notify_"))).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    await screen.findByRole("menuitem", { name: "Cerrar sesión" });
+    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("signing out and back in within the same app run shows the cycle again", async () => {

@@ -134,8 +134,10 @@ export function NotifyModal({
         onClick={() => activate(index, item)}
       >
         {item.cta.label}
-        {external ? <IconExternal size={13} /> : <span aria-hidden="true">→</span>}
-        {external && <span className="visually-hidden"> {t.notify.opensInBrowser}</span>}
+        {external ? <IconExternal size={13} aria-hidden="true" /> : <span aria-hidden="true">→</span>}
+        {/* Visible, not only for screen readers: an icon alone does not say
+            the browser opens. */}
+        {external && <span className="notify-cta-browser"> {t.notify.opensInBrowser}</span>}
       </button>
     );
   };

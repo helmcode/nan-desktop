@@ -9,7 +9,12 @@ import { invoke } from "@tauri-apps/api/core";
 /** The profiles whose platform sends notifications. */
 export type NotifyProfile = "nan" | "helmcode";
 
-/** The active profile when it has notifications; null mounts nothing. */
+/**
+ * The active profile when it has notifications; null mounts nothing. MUST
+ * match `assets_host` in `src-tauri/src/notifications.rs` (and `assets_host`
+ * there matches this type): mounting a bell the core refuses would only show
+ * an empty feature, so both lists change together.
+ */
 export function notifyProfile(activeProfile: string | null): NotifyProfile | null {
   return activeProfile === "nan" || activeProfile === "helmcode" ? activeProfile : null;
 }
