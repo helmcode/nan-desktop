@@ -22,9 +22,13 @@ active profile, with that profile's session.
   both profiles, and a profile whose half is missing stays quiet
   (`unavailable`, no bell, no modal). The order to keep is:
 
-  1. **API module.** The platform serves `/api/notifications/*`. While it is
-     off, every notify endpoint answers 404 and the app shows nothing for
-     that profile.
+  1. **API module, `app` channel.** The platform serves
+     `/api/notifications/*` AND accepts the desktop session on the `app`
+     channel. While the module is off every endpoint answers 404; while only
+     the web channel exists the desktop session gets 403
+     `channel_unavailable`. In both cases the app shows nothing for that
+     profile. A 401 without a session proves neither: check that a real
+     desktop session gets 200 from `/api/notifications/unseen`.
   2. **Image host.** The profile's host exists and serves
      `/notify/<sha256>.webp`: DNS record, bucket, and the platform's
      `NOTIFY_ASSETS_PUBLIC_BASE_URL` pointing at it. The host is a constant
@@ -34,12 +38,8 @@ active profile, with that profile's session.
      including the `featured` layout.
   3. **Desktop release.**
 
-- Checked 2026-12-26: `cloud-api.nan.builders/api/notifications/*` and
-  `cloud-api.helmcode.com/api/notifications/*` answer 401 without a session
-  (both modules live), and `assets.nan.builders` and `assets.helmcode.com`
-  both resolve. What is left to confirm before the desktop release reaches
-  Helmcode users is step 2: a bucket behind `assets.helmcode.com` and
-  `NOTIFY_ASSETS_PUBLIC_BASE_URL` pointing at it.
+- Helmcode accepts the desktop session from helmcode/enterprise-api#215 on.
+  Deploy that version, with its migration, before the desktop release.
 - The bucket and `NOTIFY_ASSETS_PUBLIC_BASE_URL` live in each platform's
   infra, not in this repo.
 - The modal shows the existing BrandMark: the repo has no NaN logo asset yet.
