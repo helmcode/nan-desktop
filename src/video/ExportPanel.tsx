@@ -44,7 +44,7 @@ export { POLL_MS } from "./exportQueue";
 /// Where a member subscribes or changes plan, per tenant.
 export const PLANS_URL: Record<string, string> = {
   nan: "https://cloud.nan.builders/membership",
-  helmcode: "https://console.helmcode.com/billing",
+  helmcode: "https://cloud.helmcode.com/billing",
 };
 
 /// The formats to queue, the project's own first.

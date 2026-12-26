@@ -1261,6 +1261,11 @@ phishing):
 ### Dependency auditing
 
 CI runs `pnpm audit --prod --audit-level high` (fails on high+).
+`domutils` is pinned to the patched 4.1.2 through the `pnpm.overrides`
+entry in `package.json`: `htmlparser2` (pulled in by `@hyperframes/*`)
+still allows the vulnerable 3.x line, and the lockfile kept `linkedom`'s
+`css-select` on 4.0.2. Remove the override once both require a patched
+release on their own.
 Rust-side auditing (cargo-audit / cargo-deny) is a MANUAL step for now:
 run `cargo install cargo-audit && cargo audit` from `src-tauri/` when
 reviewing dependency changes.
