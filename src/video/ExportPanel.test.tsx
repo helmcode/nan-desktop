@@ -178,6 +178,20 @@ describe("ExportPanel", () => {
     expect(screen.getByRole("button", { name: "Ver planes" })).toBeTruthy();
   });
 
+  it("sends an enterprise member to the cloud console, not the marketing console", async () => {
+    resetTauri({
+      video_export_quota: () => QUOTA,
+      video_export_start: () => {
+        throw { kind: "subscription_required" };
+      },
+      open_external: () => null,
+    });
+    renderPanel({ profileId: "helmcode" });
+    fireEvent.click(screen.getByRole("button", { name: "Exportar MP4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ver planes" }));
+    await waitFor(() => expect(invokedWith("open_external")).toEqual([{ url: "https://cloud.helmcode.com/billing" }]));
+  });
+
   it("offers plans after a subscription refusal and sign-in after an expired session", async () => {
     const signIn = vi.fn();
     const errors = [{ kind: "subscription_required" }, { kind: "no_session" }];
