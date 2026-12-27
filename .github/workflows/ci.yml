@@ -23,7 +23,9 @@ jobs:
       matrix:
         os: [ ubuntu-22.04, macos-latest, windows-latest ]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The wire check runs the full Rust suite a second time. Filesystem
+    # recovery tests alone can take nearly ten minutes per pass on Windows.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 25 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
