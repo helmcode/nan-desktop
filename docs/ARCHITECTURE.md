@@ -120,14 +120,18 @@ switch to **Solo en este dispositivo**.
 Under the hood: `src-tauri/src/memory.rs` defines a `MemoryBackend`
 abstraction with `RemoteMemory` (`GET
 {platform}/api/memory/conversations?limit=100[&cursor=…][&deleted=1]` /
-`PUT {platform}/api/memory/conversations`,
+`PUT {platform}/api/memory/conversations?deleted=1`,
 `DELETE {platform}/api/memory/conversations/{id}`, Bearer = sign-in session
 from the OS keychain, never sent to the app window) and `LocalMemory`
 (SQLite). The first request of every sync asks for the account's tombstones
-(`deleted=1`); a listing reply may carry `deleted` (ids the account no
-longer has) and a `PUT` reply lists the ids it refused because they are
-tombstoned (those are never written and the local copy goes: the deletion
-wins). The pull follows `next_cursor` page by page and keeps the last
+(`deleted=1`), and every upload says it understands them: a listing reply
+may carry `deleted` (ids the account no longer has) and a `PUT` reply lists
+the ids it refused because they are tombstoned (those are never written and
+the local copy goes: the deletion wins). A server that does not know the
+flag yet answers as before, with `accepted` equal to the batch size.
+Tombstones hold only ids and timestamps; the account keeps at most 2000 per
+user (the oldest are evicted there, never here) and they disappear with the
+account. The pull follows `next_cursor` page by page and keeps the last
 boundary that merged completely in `chat.db` (`memory_pull_cursors`), so a
 deleted or replaced database starts over; a boundary is never advanced past
 a conversation a streaming reply kept out of the merge. The push splits the
@@ -264,9 +268,12 @@ The dirty set goes up in bodies of at most 1.9 MiB of real serialized
 JSON and 200 conversations; each batch is marked synced as it succeeds.
 A `413 payload_too_large` is halved and retried down to a single
 conversation, which is skipped (and stays dirty); `413
-memory_quota_exceeded` and `429` stop the uploads of this cycle only, and
-the pending deletions still go out. Acknowledgements are limited to
-4 KiB. Both profiles require
+memory_quota_exceeded`, `429` and a `503` that carries `Retry-After` end
+this cycle without disabling the profile. Pending deletions go out before
+the uploads and again after them, so a deletion is never held back by a
+failing upload and one made while the uploads run still goes out in the
+same cycle. Acknowledgements are limited to 16 KiB: a full batch of 200
+refused ids takes about 8 KiB. Both profiles require
 `accepted` plus the refused (tombstoned) ids to equal the batch size. NaN
 also requires `skipped` (the refused ids) and `evicted`. Enterprise may
 omit both. `evicted` must be zero: an eviction is not a deletion. A

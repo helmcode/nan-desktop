@@ -32,19 +32,25 @@ sees none of it; signing out keeps it for when you sign back in.
   the account and leaves a tombstone there; your other devices remove their
   copy on their next sync, also when it is the chat open on screen (the
   account's answer never revives a deleted conversation, whatever its
-  timestamp). A conversation that was never uploaded, one of another
-  account, or one with a reply still being written is never removed that
-  way. The 200-conversation cap evicts old conversations: an eviction is
-  not a deletion, and nothing is removed here because a conversation is
-  missing from a listing.
+  timestamp). Uploads also say they understand these tombstones, so a
+  conversation deleted on any device is never stored back. A deletion goes
+  out even while an upload is failing. A conversation that was never
+  uploaded, one of another account, or one with a reply still being written
+  is never removed that way. The 200-conversation cap evicts old
+  conversations: an eviction is not a deletion, and nothing is removed here
+  because a conversation is missing from a listing. The account keeps at
+  most 2000 deletion records per user (the oldest are dropped) and they
+  disappear with your account; they hold only the conversation id and
+  timestamps, never a title or content.
 - **Multi-device by design**: same account, same conversations on every
   machine you sign in from.
 - **Abuse limits**: 2 MiB per message, 50 MiB per user, 200 conversations
   (the oldest are evicted). Uploads leave in batches of at most 1.9 MiB and
   200 conversations; a conversation too large to fit in a request of its
   own stays on this device and is retried later. Reads and writes are rate
-  limited by the platform: a busy service pauses this cycle and the rest
-  goes up next time, it never turns the account memory off.
+  limited by the platform: a busy service pauses this cycle, also when it
+  answers 503 with Retry-After, and the rest goes up next time; it never
+  turns the account memory off.
 - **Strict isolation**: every row carries your `user_id` (plus `org_id` on
   Helmcode enterprise) — no user can ever read or write another user's
   memory.

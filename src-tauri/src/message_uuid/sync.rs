@@ -42,7 +42,17 @@ pub(crate) fn reuse_prefix(
     Ok(())
 }
 
-const MAX_ACK_BYTES: usize = 4096;
+/// A `PUT` reply lists the ids of the batch the account refused because
+/// they are tombstoned. A full batch (200) of those ids plus the counters
+/// takes about 8 KiB; 16 KiB leaves room for the envelope and any escaping.
+const MAX_ACK_BYTES: usize = 16 * 1024;
+
+/// The account is asking to back off rather than failing: a rate limit, or
+/// a `503` that says when to retry. The cycle ends and the profile stays
+/// available for the session.
+pub(crate) fn retry_later(status: u16, headers: &reqwest::header::HeaderMap) -> bool {
+    status == 429 || (status == 503 && headers.contains_key(reqwest::header::RETRY_AFTER))
+}
 
 pub(super) async fn read_bounded(
     response: reqwest::Response,
@@ -103,8 +113,9 @@ pub(crate) async fn check_upsert(
     }
 
     let status = response.status().as_u16();
-    // The write rate limit: this cycle stops, nothing is lost.
-    if status == 429 {
+    // A rate limit, or a busy server that says when to come back: this
+    // cycle stops and nothing is lost, but the account stays usable.
+    if retry_later(status, response.headers()) {
         return Err(MemoryError::Throttled);
     }
     let body = read_capped(response, MAX_ACK_BYTES).await?;
