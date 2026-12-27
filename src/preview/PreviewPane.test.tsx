@@ -249,3 +249,18 @@ it("offers Add to project for a valid video directly from the preview", () => {
   fireEvent.click(screen.getByRole("button", { name: "Add to project" }));
   expect(screen.getByRole("dialog")).toBeTruthy();
 });
+
+describe("PreviewPane: the header's groups", () => {
+  it("keeps Share, Show in folder and Close apart from the title and from the tools that wrap", () => {
+    resetTauri({ preview_read_file: () => ({ base64: btoa("hello"), size: 5 }) });
+    renderPane({ kind: "file", ref: FILE });
+    const close = screen.getByRole("button", { name: "Close preview" });
+    const header = close.closest(".preview-header");
+    // The narrow layout (titlebar.css) puts the title on the grid's first row
+    // and both action groups on the second; at wide sizes the wrappers vanish.
+    expect(header?.querySelector(":scope > .preview-end-actions")?.contains(close)).toBe(true);
+    expect(close.closest(".preview-head-tools")).toBeNull();
+    expect(header?.querySelector(":scope > .preview-head-main")).toBeTruthy();
+    expect(header?.querySelector(":scope > .preview-head-tools")).toBeTruthy();
+  });
+});

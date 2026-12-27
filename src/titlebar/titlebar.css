@@ -10,24 +10,30 @@
      (0 on macOS, whose buttons are the native traffic lights at the left).
    - --titlebar-strip-start: room the strip keeps clear at the main
      column's left when the sidebar is hidden (the traffic lights plus the
-     toggle on macOS, only the toggle elsewhere). */
+     toggle on macOS, only the toggle elsewhere).
+   - --titlebar-scroll-strip: opaque band above the views that are their own
+     scroll container and reach y=0 (Gallery, Projects, Settings), so their
+     content never scrolls under the window buttons. Nothing on macOS. */
 
 .titlebar-overlay {
   --titlebar-controls: 0px;
   --titlebar-toggle-left: 78px;
   --titlebar-strip-start: 124px;
+  --titlebar-scroll-strip: 0px;
 }
 
 .titlebar-overlay.titlebar-windows {
   --titlebar-controls: 138px; /* three 46px buttons */
   --titlebar-toggle-left: 10px;
   --titlebar-strip-start: 52px;
+  --titlebar-scroll-strip: 52px;
 }
 
 .titlebar-overlay.titlebar-linux {
   --titlebar-controls: 102px; /* three 26px buttons, two 6px gaps, 12px padding */
   --titlebar-toggle-left: 10px;
   --titlebar-strip-start: 52px;
+  --titlebar-scroll-strip: 52px;
 }
 
 .titlebar-overlay .sidebar-top {
@@ -63,6 +69,16 @@
    over the chat header. */
 .titlebar-overlay .chat-area.with-preview .chat-header {
   padding-right: 1rem;
+}
+
+/* Gallery, Projects and Settings are their own scroll container and start at
+   the window's top edge. A margin the height of the strip keeps their content
+   below it (the page background paints the band, and a press there is a plain
+   part of the window, so it drags). 0 on macOS. */
+.titlebar-overlay .gallery,
+.titlebar-overlay .projects,
+.titlebar-overlay .settings {
+  margin-top: var(--titlebar-scroll-strip);
 }
 
 /* The bars that reach the strip's right edge keep clear of the buttons. */
@@ -106,9 +122,16 @@
   border-right: 0;
 }
 
-/* Room for the strip's left controls at the main column's left. */
+/* Room for the strip's left controls at the main column's left, in every top
+   bar of the main column (a new view must add its bar here and in
+   titlebar.test.ts). */
 .titlebar-overlay .shell.sidebar-collapsed .chat-header,
-.titlebar-overlay .shell.sidebar-collapsed .video-editor-head {
+.titlebar-overlay .shell.sidebar-collapsed .surface-header,
+.titlebar-overlay .shell.sidebar-collapsed .video-editor-head,
+.titlebar-overlay .shell.sidebar-collapsed .gallery > header,
+.titlebar-overlay .shell.sidebar-collapsed .projects > button,
+.titlebar-overlay .shell.sidebar-collapsed .projects .projects-body,
+.titlebar-overlay .shell.sidebar-collapsed .settings-header {
   padding-left: var(--titlebar-strip-start);
 }
 
@@ -152,8 +175,18 @@
 /* Windows 11: 46px square targets, a faint hover and a red close. The light
    theme's hovers leave the close button out: they would outrank its red. */
 .window-controls-windows .window-control {
+  position: relative;
   width: 46px;
   height: 46px;
+}
+
+/* The 46px square is centred in the 52px strip. When the window is maximised
+   the corner must still hit the button: the hit area reaches the window's top
+   edge and its right edge (the close button already ends at it). */
+.window-controls-windows .window-control::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
 }
 
 .window-controls-windows .window-control:hover {
@@ -219,19 +252,23 @@
   color: #ffffff;
 }
 
-/* High contrast: system colours and a focus ring that stays visible. */
+/* High contrast: system colours and a focus ring that stays visible. The
+   selectors match the specificity of the platform and theme hovers they have
+   to outrank (that is why :root[data-theme] is there), and the last one ties
+   the light theme's overlay hover for the buttons it does not cover. */
 @media (forced-colors: active) {
-  .window-control {
+  :root[data-theme] .window-controls .window-control {
     color: ButtonText;
   }
 
-  .window-control:focus-visible {
+  :root[data-theme] .window-controls .window-control:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 
-  .window-control:hover,
-  .window-control-close:hover {
+  :root[data-theme] .window-controls .window-control:hover,
+  :root[data-theme] .window-controls .window-control-close:hover,
+  :root[data-theme] .window-controls .window-control:not(.window-control-close):not(:disabled):hover {
     forced-color-adjust: none;
     background-color: Highlight;
     color: HighlightText;
@@ -243,4 +280,71 @@
    control). */
 html:has(.video-player.fullscreen) .window-controls {
   display: none;
+}
+
+/* ---- preview header: two rows in a narrow pane -------------------------- */
+
+/* Both wrappers only group the header's children; display: contents keeps
+   today's single flex row at wide sizes. */
+.preview-head-main,
+.preview-head-tools {
+  display: contents;
+}
+
+/* Windows and Linux: in a narrow pane the window buttons take most of the
+   strip, so the header becomes two rows instead of growing to four: the title
+   beside the window buttons, and every action below them at full width.
+   The container wraps the header only: in older engines (WebKitGTK) a
+   container also holds its position: fixed descendants, and the pane has one,
+   the full screen video player. */
+.titlebar-windows .preview-head,
+.titlebar-linux .preview-head {
+  container-type: inline-size;
+}
+
+@container (max-width: 760px) {
+  .titlebar-windows .preview-header,
+  .titlebar-linux .preview-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.25rem;
+    padding-right: 0.6rem;
+  }
+
+  .titlebar-windows .preview-head-main,
+  .titlebar-linux .preview-head-main {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    grid-column: 1 / -1;
+    grid-row: 1;
+    min-width: 0;
+    min-height: 40px; /* the second row starts below the 52px strip */
+    margin-right: var(--titlebar-controls);
+  }
+
+  /* The title ends in an ellipsis instead of pushing anything out. */
+  .titlebar-windows .preview-title,
+  .titlebar-linux .preview-title {
+    min-width: 0;
+  }
+
+  .titlebar-windows .preview-head-tools,
+  .titlebar-linux .preview-head-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+  }
+
+  .titlebar-windows .preview-end-actions,
+  .titlebar-linux .preview-end-actions {
+    flex-wrap: nowrap;
+    grid-column: 2;
+    grid-row: 2;
+  }
 }

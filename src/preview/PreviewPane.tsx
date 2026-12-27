@@ -417,89 +417,97 @@ export default function PreviewPane({
 
   return (
     <aside className={expanded ? "preview-pane preview-expanded" : "preview-pane"} aria-label={t.preview.title}>
-      <header className="preview-header">
-        {siteReady && (
-          <button
-            type="button"
-            ref={toggleSite}
-            className={expanded ? "btn btn-secondary btn-sm" : "icon-btn"}
-            aria-label={expanded ? t.preview.besideChat : t.video.fullscreen}
-            title={expanded ? t.preview.besideChat : t.video.fullscreen}
-            onClick={() => setExpandedFor(expanded ? null : key)}
-          >
-            {expanded ? <><IconPanel size={16} />{t.preview.besideChat}</> : <IconExpand size={16} />}
-          </button>
-        )}
-        <span className="preview-title" title={target.ref}>
-          {isWeb && <IconGlobe size={15} />}
-          <span>{title}</span>
-        </span>
-        {isWeb && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={t.preview.openInBrowser}
-            title={t.preview.openInBrowser}
-            onClick={() => openExternal(target.ref)}
-          >
-            <IconExternal size={16} />
-          </button>
-        )}
-        {isVideo && previewKind(target) === "video" && (
-          <button
-            type="button"
-            className={`btn btn-sm preview-export ${exporting ? "btn-primary" : "btn-secondary"}`}
-            aria-expanded={exporting}
-            aria-controls="preview-video-export"
-            onClick={() => setExportingFor(exporting ? null : key)}
-          >
-            <IconDownload size={14} />
-            {t.video.previewExport}
-          </button>
-        )}
-        {target.kind === "file" && <FileProjectButton path={target.ref} />}
-        {isVideo && <ProjectButton kind="video" id={target.ref} iconOnly />}
-        {isVideo && onOpenVideo && (
-          <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onOpenVideo(target.ref)}>
-            <IconPencil size={14} />
-            {t.video.edit}
-          </button>
-        )}
-        {editable && (
-          <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onEditImage?.(target)}>
-            <IconPencil size={14} />
-            {t.chat.editImage}
-          </button>
-        )}
-        <div className="preview-end-actions">
-          {shareSource && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm preview-share"
-              aria-label={t.artifacts.shareLabel(title)}
-              onClick={() => onShare?.(shareSource)}
-            >
-              <IconShare size={14} />
-              {t.artifacts.share}
+      <div className="preview-head">
+        <header className="preview-header">
+          {/* On Windows and Linux a narrow pane puts these groups on two rows:
+              the title beside the window buttons, the actions below. */}
+          <div className="preview-head-main">
+            {siteReady && (
+              <button
+                type="button"
+                ref={toggleSite}
+                className={expanded ? "btn btn-secondary btn-sm" : "icon-btn"}
+                aria-label={expanded ? t.preview.besideChat : t.video.fullscreen}
+                title={expanded ? t.preview.besideChat : t.video.fullscreen}
+                onClick={() => setExpandedFor(expanded ? null : key)}
+              >
+                {expanded ? <><IconPanel size={16} />{t.preview.besideChat}</> : <IconExpand size={16} />}
+              </button>
+            )}
+            <span className="preview-title" title={target.ref}>
+              {isWeb && <IconGlobe size={15} />}
+              <span>{title}</span>
+            </span>
+          </div>
+          <div className="preview-head-tools">
+            {isWeb && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t.preview.openInBrowser}
+                title={t.preview.openInBrowser}
+                onClick={() => openExternal(target.ref)}
+              >
+                <IconExternal size={16} />
+              </button>
+            )}
+            {isVideo && previewKind(target) === "video" && (
+              <button
+                type="button"
+                className={`btn btn-sm preview-export ${exporting ? "btn-primary" : "btn-secondary"}`}
+                aria-expanded={exporting}
+                aria-controls="preview-video-export"
+                onClick={() => setExportingFor(exporting ? null : key)}
+              >
+                <IconDownload size={14} />
+                {t.video.previewExport}
+              </button>
+            )}
+            {target.kind === "file" && <FileProjectButton path={target.ref} />}
+            {isVideo && <ProjectButton kind="video" id={target.ref} iconOnly />}
+            {isVideo && onOpenVideo && (
+              <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onOpenVideo(target.ref)}>
+                <IconPencil size={14} />
+                {t.video.edit}
+              </button>
+            )}
+            {editable && (
+              <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onEditImage?.(target)}>
+                <IconPencil size={14} />
+                {t.chat.editImage}
+              </button>
+            )}
+          </div>
+          <div className="preview-end-actions">
+            {shareSource && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm preview-share"
+                aria-label={t.artifacts.shareLabel(title)}
+                onClick={() => onShare?.(shareSource)}
+              >
+                <IconShare size={14} />
+                {t.artifacts.share}
+              </button>
+            )}
+            {/* Show in folder stays right next to close (preview-scroll-reveal). */}
+            {revealable && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t.preview.revealInFolder}
+                title={t.preview.revealInFolder}
+                onClick={reveal}
+              >
+                <IconFolder size={16} />
+              </button>
+            )}
+            <button type="button" className="icon-btn" aria-label={t.preview.close} title={t.preview.close} onClick={onClose}>
+              <IconX size={16} />
             </button>
-          )}
-          {/* Show in folder stays right next to close (preview-scroll-reveal). */}
-          {revealable && (
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={t.preview.revealInFolder}
-              title={t.preview.revealInFolder}
-              onClick={reveal}
-            >
-              <IconFolder size={16} />
-            </button>
-          )}
-          <button type="button" className="icon-btn" aria-label={t.preview.close} title={t.preview.close} onClick={onClose}>
-            <IconX size={16} />
-          </button>
-        </div>
-      </header>
+          </div>
+        </header>
+      </div>
       {revealFailedFor === key && (
         <p className="preview-note preview-reveal-error" role="alert">
           {t.preview.revealFailed}

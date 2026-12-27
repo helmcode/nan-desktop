@@ -17,7 +17,10 @@ const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.1
 const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/120";
 const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)";
 
-const css = readFileSync("src/titlebar/titlebar.css", "utf8");
+/// A Windows checkout has CRLF line ends.
+const read = (path: string) => readFileSync(path, "utf8").replaceAll("\r\n", "\n");
+
+const css = read("src/titlebar/titlebar.css");
 /// The declarations of the first block whose selector list starts `selector`
 /// (a list may hold several selectors, e.g. :hover and :active).
 const rule = (selector: string): string => {
@@ -30,6 +33,45 @@ const rule = (selector: string): string => {
 function press(target: Element, init: { clientY?: number; button?: number; detail?: number } = {}) {
   return { target, clientY: init.clientY ?? 20, button: init.button ?? 0, detail: init.detail ?? 1 };
 }
+
+interface CssRule {
+  selector: string;
+  body: string;
+}
+
+/// The top-level rules of a stylesheet (an @media or @container block is one
+/// rule whose body holds its nested rules; feed it back in for those).
+function topRules(source: string): CssRule[] {
+  const rules: CssRule[] = [];
+  let selectorStart = 0;
+  let selector = "";
+  let bodyStart = 0;
+  let depth = 0;
+  for (let i = 0; i < source.length; ) {
+    if (source.startsWith("/*", i)) {
+      const end = source.indexOf("*/", i);
+      i = end < 0 ? source.length : end + 2;
+      continue;
+    }
+    if (source[i] === "{") {
+      if (depth === 0) {
+        selector = source.slice(selectorStart, i).trim();
+        bodyStart = i + 1;
+      }
+      depth += 1;
+    } else if (source[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        rules.push({ selector, body: source.slice(bodyStart, i) });
+        selectorStart = i + 1;
+      }
+    }
+    i += 1;
+  }
+  return rules;
+}
+
+const rules = topRules(css);
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -132,6 +174,10 @@ describe("window buttons (Windows, Linux)", () => {
   it("are 46px squares on Windows, with a hover and a red close", () => {
     expect(rule(".window-controls-windows .window-control")).toMatch(/width: 46px;/);
     expect(rule(".window-controls-windows .window-control")).toMatch(/height: 46px;/);
+    // The 46px square is centred in the 52px strip; the hit area still
+    // reaches the window's top and right edges when it is maximised.
+    expect(rule(".window-controls-windows .window-control")).toMatch(/position: relative;/);
+    expect(rule(".window-controls-windows .window-control::after")).toMatch(/inset: -3px 0;/);
     expect(rule(".window-controls-windows .window-control:hover")).toMatch(/background-color: rgba\(255, 255, 255/);
     expect(rule(".window-controls-windows .window-control-close:hover")).toMatch(
       /background-color: #c42b1c;/,
@@ -139,6 +185,75 @@ describe("window buttons (Windows, Linux)", () => {
     expect(rule(":root[data-theme=\"light\"] .window-controls-windows .window-control:not(.window-control-close):hover")).toMatch(
       /background-color: rgba\(0, 0, 0/,
     );
+  });
+
+  it("keeps every top bar of the main column clear of the collapsed-sidebar toggle", () => {
+    // A new view of the main column must add its top bar here (and to the
+    // rule in titlebar.css), or the toggle covers its first control.
+    const bars = [
+      ".chat-header",
+      ".surface-header",
+      ".video-editor-head",
+      ".gallery > header",
+      ".projects > button",
+      ".projects .projects-body",
+      ".settings-header",
+    ];
+    const align = rules.find((r) => r.body.includes("padding-left: var(--titlebar-strip-start);"));
+    expect(align).toBeTruthy();
+    for (const bar of bars) expect(align?.selector, bar).toContain(bar);
+  });
+
+  it("reserves an opaque band above the views that scroll from the top edge, never on macOS", () => {
+    // Gallery, Projects and Settings are their own scroll container and start
+    // at y=0: their content would scroll under the window buttons. The band
+    // is a margin above the scroller, so the page background (var(--bg)) shows
+    // through it and a press there drags the window.
+    const strip = rules.find((r) => r.body.includes("margin-top: var(--titlebar-scroll-strip);"));
+    expect(strip).toBeTruthy();
+    for (const view of [".gallery", ".projects", ".settings"]) {
+      expect(strip?.selector, view).toContain(view);
+    }
+    expect(rule(".titlebar-overlay")).toMatch(/--titlebar-scroll-strip: 0px;/);
+    expect(rule(".titlebar-overlay.titlebar-windows")).toMatch(/--titlebar-scroll-strip: 52px;/);
+    expect(rule(".titlebar-overlay.titlebar-linux")).toMatch(/--titlebar-scroll-strip: 52px;/);
+  });
+
+  it("keeps the system hover colours above the theme and platform hovers", () => {
+    const media = rules.find((r) => r.selector.includes("@media (forced-colors: active)"));
+    expect(media).toBeTruthy();
+    const hover = topRules(media?.body ?? "").find((r) => r.body.includes("background-color: Highlight;"));
+    expect(hover?.selector).toContain(":root[data-theme] .window-controls .window-control:hover");
+    expect(hover?.selector).toContain(":root[data-theme] .window-controls .window-control-close:hover");
+    // 0,7,0: outranks the light theme's overlay hover (0,7,0), which is
+    // further down the sheet only for the buttons it does not cover.
+    expect(hover?.selector).toContain(":not(.window-control-close):not(:disabled)");
+    expect(hover?.body).toContain("forced-color-adjust: none;");
+  });
+
+  it("puts the preview title beside the window buttons and every action below them in a narrow pane", () => {
+    // display: contents keeps today's single row at wide sizes; when the pane
+    // is narrow the header becomes a two-row grid whose first row holds the
+    // title, which alone keeps clear of the window buttons.
+    expect(css).toMatch(/\.preview-head-main,\n\.preview-head-tools \{/);
+    const base = rules.find((r) => r.selector.includes(".preview-head-main") && r.body.includes("display: contents;"));
+    expect(base).toBeTruthy();
+    const container = rules.find(
+      (r) => r.selector.includes(".titlebar-windows .preview-head,") && r.body.includes("container-type: inline-size;"),
+    );
+    expect(container).toBeTruthy();
+    // Never the whole pane: older engines would trap the full screen video in it.
+    expect(rules.some((r) => /\.preview-pane\b/.test(r.selector) && r.body.includes("container-type"))).toBe(false);
+    const narrow = rules.find((r) => r.selector.includes("@container (max-width: 760px)"));
+    expect(narrow).toBeTruthy();
+    const inner = topRules(narrow?.body ?? "");
+    const placement = (selector: string) =>
+      inner.find((r) => r.selector.includes(selector) && r.body.includes("grid-row:"))?.body ?? "";
+    expect(placement(".preview-head-main")).toMatch(/grid-row: 1;/);
+    expect(placement(".preview-head-main")).toMatch(/margin-right: var\(--titlebar-controls\);/);
+    expect(placement(".preview-end-actions")).toMatch(/grid-row: 2;/);
+    expect(placement(".preview-head-tools")).toMatch(/grid-row: 2;/);
+    expect(inner.find((r) => r.selector.includes(".preview-header"))?.body).toMatch(/display: grid;[^]*padding-right: 0\.6rem;/);
   });
 
   it("are round on Linux, in both themes", () => {
@@ -228,11 +343,11 @@ describe("window buttons (Windows, Linux)", () => {
 });
 
 describe("the window's own chrome", () => {
-  const caps = JSON.parse(readFileSync("src-tauri/capabilities/default.json", "utf8")) as {
+  const caps = JSON.parse(read("src-tauri/capabilities/default.json")) as {
     windows: string[];
     permissions: string[];
   };
-  const rust = readFileSync("src-tauri/src/lib.rs", "utf8");
+  const rust = read("src-tauri/src/lib.rs");
 
   it("grants the window commands the buttons use, on the main window only", () => {
     expect(caps.windows).toEqual(["main"]);
@@ -246,7 +361,7 @@ describe("the window's own chrome", () => {
   });
 
   it("closes through the window's close path, never window.destroy", () => {
-    const api = readFileSync("src/titlebar/api.ts", "utf8");
+    const api = read("src/titlebar/api.ts");
     expect(api).toMatch(/\.close\(\)/);
     expect(api).not.toMatch(/\.destroy\(/);
   });
