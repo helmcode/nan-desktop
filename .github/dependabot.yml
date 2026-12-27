@@ -8,6 +8,16 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Player, lint, core, the runtime vendored in src-tauri and the server
+      # renderer (helmcode/nan-render) share one exact version, so they move
+      # together in a coordinated change (docs/VIDEO.md). Security updates
+      # still open a PR.
+      - dependency-name: "@hyperframes/*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
     schedule:
@@ -21,3 +31,4 @@ updates:
       # and the two surface types would no longer match, so cairo-rs moves only
       # together with gtk/webkit2gtk.
       - dependency-name: "cairo-rs"
+        versions: [">=0.19"]
