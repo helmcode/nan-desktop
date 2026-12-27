@@ -1,21 +1,30 @@
-// Runs the notify client cycle once per session for the signed-in NaN member
+// Runs the notify client cycle once per session for the signed-in user
 // (spec REQ-9): the critical ones one by one (asking `unseen` again after
 // each `seen`), then at most one normal, then stop. The server already orders
 // `unseen` (criticals oldest first, then the most recent normal), so the
-// client only stops after the first normal one. Mounted only for the NaN
-// profile; Helmcode never renders it.
+// client only stops after the first normal one. Criticals are capped per
+// session ([`MAX_CRITICALS`]) and a repeated id ends the cycle: a platform
+// that keeps answering would otherwise trap the user in an alertdialog it
+// cannot dismiss, one image download per turn. Mounted only for a profile
+// with notifications.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { announceNotifySeen, getUnseen, isNotifyUnavailable, markSeen, type Notification } from "./api";
+import { announceNotifySeen, getUnseen, isNotifyUnavailable, markSeen, type Notification, type NotifyProfile } from "./api";
 import { claimNotifyCycle, finishNotifyCycle, releaseNotifyCycle } from "./cycle";
 import { NotifyModal } from "./NotifyModal";
 import type { NotifyView } from "./safety";
 
+/** Criticals shown in one cycle: enough for a real incident, bounded for a
+ *  server that keeps returning new ones. */
+export const MAX_CRITICALS = 3;
+
 export function NotifyHost({
+  profile,
   userKey,
   onOpenView,
   onShowAll,
 }: {
+  profile: NotifyProfile;
   /** The signed-in account (realm): one cycle per account per session. */
   userKey: string;
   onOpenView: (view: NotifyView) => void;
@@ -35,6 +44,7 @@ export function NotifyHost({
     // Ids shown in this cycle: a critical whose `seen` failed comes back
     // from `unseen`; stop instead of showing it in a loop.
     const shown = new Set<string>();
+    let criticals = 0;
 
     const finish = (persist: boolean): void => {
       finished = true;
@@ -46,7 +56,7 @@ export function NotifyHost({
       let next: Notification | null | undefined;
       let pending = 0;
       try {
-        const reply = await getUnseen();
+        const reply = await getUnseen(profile);
         next = reply?.notification;
         pending = reply?.pending ?? 0;
       } catch (err) {
@@ -59,7 +69,16 @@ export function NotifyHost({
         return;
       }
       shown.add(next.id);
-      afterClose.current = next.priority === "critical" ? () => void step() : () => finish(true);
+      if (next.priority === "critical") {
+        if (criticals >= MAX_CRITICALS) {
+          finish(true);
+          return;
+        }
+        criticals += 1;
+        afterClose.current = () => void step();
+      } else {
+        afterClose.current = () => finish(true);
+      }
       setCurrent({ notification: next, pending });
     };
 
@@ -68,7 +87,7 @@ export function NotifyHost({
       alive = false;
       if (!finished) releaseNotifyCycle(userKey);
     };
-  }, [userKey]);
+  }, [profile, userKey]);
 
   const handleClose = useCallback(() => {
     const id = current?.notification.id;
@@ -77,10 +96,10 @@ export function NotifyHost({
     const next = afterClose.current;
     setCurrent(null);
     // Seen first, then the next `unseen` (it must not return this one).
-    markSeen(id)
+    markSeen(profile, id)
       .then(announceNotifySeen, () => {})
       .finally(() => next?.());
-  }, [current]);
+  }, [profile, current]);
 
   const handleShowAll = useCallback(() => {
     handleClose();
@@ -90,6 +109,7 @@ export function NotifyHost({
   if (!current) return null;
   return (
     <NotifyModal
+      profile={profile}
       key={current.notification.id}
       notification={current.notification}
       onClose={handleClose}
