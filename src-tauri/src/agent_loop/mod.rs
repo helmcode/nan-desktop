@@ -132,8 +132,8 @@ pub trait Host: Send {
 
     /// Chat replies and children with attachment access budget their own
     /// tool results. Other children use only the per-field character cap.
-    fn tracker(&mut self) -> Option<&mut turn::TurnTracker> {
-        None
+    fn budgets_tool_output(&self) -> bool {
+        false
     }
 
     /// Notify the host when a retry omits tools, before the request is sent.
@@ -219,8 +219,8 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
 
     for round in 0..=max_rounds {
         let final_round = round == max_rounds;
-        if let Some(tracker) = host.tracker() {
-            session.begin_round(tracker);
+        if host.budgets_tool_output() {
+            session.begin_round();
         }
         host.before_round(&mut session);
         let mut retries_used = 0;
@@ -306,8 +306,8 @@ pub async fn run<H: Host>(config: Config, mut host: H) -> H::Output {
                 .await;
             completed_calls += 1;
             images.extend(result.image);
-            if let Some(tracker) = host.tracker() {
-                results.push(session.push_result(call, result.content, tracker));
+            if host.budgets_tool_output() {
+                results.push(session.push_result(call, result.content));
             } else {
                 session.messages.push(serde_json::json!({
                     "role": "tool",

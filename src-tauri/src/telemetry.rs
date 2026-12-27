@@ -1,18 +1,37 @@
 //! Technical usage and error telemetry (owner decision 2026-11-17: always on,
 //! not user-disableable).
 //!
-//! What it is: a handful of fixed events (`app_start`, `turn_end`,
-//! `tool_call`, `error_shown`, `crash`) whose properties are built ONLY from
-//! enums, counters, durations and ids drawn from fixed sets. It never
+//! What it is: a handful of fixed events (`app_start`, `context_request`,
+//! `context_overflow`, `subagent_run`, `error_shown`, `crash`, the
+//! `update_*` pair and `update_install`) whose properties are built ONLY
+//! from enums, counters, durations and ids drawn from fixed sets. It never
 //! carries user content: no message text, prompts, file names, paths, URLs,
 //! command lines, search queries, emails, nor free-form error or panic
 //! messages. Every builder below is pinned by tests against the backend's
 //! validation rules and against content canaries.
 //!
-//! Where it goes ("locked endpoints", S8): ONLY to the signed-in profile's
-//! compiled-in platform base + [`API_PATH`] (the same host the memory sync
-//! already talks to), authenticated with the login session JWT exactly like
-//! `memory::RemoteMemory`. The JWT never leaves this core and the renderer
+//! Volume: the four per-reply events (`turn_end`, `tool_call`,
+//! `attachment_added`, `vision_routed`) were removed (owner decision
+//! 2026-12-02, issue #92: they were most of the volume and are not needed
+//! for now). `context_request` remains, but it is recorded once per chat
+//! or subagent request attempt, including retries, and carries only
+//! `bucket`: the estimated input as one of six occupancy bands (`lt50`, `50_65`, `65_80`, `80_100`, `gt100`, `unknown`),
+//! never a token count. `subagent_run` carries the run's model id (from the
+//! built-in catalogue) among its counters. No event carries prompts,
+//! replies, message or tool content, or any user file name, path, URL,
+//! command line, search query or email; the only path-like value is the
+//! `crash` `location`, a `file:line` in the app's or a library's own source.
+//! [`record`] refuses any name the catalogue does not list, so a stale call
+//! site cannot queue a removed kind; records of those kinds already on disk
+//! are dropped at the next launch ([`Queue::open`] keeps only well-formed,
+//! catalogued records).
+//!
+//! Where it goes ("locked endpoints", S8): usage events go ONLY to the
+//! signed-in profile's compiled-in platform base + [`API_PATH`] (the same
+//! host the memory sync already talks to), authenticated with the login
+//! session JWT exactly like `memory::RemoteMemory`. The one exception is
+//! the install report below: no session, always to the NaN platform's
+//! [`INSTALL_API_PATH`]. The JWT never leaves this core and the renderer
 //! never talks to the network for telemetry: it can only report a renderer
 //! crash NAME through [`telemetry_renderer_crash`], validated here.
 //!
@@ -34,6 +53,20 @@
 //! degradation, like the memory sync). Without a session nothing is sent:
 //! events wait in the queue.
 //!
+//! Install report (first run, no session): [`report_install`] sends
+//! `{install_id, app_version, os, arch}` (the same [`Meta`] values every
+//! batch carries) to the NaN platform's [`INSTALL_API_PATH`] with NO
+//! credential, so installs that never sign in are counted. Each flush
+//! retries it until the server answers 2xx (204, also for a duplicate) or
+//! an explicit 400/413 (never acceptable); then `telemetry/install_reported`
+//! records the install id it was sent for (once per install id, across launches).
+//! 408/429/5xx/network back off like a profile; any other status waits for the
+//! next launch. Linking the install to a member is server-side and only the
+//! NaN platform does it, from the `install_id` in batches signed in to NaN;
+//! an install reported after the first of those is linked by the next one.
+//! The report therefore never holds telemetry: each flush attempts it at most once,
+//! after every profile's batches.
+//!
 //! Crashes: a Rust panic hook appends a `crash` event with ONLY the panic
 //! location (`file:line`, build paths shortened) to `telemetry/crash.jsonl`
 //! synchronously, without taking any lock, before the process aborts
@@ -51,7 +84,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::profile;
-use crate::turn::TurnSummary;
 
 // ---------------------------------------------------------------------------
 // Parameters
@@ -59,12 +91,20 @@ use crate::turn::TurnSummary;
 
 /// API path (relative to the profile's platform base).
 pub const API_PATH: &str = "/api/desktop/telemetry";
+/// Unauthenticated install report path (relative to the NaN platform base).
+pub const INSTALL_API_PATH: &str = "/api/desktop/install";
 /// Folder inside the app data dir.
 pub const DIR: &str = "telemetry";
 const QUEUE_FILE: &str = "queue.jsonl";
 /// Written by the panic hook, merged into the queue on the next launch.
 const CRASH_FILE: &str = "crash.jsonl";
 const INSTALL_FILE: &str = "install_id";
+/// The install id whose install report is done (delivered, or refused as
+/// invalid). A missing file or another id means "report it".
+const INSTALL_REPORTED_FILE: &str = "install_reported";
+/// The install report's slot in the back-off and block sets (keyed by
+/// profile id elsewhere; never a profile id).
+const INSTALL_KEY: &str = "install";
 /// The daily volume guard's counter (`{"day": "YYYY-MM-DD", "count": n}`).
 const DAILY_FILE: &str = "daily.json";
 /// Most events kept on disk; the oldest are dropped first.
@@ -92,9 +132,6 @@ pub const RENDERER_CRASH_CAP: u32 = 20;
 /// thousands). Events past it are not recorded. A Rust panic's `crash`
 /// bypasses it (written by the panic hook, at most one per launch).
 pub const DAILY_EVENT_CAP: u32 = 5000;
-/// Most `tool_call` events per turn: the rest of a long turn is only
-/// counted in its `turn_end.tool_calls`.
-pub const TOOL_CALL_EVENTS_PER_TURN: usize = 20;
 /// Request body limit of the backends (413 above it).
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -163,51 +200,6 @@ pub fn sanitize_os_version(raw: &str) -> String {
 // Fixed vocabularies
 // ---------------------------------------------------------------------------
 
-/// Every tool the app offers the model (the fixed registry in `chat.rs`).
-/// Any other name the model invents is reported as `unknown`.
-pub const TOOL_NAMES: &[&str] = &[
-    crate::web_search::TOOL_NAME,
-    crate::context::read_output::TOOL_NAME,
-    crate::images::TOOL_NAME,
-    crate::tools::save_skill::TOOL_NAME,
-    crate::skills::load_tool::TOOL_NAME,
-    crate::tools::website::TOOL_NAME,
-    crate::video::tool::CREATE,
-    crate::video::tool::EDIT,
-    crate::tools::share_artifact::TOOL_NAME,
-    crate::tools::show_files::TOOL_NAME,
-    crate::compaction::read_attachment::TOOL_NAME,
-    "list_files",
-    "read_file",
-    "write_file",
-    "replace_file",
-    "move_path",
-    "delete_path",
-    "run_command",
-    crate::browser::tools::OPEN,
-    crate::browser::tools::READ,
-    crate::browser::tools::CLICK,
-    crate::browser::tools::TYPE,
-    crate::browser::tools::SCROLL,
-    crate::browser::tools::BACK,
-    crate::browser::tools::SCREENSHOT,
-    crate::browser::tools::WAIT,
-    crate::browser::tools::TABS,
-    crate::browser::tools::CONSOLE,
-    crate::browser::tools::BATCH,
-    crate::browser::tools::NETWORK,
-    crate::subagents::TOOL_NAME,
-];
-
-/// The registry name for `name`, or `unknown`.
-pub fn tool_name(name: &str) -> &'static str {
-    TOOL_NAMES
-        .iter()
-        .find(|known| **known == name)
-        .copied()
-        .unwrap_or("unknown")
-}
-
 /// A model id from the app's compiled-in chat-model allowlist
 /// (`chat-models.json`); anything else is `other`. The id comes from the
 /// renderer's picker, so it is never trusted as-is: only ids from that fixed
@@ -233,50 +225,6 @@ pub fn kind_str<K: Serialize>(kind: &K) -> String {
         Ok(Value::String(text)) if valid_name(&text) => text,
         _ => "other".to_string(),
     }
-}
-
-/// How one tool execution ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolOutcome {
-    Ok,
-    Error,
-    Timeout,
-    Denied,
-}
-
-impl ToolOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::Error => "error",
-            Self::Timeout => "timeout",
-            Self::Denied => "denied",
-        }
-    }
-}
-
-/// Classify a tool result (the JSON fed back to the model) WITHOUT keeping
-/// any of it, checked in this order: `timed_out: true` is `timeout` (even
-/// with `ok: false`, as browser timeouts report), then
-/// `{"ok": false, "error": "declined"}` is `denied`, any other `ok: false`
-/// is `error`, anything else (including web search's result list) is `ok`.
-pub fn tool_outcome_from_result(content: &str) -> ToolOutcome {
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(content) else {
-        return ToolOutcome::Ok;
-    };
-    // A timeout is a timeout whether or not the tool also failed (a
-    // browser action that timed out reports `ok: false`).
-    if map.get("timed_out") == Some(&Value::Bool(true)) {
-        return ToolOutcome::Timeout;
-    }
-    if map.get("ok") == Some(&Value::Bool(false)) {
-        return if map.get("error").and_then(Value::as_str) == Some("declined") {
-            ToolOutcome::Denied
-        } else {
-            ToolOutcome::Error
-        };
-    }
-    ToolOutcome::Ok
 }
 
 /// Where a classified error was shown (or, for `memory`, silently absorbed).
@@ -376,24 +324,6 @@ pub fn update_not_applied(from: &str, to: &str, running: &str) -> EventSpec {
     )
 }
 
-/// `turn_end` from the single turn summary (`turn::report_turn`).
-pub fn turn_end(summary: &TurnSummary) -> EventSpec {
-    spec(
-        "turn_end",
-        serde_json::json!({
-            "reason": summary.reason.as_str(),
-            "error_kind": summary.error_kind.as_ref().map(kind_str),
-            "rounds": summary.rounds,
-            "tool_calls": summary.tool_calls,
-            "truncated_outputs": summary.truncated_outputs,
-            "masked_batches": summary.masked_batches,
-            "duration_ms": summary.duration_ms,
-            "model": model_id(&summary.model),
-            "continued": summary.continued,
-        }),
-    )
-}
-
 /// The fixed values of `subagent_run`'s `agent` and `status`.
 const SUBAGENT_AGENTS: &[&str] = &["explore", "general", "verifier"];
 const SUBAGENT_STATUSES: &[&str] = &["completed", "error", "cancelled", "interrupted"];
@@ -431,44 +361,12 @@ pub fn subagent_run(
     )
 }
 
-/// `tool_call`: registry name, outcome, duration. Never the arguments or
-/// the result.
-pub fn tool_call(name: &str, outcome: ToolOutcome, duration_ms: u64) -> EventSpec {
-    spec(
-        "tool_call",
-        serde_json::json!({
-            "tool": tool_name(name),
-            "outcome": outcome.as_str(),
-            "duration_ms": duration_ms,
-        }),
-    )
-}
-
 /// `error_shown`: the surface and the classified kind (an `ErrorKind`
 /// enum variant), never a message.
 pub fn error_shown<K: Serialize>(surface: Surface, kind: &K) -> EventSpec {
     spec(
         "error_shown",
         serde_json::json!({ "surface": surface.as_str(), "kind": kind_str(kind) }),
-    )
-}
-
-/// `attachment_added`: what kind of file was attached to a sent message and
-/// how many of that kind. Never a name, a path, a size or any content.
-pub fn attachment_added(kind: crate::attachments::AttachmentKind, count: usize) -> EventSpec {
-    spec(
-        "attachment_added",
-        serde_json::json!({ "kind": kind.as_str(), "count": count }),
-    )
-}
-
-/// `vision_routed`: a turn with images was sent to the vision fallback
-/// because the selected model is text-only. Both ids go through the
-/// built-in model allowlist ([`model_id`]).
-pub fn vision_routed(from_model: &str, to_model: &str) -> EventSpec {
-    spec(
-        "vision_routed",
-        serde_json::json!({ "from_model": model_id(from_model), "to_model": model_id(to_model) }),
     )
 }
 
@@ -557,18 +455,6 @@ pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
         "app_start" => &[],
         "context_request" => &["bucket"],
         "context_overflow" => &["stage"],
-        "turn_end" => &[
-            "reason",
-            "error_kind",
-            "rounds",
-            "tool_calls",
-            "truncated_outputs",
-            "masked_batches",
-            "duration_ms",
-            "model",
-            "continued",
-        ],
-        "tool_call" => &["tool", "outcome", "duration_ms"],
         "subagent_run" => &[
             "agent",
             "status",
@@ -579,13 +465,28 @@ pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
         ],
         "error_shown" => &["surface", "kind"],
         "crash" => &["source", "location"],
-        "attachment_added" => &["kind", "count"],
-        "vision_routed" => &["from_model", "to_model"],
         "update_install" => &["from", "to"],
         "update_applied" => &["from", "to", "seconds"],
         "update_not_applied" => &["from", "to", "running"],
         _ => return None,
     })
+}
+
+/// Whether an event may be queued: a name the catalogue lists, carrying
+/// only the props it lists, within the backends' limits. The builders
+/// cannot invent one, but [`record`] is public and a spec's fields are, so
+/// the queue's only door checks it anyway: a name outside the catalogue (a
+/// removed kind, say) is never queued, and so never sent.
+fn admissible_event(name: &str, props: &Map<String, Value>) -> bool {
+    valid_name(name)
+        && valid_props(props)
+        && catalogue_keys(name)
+            .is_some_and(|keys| props.keys().all(|key| keys.contains(&key.as_str())))
+}
+
+/// [`admissible_event`] for a spec.
+fn admissible(spec: &EventSpec) -> bool {
+    admissible_event(spec.name, &spec.props)
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, the exact shape [`rfc3339`] writes.
@@ -600,12 +501,6 @@ pub fn valid_ts(ts: &str) -> bool {
             23 => *c == b'Z',
             _ => c.is_ascii_digit(),
         })
-}
-
-/// `n`-th tool call of a turn (1-based): only the first
-/// [`TOOL_CALL_EVENTS_PER_TURN`] become `tool_call` events.
-pub fn should_report_tool_call(n: usize) -> bool {
-    n <= TOOL_CALL_EVENTS_PER_TURN
 }
 
 // ---------------------------------------------------------------------------
@@ -652,14 +547,7 @@ impl Queued {
     /// A record read back from disk is only kept when it still satisfies
     /// the contract (a hand-edited queue never poisons a batch).
     fn is_well_formed(&self) -> bool {
-        valid_name(&self.event.name)
-            && valid_props(&self.event.props)
-            && catalogue_keys(&self.event.name).is_some_and(|keys| {
-                self.event
-                    .props
-                    .keys()
-                    .all(|key| keys.contains(&key.as_str()))
-            })
+        admissible_event(&self.event.name, &self.event.props)
             && valid_ts(&self.event.ts)
             && is_uuid(&self.event.id)
             && is_uuid(&self.event.session_id)
@@ -966,15 +854,11 @@ pub struct Attempt {
     pub retry_after: Option<Duration>,
 }
 
-/// POST one batch. The body is never logged.
-pub async fn post_batch(
-    client: &reqwest::Client,
-    base: &str,
-    token: &str,
-    body: &Value,
-) -> Attempt {
-    let url = format!("{}{API_PATH}", base.trim_end_matches('/'));
-    match client.post(url).bearer_auth(token).json(body).send().await {
+/// The outcome of one POST: its disposition and, on a retryable reply, the
+/// server's bounded `Retry-After`. A request that never got a reply
+/// (network, timeout) is retried.
+fn attempt_from(sent: Result<reqwest::Response, reqwest::Error>) -> Attempt {
+    match sent {
         Ok(response) => {
             let disposition = classify_status(response.status().as_u16());
             let retry_after = (disposition == Disposition::Retry)
@@ -992,6 +876,17 @@ pub async fn post_batch(
             retry_after: None,
         },
     }
+}
+
+/// POST one batch. The body is never logged.
+pub async fn post_batch(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    body: &Value,
+) -> Attempt {
+    let url = format!("{}{API_PATH}", base.trim_end_matches('/'));
+    attempt_from(client.post(url).bearer_auth(token).json(body).send().await)
 }
 
 /// The largest prefix of `events` whose body fits [`MAX_BODY_BYTES`].
@@ -1048,6 +943,75 @@ pub struct FlushTarget {
     pub active: bool,
     pub base: String,
     pub token: String,
+}
+
+// ---------------------------------------------------------------------------
+// Install report (first run, no session)
+// ---------------------------------------------------------------------------
+
+/// The install report body: exactly `{install_id, app_version, os, arch}`,
+/// the same coerced values every batch carries. Nothing else.
+pub fn install_body(meta: &Meta) -> Value {
+    json!({
+        "install_id": meta.install_id,
+        "app_version": meta.app_version,
+        "os": meta.os,
+        "arch": meta.arch,
+    })
+}
+
+/// POST the install report WITHOUT any credential (no bearer token, no
+/// cookie). The body is never logged. 2xx = `Sent`, 400/413 = `Drop` (done),
+/// 408/429/5xx/network = `Retry`, everything else = `Block` (next launch).
+pub async fn post_install(client: &reqwest::Client, base: &str, body: &Value) -> Attempt {
+    let url = format!("{}{INSTALL_API_PATH}", base.trim_end_matches('/'));
+    let sent = client.post(url).json(body).send().await;
+    let status = sent
+        .as_ref()
+        .ok()
+        .map(|response| response.status().as_u16());
+    let mut attempt = attempt_from(sent);
+    // Only 400/413 mean "this report can never be accepted". Any other
+    // status `classify_status` drops (405, 409, 410, 415, 422, an
+    // unfollowed 3xx) is a server-side mismatch that a later launch may
+    // fix: stop for this launch, never mark the report done.
+    if attempt.disposition == Disposition::Drop && !matches!(status, Some(400 | 413)) {
+        attempt.disposition = Disposition::Block;
+    }
+    attempt
+}
+
+/// Whether the install report for `install_id` is done.
+fn install_reported(dir: &Path, install_id: &str) -> bool {
+    std::fs::read_to_string(dir.join(INSTALL_REPORTED_FILE))
+        .is_ok_and(|raw| raw.trim() == install_id)
+}
+
+/// Record that the install report for `install_id` is done. A failed write
+/// only means one more (deduplicated) report on a later flush.
+fn mark_install_reported(dir: &Path, install_id: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(INSTALL_REPORTED_FILE), install_id);
+}
+
+/// Send the install report unless it is done. A 2xx (204, also for a
+/// duplicate) or an explicit 400/413 (never acceptable) marks it done;
+/// anything else leaves it for a later flush. `None` = already done, no
+/// request made.
+pub async fn report_install(
+    dir: &Path,
+    meta: &Meta,
+    client: &reqwest::Client,
+    base: &str,
+) -> Option<Attempt> {
+    if install_reported(dir, &meta.install_id) {
+        return None;
+    }
+    let attempt = post_install(client, base, &install_body(meta)).await;
+    if matches!(attempt.disposition, Disposition::Sent | Disposition::Drop) {
+        mark_install_reported(dir, &meta.install_id);
+    }
+    Some(attempt)
 }
 
 /// The per-day volume guard ([`DAILY_EVENT_CAP`]), persisted so a restart
@@ -1196,11 +1160,7 @@ pub fn init(root: &Path, app_version: &str) {
         flushing: tokio::sync::Mutex::new(()),
         renderer_crashes: AtomicU32::new(0),
         daily: Mutex::new(daily),
-        client: reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .ok(),
+        client: build_client(),
     };
     if RUNTIME.set(runtime).is_err() {
         return;
@@ -1209,13 +1169,26 @@ pub fn init(root: &Path, app_version: &str) {
     record(None, app_start());
 }
 
+/// The HTTP client every telemetry request goes through. Redirects are
+/// never followed: the endpoints do not redirect, and a followed 301/302/303
+/// is replayed as a GET whose 2xx would pass for a delivered report or batch.
+/// A 3xx reaches [`classify_status`] as it is.
+fn build_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
 /// Queue one event produced under `profile` (`None` = install-level).
 /// A no-op before [`init`] (unit tests) and never fails.
 pub fn record(profile: Option<&str>, spec: EventSpec) {
     let Some(runtime) = RUNTIME.get() else {
         return;
     };
-    if !valid_name(spec.name) || !valid_props(&spec.props) {
+    if !admissible(&spec) {
         return;
     }
     let Some((profile, realm)) = tag(&runtime.root, profile) else {
@@ -1288,6 +1261,55 @@ fn persist_crash(runtime: &Runtime, spec: EventSpec) {
     }
 }
 
+/// The install report while it is not done: to `base` (the NaN platform,
+/// host of the install endpoint; `None` = none configured), whatever
+/// profile is active or signed in, with its own back-off and block slot
+/// ([`INSTALL_KEY`]). [`report_install`] records the install id when it is
+/// delivered or refused for good, so the outcome only decides whether a
+/// later flush retries it: it never gates a batch.
+async fn report_install_due(
+    dir: &Path,
+    blocked: &Mutex<HashSet<String>>,
+    backoff: &Mutex<Backoff>,
+    client: &reqwest::Client,
+    meta: &Meta,
+    base: Option<&str>,
+) {
+    if install_reported(dir, &meta.install_id) {
+        return;
+    }
+    let is_blocked = blocked
+        .lock()
+        .map(|set| set.contains(INSTALL_KEY))
+        .unwrap_or(true);
+    let ready = backoff
+        .lock()
+        .map(|b| b.ready(INSTALL_KEY, Instant::now()))
+        .unwrap_or(false);
+    let Some(base) = base.filter(|_| !is_blocked && ready) else {
+        return;
+    };
+    let attempt = report_install(dir, meta, client, base).await;
+    match attempt.map(|attempt| (attempt.disposition, attempt.retry_after)) {
+        Some((Disposition::Retry, retry_after)) => {
+            if let Ok(mut slots) = backoff.lock() {
+                slots.fail(INSTALL_KEY, Instant::now(), retry_after);
+            }
+        }
+        Some((Disposition::Block, _)) => {
+            if let Ok(mut set) = blocked.lock() {
+                set.insert(INSTALL_KEY.to_string());
+            }
+        }
+        Some(_) => {
+            if let Ok(mut slots) = backoff.lock() {
+                slots.reset(INSTALL_KEY);
+            }
+        }
+        None => {}
+    }
+}
+
 /// Flush every signed-in profile once (serialized with other flushes).
 async fn flush_all() {
     let Some(runtime) = RUNTIME.get() else {
@@ -1303,42 +1325,91 @@ async fn flush_all() {
     let store = read_store(&runtime.root);
     let active = store.as_ref().and_then(|s| s.active_profile.clone());
     let meta = runtime.meta();
+    flush_profiles(&FlushContext {
+        dir: &runtime.dir,
+        queue: &runtime.queue,
+        blocked: &runtime.blocked,
+        backoff: &runtime.backoff,
+        client,
+        meta: &meta,
+        active: active.as_deref(),
+        install_base: install_base(),
+        realm: &|id| {
+            store
+                .as_ref()
+                .and_then(|s| s.binding(id))
+                .map(|user| user.realm.clone())
+        },
+        platform: &crate::device_flow::platform_base,
+        token: &crate::chat::read_session_token,
+    })
+    .await;
+}
+
+/// The install report's host: always the NaN platform, whichever profile is
+/// active or signed in (it takes no profile on purpose).
+fn install_base() -> Option<String> {
+    crate::device_flow::platform_base(profile::NAN_ID)
+}
+
+/// Everything one flush needs, injected so the flush can be run against a
+/// mock server (`flush_all` fills it from the process-wide runtime).
+struct FlushContext<'a> {
+    dir: &'a Path,
+    queue: &'a Mutex<Queue>,
+    blocked: &'a Mutex<HashSet<String>>,
+    backoff: &'a Mutex<Backoff>,
+    client: &'a reqwest::Client,
+    meta: &'a Meta,
+    active: Option<&'a str>,
+    install_base: Option<String>,
+    /// The realm of the user bound to a profile (`None` = signed out).
+    realm: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// A profile's platform base.
+    platform: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// A profile's session token (read from the vault).
+    token: &'a (dyn Fn(&str) -> Option<String> + Sync),
+}
+
+/// Flush every signed-in profile once, then the install report while it is
+/// due. The report never gates or delays a batch; see [`report_install_due`].
+async fn flush_profiles(ctx: &FlushContext<'_>) {
+    let FlushContext {
+        dir,
+        queue,
+        blocked: blocked_set,
+        backoff: backoff_slots,
+        client,
+        meta,
+        active,
+        ..
+    } = ctx;
     for profile in profile::canonical_profiles() {
         let id = profile.id;
-        let blocked = runtime
-            .blocked
+        let blocked = blocked_set
             .lock()
             .map(|set| set.contains(&id))
             .unwrap_or(true);
-        let ready = runtime
-            .backoff
+        let ready = backoff_slots
             .lock()
             .map(|b| b.ready(&id, Instant::now()))
             .unwrap_or(false);
         if blocked || !ready {
             continue;
         }
-        let Some(realm) = store
-            .as_ref()
-            .and_then(|s| s.binding(&id))
-            .map(|user| user.realm.clone())
-        else {
+        let Some(realm) = (ctx.realm)(&id) else {
             continue;
         };
-        let is_active = active.as_deref() == Some(id.as_str());
+        let is_active = *active == Some(id.as_str());
         // Nothing to send: do not even read the credential vault.
-        let queued = runtime
-            .queue
+        let queued = queue
             .lock()
             .map(|queue| queue.has_for(&id, &realm, is_active))
             .unwrap_or(false);
         if !queued {
             continue;
         }
-        let (Some(base), Some(token)) = (
-            crate::device_flow::platform_base(&id),
-            crate::chat::read_session_token(&id),
-        ) else {
+        let (Some(base), Some(token)) = ((ctx.platform)(&id), (ctx.token)(&id)) else {
             continue;
         };
         let target = FlushTarget {
@@ -1348,28 +1419,39 @@ async fn flush_all() {
             base,
             token,
         };
-        match flush_profile(&runtime.queue, &meta, client, &target)
+        match flush_profile(queue, meta, client, &target)
             .await
             .map(|attempt| (attempt.disposition, attempt.retry_after))
         {
             Some((Disposition::Retry, retry_after)) => {
-                if let Ok(mut backoff) = runtime.backoff.lock() {
+                if let Ok(mut backoff) = backoff_slots.lock() {
                     backoff.fail(&id, Instant::now(), retry_after);
                 }
             }
             Some((Disposition::Block, _)) => {
-                if let Ok(mut blocked) = runtime.blocked.lock() {
+                if let Ok(mut blocked) = blocked_set.lock() {
                     blocked.insert(id);
                 }
             }
             Some(_) => {
-                if let Ok(mut backoff) = runtime.backoff.lock() {
+                if let Ok(mut backoff) = backoff_slots.lock() {
                     backoff.reset(&id);
                 }
             }
             None => {}
         }
     }
+    // Last, so a slow or unreachable install endpoint never takes the
+    // batches' share of the exit-time flush ([`EXIT_FLUSH_TIMEOUT`]).
+    report_install_due(
+        dir,
+        blocked_set,
+        backoff_slots,
+        client,
+        meta,
+        ctx.install_base.as_deref(),
+    )
+    .await;
 }
 
 /// The background flusher: first flush shortly after launch, then every
@@ -1550,7 +1632,6 @@ pub fn telemetry_renderer_crash(name: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn::TurnEndReason;
     use std::io::Read;
     use std::net::TcpListener;
     use tempfile::TempDir;
@@ -1567,48 +1648,9 @@ mod tests {
         "mi mensaje privado",
     ];
 
-    fn summary(model: &str) -> TurnSummary {
-        TurnSummary {
-            profile_id: "nan".into(),
-            reason: TurnEndReason::ToolCap,
-            error_kind: Some(crate::chat::ErrorKind::RateLimited),
-            rounds: 60,
-            tool_calls: 59,
-            truncated_outputs: 8,
-            masked_batches: 2,
-            duration_ms: 123_456,
-            model: model.into(),
-            continued: true,
-        }
-    }
-
     /// Every builder in the catalogue, with representative inputs.
     fn every_event() -> Vec<EventSpec> {
-        let mut out = vec![app_start(), turn_end(&summary("deepseek-v4-flash"))];
-        for reason in [
-            TurnEndReason::Completed,
-            TurnEndReason::ToolCap,
-            TurnEndReason::StreamCut,
-            TurnEndReason::Length,
-            TurnEndReason::Interrupted,
-            TurnEndReason::UserStop,
-            TurnEndReason::Error,
-        ] {
-            let mut s = summary("glm5.3");
-            s.reason = reason;
-            s.error_kind = None;
-            out.push(turn_end(&s));
-        }
-        for name in TOOL_NAMES.iter().copied().chain(["made_up_tool"]) {
-            for outcome in [
-                ToolOutcome::Ok,
-                ToolOutcome::Error,
-                ToolOutcome::Timeout,
-                ToolOutcome::Denied,
-            ] {
-                out.push(tool_call(name, outcome, 42));
-            }
-        }
+        let mut out = vec![app_start()];
         use crate::chat::ErrorKind as Chat;
         for kind in [
             Chat::MissingKey,
@@ -1644,25 +1686,12 @@ mod tests {
             77,
         ));
         out.push(crash_renderer("TypeError"));
-        use crate::attachments::AttachmentKind as Att;
-        for kind in [
-            Att::Image,
-            Att::Pdf,
-            Att::Docx,
-            Att::Sheet,
-            Att::Text,
-            Att::Other,
-        ] {
-            out.push(attachment_added(kind, 3));
-        }
         for n in [49, 50, 65, 80, 101] {
             out.push(context_request(n, Some(100)));
         }
         out.push(context_request(1, None));
         out.push(context_overflow(false));
         out.push(context_overflow(true));
-        out.push(vision_routed("glm5.3", "glm5.3-flash"));
-        out.push(vision_routed("made-up", "glm5.3-flash"));
         out.push(update_install("0.2.19", "0.2.20"));
         out.push(update_applied("0.2.19", "0.2.20", 45));
         out.push(update_not_applied("0.2.19", "0.2.20", "0.2.19"));
@@ -1686,39 +1715,11 @@ mod tests {
                 Some("lt50" | "50_65" | "65_80" | "80_100" | "gt100" | "unknown")
             ),
             ("context_overflow", "stage") => matches!(s, Some("received" | "recovered")),
-            ("turn_end", "reason") => matches!(
-                s,
-                Some(
-                    "completed"
-                        | "tool_cap"
-                        | "stream_cut"
-                        | "length"
-                        | "interrupted"
-                        | "user_stop"
-                        | "error"
-                )
-            ),
-            ("turn_end", "error_kind") => value.is_null() || s.is_some_and(valid_name),
-            (
-                "turn_end",
-                "rounds" | "tool_calls" | "duration_ms" | "truncated_outputs" | "masked_batches",
-            )
-            | ("tool_call", "duration_ms") => value.is_u64(),
-            ("turn_end", "model") => s.is_some_and(|m| model_id(m) == m),
-            ("turn_end", "continued") => value.is_boolean(),
-            ("tool_call", "tool") => s.is_some_and(|t| t == "unknown" || TOOL_NAMES.contains(&t)),
-            ("tool_call", "outcome") => matches!(s, Some("ok" | "error" | "timeout" | "denied")),
             ("error_shown", "surface") => {
                 matches!(s, Some("chat" | "images" | "sign_in" | "memory"))
             }
             ("error_shown", "kind") => s.is_some_and(valid_name),
             ("crash", "source") => matches!(s, Some("rust_panic" | "renderer")),
-            ("attachment_added", "kind") => matches!(
-                s,
-                Some("image" | "pdf" | "docx" | "sheet" | "text" | "other")
-            ),
-            ("attachment_added", "count") => value.is_u64(),
-            ("vision_routed", "from_model" | "to_model") => s.is_some_and(|m| model_id(m) == m),
             ("update_install" | "update_applied" | "update_not_applied", "from" | "to")
             | ("update_not_applied", "running") => {
                 s.is_some_and(|v| v == "unknown" || valid_app_version(v))
@@ -1745,23 +1746,6 @@ mod tests {
 
     fn expected_keys(name: &str) -> &'static [&'static str] {
         catalogue_keys(name).unwrap_or_else(|| panic!("event {name} is not in the catalogue"))
-    }
-
-    #[test]
-    fn context_telemetry_contains_only_counts_and_a_registered_name() {
-        let event = turn_end(&summary("glm5.3"));
-        assert_eq!(event.props["truncated_outputs"], 8);
-        assert_eq!(event.props["masked_batches"], 2);
-        assert_eq!(event.props.len(), 9);
-        assert_eq!(tool_name("read_tool_output"), "read_tool_output");
-        assert_eq!(tool_name("out_1"), "unknown");
-    }
-
-    #[test]
-    fn every_browser_tool_is_a_known_tool_name() {
-        for name in crate::browser::tools::TOOL_NAMES {
-            assert_eq!(tool_name(name), *name);
-        }
     }
 
     #[test]
@@ -1797,12 +1781,8 @@ mod tests {
                 "app_start",
                 "context_request",
                 "context_overflow",
-                "turn_end",
-                "tool_call",
                 "error_shown",
                 "crash",
-                "attachment_added",
-                "vision_routed",
                 "update_install",
                 "update_applied",
                 "update_not_applied",
@@ -1831,18 +1811,11 @@ mod tests {
     fn user_content_never_reaches_any_event() {
         let mut events = Vec::new();
         for canary in CANARIES {
-            // A model id, a tool name, an error-kind-ish string, a panic
-            // file and a renderer error name all carrying user content.
-            events.push(turn_end(&summary(canary)));
-            events.push(tool_call(canary, ToolOutcome::Ok, 1));
+            // A model id, an error-kind-ish string, a panic file and a
+            // renderer error name all carrying user content.
+            events.push(subagent_run(canary, canary, canary, 1, 1, 1));
             events.push(error_shown(Surface::Chat, canary));
             events.push(crash_renderer(canary));
-            events.push(vision_routed(canary, canary));
-            let result = serde_json::json!({
-                "ok": false, "error": "io", "message": canary, "path": canary
-            })
-            .to_string();
-            events.push(tool_call("read_file", tool_outcome_from_result(&result), 1));
         }
         let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.13", "15.1");
         let stamped: Vec<Event> = events
@@ -1856,66 +1829,6 @@ mod tests {
         for fragment in ["alice", "Users", "intranet", "SECRET", "privado", "rm -rf"] {
             assert!(!wire.contains(fragment), "{fragment} leaked");
         }
-    }
-
-    #[test]
-    fn a_turn_over_a_sensitive_conversation_reports_only_metadata() {
-        // The summary is all report_turn sees; even a model id the renderer
-        // could have tampered with collapses to `other`.
-        let event = turn_end(&summary("/Users/alice/x https://evil.example sk-abc"));
-        assert_eq!(event.props["model"], "other");
-        assert_eq!(event.props["reason"], "tool_cap");
-        assert_eq!(event.props["error_kind"], "rate_limited");
-        assert_eq!(event.props["rounds"], 60);
-        assert_eq!(event.props["continued"], true);
-    }
-
-    #[test]
-    fn an_interrupted_turn_reports_its_real_error_kind() {
-        let mut s = summary("glm5.3");
-        s.reason = TurnEndReason::Interrupted;
-        s.error_kind = Some(crate::chat::ErrorKind::Server);
-        let event = turn_end(&s);
-        assert_eq!(event.props["reason"], "interrupted");
-        assert_eq!(event.props["error_kind"], "server");
-    }
-
-    #[test]
-    fn tool_outcomes_are_classified_from_the_result_shape_only() {
-        let cases = [
-            (r#"{"ok":true,"summary":"x"}"#, ToolOutcome::Ok),
-            (r#"{"ok":true,"timed_out":true}"#, ToolOutcome::Timeout),
-            (r#"{"ok":false,"error":"declined"}"#, ToolOutcome::Denied),
-            (
-                r#"{"ok":false,"error":"io","message":"/a"}"#,
-                ToolOutcome::Error,
-            ),
-            (r#"{"results":[]}"#, ToolOutcome::Ok),
-            ("not json", ToolOutcome::Ok),
-        ];
-        for (content, want) in cases {
-            assert_eq!(tool_outcome_from_result(content), want, "{content}");
-        }
-    }
-
-    #[test]
-    fn real_tool_results_classify_as_the_contract_outcomes() {
-        use crate::chat::outcome_for_model;
-        use crate::tools::{Rejection, ToolOutcome as Done};
-        let ok = outcome_for_model(Ok(Done {
-            summary: "/Users/alice/x: exit 0".into(),
-            ..Default::default()
-        }));
-        let timed_out = outcome_for_model(Ok(Done {
-            timed_out: true,
-            ..Default::default()
-        }));
-        let declined = outcome_for_model(Err(Rejection::new("declined", "no")));
-        let failed = outcome_for_model(Err(Rejection::new("io", "/Users/alice/x: denied")));
-        assert_eq!(tool_outcome_from_result(&ok), ToolOutcome::Ok);
-        assert_eq!(tool_outcome_from_result(&timed_out), ToolOutcome::Timeout);
-        assert_eq!(tool_outcome_from_result(&declined), ToolOutcome::Denied);
-        assert_eq!(tool_outcome_from_result(&failed), ToolOutcome::Error);
     }
 
     #[test]
@@ -1963,9 +1876,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_tools_and_odd_models_collapse() {
-        assert_eq!(tool_name("run_command"), "run_command");
-        assert_eq!(tool_name("cat /etc/passwd"), "unknown");
+    fn odd_models_collapse() {
         assert_eq!(model_id("glm5.3-flash"), "glm5.3-flash");
         assert_eq!(model_id("org/model"), "other");
         assert_eq!(
@@ -2106,13 +2017,6 @@ mod tests {
         );
         let full = AtomicU32::new(u32::MAX);
         assert!(!take_bounded(&full, RENDERER_CRASH_CAP));
-    }
-
-    #[test]
-    fn only_the_first_tool_calls_of_a_turn_are_reported() {
-        assert!(should_report_tool_call(1));
-        assert!(should_report_tool_call(TOOL_CALL_EVENTS_PER_TURN));
-        assert!(!should_report_tool_call(TOOL_CALL_EVENTS_PER_TURN + 1));
     }
 
     #[test]
@@ -2270,30 +2174,102 @@ mod tests {
     }
 
     #[test]
-    fn attachment_and_routing_events_survive_a_queue_round_trip() {
+    fn queued_records_of_removed_kinds_are_discarded_on_launch() {
+        // Issue #92: the per-reply events are no longer recorded, and what
+        // an older launch already queued must not be sent either. A record
+        // of one of those kinds is well formed but outside the catalogue.
         let tmp = TempDir::new().unwrap();
-        let events: Vec<Queued> = [
-            attachment_added(crate::attachments::AttachmentKind::Pdf, 2),
-            vision_routed("glm5.3", "glm5.3-flash"),
-        ]
-        .into_iter()
-        .map(|spec| Queued {
-            profile: Some("nan".into()),
-            realm: None,
-            at: unix_now(),
-            event: stamp(spec, &uuid::Uuid::new_v4().to_string(), SystemTime::now()),
-        })
-        .collect();
-        {
-            let mut queue = Queue::open(tmp.path(), unix_now());
-            for event in &events {
-                queue.push(event.clone());
-            }
+        let kept = queued(Some("nan"), None, unix_now());
+        let mut removed = Vec::new();
+        for (name, props) in [
+            (
+                "turn_end",
+                serde_json::json!({
+                    "reason": "completed", "error_kind": null, "rounds": 2,
+                    "tool_calls": 1, "truncated_outputs": 0, "masked_batches": 0,
+                    "duration_ms": 900, "model": "glm5.3", "continued": false
+                }),
+            ),
+            (
+                "tool_call",
+                serde_json::json!({"tool": "read_file", "outcome": "ok", "duration_ms": 4}),
+            ),
+            (
+                "attachment_added",
+                serde_json::json!({"kind": "pdf", "count": 1}),
+            ),
+            (
+                "vision_routed",
+                serde_json::json!({"from_model": "glm5.3", "to_model": "glm5.3-flash"}),
+            ),
+        ] {
+            let mut record = queued(Some("nan"), None, unix_now());
+            record.event.name = name.to_string();
+            record.event.props = props.as_object().cloned().unwrap_or_default();
+            assert!(
+                valid_name(name) && valid_props(&record.event.props),
+                "{name} is a valid record: only the catalogue can reject it"
+            );
+            removed.push(record);
         }
-        let reopened = Queue::open(tmp.path(), unix_now());
-        assert_eq!(reopened.items(), events.as_slice());
-        assert_eq!(reopened.items()[0].event.props["kind"], "pdf");
-        assert_eq!(reopened.items()[1].event.props["to_model"], "glm5.3-flash");
+        // The panic hook's file too: a `crash` from an older build is kept,
+        // a removed kind a hand-edited file carried is not.
+        let mut crash = queued(None, None, unix_now());
+        crash.event.name = "tool_call".into();
+        crash.event.props =
+            serde_json::json!({"tool": "read_file", "outcome": "ok", "duration_ms": 4})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+        let text = removed
+            .iter()
+            .chain(std::iter::once(&kept))
+            .map(|record| serde_json::to_string(record).unwrap() + "\n")
+            .collect::<String>();
+        std::fs::write(tmp.path().join(QUEUE_FILE), text).unwrap();
+        std::fs::write(
+            tmp.path().join(CRASH_FILE),
+            format!("{}\n", serde_json::to_string(&crash).unwrap()),
+        )
+        .unwrap();
+        let queue = Queue::open(tmp.path(), unix_now());
+        assert_eq!(queue.items(), std::slice::from_ref(&kept));
+        // What a flush would send: only the kept kind.
+        let sent = queue.select("nan", "realm-a", true, BATCH_MAX);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].name, "app_start");
+        for name in ["turn_end", "tool_call", "attachment_added", "vision_routed"] {
+            assert!(catalogue_keys(name).is_none(), "{name} is back");
+            assert!(
+                !sent.iter().any(|event| event.name == name),
+                "{name} was sent"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spec_outside_the_catalogue_is_never_recorded() {
+        // `record` is the only door to the queue, and it takes only the
+        // catalogue's names: no call site can queue a removed kind.
+        let kept = app_start();
+        assert!(admissible(&kept));
+        for name in ["turn_end", "tool_call", "attachment_added", "vision_routed"] {
+            let spec = EventSpec {
+                name,
+                props: Map::new(),
+            };
+            assert!(!admissible(&spec), "{name} was admitted");
+        }
+        let unknown = EventSpec {
+            name: "page_view",
+            props: Map::new(),
+        };
+        assert!(!admissible(&unknown));
+        // A catalogued name with a prop it does not carry is refused too.
+        let mut extra = crash_rust("src/lib.rs", 7);
+        extra.props.insert("message".into(), "hola".into());
+        assert!(!admissible(&extra));
+        assert!(admissible(&crash_rust("src/lib.rs", 7)));
     }
 
     #[test]
@@ -2416,10 +2392,26 @@ mod tests {
     fn mock_server(statuses: Vec<u16>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
+        // Every reply carries a Location (only a 3xx makes it matter): back
+        // at this same server, so a followed redirect would be a request.
+        let location = format!("{base}/followed");
+        listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
             for status in statuses {
-                let (mut stream, _) = listener.accept().expect("accept");
+                // A missing request fails the test (join) instead of hanging it.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "no request arrived");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).expect("blocking stream");
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 8192];
                 loop {
@@ -2446,9 +2438,14 @@ mod tests {
                 seen.push(String::from_utf8_lossy(&buf).to_string());
                 // The per-account cap's shape: a 202 that dropped everything is
                 // still delivered (removed from the queue, never retried).
-                let body = r#"{"accepted":0,"duplicates":0,"dropped":3}"#;
+                // A 204 (the install endpoint) has no body.
+                let body = if status == 204 {
+                    ""
+                } else {
+                    r#"{"accepted":0,"duplicates":0,"dropped":3}"#
+                };
                 let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nretry-after: 120\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nretry-after: 120\r\nlocation: {location}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 std::io::Write::write_all(&mut stream, reply.as_bytes()).expect("write");
@@ -2589,5 +2586,516 @@ mod tests {
         ))
         .map(|a| a.disposition);
         assert_eq!(last, None);
+    }
+
+    // ---- install report (first run, no session) ------------------------------
+
+    #[test]
+    fn the_install_body_carries_only_the_four_install_fields() {
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "15.1");
+        let body = install_body(&meta);
+        let keys: HashSet<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            HashSet::from(["install_id", "app_version", "os", "arch"])
+        );
+        assert_eq!(body["install_id"], meta.install_id.as_str());
+        assert_eq!(body["app_version"], "0.2.24");
+        assert!(matches!(
+            body["os"].as_str(),
+            Some("macos" | "windows" | "linux")
+        ));
+        assert_eq!(body["arch"], meta.arch.as_str());
+    }
+
+    #[test]
+    fn the_install_is_reported_once_without_credentials() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "15.1");
+        let (base, server) = mock_server(vec![204]);
+        let first =
+            tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client(), &base));
+        assert_eq!(first.map(|a| a.disposition), Some(Disposition::Sent));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert!(request.starts_with("POST /api/desktop/install "));
+        let split = request.find("\r\n\r\n").unwrap();
+        let head = request[..split].to_ascii_lowercase();
+        assert!(!head.contains("\r\nauthorization:"), "no session token");
+        assert!(!head.contains("\r\ncookie:"), "no cookie");
+        let body: Value = serde_json::from_str(&request[split + 4..]).unwrap();
+        assert_eq!(body, install_body(&meta));
+        assert!(install_reported(tmp.path(), &meta.install_id));
+        // Later flushes and launches make no request (nothing listens on 9).
+        let again = tauri::async_runtime::block_on(report_install(
+            tmp.path(),
+            &meta,
+            &client(),
+            "http://127.0.0.1:9",
+        ));
+        assert_eq!(again, None);
+    }
+
+    #[test]
+    fn install_report_outcomes_follow_the_server_contract() {
+        // 204 = accepted or duplicate; 400/413 = invalid, never resent;
+        // 408/429/5xx = retry later; 404 (endpoint missing) = next launch.
+        for (status, want, done) in [
+            (204, Disposition::Sent, true),
+            (400, Disposition::Drop, true),
+            (413, Disposition::Drop, true),
+            // Any other status classify_status drops is NOT "invalid for
+            // good": stop for this launch, never mark it done.
+            (405, Disposition::Block, false),
+            (409, Disposition::Block, false),
+            (422, Disposition::Block, false),
+            (300, Disposition::Block, false),
+            (408, Disposition::Retry, false),
+            (429, Disposition::Retry, false),
+            (500, Disposition::Retry, false),
+            (503, Disposition::Retry, false),
+            (404, Disposition::Block, false),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let (base, server) = mock_server(vec![status]);
+            let attempt =
+                tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client(), &base));
+            server.join().unwrap();
+            assert_eq!(attempt.map(|a| a.disposition), Some(want), "{status}");
+            assert_eq!(
+                install_reported(tmp.path(), &meta.install_id),
+                done,
+                "{status}"
+            );
+            let hint = attempt.and_then(|a| a.retry_after);
+            if want == Disposition::Retry {
+                assert_eq!(hint, Some(Duration::from_secs(120)), "{status}");
+            } else {
+                assert_eq!(hint, None, "{status}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_redirected_install_report_is_not_followed_and_not_done() {
+        // The production client (never follows): a 302 must not be replayed
+        // as a GET whose 2xx would mark the report delivered. One request
+        // only (the mock serves one), blocked for this launch.
+        for status in [301, 302, 303, 307] {
+            let tmp = TempDir::new().unwrap();
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let (base, server) = mock_server(vec![status]);
+            let client = build_client().expect("client");
+            let attempt =
+                tauri::async_runtime::block_on(report_install(tmp.path(), &meta, &client, &base));
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1, "{status}");
+            assert!(requests[0].starts_with("POST /api/desktop/install "));
+            assert_eq!(
+                attempt.map(|a| a.disposition),
+                Some(Disposition::Block),
+                "{status}"
+            );
+            assert!(!install_reported(tmp.path(), &meta.install_id), "{status}");
+        }
+    }
+
+    #[test]
+    fn an_unreachable_install_endpoint_is_retried_later() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let attempt = tauri::async_runtime::block_on(report_install(
+            tmp.path(),
+            &meta,
+            &client(),
+            &format!("http://127.0.0.1:{port}"),
+        ));
+        assert_eq!(attempt.map(|a| a.disposition), Some(Disposition::Retry));
+        assert!(!install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn the_install_reported_flag_belongs_to_one_install_id() {
+        let tmp = TempDir::new().unwrap();
+        let id = load_install_id(tmp.path());
+        assert!(!install_reported(tmp.path(), &id), "first run");
+        mark_install_reported(tmp.path(), &id);
+        assert!(
+            install_reported(tmp.path(), &id),
+            "persisted across launches"
+        );
+        assert!(
+            !install_reported(tmp.path(), &uuid::Uuid::new_v4().to_string()),
+            "a new install id is reported again"
+        );
+        assert!(
+            !crate::profile::is_known_profile_id(INSTALL_KEY),
+            "its back-off/block slot never clashes with a profile"
+        );
+    }
+
+    /// The flusher's install-report slots, as on a fresh launch: the block
+    /// set and the back-off.
+    fn install_slots() -> (Mutex<HashSet<String>>, Mutex<Backoff>) {
+        (Mutex::new(HashSet::new()), Mutex::new(Backoff::default()))
+    }
+
+    /// One flush's install step (what `flush_profiles` runs after the
+    /// batches), returning whether the report is now done.
+    fn install_due(
+        dir: &Path,
+        slots: &(Mutex<HashSet<String>>, Mutex<Backoff>),
+        meta: &Meta,
+        base: Option<&str>,
+    ) -> bool {
+        tauri::async_runtime::block_on(report_install_due(
+            dir,
+            &slots.0,
+            &slots.1,
+            &client(),
+            meta,
+            base,
+        ));
+        install_reported(dir, &meta.install_id)
+    }
+
+    #[test]
+    fn the_install_report_always_goes_to_the_nan_platform() {
+        let nan = crate::device_flow::platform_base(crate::profile::NAN_ID);
+        assert!(nan.is_some());
+        assert_eq!(install_base(), nan);
+        // Never the Helmcode platform (a debug mock override serves both).
+        if std::env::var("NAN_DESKTOP_MOCK_PLATFORM").is_err() {
+            assert_ne!(
+                install_base(),
+                crate::device_flow::platform_base(crate::profile::HELMCODE_ID)
+            );
+        }
+    }
+
+    #[test]
+    fn a_throttled_install_report_backs_off() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![429]);
+        assert!(!install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert_eq!(server.join().unwrap().len(), 1);
+        let delay = |slots: &(Mutex<HashSet<String>>, Mutex<Backoff>)| {
+            slots.1.lock().unwrap().until[INSTALL_KEY].1
+        };
+        assert_eq!(delay(&slots), Duration::from_secs(120), "Retry-After");
+        // Still backing off: no request (a refused one would double it).
+        assert!(!install_due(
+            tmp.path(),
+            &slots,
+            &meta,
+            Some("http://127.0.0.1:9")
+        ));
+        assert_eq!(delay(&slots), Duration::from_secs(120));
+        assert!(!slots.0.lock().unwrap().contains(INSTALL_KEY));
+        assert!(!install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn a_missing_install_endpoint_waits_for_the_next_launch() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![404]);
+        assert!(!install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(slots.0.lock().unwrap().contains(INSTALL_KEY));
+        // Blocked: no request (a refused one would add a back-off entry).
+        assert!(!install_due(
+            tmp.path(),
+            &slots,
+            &meta,
+            Some("http://127.0.0.1:9")
+        ));
+        assert!(slots.1.lock().unwrap().until.is_empty());
+        assert!(!install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn a_delivered_install_report_is_done_for_good() {
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        assert!(
+            !install_due(tmp.path(), &slots, &meta, None),
+            "no platform: not done"
+        );
+        let (base, server) = mock_server(vec![204]);
+        assert!(install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(install_reported(tmp.path(), &meta.install_id));
+        assert!(slots.1.lock().unwrap().until.is_empty());
+        assert!(
+            install_due(tmp.path(), &slots, &meta, None),
+            "done: no request, no platform needed"
+        );
+    }
+
+    #[test]
+    fn a_blocked_install_report_never_holds_the_nan_batch() {
+        // The server links an install from the `install_id` every batch
+        // carries, so a batch that arrives before the report is linked by
+        // the next one (cloud-api `internal/telemetry/store.go`). No install
+        // outcome may hold the NaN events: an install endpoint answering 403
+        // or 500 for ever must not stall telemetry.
+        for status in [403, 500] {
+            let tmp = TempDir::new().unwrap();
+            let mut queue = Queue::open(tmp.path(), unix_now());
+            for _ in 0..2 {
+                queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
+            }
+            let queue = Mutex::new(queue);
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let slots = install_slots();
+            let (base, server) = mock_server(vec![202, status]);
+            let realm = |id: &str| (id == "nan").then(|| "realm-a".to_string());
+            let platform = |_: &str| Some(base.clone());
+            let token = |id: &str| Some(format!("jwt-{id}"));
+            tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+                dir: tmp.path(),
+                queue: &queue,
+                blocked: &slots.0,
+                backoff: &slots.1,
+                client: &client(),
+                meta: &meta,
+                active: Some("nan"),
+                install_base: Some(base.clone()),
+                realm: &realm,
+                platform: &platform,
+                token: &token,
+            }));
+            assert_eq!(
+                queue.lock().unwrap().len(),
+                0,
+                "{status}: the NaN batch is sent anyway"
+            );
+            assert!(!install_reported(tmp.path(), &meta.install_id));
+            if status == 500 {
+                assert!(
+                    slots.1.lock().unwrap().until.contains_key(INSTALL_KEY),
+                    "{status}: backs off to a later flush"
+                );
+            } else {
+                assert!(
+                    slots.0.lock().unwrap().contains(INSTALL_KEY),
+                    "{status}: waits for the next launch"
+                );
+            }
+            let requests = server.join().unwrap();
+            let paths: Vec<&str> = requests
+                .iter()
+                .map(|r| r.split(' ').nth(1).unwrap())
+                .collect();
+            assert_eq!(
+                paths,
+                ["/api/desktop/telemetry", "/api/desktop/install"],
+                "{status}: batch first, report last"
+            );
+            assert!(requests[0].contains("jwt-nan"));
+            // A later start retries the report (fresh block set and
+            // back-off, as a new process has).
+            let later = install_slots();
+            let (later_base, later_server) = mock_server(vec![204]);
+            let later_platform = |_: &str| Some(later_base.clone());
+            tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+                dir: tmp.path(),
+                queue: &queue,
+                blocked: &later.0,
+                backoff: &later.1,
+                client: &client(),
+                meta: &meta,
+                active: Some("nan"),
+                install_base: Some(later_base.clone()),
+                realm: &realm,
+                platform: &later_platform,
+                token: &token,
+            }));
+            assert!(
+                install_reported(tmp.path(), &meta.install_id),
+                "{status}: retried on the next start"
+            );
+            assert_eq!(later_server.join().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_whole_flush_sends_every_profile_then_reports_the_install() {
+        let tmp = TempDir::new().unwrap();
+        let mut queue = Queue::open(tmp.path(), unix_now());
+        for _ in 0..2 {
+            queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
+        }
+        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
+        let queue = Mutex::new(queue);
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        // One flush with the install still due: the NaN batch, Helmcode's,
+        // then the install report.
+        let (base, server) = mock_server(vec![202, 202, 204]);
+        let realm = |id: &str| match id {
+            "nan" => Some("realm-a".to_string()),
+            "helmcode" => Some("realm-h".to_string()),
+            _ => None,
+        };
+        let platform = |_: &str| Some(base.clone());
+        let token = |id: &str| Some(format!("jwt-{id}"));
+        tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+            dir: tmp.path(),
+            queue: &queue,
+            blocked: &slots.0,
+            backoff: &slots.1,
+            client: &client(),
+            meta: &meta,
+            active: Some("nan"),
+            install_base: Some(base.clone()),
+            realm: &realm,
+            platform: &platform,
+            token: &token,
+        }));
+        assert_eq!(queue.lock().unwrap().len(), 0, "both profiles sent");
+        let requests = server.join().unwrap();
+        let paths: Vec<&str> = requests
+            .iter()
+            .map(|r| r.split(' ').nth(1).unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/api/desktop/telemetry",
+                "/api/desktop/telemetry",
+                "/api/desktop/install",
+            ],
+            "a slow install endpoint cannot starve a batch"
+        );
+        assert!(requests[0].contains("jwt-nan"));
+        assert!(requests[1].contains("jwt-helmcode"));
+        let nan = &requests[0];
+        let body: Value = serde_json::from_str(&nan[nan.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(
+            body["install_id"],
+            meta.install_id.as_str(),
+            "links the install"
+        );
+        assert_eq!(body["events"].as_array().unwrap().len(), 2);
+        assert!(install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn the_install_report_backs_off_until_delivered_then_clears_it() {
+        // Only the install step (the batches before it are covered by
+        // `a_whole_flush_...`): 429 and 500 back off, a 204 is done and
+        // clears the slot. One mock server answers in arrival order.
+        let tmp = TempDir::new().unwrap();
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![429, 500, 204]);
+        for status in [429, 500] {
+            assert!(
+                !install_due(tmp.path(), &slots, &meta, Some(&base)),
+                "{status}"
+            );
+            assert!(slots.1.lock().unwrap().until.contains_key(INSTALL_KEY));
+            // The next flush, still backing off: no request.
+            assert!(!install_due(tmp.path(), &slots, &meta, Some(&base)));
+            // The back-off elapses (its delay is kept, as in production).
+            if let Some((at, _)) = slots.1.lock().unwrap().until.get_mut(INSTALL_KEY) {
+                *at = Instant::now();
+            }
+        }
+        // Delivered after the failures: done, and the back-off is cleared.
+        assert!(install_due(tmp.path(), &slots, &meta, Some(&base)));
+        assert!(slots.1.lock().unwrap().until.is_empty());
+        let paths: Vec<String> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|r| r.split(' ').nth(1).unwrap().to_string())
+            .collect();
+        assert_eq!(paths, ["/api/desktop/install"; 3]);
+    }
+
+    #[test]
+    fn the_install_is_reported_before_anyone_signs_in() {
+        // Nobody signed in (no realm for any profile), nothing queued: the
+        // install report still goes out, once, to the install base.
+        let tmp = TempDir::new().unwrap();
+        let queue = Mutex::new(Queue::open(tmp.path(), unix_now()));
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (base, server) = mock_server(vec![204]);
+        let realm = |_: &str| None;
+        let platform = |_: &str| None;
+        let token = |_: &str| None;
+        tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+            dir: tmp.path(),
+            queue: &queue,
+            blocked: &slots.0,
+            backoff: &slots.1,
+            client: &client(),
+            meta: &meta,
+            active: None,
+            install_base: Some(base),
+            realm: &realm,
+            platform: &platform,
+            token: &token,
+        }));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /api/desktop/install "));
+        assert!(install_reported(tmp.path(), &meta.install_id));
+    }
+
+    #[test]
+    fn the_install_goes_to_the_install_base_when_only_helmcode_is_signed_in() {
+        let tmp = TempDir::new().unwrap();
+        let mut queue = Queue::open(tmp.path(), unix_now());
+        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
+        let queue = Mutex::new(queue);
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        let (nan_base, nan_server) = mock_server(vec![204]);
+        let (helmcode_base, helmcode_server) = mock_server(vec![202]);
+        let realm = |id: &str| (id == "helmcode").then(|| "realm-h".to_string());
+        let platform = |_: &str| Some(helmcode_base.clone());
+        let token = |id: &str| Some(format!("jwt-{id}"));
+        tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+            dir: tmp.path(),
+            queue: &queue,
+            blocked: &slots.0,
+            backoff: &slots.1,
+            client: &client(),
+            meta: &meta,
+            active: Some("helmcode"),
+            install_base: Some(nan_base),
+            realm: &realm,
+            platform: &platform,
+            token: &token,
+        }));
+        let installs = nan_server.join().unwrap();
+        assert_eq!(installs.len(), 1);
+        assert!(installs[0].starts_with("POST /api/desktop/install "));
+        let batches = helmcode_server.join().unwrap();
+        assert_eq!(batches.len(), 1, "only the Helmcode batch, no install");
+        assert!(batches[0].starts_with("POST /api/desktop/telemetry "));
+        assert!(batches[0].contains("jwt-helmcode"));
+        assert!(install_reported(tmp.path(), &meta.install_id));
     }
 }
