@@ -1187,7 +1187,9 @@ function ChatShell({
   const attachAppendRef = useRef(attach.append);
   attachAppendRef.current = attach.append;
 
-  const refreshConversations = useCallback(async (): Promise<ConversationView[]> => {
+  // `null` = the list could not be read (the sidebar stays as-is); an empty
+  // array is a real answer.
+  const refreshConversations = useCallback(async (): Promise<ConversationView[] | null> => {
     const profileId = activeProfileRef.current;
     if (!profileId) return [];
     try {
@@ -1195,7 +1197,7 @@ function ChatShell({
       setConversations(list);
       return list;
     } catch {
-      return []; // the sidebar stays as-is on a transient failure
+      return null; // the sidebar stays as-is on a transient failure
     }
   }, []);
 
@@ -1213,6 +1215,47 @@ function ChatShell({
     } catch {
       if (isCurrent()) setMessages([]);
     }
+  }, []);
+
+  // The draft helpers below are recreated whenever the drafts change; the
+  // cleanup must stay stable (it rides the memory sync's dependency chain,
+  // which a refresh effect depends on).
+  const forgetHelpers = useRef({ discardDraft, selectDraft });
+  forgetHelpers.current = { discardDraft, selectDraft };
+
+  // A conversation that no longer exists on this device (deleted here, or on
+  // another device and reported by the account) loses every piece of UI
+  // state tied to it: the open chat, its draft, its queued messages, its
+  // tray and its panes. Nothing is ever written into an id that is gone.
+  const forgetConversation = useCallback((conversationId: number): void => {
+    if (activeConvRef.current === conversationId) {
+      forgetHelpers.current.selectDraft(null);
+      setMessages([]);
+    }
+    dispatchApproval({ type: "clearConversation", conversationId });
+    // Its queued and pending files are discarded with it; a send in flight
+    // for it never brings its queue back.
+    deletedConvsRef.current.add(conversationId);
+    const draftKey = forgetHelpers.current.discardDraft(conversationId);
+    clearImageFailure(conversationId);
+    if (draftKey) attach.discardFor(draftKey);
+    for (const item of queueOf(queuesRef.current, conversationId).items) {
+      for (const file of item.attachments ?? []) void discardAttachment(file.id).catch(() => {});
+      if (item.exportFix) exportFixDropped(item.exportFix, "deleted");
+    }
+    setQueues((prev) => dropQueue(prev, conversationId));
+    setSelections((prev) => {
+      const next = { ...prev };
+      delete next[String(conversationId)];
+      return next;
+    });
+    setPreviews((prev) => {
+      const next = new Map(prev);
+      next.delete(conversationId);
+      return next;
+    });
+    setImageModes((prev) => withoutKey(prev, conversationId));
+    setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
   }, []);
 
   // A wake-up turn (the core resumed the chat for a subagent's result)
@@ -1303,10 +1346,21 @@ function ChatShell({
   }, [settleSkillTurn]);
 
   const refreshMemory = useCallback(async (): Promise<void> => {
-    await refreshConversations();
+    const profileId = activeProfileRef.current;
+    const before = conversationsRef.current;
+    const list = await refreshConversations();
+    // Unreadable (the sidebar keeps its copy) or another account now: no
+    // conversation can be called gone.
+    if (!list || activeProfileRef.current !== profileId) return;
+    const listed = new Set(list.map((conversation) => conversation.id));
+    for (const conversation of before) {
+      // Deleted on another device (the account reported it): it goes from
+      // here too, open or not, so nothing is written into a gone id.
+      if (!listed.has(conversation.id)) forgetConversation(conversation.id);
+    }
     const current = activeConvRef.current;
-    if (current !== null) await loadMessages(current);
-  }, [refreshConversations, loadMessages]);
+    if (current !== null && listed.has(current)) await loadMessages(current);
+  }, [refreshConversations, loadMessages, forgetConversation]);
 
   // Account memory: reconcile with the account in the background. Silent
   // by design: any failure keeps the local copy; nothing is ever shown.
@@ -1324,7 +1378,7 @@ function ChatShell({
   // Boot: conversations, most recent conversation open, then sync.
   useEffect(() => {
     void refreshConversations().then((list) => {
-      if (list.length > 0) {
+      if (list && list.length > 0) {
         adoptDraft(list[0].id);
         void loadMessages(list[0].id);
       }
@@ -1810,34 +1864,7 @@ function ChatShell({
       } catch {
         return; // keep the list untouched on failure
       }
-      if (activeConvRef.current === conversationId) {
-        selectDraft(null);
-        setMessages([]);
-      }
-      dispatchApproval({ type: "clearConversation", conversationId });
-      // Its queued and pending files are discarded with it; a send in
-      // flight for it never brings its queue back.
-      deletedConvsRef.current.add(conversationId);
-      const draftKey = discardDraft(conversationId);
-      clearImageFailure(conversationId);
-      if (draftKey) attach.discardFor(draftKey);
-      for (const item of queueOf(queuesRef.current, conversationId).items) {
-        for (const file of item.attachments ?? []) void discardAttachment(file.id).catch(() => {});
-        if (item.exportFix) exportFixDropped(item.exportFix, "deleted");
-      }
-      setQueues((prev) => dropQueue(prev, conversationId));
-      setSelections((prev) => {
-        const next = { ...prev };
-        delete next[String(conversationId)];
-        return next;
-      });
-      setPreviews((prev) => {
-        const next = new Map(prev);
-        next.delete(conversationId);
-        return next;
-      });
-      setImageModes((prev) => withoutKey(prev, conversationId));
-      setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
+      forgetConversation(conversationId);
       await refreshConversations();
       // Round 17 review (U4): the deleted row (and the menu that had focus)
       // is gone; focus lands on "New chat", a stable control at the top of
@@ -1845,7 +1872,7 @@ function ChatShell({
       newChatBtnRef.current?.focus();
       void syncMemory();
     },
-    [refreshConversations, syncMemory, discardDraft, selectDraft],
+    [refreshConversations, syncMemory, forgetConversation],
   );
 
   // Deletion is permanent: the chat a confirmation dialog is asking about.

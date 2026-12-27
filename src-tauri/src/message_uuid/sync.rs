@@ -45,10 +45,19 @@ pub(crate) fn reuse_prefix(
 const MAX_ACK_BYTES: usize = 4096;
 
 pub(super) async fn read_bounded(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, MemoryError> {
     classify_status(response.status().as_u16())?;
+    read_capped(response, limit).await
+}
+
+/// Read at most `limit` bytes without judging the status: the caller reads
+/// the body of a refusal (a 413 says which limit it hit).
+async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, MemoryError> {
     if let Some(length) = response.headers().get(reqwest::header::CONTENT_LENGTH)
         && length
             .to_str()
@@ -83,28 +92,47 @@ pub(crate) async fn check_upsert(
     profile_id: &str,
     response: reqwest::Response,
     sent: usize,
-) -> Result<(), MemoryError> {
+) -> Result<Vec<String>, MemoryError> {
     #[derive(Deserialize)]
     struct Counts {
         accepted: usize,
         skipped: Option<usize>,
         evicted: Option<usize>,
+        #[serde(default)]
+        deleted: Vec<String>,
     }
 
-    let body = read_bounded(response, MAX_ACK_BYTES).await?;
+    let status = response.status().as_u16();
+    // The write rate limit: this cycle stops, nothing is lost.
+    if status == 429 {
+        return Err(MemoryError::Throttled);
+    }
+    let body = read_capped(response, MAX_ACK_BYTES).await?;
+    if status == 413 {
+        let text = String::from_utf8_lossy(&body);
+        return Err(if text.contains("memory_quota_exceeded") {
+            MemoryError::QuotaExceeded
+        } else {
+            MemoryError::TooLarge
+        });
+    }
+    classify_status(status)?;
     let counts: Counts = serde_json::from_slice(&body).map_err(|_| MemoryError::Unavailable)?;
     if profile_id != profile::HELMCODE_ID && (counts.skipped.is_none() || counts.evicted.is_none())
     {
         return Err(MemoryError::Unavailable);
     }
-    // A partial acknowledgement identifies no individual conversations.
-    if counts.accepted != sent
-        || counts.skipped.is_some_and(|n| n != 0)
+    // A tombstoned conversation is never written: the server leaves it out
+    // of `accepted` (and counts it in `skipped`) and lists it in `deleted`.
+    let refused = counts.deleted.len();
+    if counts.accepted.saturating_add(refused) != sent
+        || counts.skipped.is_some_and(|n| n != refused)
         || counts.evicted.is_some_and(|n| n != 0)
     {
+        // A partial acknowledgement identifies no individual conversations.
         return Err(MemoryError::Incomplete);
     }
-    Ok(())
+    Ok(counts.deleted)
 }
 
 /// A mode selection increments the revision under the same lock used

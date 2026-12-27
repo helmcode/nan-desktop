@@ -118,14 +118,24 @@ switch to **Solo en este dispositivo**.
   You see no error, and you are never signed out because of it.
 
 Under the hood: `src-tauri/src/memory.rs` defines a `MemoryBackend`
-abstraction with `RemoteMemory` (`GET` / `PUT
-{platform}/api/memory/conversations`, `DELETE
-{platform}/api/memory/conversations/{id}`, Bearer = sign-in session from the
-OS keychain, never sent to the app window) and `LocalMemory` (SQLite). Each
-device has a random device id stored in `memory.json` in the app data folder,
-together with the chosen mode. Commands: `memory_settings_get`,
-`memory_set_mode`, `memory_sync` (always `Ok`; returns whether the list
-changed).
+abstraction with `RemoteMemory` (`GET
+{platform}/api/memory/conversations?limit=100[&cursor=…][&deleted=1]` /
+`PUT {platform}/api/memory/conversations`,
+`DELETE {platform}/api/memory/conversations/{id}`, Bearer = sign-in session
+from the OS keychain, never sent to the app window) and `LocalMemory`
+(SQLite). The first request of every sync asks for the account's tombstones
+(`deleted=1`); a listing reply may carry `deleted` (ids the account no
+longer has) and a `PUT` reply lists the ids it refused because they are
+tombstoned (those are never written and the local copy goes: the deletion
+wins). The pull follows `next_cursor` page by page and keeps the last
+boundary that merged completely in `chat.db` (`memory_pull_cursors`), so a
+deleted or replaced database starts over; a boundary is never advanced past
+a conversation a streaming reply kept out of the merge. The push splits the
+dirty set into bodies under 2 MiB and marks each batch synced as it
+succeeds. Each device has a random device id stored in `memory.json` in the
+app data folder, together with the chosen mode. Commands:
+`memory_settings_get`, `memory_set_mode`, `memory_sync` (always `Ok`;
+returns whether the conversation list changed).
 
 ## Chat attachments and vision routing
 
@@ -221,8 +231,12 @@ so a routed image task does not continue blind on the text-only model.
 description). Every row has a persistent UUID, unique within the
 conversation. Local edits replace the SQLite row while retaining the UUID.
 A pull updates matching UUIDs in place so links to local row IDs survive.
-It orders text rows by their position in the snapshot. Local images
-follow the nearest preceding message that survives the pull. A local
+It orders text rows by their position in the snapshot. A local image (or
+any other device-local row) belongs to the message in front of it: it
+stays, in its position, while that message survives the pull, and it goes
+with it when the other device removed that message (an edit dropping the
+tail takes the images of the dropped replies; their files follow the
+kept-media rules). A local
 child report survives when its originating prompt and replies through
 the parent reply still match in order, even if the report arrived later.
 NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
@@ -246,11 +260,21 @@ merges new data refreshes the sidebar and the open chat.
 Uploads and deletions start under the same lock that publishes a mode
 change. Switching to Local cancels prepared writes before dispatch and
 keeps pending deletions for a later sync. In-flight writes can finish.
-Acknowledgements are limited to 4 KiB. Both profiles require
-`accepted` to equal the batch size. NaN also requires `skipped` and
-`evicted`. Enterprise may omit both. Either counter, when present, must
-be zero. A partial acknowledgement keeps the batch pending and the UI
-still receives changes from the pull.
+The dirty set goes up in bodies of at most 1.9 MiB of real serialized
+JSON and 200 conversations; each batch is marked synced as it succeeds.
+A `413 payload_too_large` is halved and retried down to a single
+conversation, which is skipped (and stays dirty); `413
+memory_quota_exceeded` and `429` stop the uploads of this cycle only, and
+the pending deletions still go out. Acknowledgements are limited to
+4 KiB. Both profiles require
+`accepted` plus the refused (tombstoned) ids to equal the batch size. NaN
+also requires `skipped` (the refused ids) and `evicted`. Enterprise may
+omit both. `evicted` must be zero: an eviction is not a deletion. A
+partial acknowledgement keeps the batch pending and the UI
+still receives changes from the pull. Deletions the account reports are
+applied here only when the choice is account memory, through the same
+cleanup a user deletion runs (minus the tombstone) and never to a
+conversation that was not uploaded once or has a reply streaming.
 
 **Older attachments** (`src-tauri/src/compaction/`). Each conversation
 stores a boundary message id (`attachment_trim`). In user messages before

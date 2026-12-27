@@ -14,13 +14,30 @@ pub(super) fn test_gate() -> SyncGate<'static, impl Fn() -> bool> {
     }
 }
 
+/// One pull: the cursor sent (`None` = from the beginning) and whether the
+/// account's tombstones were asked for.
+pub(super) type PullCall = (Option<String>, bool);
+
 /// In-memory backend recording calls; `fail` makes every call unavailable.
 #[derive(Clone, Default)]
 pub(super) struct FakeRemote {
     pub(super) records: Arc<Mutex<Vec<ConversationRecord>>>,
     pub(super) deleted: Arc<Mutex<Vec<String>>>,
     pub(super) puts: Arc<Mutex<Vec<Vec<ConversationRecord>>>>,
+    /// Scripted pages, served in order before the stored records.
+    pub(super) pages: Arc<Mutex<std::collections::VecDeque<RemotePage>>>,
+    /// What the account answers as deleted (on `deleted=1` pulls and on a
+    /// PUT that carries those ids).
+    pub(super) tombstones: Arc<Mutex<Vec<String>>>,
+    pub(super) lists: Arc<Mutex<Vec<PullCall>>>,
     pub(super) put_reply: Option<&'static str>,
+    /// Real serialized size of each PUT body attempted.
+    pub(super) put_bodies: Arc<Mutex<Vec<usize>>>,
+    /// Answer for each PUT in order (`None` = the normal success); a missing
+    /// entry is a success too.
+    pub(super) put_script: Arc<Mutex<std::collections::VecDeque<Option<MemoryError>>>>,
+    /// Answer for each DELETE in order.
+    pub(super) delete_script: Arc<Mutex<std::collections::VecDeque<Option<MemoryError>>>>,
     pub(super) pause_put: Option<Arc<tokio::sync::Notify>>,
     pub(super) pause_list: Option<Arc<tokio::sync::Notify>>,
     pub(super) list_reply: Option<&'static str>,
@@ -32,15 +49,32 @@ pub(super) struct FakeRemote {
 }
 
 impl MemoryBackend for FakeRemote {
-    async fn list(&self, profile: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
+    async fn list_page(
+        &self,
+        profile: &str,
+        cursor: Option<&str>,
+        deleted: bool,
+    ) -> Result<RemotePage, MemoryError> {
         if self.fail {
             return Err(MemoryError::Unavailable);
         }
+        self.lists
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .push((cursor.map(str::to_string), deleted));
         if let Some(resume) = &self.pause_list {
             resume.notified().await;
         }
+        if let Some(page) = self
+            .pages
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .pop_front()
+        {
+            return Ok(page);
+        }
         if let Some(body) = self.list_reply {
-            return parse_list_body(profile, body);
+            return super::parse_list_page(profile, body);
         }
         if let Some(reply) = &self.list_response {
             let response = reply
@@ -48,20 +82,29 @@ impl MemoryBackend for FakeRemote {
                 .map_err(|_| MemoryError::Unavailable)?
                 .take()
                 .ok_or(MemoryError::Unavailable)?;
-            return read_list(profile, response).await;
+            return read_list_page(profile, response).await;
         }
-        Ok(self
-            .records
-            .lock()
-            .map_err(|_| MemoryError::Unavailable)?
-            .clone())
+        let mut page = RemotePage::single(
+            self.records
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .clone(),
+        );
+        if deleted {
+            page.deleted = self
+                .tombstones
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .clone();
+        }
+        Ok(page)
     }
     async fn upsert(
         &self,
         profile: &str,
         records: &[ConversationRecord],
         gate: &SyncGate<'_, impl Fn() -> bool>,
-    ) -> Result<(), MemoryError> {
+    ) -> Result<Vec<String>, MemoryError> {
         if self.fail {
             return Err(MemoryError::Unavailable);
         }
@@ -79,6 +122,19 @@ impl MemoryBackend for FakeRemote {
         if first && let Some(resume) = &self.pause_put {
             resume.notified().await;
         }
+        self.put_bodies
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .push(upsert_body("device", records).to_string().len());
+        if let Some(err) = self
+            .put_script
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .pop_front()
+            .flatten()
+        {
+            return Err(err);
+        }
         if let Some(declared) = self.oversized {
             let response = oversized_reply(declared)?;
             return check_upsert(profile, response, records.len()).await;
@@ -88,11 +144,22 @@ impl MemoryBackend for FakeRemote {
             return check_upsert(profile, response.into(), records.len()).await;
         }
         let mut stored = self.records.lock().map_err(|_| MemoryError::Unavailable)?;
+        let refused: Vec<String> = self
+            .tombstones
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .clone();
         for record in records {
+            if refused.contains(&record.id) {
+                continue;
+            }
             stored.retain(|r| r.id != record.id);
             stored.push(record.clone());
         }
-        Ok(())
+        Ok(refused
+            .into_iter()
+            .filter(|id| records.iter().any(|r| &r.id == id))
+            .collect())
     }
     async fn delete(
         &self,
@@ -105,6 +172,15 @@ impl MemoryBackend for FakeRemote {
         }
         if let Some(resume) = &self.pause_delete {
             resume.notified().await;
+        }
+        if let Some(err) = self
+            .delete_script
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .pop_front()
+            .flatten()
+        {
+            return Err(err);
         }
         gate.dispatch(async {
             self.deleted

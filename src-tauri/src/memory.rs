@@ -17,6 +17,17 @@
 //! mode migrates once in the right direction (local → remote uploads,
 //! remote → local downloads).
 //!
+//! The pull reads one page at a time (`limit=100`, following `next_cursor`)
+//! and merges each page before asking for the next one. The last page
+//! boundary that merged completely is kept in `chat.db`
+//! (`memory_pull_cursors`), so later syncs are incremental; a boundary is
+//! never advanced past a conversation that was skipped because a reply was
+//! streaming, and the cursor dies with the database it describes. The push
+//! splits the dirty set into PUT bodies under the 2 MiB the API accepts and
+//! marks each batch synced as it succeeds. Remote tombstones (the `deleted`
+//! list of a pull or of a PUT reply) remove the conversation here, in
+//! remote mode only, through the same cleanup a user deletion runs.
+//!
 //! Silent degradation: the user never configures or sees anything. If the
 //! platform is unreachable, times out, has no memory API yet (404), or
 //! rejects the session, the profile is marked unavailable for the rest of
@@ -34,9 +45,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::chat_store::{self, MessageRecord};
+use crate::message_uuid::history::read_list_page;
 #[cfg(test)]
-pub(crate) use crate::message_uuid::history::parse_list_body;
-use crate::message_uuid::history::read_list;
+pub(crate) use crate::message_uuid::history::{parse_list_body, parse_list_page};
 use crate::message_uuid::sync::{MemoryModeResult, SyncGate, check_upsert, reuse_prefix};
 use crate::profile;
 
@@ -52,6 +63,20 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub const API_PATH: &str = "/api/memory/conversations";
 /// Longest accepted remote conversation id.
 const MAX_REMOTE_ID_LEN: usize = 128;
+/// Conversations one pull asks for per page (the API's maximum).
+pub const PAGE_LIMIT: usize = 100;
+/// Pages one pull reads at most. A NaN member holds at most 50 MiB and a
+/// page stops at 8 MiB, so a full account needs about seven pages; sixteen
+/// leaves room for JSON overhead and stays under the API's 30-request burst.
+const MAX_PAGES: usize = 16;
+/// Longest cursor accepted from the server.
+const MAX_CURSOR_LEN: usize = 512;
+/// Real serialized bytes one PUT body may carry. Both platforms cap the
+/// body at 2 MiB; the margin covers the envelope and any escaping the
+/// server counts differently.
+const MAX_BATCH_BYTES: usize = 1_900_000;
+/// Conversations per PUT (an account holds at most 200).
+const MAX_BATCH_CONVERSATIONS: usize = 200;
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -161,12 +186,54 @@ pub enum MemoryError {
     /// The account memory is not usable right now (network, timeout, no
     /// session, 401/403/404/5xx, malformed reply) — fall back to local.
     Unavailable,
-    /// The batch was only partly acknowledged. Reconcile again next sync.
+    /// The batch was only partly acknowledged, or the cycle stopped early
+    /// (rate limit, full account): reconcile again next sync.
     Incomplete,
     /// A settings or account change invalidated queued work.
     Cancelled,
+    /// The write rate limit answered 429: stop this cycle, keep the rest
+    /// dirty. The profile stays available.
+    Throttled,
+    /// 413 `payload_too_large`: this body is over the limit; split it.
+    TooLarge,
+    /// 413 `memory_quota_exceeded`: the account is full. Stop uploading
+    /// this cycle; pulls and deletions still run.
+    QuotaExceeded,
+    /// A 400 to a stored pull cursor: the boundary is no longer valid.
+    BadCursor,
     /// A local store failure (the message is kept for `Debug` in tests).
     Local(#[allow(dead_code)] String),
+}
+
+/// One page of the account listing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemotePage {
+    pub records: Vec<ConversationRecord>,
+    /// Conversations the account no longer has (tombstones), newest first.
+    pub deleted: Vec<String>,
+    /// Opaque boundary of this page, `None` on the last one.
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+impl RemotePage {
+    /// Everything in one page (the local store, and servers without
+    /// pagination).
+    pub fn single(records: Vec<ConversationRecord>) -> Self {
+        RemotePage {
+            records,
+            ..RemotePage::default()
+        }
+    }
+}
+
+/// What merging one page did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MergeOutcome {
+    pub changed: bool,
+    /// Remote ids left untouched because a reply is streaming locally. The
+    /// pull must not move its cursor past them.
+    pub deferred: Vec<String>,
 }
 
 impl From<rusqlite::Error> for MemoryError {
@@ -180,13 +247,23 @@ impl From<rusqlite::Error> for MemoryError {
 /// the concrete impls.
 #[allow(async_fn_in_trait)]
 pub trait MemoryBackend {
-    async fn list(&self, profile_id: &str) -> Result<Vec<ConversationRecord>, MemoryError>;
+    /// One page of the listing: `cursor` is `None` for the first page and
+    /// `deleted` asks for the caller's tombstones (only the first request of
+    /// a sync needs them).
+    async fn list_page(
+        &self,
+        profile_id: &str,
+        cursor: Option<&str>,
+        deleted: bool,
+    ) -> Result<RemotePage, MemoryError>;
+    /// Upload one body. The reply carries the ids the account refuses
+    /// because they are tombstoned; those are never written.
     async fn upsert(
         &self,
         profile_id: &str,
         records: &[ConversationRecord],
         gate: &SyncGate<'_, impl Fn() -> bool>,
-    ) -> Result<(), MemoryError>;
+    ) -> Result<Vec<String>, MemoryError>;
     async fn delete(
         &self,
         profile_id: &str,
@@ -224,9 +301,14 @@ impl LocalMemory {
         export_records(&conn, profile_id, &self.device_id, true)
     }
 
-    pub fn mark_synced(&self, uploaded: &[(i64, ConversationRecord)]) -> Result<(), MemoryError> {
+    /// Record one uploaded batch as synced. `ids` and `records` line up.
+    pub fn mark_synced(
+        &self,
+        ids: &[i64],
+        records: &[ConversationRecord],
+    ) -> Result<(), MemoryError> {
         let conn = self.open()?;
-        for (id, record) in uploaded {
+        for (id, record) in ids.iter().zip(records) {
             chat_store::mark_synced(&conn, *id, &record.updated_at)?;
         }
         Ok(())
@@ -247,18 +329,77 @@ impl LocalMemory {
         profile_id: &str,
         records: &[ConversationRecord],
     ) -> Result<bool, MemoryError> {
+        Ok(self.merge_page(profile_id, records)?.changed)
+    }
+
+    /// Merge one page, reporting the conversations a streaming reply kept
+    /// out of it (the caller must not advance its cursor past them).
+    pub fn merge_page(
+        &self,
+        profile_id: &str,
+        records: &[ConversationRecord],
+    ) -> Result<MergeOutcome, MemoryError> {
         let conn = self.open()?;
-        merge_records(&conn, profile_id, records)
+        merge_page(&conn, profile_id, records)
+    }
+
+    /// Where the last complete pull stopped, if anywhere.
+    pub fn cursor(&self, profile_id: &str) -> Result<Option<String>, MemoryError> {
+        Ok(chat_store::pull_cursor(&self.open()?, profile_id)?)
+    }
+
+    pub fn set_cursor(&self, profile_id: &str, cursor: &str) -> Result<(), MemoryError> {
+        Ok(chat_store::set_pull_cursor(
+            &self.open()?,
+            profile_id,
+            cursor,
+        )?)
+    }
+
+    pub fn clear_cursor(&self, profile_id: &str) -> Result<(), MemoryError> {
+        Ok(chat_store::clear_pull_cursor(&self.open()?, profile_id)?)
+    }
+
+    /// Apply the account's tombstones: conversations of this profile that
+    /// were uploaded once and are not streaming are deleted here. Returns
+    /// whether the store changed and the local ids that went.
+    pub fn remove_remote(
+        &self,
+        profile_id: &str,
+        remote_ids: &[String],
+    ) -> Result<(bool, Vec<i64>), MemoryError> {
+        if remote_ids.is_empty() {
+            return Ok((false, Vec::new()));
+        }
+        let conn = self.open()?;
+        let mut removed = Vec::new();
+        for remote_id in remote_ids {
+            if !is_valid_remote_id(remote_id) {
+                continue;
+            }
+            if let Some(id) = chat_store::delete_remote_conversation(&conn, profile_id, remote_id)?
+            {
+                removed.push(id);
+            }
+        }
+        Ok((!removed.is_empty(), removed))
     }
 }
 
 impl MemoryBackend for LocalMemory {
-    async fn list(&self, profile_id: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
+    async fn list_page(
+        &self,
+        profile_id: &str,
+        _cursor: Option<&str>,
+        _deleted: bool,
+    ) -> Result<RemotePage, MemoryError> {
         let conn = self.open()?;
-        Ok(export_records(&conn, profile_id, &self.device_id, false)?
-            .into_iter()
-            .map(|(_, record)| record)
-            .collect())
+        Ok(RemotePage::single(
+            export_records(&conn, profile_id, &self.device_id, false)?
+                .into_iter()
+                .map(|(_, record)| record)
+                .collect(),
+        ))
     }
 
     async fn upsert(
@@ -266,9 +407,9 @@ impl MemoryBackend for LocalMemory {
         profile_id: &str,
         records: &[ConversationRecord],
         gate: &SyncGate<'_, impl Fn() -> bool>,
-    ) -> Result<(), MemoryError> {
+    ) -> Result<Vec<String>, MemoryError> {
         let _guard = gate.enter()?;
-        self.merge(profile_id, records).map(|_| ())
+        self.merge(profile_id, records).map(|_| Vec::new())
     }
 
     async fn delete(
@@ -348,11 +489,23 @@ fn valid_messages(record: &ConversationRecord) -> bool {
 ///   to the model as trusted context).
 ///
 /// Returns whether the local store changed.
+#[cfg(test)]
 pub fn merge_records(
     conn: &rusqlite::Connection,
     profile_id: &str,
     records: &[ConversationRecord],
 ) -> Result<bool, MemoryError> {
+    Ok(merge_page(conn, profile_id, records)?.changed)
+}
+
+/// Merge a page of remote records; unlike `merge_records` it also gets the
+/// records a streaming reply keeps out (the pull must not move its cursor
+/// past them).
+pub fn merge_page(
+    conn: &rusqlite::Connection,
+    profile_id: &str,
+    records: &[ConversationRecord],
+) -> Result<MergeOutcome, MemoryError> {
     let locals: HashMap<String, chat_store::SyncConversation> =
         chat_store::list_sync_conversations(conn, profile_id)?
             .into_iter()
@@ -364,6 +517,7 @@ pub fn merge_records(
         .into_iter()
         .collect();
     let mut changed = false;
+    let mut deferred = Vec::new();
     for record in records {
         if !is_valid_remote_id(&record.id)
             || tombstones.contains(&record.id)
@@ -381,6 +535,7 @@ pub fn merge_records(
         let local_id = match locals.get(&record.id) {
             Some(local) => {
                 if local.has_in_progress {
+                    deferred.push(record.id.clone());
                     continue;
                 }
                 if updated_at <= local.updated_at {
@@ -433,7 +588,7 @@ pub fn merge_records(
         )?;
         changed = true;
     }
-    Ok(changed)
+    Ok(MergeOutcome { changed, deferred })
 }
 
 // ---- remote -----------------------------------------------------------------
@@ -499,18 +654,62 @@ impl RemoteMemory {
     fn url(&self) -> String {
         format!("{}{API_PATH}", self.base)
     }
+
+    /// The listing URL of one page. Values are percent-encoded the way a
+    /// form-encoded query expects (the cursor is opaque: any byte may be in
+    /// it).
+    fn list_url(&self, cursor: Option<&str>, deleted: bool) -> String {
+        let mut url = format!("{}?limit={PAGE_LIMIT}", self.url());
+        if let Some(cursor) = cursor {
+            url.push_str("&cursor=");
+            url.push_str(&encode_query(cursor));
+        }
+        if deleted {
+            url.push_str("&deleted=1");
+        }
+        url
+    }
+}
+
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 impl MemoryBackend for RemoteMemory {
-    async fn list(&self, profile_id: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
+    async fn list_page(
+        &self,
+        profile_id: &str,
+        cursor: Option<&str>,
+        deleted: bool,
+    ) -> Result<RemotePage, MemoryError> {
         let response = self
             .client
-            .get(self.url())
+            .get(self.list_url(cursor, deleted))
             .bearer_auth(&self.session_token)
             .send()
             .await
             .map_err(|_| MemoryError::Unavailable)?;
-        read_list(profile_id, response).await
+        let status = response.status().as_u16();
+        // A rejected boundary only matters when this request carried one:
+        // the caller then starts over from the beginning, once.
+        if cursor.is_some() && status == 400 {
+            return Err(MemoryError::BadCursor);
+        }
+        // The read rate limit: this cycle ends and the account stays
+        // available (the same pages are read on the next one).
+        if status == 429 {
+            return Err(MemoryError::Throttled);
+        }
+        read_list_page(profile_id, response).await
     }
 
     async fn upsert(
@@ -518,9 +717,9 @@ impl MemoryBackend for RemoteMemory {
         profile_id: &str,
         records: &[ConversationRecord],
         gate: &SyncGate<'_, impl Fn() -> bool>,
-    ) -> Result<(), MemoryError> {
+    ) -> Result<Vec<String>, MemoryError> {
         if records.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let request = self
             .client
@@ -553,6 +752,9 @@ impl MemoryBackend for RemoteMemory {
         match response.status().as_u16() {
             // Already gone remotely: the deletion is complete.
             404 => Ok(()),
+            // A deletion is a write: the rate limit keeps the tombstone for
+            // the next cycle instead of turning the account memory off.
+            429 => Err(MemoryError::Throttled),
             status => classify_status(status),
         }
     }
@@ -649,9 +851,32 @@ async fn sync_for_test<R: MemoryBackend>(
         mode,
         &sync_tests::test_gate(),
         &mut changed,
+        &|_| {},
     )
     .await?;
     Ok(changed)
+}
+
+/// True when the remote copy is authoritative for deletions (remote mode).
+fn pulls_tombstones(mode: MemoryMode) -> bool {
+    mode == MemoryMode::Remote
+}
+
+/// Delete the conversations the account no longer has, through the same
+/// cleanup a user deletion runs (minus the tombstone).
+fn remove_local(
+    profile_id: &str,
+    local: &LocalMemory,
+    remote_ids: &[String],
+    changed: &mut bool,
+    cleanup: &(dyn Fn(i64) + Sync),
+) -> Result<(), MemoryError> {
+    let (gone, removed) = local.remove_remote(profile_id, remote_ids)?;
+    *changed |= gone;
+    for id in removed {
+        cleanup(id);
+    }
+    Ok(())
 }
 
 /// Caller owns the realm queue. A committed merge must reach the renderer
@@ -663,36 +888,214 @@ async fn sync_locked<R: MemoryBackend>(
     mode: MemoryMode,
     gate: &SyncGate<'_, impl Fn() -> bool>,
     changed: &mut bool,
+    cleanup: &(dyn Fn(i64) + Sync),
 ) -> Result<(), MemoryError> {
-    let pulled = remote.list(profile_id).await?;
-    drop(gate.enter()?);
-    *changed = local.merge(profile_id, &pulled)?;
-    drop(pulled);
-    if mode == MemoryMode::Local {
+    let mut cursor = local.cursor(profile_id)?;
+    let mut seen: HashSet<String> = cursor.iter().cloned().collect();
+    let mut restarted = false;
+    let mut pages = 0;
+    loop {
+        if pages >= MAX_PAGES {
+            break;
+        }
+        let sent = cursor.clone();
+        let page = match remote
+            .list_page(profile_id, sent.as_deref(), pages == 0)
+            .await
+        {
+            // A boundary the account no longer recognizes (rows evicted, the
+            // account was reset): read it whole, once.
+            Err(MemoryError::BadCursor) if sent.is_some() && !restarted => {
+                local.clear_cursor(profile_id)?;
+                cursor = None;
+                restarted = true;
+                continue;
+            }
+            result => result?,
+        };
+        pages += 1;
+        // The merge is committed even if the rest of the cycle fails, so a
+        // mode change must be seen before it runs.
+        drop(gate.enter()?);
+        let outcome = local.merge_page(profile_id, &page.records)?;
+        *changed |= outcome.changed;
+        if pulls_tombstones(mode) {
+            remove_local(profile_id, local, &page.deleted, changed, cleanup)?;
+        }
+        let next = page.next_cursor.filter(|c| c.len() <= MAX_CURSOR_LEN);
+        drop(page.records);
+        // A conversation a streaming reply kept out of this page must stay
+        // behind the boundary: stop here and retry it next time.
+        if !outcome.deferred.is_empty() {
+            break;
+        }
+        let Some(next) = next else { break };
+        if !seen.insert(next.clone()) {
+            break; // a repeated or cycling boundary: never loop on it
+        }
+        local.set_cursor(profile_id, &next)?;
+        cursor = Some(next);
+        if !page.has_more {
+            break;
+        }
+    }
+    if !pulls_tombstones(mode) {
         return Ok(());
     }
 
     let mut outcome = Ok(());
     let dirty = local.dirty(profile_id)?;
-    if !dirty.is_empty() {
-        let records: Vec<ConversationRecord> =
-            dirty.iter().map(|(_, record)| record.clone()).collect();
-        match remote.upsert(profile_id, &records, gate).await {
-            Ok(()) => local.mark_synced(&dirty)?,
-            // A partial reply leaves the batch dirty. Still flush unrelated deletions.
-            Err(MemoryError::Incomplete) => outcome = Err(MemoryError::Incomplete),
+    let mut skipped = 0usize;
+    let mut queue: std::collections::VecDeque<UploadBatch> =
+        plan_batches(&local.device_id, dirty).into();
+    while let Some(mut batch) = queue.pop_front() {
+        // One conversation over the body cap on its own would be rejected
+        // every time: skip it (and keep it dirty) before spending a request.
+        if batch.ids.len() == 1
+            && serialized_len(&upsert_body(&local.device_id, &batch.records)) > MAX_BATCH_BYTES
+        {
+            skipped += 1;
+            continue;
+        }
+        match remote.upsert(profile_id, &batch.records, gate).await {
+            Ok(deleted) => {
+                remove_local(profile_id, local, &deleted, changed, cleanup)?;
+                local.mark_synced(&batch.ids, &batch.records)?;
+            }
+            // The server measured the body differently: halve it until a
+            // single conversation, which is then skipped.
+            Err(MemoryError::TooLarge) if batch.ids.len() > 1 => {
+                let rest = batch.split();
+                queue.push_front(rest);
+                queue.push_front(batch);
+            }
+            Err(MemoryError::TooLarge) => skipped += 1,
+            // Rate limit or a full account: stop uploading this cycle and
+            // leave the rest dirty. The profile stays available.
+            Err(MemoryError::Throttled | MemoryError::QuotaExceeded) => {
+                outcome = Err(MemoryError::Incomplete);
+                break;
+            }
+            // A partial or failed batch identifies no conversation: every
+            // later batch waits for the next cycle.
+            Err(MemoryError::Incomplete) => {
+                outcome = Err(MemoryError::Incomplete);
+                break;
+            }
             Err(err) => return Err(err),
         }
     }
+    if skipped > 0 {
+        // Debug-level, content-free: a count only.
+        eprintln!("helmcode-desktop: {skipped} conversation(s) left unsynced (too large)");
+    }
+
+    // Local tombstones go out even when the uploads above failed, unless the
+    // account itself is unusable or the choice changed under us.
+    if matches!(
+        outcome,
+        Err(MemoryError::Unavailable | MemoryError::Cancelled)
+    ) {
+        return outcome;
+    }
     for remote_id in local.tombstones(profile_id)? {
-        remote.delete(profile_id, &remote_id, gate).await?;
-        local.forget_tombstone(&remote_id)?;
+        match remote.delete(profile_id, &remote_id, gate).await {
+            Ok(()) => local.forget_tombstone(&remote_id)?,
+            // Rate limit: keep this one and the ones behind it for the next
+            // cycle.
+            Err(MemoryError::Throttled) => {
+                if outcome.is_ok() {
+                    outcome = Err(MemoryError::Incomplete);
+                }
+                break;
+            }
+            Err(MemoryError::Incomplete) => {
+                if outcome.is_ok() {
+                    outcome = Err(MemoryError::Incomplete);
+                }
+            }
+            Err(err) => return Err(err),
+        }
     }
     outcome
 }
 
+/// One PUT body worth of dirty conversations.
+struct UploadBatch {
+    ids: Vec<i64>,
+    records: Vec<ConversationRecord>,
+}
+
+impl UploadBatch {
+    /// The second half, leaving the first in place.
+    fn split(&mut self) -> UploadBatch {
+        let half = self.ids.len() / 2;
+        UploadBatch {
+            ids: self.ids.split_off(half),
+            records: self.records.split_off(half),
+        }
+    }
+}
+
+/// Exact serialized length, without keeping the JSON.
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_len<T: Serialize>(value: &T) -> usize {
+    let mut count = ByteCount(0);
+    match serde_json::to_writer(&mut count, value) {
+        Ok(()) => count.0,
+        Err(_) => usize::MAX,
+    }
+}
+
+/// Split the dirty set into bodies under the API's limits, measuring the
+/// real serialized JSON of each record and moving (never copying) it.
+fn plan_batches(device_id: &str, dirty: Vec<(i64, ConversationRecord)>) -> Vec<UploadBatch> {
+    let overhead = serialized_len(&upsert_body(device_id, &[]));
+    let mut bytes = overhead;
+    let mut batches = Vec::new();
+    let mut batch = UploadBatch {
+        ids: Vec::new(),
+        records: Vec::new(),
+    };
+    for (id, record) in dirty {
+        let size = serialized_len(&record).saturating_add(1);
+        let full = batch.ids.len() >= MAX_BATCH_CONVERSATIONS
+            || bytes.saturating_add(size) > MAX_BATCH_BYTES;
+        if !batch.ids.is_empty() && full {
+            batches.push(std::mem::replace(
+                &mut batch,
+                UploadBatch {
+                    ids: Vec::new(),
+                    records: Vec::new(),
+                },
+            ));
+            bytes = overhead;
+        }
+        bytes = bytes.saturating_add(size);
+        batch.ids.push(id);
+        batch.records.push(record);
+    }
+    if !batch.ids.is_empty() {
+        batches.push(batch);
+    }
+    batches
+}
+
 /// Run a sync or switch modes. The caller supplies the active realm and
 /// backend so the same command path works with an in-memory remote in tests.
+#[cfg(test)]
 async fn run_sync_in<R: MemoryBackend>(
     state: &MemoryState,
     profile_id: &str,
@@ -708,10 +1111,19 @@ async fn run_sync_in<R: MemoryBackend>(
         connect,
         load_settings,
         save_settings,
+        &|_| {},
     )
     .await
 }
 
+/// Forget how far a pull reached, so the next one reads from the beginning.
+fn clear_pull_cursor(dir: &Path, profile_id: &str) {
+    if let Ok(conn) = chat_store::open_db(dir) {
+        let _ = chat_store::clear_pull_cursor(&conn, profile_id);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_sync_with_settings<R: MemoryBackend>(
     state: &MemoryState,
     profile_id: &str,
@@ -720,6 +1132,7 @@ async fn run_sync_with_settings<R: MemoryBackend>(
     connect: impl FnOnce(&Path, String) -> Result<R, MemoryError>,
     reload: impl FnOnce(&Path) -> Result<MemorySettings, String>,
     save_migration: impl FnOnce(&Path, &MemorySettings) -> Result<(), String>,
+    cleanup: &(dyn Fn(i64) + Sync),
 ) -> Result<bool, String> {
     let dir = resolve()?;
     if !profile::is_known_profile_id(profile_id) {
@@ -739,6 +1152,8 @@ async fn run_sync_with_settings<R: MemoryBackend>(
             settings.mode = mode;
             settings.migrated.remove(profile_id);
             save_settings(&dir, &settings)?;
+            // The migration reads the account again from the beginning.
+            clear_pull_cursor(&dir, profile_id);
         }
         *revision = revision.wrapping_add(1);
         state.clear(profile_id);
@@ -783,6 +1198,7 @@ async fn run_sync_with_settings<R: MemoryBackend>(
                 settings.mode,
                 &gate,
                 &mut changed,
+                cleanup,
             )
             .await
         }
@@ -804,6 +1220,7 @@ async fn run_sync_with_settings<R: MemoryBackend>(
             // Atomic replacement leaves the saved choice intact and
             // migration pending on failure. Retry on the next sync.
             let _ = save_migration(&dir, &settings);
+            clear_pull_cursor(&dir, profile_id);
         }
         Err(MemoryError::Unavailable) => {
             // Never shown (silent fallback to local), but counted: one event
@@ -814,7 +1231,16 @@ async fn run_sync_with_settings<R: MemoryBackend>(
             );
             state.mark_unavailable(profile_id);
         }
-        Ok(()) | Err(MemoryError::Cancelled | MemoryError::Incomplete | MemoryError::Local(_)) => {}
+        Ok(())
+        | Err(
+            MemoryError::Cancelled
+            | MemoryError::Incomplete
+            | MemoryError::Throttled
+            | MemoryError::TooLarge
+            | MemoryError::QuotaExceeded
+            | MemoryError::BadCursor
+            | MemoryError::Local(_),
+        ) => {}
     }
     Ok(changed)
 }
@@ -825,12 +1251,25 @@ async fn run_sync(
     profile_id: &str,
     requested: Option<MemoryMode>,
 ) -> Result<bool, String> {
-    run_sync_in(
+    // A conversation another device deleted is cleaned exactly like a user
+    // deletion: its running reply and children stop and "allow in this chat"
+    // ends with it.
+    let cleanup = |id: i64| {
+        use tauri::Manager;
+        let _ = crate::subagents::wake::stop_turn(app, id);
+        app.state::<crate::tools::ToolsState>()
+            .permissions
+            .forget_conversation(id);
+    };
+    run_sync_with_settings(
         state,
         profile_id,
         requested,
         || crate::realm::dir_for(app, profile_id),
         |dir, device| RemoteMemory::for_profile(profile_id, dir, device),
+        load_settings,
+        save_settings,
+        &cleanup,
     )
     .await
 }
@@ -1379,6 +1818,7 @@ mod tests {
                 Err("reload failed".into())
             },
             save_settings,
+            &|_| {},
         ))?;
         assert!(attempted.get());
         assert!(!changed);
@@ -1411,6 +1851,7 @@ mod tests {
                 attempted.set(true);
                 Err("migration write failed".into())
             },
+            &|_| {},
         ))?;
         assert!(attempted.get());
         let restarted = load_settings(dir.path())?;
@@ -1809,7 +2250,9 @@ mod tests {
             chat_store::insert_message(&conn, conv, "user", "hello", None).expect("msg");
         }
         let remote = FakeRemote::default();
-        let all = tauri::async_runtime::block_on(laptop_local.list("nan")).expect("list");
+        let all = tauri::async_runtime::block_on(laptop_local.list_page("nan", None, false))
+            .expect("list")
+            .records;
         tauri::async_runtime::block_on(remote.upsert("nan", &all, &sync_tests::test_gate()))
             .map_err(memory_error)?;
         assert_eq!(remote.records.lock().expect("lock").len(), 1);
@@ -1901,7 +2344,15 @@ mod tests {
         ]);
         let remote = RemoteMemory::new(&base, "jwt-canary".into(), "dev-1".into()).expect("client");
         tauri::async_runtime::block_on(async {
-            assert_eq!(remote.list("nan").await.expect("list").len(), 1);
+            assert_eq!(
+                remote
+                    .list_page("nan", None, true)
+                    .await
+                    .expect("list")
+                    .records
+                    .len(),
+                1
+            );
             remote
                 .upsert(
                     "nan",
@@ -1915,13 +2366,13 @@ mod tests {
                 .await
                 .expect("404 on delete = already gone");
             assert_eq!(
-                remote.list("nan").await,
+                remote.list_page("nan", None, false).await,
                 Err(MemoryError::Unavailable),
                 "404 on list"
             );
         });
         let requests = server.join().expect("server");
-        assert!(requests[0].starts_with("GET /api/memory/conversations "));
+        assert!(requests[0].starts_with("GET /api/memory/conversations?limit=100&deleted=1 "));
         assert!(requests[1].starts_with("PUT /api/memory/conversations "));
         assert!(requests[1].contains(r#""device_id":"dev-1""#));
         assert!(requests[2].starts_with("DELETE /api/memory/conversations/a "));
@@ -1935,6 +2386,706 @@ mod tests {
         }
     }
 
+    // ---- pagination, batches and remote deletions (#119-#122) ----------------
+
+    fn remote_at(base: &str) -> RemoteMemory {
+        RemoteMemory::new(base, "session-jwt".into(), "this-device".into()).expect("client")
+    }
+
+    fn pull_at(base: &str, dir: &TempDir, profile: &str) -> Result<bool, MemoryError> {
+        let local = local(dir);
+        tauri::async_runtime::block_on(sync_remote(profile, &local, &remote_at(base)))
+    }
+
+    fn cursor_of(dir: &TempDir, profile: &str) -> Option<String> {
+        chat_store::pull_cursor(&conn(dir), profile).expect("cursor")
+    }
+
+    /// The request line of every request the mock server saw.
+    fn request_lines(requests: &[String]) -> Vec<&str> {
+        requests
+            .iter()
+            .map(|request| request.lines().next().unwrap_or(""))
+            .collect()
+    }
+
+    /// A conversation already uploaded once (`synced_at` set), with its
+    /// remote id chosen by the test.
+    fn synced_chat(
+        conn: &rusqlite::Connection,
+        profile: &str,
+        remote_id: &str,
+        title: &str,
+    ) -> i64 {
+        let id = chat_store::insert_conversation(conn, profile, title).expect("conv");
+        chat_store::insert_message(conn, id, "user", "hi", None).expect("msg");
+        conn.execute(
+            "UPDATE conversations SET remote_id = ?1, updated_at = '2026-10-01T00:00:00.000Z',
+                 synced_at = '2026-10-01T00:00:00.000Z' WHERE id = ?2",
+            rusqlite::params![remote_id, id],
+        )
+        .expect("mark synced");
+        id
+    }
+
+    fn pending(dir: &TempDir, profile: &str) -> Result<usize, String> {
+        local(dir)
+            .dirty(profile)
+            .map(|rows| rows.len())
+            .map_err(memory_error)
+    }
+
+    fn chat_with_text(dir: &TempDir, profile: &str, title: &str, bytes: usize) -> i64 {
+        let conn = conn(dir);
+        let id = chat_store::insert_conversation(&conn, profile, title).expect("conv");
+        chat_store::insert_message(&conn, id, "user", &"x".repeat(bytes), None).expect("msg");
+        id
+    }
+
+    /// A sync whose deletions are recorded (the cleanup a user deletion runs
+    /// needs the app, which these tests do not have).
+    fn sync_recorded(
+        profile: &str,
+        dir: &TempDir,
+        remote: &FakeRemote,
+        cleanup: &Mutex<Vec<i64>>,
+    ) -> Result<bool, String> {
+        let local = local(dir);
+        let mut changed = false;
+        tauri::async_runtime::block_on(sync_locked(
+            profile,
+            &local,
+            remote,
+            MemoryMode::Remote,
+            &sync_tests::test_gate(),
+            &mut changed,
+            &|id| cleanup.lock().expect("cleanup").push(id),
+        ))
+        .map_err(memory_error)?;
+        Ok(changed)
+    }
+
+    #[test]
+    fn pull_follows_every_page_and_keeps_the_last_cursor() -> SyncTest {
+        let dir = TempDir::new()?;
+        let (base, server) = mock_server(vec![
+            (
+                200,
+                r#"{"conversations":[{"id":"p1","updated_at":"2026-10-01T00:00:00Z"}],"next_cursor":"c2","has_more":true}"#,
+            ),
+            (
+                200,
+                r#"{"conversations":[{"id":"p2","updated_at":"2026-10-02T00:00:00Z"}],"next_cursor":"c3","has_more":true}"#,
+            ),
+            (
+                200,
+                r#"{"conversations":[{"id":"p3","updated_at":"2026-10-03T00:00:00Z"}],"next_cursor":"c4","has_more":false}"#,
+            ),
+        ]);
+        assert!(pull_at(&base, &dir, "nan").map_err(memory_error)?);
+        let db = conn(&dir);
+        for id in ["p1", "p2", "p3"] {
+            assert!(
+                chat_store::find_by_remote_id(&db, id)?.is_some(),
+                "{id} was merged"
+            );
+        }
+        assert_eq!(cursor_of(&dir, "nan").as_deref(), Some("c4"));
+        let requests = server.join().expect("server");
+        let lines = request_lines(&requests);
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines[0].starts_with("GET /api/memory/conversations?limit=100&deleted=1 "),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[1].contains("cursor=c2"), "{}", lines[1]);
+        assert!(!lines[1].contains("deleted=1"), "tombstones once per sync");
+        assert!(lines[2].contains("cursor=c3"), "{}", lines[2]);
+
+        // The next sync asks only for what happened after the boundary.
+        let (base, server) = mock_server(vec![(
+            200,
+            r#"{"conversations":[{"id":"p4","updated_at":"2026-10-04T00:00:00Z"}],"next_cursor":"c5","has_more":false}"#,
+        )]);
+        assert!(pull_at(&base, &dir, "nan").map_err(memory_error)?);
+        let requests = server.join().expect("server");
+        let lines = request_lines(&requests);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("cursor=c4"), "{}", lines[0]);
+        assert!(lines[0].contains("deleted=1"), "{}", lines[0]);
+        assert_eq!(cursor_of(&dir, "nan").as_deref(), Some("c5"));
+        assert!(chat_store::find_by_remote_id(&conn(&dir), "p4")?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_page_keeps_what_was_merged() -> SyncTest {
+        let dir = TempDir::new()?;
+        let (base, server) = mock_server(vec![
+            (
+                200,
+                r#"{"conversations":[{"id":"p1","updated_at":"2026-10-01T00:00:00Z"}],"next_cursor":"c2","has_more":true}"#,
+            ),
+            (500, ""),
+        ]);
+        assert_eq!(
+            pull_at(&base, &dir, "nan"),
+            Err(MemoryError::Unavailable),
+            "a broken page marks the remote unavailable"
+        );
+        server.join().expect("server");
+        assert!(chat_store::find_by_remote_id(&conn(&dir), "p1")?.is_some());
+        assert_eq!(
+            cursor_of(&dir, "nan").as_deref(),
+            Some("c2"),
+            "the merged page is kept as the boundary"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enterprise_listing_is_one_request_without_a_cursor() -> SyncTest {
+        let dir = TempDir::new()?;
+        let (base, server) = mock_server(vec![(
+            200,
+            r#"{"conversations":[{"id":"e1","updated_at":"2026-10-01T00:00:00Z","messages":[{"uuid":"16a89a40-fc07-4519-a679-3b288571c772","role":"user","content":"hi"}]}]}"#,
+        )]);
+        assert!(pull_at(&base, &dir, "helmcode").map_err(memory_error)?);
+        let requests = server.join().expect("server");
+        assert_eq!(
+            requests.len(),
+            1,
+            "a page without a cursor is the whole listing"
+        );
+        assert!(!request_lines(&requests)[0].contains("cursor="));
+        assert!(chat_store::find_by_remote_id(&conn(&dir), "e1")?.is_some());
+        assert_eq!(cursor_of(&dir, "helmcode"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_cursor_is_not_followed() -> SyncTest {
+        let dir = TempDir::new()?;
+        let page = r#"{"conversations":[],"next_cursor":"c2","has_more":true}"#;
+        let (base, server) = mock_server(vec![(200, page), (200, page)]);
+        pull_at(&base, &dir, "nan").map_err(memory_error)?;
+        let requests = server.join().expect("server");
+        assert_eq!(requests.len(), 2, "the repeat ends the pull");
+        assert_eq!(cursor_of(&dir, "nan").as_deref(), Some("c2"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rejected_cursor_restarts_once_from_the_beginning() -> SyncTest {
+        let dir = TempDir::new()?;
+        chat_store::set_pull_cursor(&conn(&dir), "nan", "c1")?;
+        let (base, server) = mock_server(vec![
+            (400, r#"{"error":"invalid_cursor"}"#),
+            (
+                200,
+                r#"{"conversations":[{"id":"again","updated_at":"2026-10-01T00:00:00Z"}]}"#,
+            ),
+        ]);
+        assert!(pull_at(&base, &dir, "nan").map_err(memory_error)?);
+        let requests = server.join().expect("server");
+        let lines = request_lines(&requests);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("cursor=c1"), "{}", lines[0]);
+        assert!(!lines[1].contains("cursor="), "{}", lines[1]);
+        assert!(chat_store::find_by_remote_id(&conn(&dir), "again")?.is_some());
+        assert_eq!(cursor_of(&dir, "nan"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_streaming_reply_keeps_the_boundary_behind_it() -> SyncTest {
+        let dir = TempDir::new()?;
+        {
+            let db = conn(&dir);
+            let id = chat_store::insert_conversation(&db, "nan", "chat")?;
+            chat_store::insert_message(&db, id, "user", "hi", None)?;
+            chat_store::insert_in_progress_assistant(&db, id, Some("m"))?;
+            db.execute(
+                "UPDATE conversations SET remote_id = 'x', updated_at = '2026-10-01T00:00:00.000Z',
+                     synced_at = '2026-10-01T00:00:00.000Z' WHERE id = ?1",
+                [id],
+            )?;
+        }
+        chat_store::set_pull_cursor(&conn(&dir), "nan", "c1")?;
+        let (base, server) = mock_server(vec![(
+            200,
+            r#"{"conversations":[{"id":"x","title":"new","updated_at":"2026-10-02T00:00:00Z","messages":[{"uuid":"16a89a40-fc07-4519-a679-3b288571c772","role":"user","content":"new"}]}],"next_cursor":"c2","has_more":true}"#,
+        )]);
+        pull_at(&base, &dir, "nan").map_err(memory_error)?;
+        let requests = server.join().expect("server");
+        assert_eq!(requests.len(), 1, "the pull stops at the skipped record");
+        assert_eq!(
+            cursor_of(&dir, "nan").as_deref(),
+            Some("c1"),
+            "the boundary never moves past a streaming reply"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn remote_deletions_remove_only_synced_conversations_of_this_profile() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let gone = synced_chat(&db, "nan", "gone", "gone");
+        let never = chat_store::insert_conversation(&db, "nan", "never")?;
+        chat_store::insert_message(&db, never, "user", "hi", None)?;
+        db.execute(
+            "UPDATE conversations SET remote_id = 'never' WHERE id = ?1",
+            [never],
+        )?;
+        synced_chat(&db, "helmcode", "theirs", "theirs");
+        let streaming = synced_chat(&db, "nan", "streaming", "streaming");
+        chat_store::insert_in_progress_assistant(&db, streaming, Some("m"))?;
+        let remote = FakeRemote {
+            tombstones: Arc::new(Mutex::new(
+                ["gone", "never", "theirs", "streaming", "bad/id"]
+                    .map(String::from)
+                    .to_vec(),
+            )),
+            ..FakeRemote::default()
+        };
+        let cleanup = Mutex::new(Vec::new());
+        assert!(sync_recorded("nan", &dir, &remote, &cleanup)?);
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
+        for id in ["never", "theirs", "streaming"] {
+            assert!(
+                chat_store::find_by_remote_id(&db, id)?.is_some(),
+                "{id} must stay"
+            );
+        }
+        assert_eq!(*cleanup.lock().map_err(|_| "cleanup")?, [gone]);
+        assert!(
+            chat_store::list_tombstones(&db, "nan")?.is_empty(),
+            "a remote deletion leaves no tombstone to send"
+        );
+        assert_eq!(
+            remote.lists.lock().map_err(|_| "lists")?.as_slice(),
+            [(None, true)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn local_mode_never_applies_remote_deletions() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        synced_chat(&db, "nan", "kept", "kept");
+        let remote = FakeRemote {
+            tombstones: Arc::new(Mutex::new(vec!["kept".to_string()])),
+            ..FakeRemote::default()
+        };
+        let local = local(&dir);
+        tauri::async_runtime::block_on(sync_for_test("nan", &local, &remote, MemoryMode::Local))
+            .map_err(memory_error)?;
+        assert!(chat_store::find_by_remote_id(&db, "kept")?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tombstoned_write_is_never_stored_and_the_copy_here_goes() -> SyncTest {
+        for (profile, reply) in [
+            (
+                "nan",
+                r#"{"accepted":0,"skipped":1,"evicted":0,"deleted":["x"]}"#,
+            ),
+            ("helmcode", r#"{"accepted":0,"deleted":["x"]}"#),
+        ] {
+            let dir = TempDir::new()?;
+            {
+                let db = conn(&dir);
+                let id = chat_store::insert_conversation(&db, profile, "chat")?;
+                chat_store::insert_message(&db, id, "user", "hi", None)?;
+                db.execute(
+                    "UPDATE conversations SET remote_id = 'x',
+                         updated_at = '2026-10-02T00:00:00.000Z',
+                         synced_at = '2026-10-01T00:00:00.000Z' WHERE id = ?1",
+                    [id],
+                )?;
+            }
+            let remote = FakeRemote {
+                put_reply: Some(reply),
+                ..FakeRemote::default()
+            };
+            let local = local(&dir);
+            assert!(
+                tauri::async_runtime::block_on(sync_remote(profile, &local, &remote))
+                    .map_err(memory_error)?
+            );
+            let db = conn(&dir);
+            assert!(
+                chat_store::find_by_remote_id(&db, "x")?.is_none(),
+                "{profile}: the deletion wins over the upload"
+            );
+            assert!(
+                remote.records.lock().map_err(|_| "records")?.is_empty(),
+                "{profile}: nothing was written"
+            );
+            assert!(chat_store::list_tombstones(&db, profile)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_deletion_on_one_device_reaches_the_other() -> SyncTest {
+        // Device A: the conversation was deleted here; its tombstone goes out.
+        let a = TempDir::new()?;
+        {
+            let db = conn(&a);
+            let id = synced_chat(&db, "nan", "shared", "shared");
+            chat_store::delete_conversation(&db, id)?;
+        }
+        let (base, server) = mock_server(vec![(200, r#"{"conversations":[]}"#), (204, "")]);
+        pull_at(&base, &a, "nan").map_err(memory_error)?;
+        let requests = server.join().expect("server");
+        assert!(
+            request_lines(&requests)[1].starts_with("DELETE /api/memory/conversations/shared "),
+            "{}",
+            requests[1]
+        );
+        assert!(chat_store::list_tombstones(&conn(&a), "nan")?.is_empty());
+
+        // Device B: the account says the id is gone, so it goes here too.
+        let b = TempDir::new()?;
+        synced_chat(&conn(&b), "nan", "shared", "shared");
+        let (base, server) =
+            mock_server(vec![(200, r#"{"conversations":[],"deleted":["shared"]}"#)]);
+        assert!(pull_at(&base, &b, "nan").map_err(memory_error)?);
+        server.join().expect("server");
+        assert!(chat_store::find_by_remote_id(&conn(&b), "shared")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_dirty_set_over_the_body_cap_is_uploaded_in_batches() -> SyncTest {
+        for profile in ["nan", "helmcode"] {
+            let dir = TempDir::new()?;
+            for title in ["one", "two", "three"] {
+                chat_with_text(&dir, profile, title, 800_000);
+            }
+            let remote = FakeRemote::default();
+            let local = local(&dir);
+            tauri::async_runtime::block_on(sync_remote(profile, &local, &remote))
+                .map_err(memory_error)?;
+            let bodies = remote.put_bodies.lock().map_err(|_| "bodies")?.clone();
+            assert!(bodies.len() >= 2, "{profile}: {bodies:?} puts");
+            assert!(
+                bodies.iter().all(|bytes| *bytes < 2 * 1024 * 1024),
+                "{profile}: {bodies:?}"
+            );
+            assert!(
+                local.dirty(profile).map_err(memory_error)?.is_empty(),
+                "{profile}: every batch was marked synced"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_real_bodies_of_a_split_upload_fit_the_api() -> SyncTest {
+        let dir = TempDir::new()?;
+        for title in ["one", "two", "three"] {
+            chat_with_text(&dir, "nan", title, 800_000);
+        }
+        let (base, server) = mock_server(vec![
+            (200, r#"{"conversations":[]}"#),
+            (200, r#"{"accepted":2,"skipped":0,"evicted":0}"#),
+            (200, r#"{"accepted":1,"skipped":0,"evicted":0}"#),
+        ]);
+        pull_at(&base, &dir, "nan").map_err(memory_error)?;
+        let requests = server.join().expect("server");
+        let puts: Vec<&String> = requests
+            .iter()
+            .filter(|request| request.starts_with("PUT /api/memory/conversations "))
+            .collect();
+        assert_eq!(puts.len(), 2, "one body per batch");
+        for put in puts {
+            let length: usize = put
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|value| value.trim().parse().unwrap_or(0))
+                })
+                .expect("content-length");
+            assert!(length < 2 * 1024 * 1024, "{length} bytes in one PUT");
+        }
+        assert_eq!(pending(&dir, "nan")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_conversation_over_the_body_cap_alone_is_skipped() -> SyncTest {
+        let dir = TempDir::new()?;
+        let huge = chat_with_text(&dir, "nan", "huge", 2_100_000);
+        chat_with_text(&dir, "nan", "small", 100);
+        let remote = FakeRemote::default();
+        let local = local(&dir);
+        tauri::async_runtime::block_on(sync_remote("nan", &local, &remote))
+            .map_err(memory_error)?;
+        let puts = remote.puts.lock().map_err(|_| "puts")?;
+        assert_eq!(puts.len(), 1, "one PUT for the conversation that fits");
+        assert_eq!(puts[0].len(), 1);
+        assert_eq!(puts[0][0].title, "small");
+        drop(puts);
+        let dirty = local.dirty("nan").map_err(memory_error)?;
+        assert_eq!(dirty.len(), 1, "the oversized one stays dirty");
+        assert_eq!(dirty[0].0, huge);
+        Ok(())
+    }
+
+    #[test]
+    fn a_413_splits_the_batch_down_to_one_conversation() -> SyncTest {
+        let dir = TempDir::new()?;
+        chat_with_text(&dir, "nan", "one", 10);
+        let second = chat_with_text(&dir, "nan", "two", 10);
+        let remote = FakeRemote {
+            put_script: Arc::new(Mutex::new(
+                [
+                    Some(MemoryError::TooLarge),
+                    None,
+                    Some(MemoryError::TooLarge),
+                ]
+                .into(),
+            )),
+            ..FakeRemote::default()
+        };
+        let local = local(&dir);
+        tauri::async_runtime::block_on(sync_remote("nan", &local, &remote))
+            .map_err(memory_error)?;
+        let sizes: Vec<usize> = remote
+            .puts
+            .lock()
+            .map_err(|_| "puts")?
+            .iter()
+            .map(|batch| batch.len())
+            .collect();
+        assert_eq!(sizes, [2, 1, 1], "halved, then one conversation at a time");
+        let dirty = local.dirty("nan").map_err(memory_error)?;
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].0, second);
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_account_stops_uploads_but_still_flushes_deletions() -> SyncTest {
+        let dir = TempDir::new()?;
+        chat_with_text(&dir, "nan", "one", 10);
+        {
+            let db = conn(&dir);
+            let id = synced_chat(&db, "nan", "gone", "gone");
+            chat_store::delete_conversation(&db, id)?;
+        }
+        let remote = FakeRemote {
+            put_script: Arc::new(Mutex::new([Some(MemoryError::QuotaExceeded)].into())),
+            ..FakeRemote::default()
+        };
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        assert!(
+            !state.is_unavailable("nan"),
+            "a full account never disables the profile"
+        );
+        assert!(
+            chat_store::list_tombstones(&conn(&dir), "nan")?.is_empty(),
+            "the deletion still went out"
+        );
+        assert_eq!(
+            *remote.deleted.lock().map_err(|_| "deleted")?,
+            ["gone".to_string()]
+        );
+        assert_eq!(pending(&dir, "nan")?, 1, "the upload waits for next time");
+        Ok(())
+    }
+
+    #[test]
+    fn a_rate_limit_stops_the_cycle_without_disabling_the_profile() -> SyncTest {
+        let dir = TempDir::new()?;
+        chat_with_text(&dir, "nan", "one", 10);
+        let remote = FakeRemote {
+            put_script: Arc::new(Mutex::new([Some(MemoryError::Throttled)].into())),
+            ..FakeRemote::default()
+        };
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        assert!(!state.is_unavailable("nan"));
+        assert_eq!(pending(&dir, "nan")?, 1);
+        // The next cycle (rate limit over) uploads it.
+        let remote = FakeRemote::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        assert_eq!(pending(&dir, "nan")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rate_limited_delete_keeps_its_tombstone() -> SyncTest {
+        let dir = TempDir::new()?;
+        {
+            let db = conn(&dir);
+            let id = synced_chat(&db, "nan", "gone", "gone");
+            chat_store::delete_conversation(&db, id)?;
+        }
+        let remote = FakeRemote {
+            delete_script: Arc::new(Mutex::new([Some(MemoryError::Throttled)].into())),
+            ..FakeRemote::default()
+        };
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        assert!(!state.is_unavailable("nan"));
+        assert_eq!(
+            chat_store::list_tombstones(&conn(&dir), "nan")?,
+            ["gone".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rate_limited_read_or_delete_keeps_the_profile_available() -> SyncTest {
+        // The read limiter: this cycle ends, nothing is marked unavailable.
+        let dir = TempDir::new()?;
+        let (base, server) = mock_server(vec![(429, r#"{"error":"rate_limited"}"#)]);
+        let state = MemoryState::default();
+        let changed = tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| RemoteMemory::new(&base, "session-jwt".into(), "this-device".into()),
+        ))?;
+        assert!(!changed);
+        assert!(!state.is_unavailable("nan"));
+        server.join().expect("server");
+
+        // The write limiter on a deletion: the tombstone waits.
+        let dir = TempDir::new()?;
+        {
+            let db = conn(&dir);
+            let id = synced_chat(&db, "nan", "gone", "gone");
+            chat_store::delete_conversation(&db, id)?;
+        }
+        let (base, server) = mock_server(vec![
+            (200, r#"{"conversations":[]}"#),
+            (429, r#"{"error":"rate_limited"}"#),
+        ]);
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| RemoteMemory::new(&base, "session-jwt".into(), "this-device".into()),
+        ))?;
+        assert!(!state.is_unavailable("nan"));
+        server.join().expect("server");
+        assert_eq!(
+            chat_store::list_tombstones(&conn(&dir), "nan")?,
+            ["gone".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_edit_elsewhere_drops_the_images_of_removed_replies() -> SyncTest {
+        const USER: &str = "abc10000-1234-4abc-8123-123456789012";
+        const REPLY: &str = "abc20000-1234-4abc-8123-123456789012";
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let conv = synced_chat(&db, "nan", "edited", "chat");
+        // The order device B knows: prompt, an image of it, a reply, an image
+        // of the reply.
+        let prompt: i64 = db.query_row(
+            "SELECT id FROM messages WHERE conversation_id = ?1 ORDER BY id LIMIT 1",
+            [conv],
+            |row| row.get(0),
+        )?;
+        db.execute(
+            "UPDATE messages SET uuid = ?1 WHERE id = ?2",
+            rusqlite::params![USER, prompt],
+        )?;
+        let kept = chat_store::insert_image_message(&db, conv, "kept", "m", "/img/kept.png")?;
+        let reply = chat_store::insert_message(&db, conv, "assistant", "reply", None)?;
+        db.execute(
+            "UPDATE messages SET uuid = ?1 WHERE id = ?2",
+            rusqlite::params![REPLY, reply],
+        )?;
+        let dropped = chat_store::insert_image_message(&db, conv, "dropped", "m", "/img/x.png")?;
+
+        // Device A edited the prompt: the newer copy has only that message.
+        let (base, server) = mock_server(vec![(
+            200,
+            r#"{"conversations":[{"id":"edited","title":"chat","updated_at":"2026-10-02T00:00:00Z","messages":[{"uuid":"abc10000-1234-4abc-8123-123456789012","role":"user","content":"edited"}]}]}"#,
+        )]);
+        pull_at(&base, &dir, "nan").map_err(memory_error)?;
+        server.join().expect("server");
+
+        let rows: Vec<i64> = chat_store::list_messages(&db, conv)?
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(
+            rows,
+            [prompt, kept],
+            "the image of the surviving prompt stays; the reply and its image go"
+        );
+        assert!(!rows.contains(&dropped));
+        assert_eq!(chat_store::export_messages(&db, conv)?[0].content, "edited");
+        Ok(())
+    }
+
+    #[test]
+    fn a_settings_file_from_before_this_change_still_syncs() -> SyncTest {
+        let dir = TempDir::new()?;
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"version":1,"mode":"remote","device_id":"old-device","migrated":{}}"#,
+        )?;
+        chat_with_text(&dir, "nan", "chat", 10);
+        let remote = FakeRemote::default();
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        let settings = load_settings(dir.path())?;
+        assert_eq!(settings.device_id, "old-device");
+        assert_eq!(settings.mode, MemoryMode::Remote);
+        assert!(!settings.needs_migration("nan"));
+        assert_eq!(pending(&dir, "nan")?, 0);
+        Ok(())
+    }
+
     #[test]
     fn unreachable_remote_is_unavailable() {
         // Bind then drop: nothing listens on this port any more.
@@ -1946,7 +3097,7 @@ mod tests {
         let remote = RemoteMemory::new(&format!("http://127.0.0.1:{port}"), "t".into(), "d".into())
             .expect("client");
         assert_eq!(
-            tauri::async_runtime::block_on(remote.list("nan")),
+            tauri::async_runtime::block_on(remote.list_page("nan", None, false)),
             Err(MemoryError::Unavailable)
         );
     }

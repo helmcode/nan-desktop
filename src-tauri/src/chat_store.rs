@@ -194,6 +194,10 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          CREATE TABLE IF NOT EXISTS memory_tombstones (
              remote_id TEXT PRIMARY KEY,
              profile_id TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS memory_pull_cursors (
+             profile_id TEXT PRIMARY KEY,
+             cursor TEXT NOT NULL
          );",
     )?;
     ensure_status_column(conn)?;
@@ -1514,6 +1518,72 @@ pub fn remove_tombstone(conn: &Connection, remote_id: &str) -> Result<(), rusqli
         [remote_id],
     )?;
     Ok(())
+}
+
+/// How far the last successful pull of a profile reached. It lives in the
+/// database it describes, so a deleted or replaced `chat.db` cannot inherit
+/// a cursor that skips conversations the new copy does not have.
+pub fn pull_cursor(conn: &Connection, profile_id: &str) -> Result<Option<String>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT cursor FROM memory_pull_cursors WHERE profile_id = ?1",
+        [profile_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// Record a page boundary only after every page up to it was merged.
+pub fn set_pull_cursor(
+    conn: &Connection,
+    profile_id: &str,
+    cursor: &str,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO memory_pull_cursors (profile_id, cursor) VALUES (?1, ?2)
+         ON CONFLICT(profile_id) DO UPDATE SET cursor = excluded.cursor",
+        rusqlite::params![profile_id, cursor],
+    )?;
+    Ok(())
+}
+
+pub fn clear_pull_cursor(conn: &Connection, profile_id: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "DELETE FROM memory_pull_cursors WHERE profile_id = ?1",
+        [profile_id],
+    )?;
+    Ok(())
+}
+
+/// Delete a conversation the account no longer has: only a conversation of
+/// `profile_id` that was uploaded once and has no reply streaming. Unlike a
+/// user deletion it leaves no tombstone (there is nothing left to delete
+/// remotely). Returns the local id when a row was removed.
+pub fn delete_remote_conversation(
+    conn: &Connection,
+    profile_id: &str,
+    remote_id: &str,
+) -> Result<Option<i64>, rusqlite::Error> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let row: Option<(i64, bool)> = tx
+        .query_row(
+            "SELECT id, EXISTS (SELECT 1 FROM messages m
+                                WHERE m.conversation_id = c.id AND m.status = ?3)
+             FROM conversations c
+             WHERE profile_id = ?1 AND remote_id = ?2 AND synced_at IS NOT NULL",
+            rusqlite::params![profile_id, remote_id, STATUS_IN_PROGRESS],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, has_in_progress)) = row else {
+        return Ok(None);
+    };
+    if has_in_progress {
+        return Ok(None);
+    }
+    tx.execute("DELETE FROM messages WHERE conversation_id = ?1", [id])?;
+    tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(Some(id))
 }
 
 /// Truncate `text` to at most `max` chars (never splitting a multi-byte
@@ -2946,6 +3016,15 @@ mod tests {
             }
             pull_snapshot(&conn, conv, &remote)?;
             assert!(!message_in_conversation(&conn, conv, report)?, "{change}");
+            // The image belongs to the reply in front of it: it stays while
+            // that reply survives the pull and goes with it when the other
+            // device dropped it (issue #122).
+            let image_kept = matches!(change, "prompt" | "reply" | "reorder");
+            assert_eq!(
+                message_in_conversation(&conn, conv, image)?,
+                image_kept,
+                "{change}"
+            );
             drop(conn);
             let conn = open_temp_db(&dir);
             write_remote_conversation(
@@ -2959,8 +3038,15 @@ mod tests {
                 &remote,
             )?;
             assert_eq!(export_messages(&conn, conv)?, remote);
-            assert!(message_in_conversation(&conn, conv, image)?);
-            assert_eq!(list_messages(&conn, conv)?.len(), remote.len() + 1);
+            assert_eq!(
+                message_in_conversation(&conn, conv, image)?,
+                image_kept,
+                "{change}"
+            );
+            assert_eq!(
+                list_messages(&conn, conv)?.len(),
+                remote.len() + usize::from(image_kept)
+            );
         }
         Ok(())
     }

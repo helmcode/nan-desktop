@@ -2,7 +2,7 @@
 
 use super::sync::read_bounded;
 use crate::chat_store::{MessageRecord, WebSource};
-use crate::memory::{ConversationRecord, MemoryError};
+use crate::memory::{ConversationRecord, MemoryError, RemotePage};
 use crate::profile;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -15,17 +15,17 @@ use uuid::Uuid;
 const NAN_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 const ENTERPRISE_HISTORY_BYTES: usize = 512 * 1024 * 1024;
 
-pub(crate) async fn read_list(
+pub(crate) async fn read_list_page(
     profile_id: &str,
     response: reqwest::Response,
-) -> Result<Vec<ConversationRecord>, MemoryError> {
+) -> Result<RemotePage, MemoryError> {
     let limit = if profile_id == profile::HELMCODE_ID {
         ENTERPRISE_HISTORY_BYTES
     } else {
         NAN_HISTORY_BYTES
     };
     let body = read_bounded(response, limit).await?;
-    parse_list_body(
+    parse_list_page(
         profile_id,
         std::str::from_utf8(&body).map_err(|_| MemoryError::Unavailable)?,
     )
@@ -33,28 +33,50 @@ pub(crate) async fn read_list(
 
 /// Accept a bare array or a conversations envelope. Each item borrows
 /// its JSON from the response, so a malformed record can be skipped.
+#[cfg(test)]
 pub(crate) fn parse_list_body(
     profile_id: &str,
     body: &str,
 ) -> Result<Vec<ConversationRecord>, MemoryError> {
+    Ok(parse_list_page(profile_id, body)?.records)
+}
+
+/// Parse one page. A bare array, or an envelope without `next_cursor`, is a
+/// single page (the enterprise shape and every server before pagination).
+pub(crate) fn parse_list_page(profile_id: &str, body: &str) -> Result<RemotePage, MemoryError> {
     #[derive(Deserialize)]
     struct Envelope<'a> {
         #[serde(borrow)]
         conversations: &'a RawValue,
+        #[serde(default)]
+        next_cursor: Option<String>,
+        #[serde(default)]
+        has_more: Option<bool>,
+        #[serde(default)]
+        deleted: Vec<String>,
     }
-    let array = if body.trim_start().starts_with('{') {
-        let envelope: Envelope =
-            serde_json::from_str(body).map_err(|_| MemoryError::Unavailable)?;
-        envelope.conversations.get()
+    let envelope = if body.trim_start().starts_with('{') {
+        Some(serde_json::from_str::<Envelope>(body).map_err(|_| MemoryError::Unavailable)?)
     } else {
-        body
+        None
     };
+    let array = envelope
+        .as_ref()
+        .map_or(body, |envelope| envelope.conversations.get());
     let mut decoder = serde_json::Deserializer::from_str(array);
     let records = decoder
         .deserialize_seq(History(profile_id))
         .map_err(|_| MemoryError::Unavailable)?;
     decoder.end().map_err(|_| MemoryError::Unavailable)?;
-    Ok(records)
+    let Some(envelope) = envelope else {
+        return Ok(RemotePage::single(records));
+    };
+    Ok(RemotePage {
+        records,
+        deleted: envelope.deleted,
+        has_more: envelope.has_more.unwrap_or(false),
+        next_cursor: envelope.next_cursor,
+    })
 }
 
 struct History<'a>(&'a str);

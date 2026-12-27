@@ -33,6 +33,10 @@ pub(crate) fn reconcile(
     // Gap zero holds local rows preceding the first such message.
     let mut gaps: HashMap<usize, Vec<i64>> = HashMap::new();
     let mut gap = 0;
+    // A device-local row belongs to the message in front of it: when that
+    // message is gone from the remote copy (an edit dropped the tail), so is
+    // the row.
+    let mut preceded_by_removed = false;
     // A report can arrive several turns after the reply that launched it.
     let parents = crate::subagents::store::run_parents(tx, conversation)?;
     let mut intact_replies = HashMap::new();
@@ -49,6 +53,14 @@ pub(crate) fn reconcile(
         while let Some(row) = rows.next()? {
             let id: i64 = row.get("id")?;
             if row.get::<_, bool>("local_only")? {
+                if preceded_by_removed
+                    && row.get::<_, String>("role")? != crate::subagents::RESULT_ROLE
+                {
+                    // Its preceding message was removed on another device:
+                    // an image of a discarded reply must go with it.
+                    removed.push(id);
+                    continue;
+                }
                 let mut local_gap = gap;
                 if row.get::<_, String>("role")? == crate::subagents::RESULT_ROLE {
                     let run =
@@ -66,6 +78,7 @@ pub(crate) fn reconcile(
                 }
                 gaps.entry(local_gap).or_default().push(id);
             } else if let Some(&index) = incoming.get(&row.get::<_, String>("uuid")?) {
+                preceded_by_removed = false;
                 let unchanged = same_revision(row, &messages[index])?;
                 if !unchanged {
                     revised.push(id);
@@ -87,6 +100,7 @@ pub(crate) fn reconcile(
             } else {
                 intact_turn = false;
                 keep_untracked_report = false;
+                preceded_by_removed = true;
                 removed.push(id);
             }
         }
