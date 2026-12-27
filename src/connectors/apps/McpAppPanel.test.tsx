@@ -71,9 +71,9 @@ function card(patch: Partial<CallCard> = {}): CallCard {
   };
 }
 
-function Harness({ cards }: { cards: CallCard[] }) {
+function Harness({ cards, conversation }: { cards: CallCard[]; conversation: number }) {
   const [composer, setComposer] = useState("Draft");
-  const apps = useMcpApps(cards, 4, setComposer, () => (shows += 1));
+  const apps = useMcpApps(cards, conversation, setComposer, () => (shows += 1));
   return (
     <>
       <output aria-label="composer">{composer}</output>
@@ -82,10 +82,10 @@ function Harness({ cards }: { cards: CallCard[] }) {
   );
 }
 
-function panel(cards: CallCard[]) {
+function panel(cards: CallCard[], conversation = 4) {
   return (
     <I18nProvider initial="en">
-      <Harness cards={cards} />
+      <Harness cards={cards} conversation={conversation} />
     </I18nProvider>
   );
 }
@@ -307,6 +307,18 @@ describe("the MCP App panel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("explains that returning to a chat rebuilds the app from the original result", async () => {
+    const cards = [card()];
+    const { rerender } = renderPanel(cards);
+    await openFrame();
+    expect(screen.queryByText(/original result/)).toBeNull();
+    rerender(panel([], 5));
+    expect(screen.queryByRole("complementary")).toBeNull();
+    rerender(panel(cards));
+    await openFrame();
+    expect(screen.getByText(/original result/)).toBeTruthy();
   });
 
   it("does not open a view of another conversation", async () => {

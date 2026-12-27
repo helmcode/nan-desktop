@@ -19,7 +19,7 @@ afterEach(cleanup);
 
 it.each([
   [false, "Plugins"],
-  [true, "Plugins: hay algo por revisar en este proyecto"],
+  [true, "Plugins: hay plugins de proyecto por revisar"],
 ])("says in its name whether there is something to review: %s", (toReview, name) => {
   render(
     <I18nProvider initial="es">

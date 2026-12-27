@@ -2,6 +2,7 @@
 // Secret fields start blank and, when editing, a blank one keeps the saved
 // value unless the URL moves to another origin.
 
+import { useId } from "react";
 import { useT } from "../i18n";
 import { IconX } from "../icons";
 import {
@@ -34,6 +35,7 @@ export function ConnectorFields({
   /** A remark about the URL that does not block saving. */
   urlNote?: string | null;
 }) {
+  const noteId = useId();
   const c = useT().connectors;
   const d = c.dialog;
   // Stored secrets belong to the saved URL's origin; elsewhere they are typed again.
@@ -96,6 +98,7 @@ export function ConnectorFields({
         <input
           className="text-input"
           type="url"
+          aria-describedby={urlNote ? noteId : undefined}
           value={form.url}
           placeholder="https://"
           onChange={(e) => onChange({ url: e.currentTarget.value })}
@@ -104,7 +107,7 @@ export function ConnectorFields({
         <span className="skill-hint">{d.urlHint}</span>
       </label>
       {urlNote && (
-        <p className="skill-hint" role="note">
+        <p id={noteId} className="plugin-notice" role="note" aria-live="polite">
           {urlNote}
         </p>
       )}

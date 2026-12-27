@@ -91,7 +91,7 @@ function CreateForm({
     <>
       <form id="plugin-create" className="plugin-section" onSubmit={(e) => void create(e)}>
         <Editable disabled={saving}>
-          <DetailsFields name={details.name.value} description={details.description.value} onChange={set} />
+          <DetailsFields autoFocus name={details.name.value} description={details.description.value} onChange={set} />
         </Editable>
         {filled && <p className="skill-hint">{p.form.filled}</p>}
       </form>

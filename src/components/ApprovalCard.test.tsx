@@ -414,6 +414,7 @@ describe("scope and duration before approving", () => {
     expect(screen.queryByText(/only once/)).toBeNull();
   });
   it.each([
+    ["connector_tool", /same tool on this connector/],
     ["run_command", /other commands in the working folder/],
     ["replace_file", /other file changes in the working folder/],
     ["browser_irreversible", /other sends and posts on this site/],

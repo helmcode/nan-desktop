@@ -9,7 +9,7 @@ const joined = (parts: readonly string[], and: string): string =>
 
 const en = {
   title: PLUGINS_TITLE,
-  linkToReview: "Plugins: something to review in this project",
+  linkToReview: "Plugins: project plugins need review",
   back: "Back",
   create: "Create plugin",
   loading: "Loading…",
@@ -265,6 +265,7 @@ const en = {
     save: "Save",
     addAnyway: "Add anyway",
     saveAnyway: "Save anyway",
+    samePlugin: (name: string) => `The connector “${name}” in this plugin already uses this address. Adding it again can duplicate tools.`,
     repeated: (plugin: string) =>
       `You already use this address in the plugin “${plugin}”. You can add it, but you will have to authorize it again.`,
   },
@@ -362,7 +363,7 @@ const en = {
 
 const es: typeof en = {
   title: PLUGINS_TITLE,
-  linkToReview: "Plugins: hay algo por revisar en este proyecto",
+  linkToReview: "Plugins: hay plugins de proyecto por revisar",
   back: "Volver",
   create: "Crear plugin",
   loading: "Cargando…",
@@ -621,6 +622,7 @@ const es: typeof en = {
     save: "Guardar",
     addAnyway: "Añadir igualmente",
     saveAnyway: "Guardar igualmente",
+    samePlugin: (name) => `El conector «${name}» de este plugin ya usa esta dirección. Si lo añades de nuevo, puedes duplicar herramientas.`,
     repeated: (plugin) =>
       `Ya usas esta dirección en el plugin «${plugin}». Puedes añadirla, pero tendrás que autorizarla otra vez.`,
   },

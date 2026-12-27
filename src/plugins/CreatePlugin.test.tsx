@@ -49,6 +49,38 @@ async function customConnector(name = "Notas", url = "https://notas.example/mcp"
 }
 
 describe("creating a plugin", () => {
+  it("focuses the name and returns to the exact create button after cancel", async () => {
+    fakeCore();
+    await open();
+    expect(document.activeElement).toBe(field("Nombre"));
+    click("Cancelar");
+    await screen.findByText("Aún no tienes plugins");
+    expect(document.activeElement).toBe(screen.getAllByRole("button", { name: "Crear plugin" })[0]);
+  });
+
+  it("associates the visible panel with only the active connector tab", async () => {
+    fakeCore();
+    await open();
+    await customConnector();
+    const panel = dialog().getByRole("tabpanel");
+    const active = dialog().getByRole("tab", { selected: true });
+    expect(active.textContent).toBe("Personalizado");
+    expect(panel.getAttribute("aria-labelledby")).toBe(active.id);
+    expect(dialog().getByRole("tab", { selected: false }).getAttribute("aria-controls")).not.toBe(panel.id);
+  });
+
+  it("flags another connector in this draft and clears the warning for a different URL", async () => {
+    fakeCore();
+    await open();
+    await customConnector();
+    submit("Añadir");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await customConnector("Otra", "https://NOTAS.example:443/mcp");
+    expect(dialog().getByRole("note").textContent).toContain("Notas");
+    fireEvent.change(dialog().getByLabelText(/URL/), { target: { value: "https://notas.example/other" } });
+    expect(dialog().queryByRole("note")).toBeNull();
+  });
+
   it("cannot be created without a name and a piece", async () => {
     fakeCore();
     await open();
@@ -134,6 +166,7 @@ describe("creating a plugin", () => {
     const core = fakeCore({ plugins: [plugin({ name: "Notas internas" })] });
     await open();
     await customConnector("Otra", "https://DOCS.example:443/mcp");
+    expect(dialog().getByLabelText(/URL/).getAttribute("aria-describedby")).toContain(dialog().getByRole("note").id);
     expect(dialog().getByRole("note").textContent).toBe(
       "Ya usas esta dirección en el plugin «Notas internas». Puedes añadirla, pero tendrás que autorizarla otra vez.",
     );

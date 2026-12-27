@@ -4,10 +4,12 @@ import { usePluginStrings } from "./strings";
 import { MAX_PLUGIN_DESCRIPTION, MAX_PLUGIN_NAME } from "./types";
 
 export function DetailsFields({
+  autoFocus = false,
   name,
   description,
   onChange,
 }: {
+  autoFocus?: boolean;
   name: string;
   description: string;
   onChange: (field: "name" | "description", value: string) => void;
@@ -20,6 +22,7 @@ export function DetailsFields({
         <input
           type="text"
           className="text-input"
+          autoFocus={autoFocus}
           value={name}
           maxLength={MAX_PLUGIN_NAME}
           onChange={(e) => onChange("name", e.target.value)}

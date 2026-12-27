@@ -1,7 +1,7 @@
 // The Plugins screen: every installed plugin, those that can be installed,
 // one of them, or creating one.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import "../connectors/connectors.css";
 import "../skills/skills.css";
 import { useProjectLibrary } from "../projects/ProjectProvider";
@@ -43,6 +43,7 @@ export function PluginsView({
   const p = usePluginStrings();
   const projects = useProjectLibrary()?.projects ?? NO_PROJECTS;
   const { value: installed, failed, refresh } = usePlugins(projects);
+  const returnTo = useRef<"header" | "empty" | null>(null);
   const [route, setRoute] = useState(initial);
   const [tab, setTab] = useState<"installed" | "available" | "team">("installed");
   const [created, setCreated] = useState<PluginView | null>(null);
@@ -60,6 +61,7 @@ export function PluginsView({
         onUse={(plugin, skill) => onUse(skill, projects.find(({ id }) => plugin.scope === "project" && id === plugin.project) ?? null)}
         onDone={(plugin) => {
           if (plugin && route.kind === "create" && route.seed?.kind === "text") onTextUsed();
+          if (plugin && returnTo.current === "empty") returnTo.current = "header";
           setRoute(null);
           setCreated(plugin ?? null);
           void refresh();
@@ -68,12 +70,25 @@ export function PluginsView({
     );
   }
 
-  const add = (
+  const add = (source: "header" | "empty") => (
     <>
       <button type="button" className="btn btn-secondary" onClick={() => setRoute({ kind: "import", project: null })}>
         {p.import.action}
       </button>
-      <button type="button" className="btn btn-primary" onClick={() => setRoute({ kind: "create", project: null })}>
+      <button
+        type="button"
+        className="btn btn-primary"
+        ref={(node) => {
+          if (node && returnTo.current === source) {
+            returnTo.current = null;
+            node.focus();
+          }
+        }}
+        onClick={() => {
+          returnTo.current = source;
+          setRoute({ kind: "create", project: null });
+        }}
+      >
         {p.create}
       </button>
     </>
@@ -105,7 +120,7 @@ export function PluginsView({
             <button type="button" className="btn btn-secondary" onClick={() => setTab("available")}>
               {p.available.see}
             </button>
-            {add}
+            {add("empty")}
           </div>
         </div>
       );
@@ -132,7 +147,7 @@ export function PluginsView({
         </div>
         <div className="plugin-head">
           <h1>{p.title}</h1>
-          <div className="plugin-actions">{add}</div>
+          <div className="plugin-actions">{add("header")}</div>
         </div>
         {migrated && (
           <p className="skills-notice" role="status">

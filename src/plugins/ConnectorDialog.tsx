@@ -21,7 +21,7 @@ export function ConnectorDialog({
   initial = null,
   needsClient = false,
   others,
-  usedBy,
+  urlNote,
   onSave,
   onSaved,
   errorText,
@@ -33,8 +33,8 @@ export function ConnectorDialog({
   needsClient?: boolean;
   /** The names of the plugin's other connectors. */
   others: readonly string[];
-  /** The name of another plugin that uses this address. */
-  usedBy: (url: string) => string | null;
+  /** A warning about reusing an existing connector address. */
+  urlNote: (url: string) => string | null;
   onSave: (form: ConnectorForm, force: boolean) => Promise<ConnectorSaved>;
   onSaved: (id: string, needsAuthorization: boolean) => void;
   /** Why the core refused. */
@@ -91,11 +91,6 @@ export function ConnectorDialog({
     void save(form, false);
   };
 
-  const remark = (url: string): string | null => {
-    const plugin = usedBy(url);
-    return plugin === null ? null : s.repeated(plugin);
-  };
-
   const failed = (() => {
     if (!failure) return needsClient && form === initial ? c.authorize.noRegistration : null;
     if (failure.kind === "refused") return errorText(failure.error);
@@ -111,7 +106,7 @@ export function ConnectorDialog({
           errors={errors}
           advanced={advanced}
           onAdvanced={setAdvanced}
-          urlNote={remark(form.url)}
+          urlNote={urlNote(form.url)}
           onChange={(patch) => {
             setForm((prev) => ({ ...prev, ...patch }));
             setFailure(null);
@@ -160,7 +155,7 @@ export function ConnectorDialog({
           {tab === "custom" ? (
             custom
           ) : (
-            <ServiceList labels={t.connectors.catalog} note={(entry) => remark(entry.url)}>
+            <ServiceList labels={t.connectors.catalog} note={(entry) => urlNote(entry.url)}>
               {(entry) => (
                 <button
                   type="button"

@@ -15,7 +15,7 @@ import { ExportButton } from "./ExportButton";
 import { SkillDialog, type UnsavedText } from "./SkillDialog";
 import { SkillPiece } from "./SkillPiece";
 import { usePluginStrings } from "./strings";
-import { ownerOf, pieceCount, pluginUsing, type Piece, type PluginView, type SkillView } from "./types";
+import { normalized, ownerOf, pieceCount, pluginUsing, type Piece, type PluginView, type SkillView } from "./types";
 import { usePieces } from "./usePieces";
 
 /** What a dialog is open for. `base` is the version of the plugin it shows,
@@ -177,7 +177,14 @@ export function PluginPieces({
           initial={edited && formFor(edited)}
           needsClient={open.needsClient}
           others={plugin.connectors.filter((other) => other.id !== edited?.id).map((other) => other.name)}
-          usedBy={(url) => pluginUsing(url, plugins, ownerOf(plugin))}
+          urlNote={(url) => {
+            const wanted = normalized(url);
+            if (!wanted) return null;
+            const same = plugin.connectors.find((c) => c.id !== edited?.id && normalized(c.url) === wanted);
+            if (same) return p.connector.samePlugin(same.name);
+            const other = pluginUsing(url, plugins, ownerOf(plugin));
+            return other === null ? null : p.connector.repeated(other);
+          }}
           onSave={(form, force) => from((version) => pieces.saveConnector(version, form, force))}
           onSaved={(id, needsAuthorization) => {
             setOpen(null);

@@ -262,7 +262,7 @@ export function statusOf(plugin: PluginView): PluginStatus | null {
 
 /** `url` with its scheme and host in lowercase and without the port that
  *  the scheme already means. */
-function normalized(url: string): string | null {
+export function normalized(url: string): string | null {
   try {
     return new URL(url.trim()).href;
   } catch {

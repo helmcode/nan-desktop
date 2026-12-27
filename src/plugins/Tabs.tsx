@@ -37,7 +37,7 @@ export function Tabs<K extends string>({
             role="tab"
             id={`${id}-${tab.key}`}
             aria-selected={tab.key === active}
-            aria-controls={`${id}-panel`}
+            aria-controls={`${id}-panel-${tab.key}`}
             tabIndex={tab.key === active ? 0 : -1}
             className="plugin-tab"
             disabled={disabled}
@@ -47,9 +47,18 @@ export function Tabs<K extends string>({
           </button>
         ))}
       </div>
-      <div className="plugin-tab-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${active}`}>
-        {children}
-      </div>
+      {tabs.map(({ key }) => (
+        <div
+          key={key}
+          className={key === active ? "plugin-tab-panel" : undefined}
+          role="tabpanel"
+          id={`${id}-panel-${key}`}
+          aria-labelledby={`${id}-${key}`}
+          hidden={key !== active}
+        >
+          {key === active && children}
+        </div>
+      ))}
     </>
   );
 }

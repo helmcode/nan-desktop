@@ -81,6 +81,9 @@ export function McpAppPanel({ apps }: { apps: McpApps }) {
           <IconX size={16} />
         </button>
       </header>
+      {active?.restored && active.url && !active.partial && (
+        <p className="preview-note mcp-app-partial" role="status">{s.restored}</p>
+      )}
       {active?.partial && <p className="preview-note mcp-app-partial">{s.partial}</p>}
       <div className="mcp-app-body">
         {apps.tabs.map((tab) => (
