@@ -48,6 +48,7 @@ describe("SharedLinkCards", () => {
   });
 
   it("shows the title, the recipients, the expiry and the link", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-17T10:00:00Z") });
     renderCards([LINK]);
     expect(screen.getByRole("list", { name: "Links shared in this reply" })).toBeTruthy();
     expect(screen.getByText("Calculadora de hipoteca")).toBeTruthy();
