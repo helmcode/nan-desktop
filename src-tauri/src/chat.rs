@@ -40,8 +40,7 @@
 //! most recent turns replay it (bounded) so "Continuar" resumes the work
 //! instead of starting over. A stream that ends without `[DONE]` or with
 //! `finish_reason: "length"` keeps its text and ends as `stream_cut` /
-//! `length`. Every turn is summarized once in `turn::TurnTracker` and
-//! reported as one `turn_end` telemetry event (metadata only).
+//! `length`.
 //!
 //! Tool calls arrive as OpenAI `delta.tool_calls` OR, when the server-side
 //! tool parser is missing for the served model, as markup inside the
@@ -92,7 +91,7 @@ use crate::profile;
 use crate::skills;
 use crate::tool_markup::{self, MarkupFilter};
 use crate::tools::grants::BrowserBackendKind;
-use crate::turn::{self, TurnEndReason, TurnTracker};
+use crate::turn::{self, TurnEndReason};
 use crate::{images, tools, web_search};
 
 /// Connect timeout for chat/model requests. No overall request timeout: a
@@ -1039,8 +1038,11 @@ pub(crate) fn session_token_from(
 ///
 /// `continuation` marks a "Continuar" click on an unfinished turn: the
 /// content is still a normal user message (the UI sends a fixed "continue
-/// where you left off" text, stored and shown like any message); the flag
-/// only travels to the turn summary.
+/// where you left off" text, stored and shown like any message). The flag
+/// picks the model ([`crate::attachments::route_continuation`]: a reply the
+/// vision fallback answered continues on the fallback) and marks the send
+/// as not a new message ([`send_starts_new_task`]: the browser guards are
+/// kept).
 ///
 /// `edit` replaces a sent user message and removes every later message
 /// ([`crate::message_edit`]); it is refused while a reply or an image
@@ -1132,7 +1134,6 @@ pub fn chat_send(
         &mut records,
     )
     .map_err(|err| format!("attachments:{}", err.as_str()))?;
-    let added = crate::attachments::counts_by_kind(&records);
     // An edit keeps some of the original's attachments, ahead of the new ones.
     let records = match &edit {
         Some(edit) => {
@@ -1180,12 +1181,6 @@ pub fn chat_send(
     // them re-sendable).
     app.state::<crate::attachments::AttachmentsState>()
         .consume(&records.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
-    for (kind, count) in added {
-        crate::telemetry::record(
-            Some(&conversation.profile_id),
-            crate::telemetry::attachment_added(kind, count),
-        );
-    }
     // Vision routing: this turn's images need a model that sees them. The
     // user's selection is untouched; the next text-only turn uses it again.
     // A "Continue" goes on with the model that was answering the unfinished
@@ -1199,12 +1194,6 @@ pub fn chat_send(
     } else {
         crate::attachments::route_model(&model, has_images, &crate::models::catalog())
     };
-    if routed != model {
-        crate::telemetry::record(
-            Some(&conversation.profile_id),
-            crate::telemetry::vision_routed(&model, &routed),
-        );
-    }
     let selected_sees_images = crate::models::catalog().is_vision(&model);
     let model = routed;
     // Descriptions are only needed as text stand-ins for a text-only model:
@@ -1271,7 +1260,6 @@ pub fn chat_send(
         skill,
         project_scope,
         generation,
-        continuation.unwrap_or(false),
         // The renderer's reading of `/api/auth/me` (artifacts on for this
         // account): only a UX gate for offering `share_artifact`. The
         // server enforces the flag and every share asks the user anyway.
@@ -1351,14 +1339,11 @@ pub(crate) async fn run_chat_stream(
     skill: Option<skills::ActiveSkill>,
     project_scope: Option<skills::scope::Scope>,
     generation: u64,
-    continued: bool,
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
 ) {
     let state = app.state::<ChatState>();
     let ticket = crate::subagents::wake::turn_ticket(&app, &dir, conversation_id);
-    // The one place a turn is summarized (an abort reports `user_stop`).
-    let tracker = TurnTracker::start(&profile_id, &model, continued);
     // An aborted task (Stop, a new send, a realm switch) ends the command
     // its tool call was running instead of leaving it to its timeout.
     let commands = crate::process::StopCommandsOnDrop::new(conversation_id);
@@ -1366,25 +1351,24 @@ pub(crate) async fn run_chat_stream(
     // until the reply ends, however it ends.
     let _browser_reply = crate::browser::ReplyGuard::new(&app, conversation_id);
     let emit_error = |kind: ErrorKind| report_error(&window, &profile_id, conversation_id, kind);
-    let fail_early = |tracker: TurnTracker, kind: ErrorKind| {
+    let fail_early = |kind: ErrorKind| {
         emit_error(kind);
-        tracker.finish(TurnEndReason::Error, Some(kind));
         release_stream(&state, conversation_id, generation);
     };
 
     // ---- credentials + endpoint (Rust core only, S4) ---------------------
     let key = match read_profile_key(&profile_id) {
         Ok(key) => key,
-        Err(kind) => return fail_early(tracker, kind),
+        Err(kind) => return fail_early(kind),
     };
     let Some(base) = inference_base(&profile_id) else {
-        return fail_early(tracker, ErrorKind::Protocol);
+        return fail_early(ErrorKind::Protocol);
     };
 
     // ---- history + request body ------------------------------------------
     let conn = match chat_store::open_db(&dir) {
         Ok(conn) => conn,
-        Err(_) => return fail_early(tracker, ErrorKind::Protocol),
+        Err(_) => return fail_early(ErrorKind::Protocol),
     };
     // Names the conversation's tab group when the browser is the Chrome
     // extension (read once: a rename mid-reply keeps the group's name).
@@ -1399,7 +1383,7 @@ pub(crate) async fn run_chat_stream(
     // plain history is the fallback for a server that rejects it.
     let mut rows = match chat_store::list_messages(&conn, conversation_id) {
         Ok(rows) => rows,
-        Err(_) => return fail_early(tracker, ErrorKind::Protocol),
+        Err(_) => return fail_early(ErrorKind::Protocol),
     };
     // A text-only model sees earlier images as their description: request
     // the missing ones now (once per image and app session), then give the
@@ -1469,7 +1453,7 @@ pub(crate) async fn run_chat_stream(
         .build()
     {
         Ok(client) => client,
-        Err(_) => return fail_early(tracker, ErrorKind::Protocol),
+        Err(_) => return fail_early(ErrorKind::Protocol),
     };
 
     let mut host = TurnHost {
@@ -1489,7 +1473,6 @@ pub(crate) async fn run_chat_stream(
         connector_tools: std::sync::Arc::new(connector_tools),
         share_offer,
         video_note,
-        tracker,
         row: None,
         sources: Vec::new(),
         artifacts: Vec::new(),
@@ -1532,8 +1515,8 @@ fn report_error(window: &Window, profile_id: &str, conversation_id: i64, kind: E
 /// FIRST 2xx, so a rejected request persists nothing assistant-side, and
 /// after the history read, so interrupted leftovers stay part of the
 /// request history while this row is not), tools run with the browser,
-/// shares and artifacts of this reply, and the end is persisted, reported
-/// and summarized once in the [`TurnTracker`].
+/// shares and artifacts of this reply, and the end is persisted and
+/// reported once in [`TurnHost::finish_reply`].
 struct TurnHost {
     has_documents: bool,
     app: AppHandle,
@@ -1554,7 +1537,6 @@ struct TurnHost {
     draft_generation: u64,
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
-    tracker: TurnTracker,
     /// The `in_progress` assistant row, once the first request was
     /// accepted.
     row: Option<i64>,
@@ -1664,7 +1646,6 @@ impl crate::agent_loop::Host for TurnHost {
 
     /// Settled subagent results join the live request between rounds.
     fn before_round(&mut self, session: &mut Session) {
-        self.tracker.rounds += 1;
         session.messages.extend(crate::subagents::drain_inbox(
             &self.app,
             &self.conn,
@@ -1700,8 +1681,9 @@ impl crate::agent_loop::Host for TurnHost {
         flush_reply(&self.conn, self.row, text)
     }
 
-    fn tracker(&mut self) -> Option<&mut TurnTracker> {
-        Some(&mut self.tracker)
+    /// A chat reply always budgets its own tool results (preview + masks).
+    fn budgets_tool_output(&self) -> bool {
+        true
     }
 
     fn on_tools_skipped(&self) -> impl Fn() + Send + Sync + 'static {
@@ -1718,7 +1700,6 @@ impl crate::agent_loop::Host for TurnHost {
         reply_id: i64,
         images_allowed: bool,
     ) -> crate::agent_loop::ToolResult {
-        let tool_started = std::time::Instant::now();
         let mut image = None;
         if call.name != crate::subagents::TOOL_NAME {
             self.emit_activity(Some(activity_for_tool(&call.name)));
@@ -1795,19 +1776,6 @@ impl crate::agent_loop::Host for TurnHost {
             )
             .await
         };
-        self.tracker.tool_calls += 1;
-        // Metadata only: registry name, outcome class, duration. Capped
-        // per turn (the rest is counted in `turn_end.tool_calls`).
-        if crate::telemetry::should_report_tool_call(self.tracker.tool_calls) {
-            crate::telemetry::record(
-                Some(&self.profile_id),
-                crate::telemetry::tool_call(
-                    &call.name,
-                    crate::telemetry::tool_outcome_from_result(&content),
-                    u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                ),
-            );
-        }
         if call.name == tools::share_artifact::TOOL_NAME
             && let Some(row) = self.row
         {
@@ -1867,7 +1835,6 @@ impl TurnHost {
         ) {
             Err(kind) => {
                 report_error(&self.window, &self.profile_id, self.conversation_id, kind);
-                self.tracker.finish(TurnEndReason::Error, Some(kind));
             }
             Ok((reason, error_kind)) => {
                 use skills::chat::{Owner, Turn};
@@ -1896,7 +1863,6 @@ impl TurnHost {
                         error_kind,
                     },
                 );
-                self.tracker.finish(reason, error_kind);
             }
         }
     }

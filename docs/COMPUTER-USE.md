@@ -36,7 +36,7 @@ What phase 2 reuses from phase 1 as-is:
 - the "never type secrets, ask the user" rule and the sign-in / payment
   gate, keyed on what is focused;
 - the vision check (screenshots only for models that see images);
-- telemetry by tool name, outcome and duration only.
+- no per-action telemetry (only errors the user is shown are reported).
 
 ## Phase 2 sketch
 

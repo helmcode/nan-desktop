@@ -1,11 +1,11 @@
 // The unseen state behind the notify bell: whether the bell may show
 // (the module answered, or failed for a reason other than being off) and
 // whether anything is unseen (its dot). One `unseen` read on mount, again
-// whenever a notification is marked seen. Disabled (Helmcode) it calls
+// whenever a notification is marked seen. With no notify profile it calls
 // nothing and reports the bell unavailable.
 
 import { useCallback, useEffect, useState } from "react";
-import { getUnseen, isNotifyUnavailable, onNotifySeen } from "./api";
+import { getUnseen, isNotifyUnavailable, onNotifySeen, type NotifyProfile } from "./api";
 
 export interface NotifyUnseenState {
   available: boolean;
@@ -14,20 +14,24 @@ export interface NotifyUnseenState {
   markUnavailable: () => void;
 }
 
-export function useNotifyUnseen(enabled: boolean): NotifyUnseenState {
-  const [state, setState] = useState<{ available: boolean; unseen: boolean }>({ available: false, unseen: false });
+export function useNotifyUnseen(profile: NotifyProfile | null): NotifyUnseenState {
+  // `profile` travels with the state: the reset below compares it during
+  // render, so a profile change never renders the previous profile's dot
+  // (waiting for the new `unseen` to resolve would).
+  const [state, setState] = useState<{ profile: NotifyProfile | null; available: boolean; unseen: boolean }>(
+    { profile, available: false, unseen: false },
+  );
+  if (state.profile !== profile) setState({ profile, available: false, unseen: false });
 
   useEffect(() => {
-    if (!enabled) {
-      setState({ available: false, unseen: false });
-      return;
-    }
+    if (!profile) return;
     let alive = true;
     const refresh = (): void => {
-      getUnseen().then(
+      getUnseen(profile).then(
         (reply) => {
           if (!alive) return;
           setState({
+            profile,
             available: true,
             unseen: reply?.notification != null || (reply?.pending ?? 0) > 0,
           });
@@ -35,7 +39,7 @@ export function useNotifyUnseen(enabled: boolean): NotifyUnseenState {
         (err: unknown) => {
           if (!alive) return;
           // A transient failure keeps the bell (the history may load).
-          setState({ available: !isNotifyUnavailable(err), unseen: false });
+          setState({ profile, available: !isNotifyUnavailable(err), unseen: false });
         },
       );
     };
@@ -45,8 +49,11 @@ export function useNotifyUnseen(enabled: boolean): NotifyUnseenState {
       alive = false;
       off();
     };
-  }, [enabled]);
+  }, [profile]);
 
-  const markUnavailable = useCallback(() => setState({ available: false, unseen: false }), []);
-  return { ...state, markUnavailable };
+  const markUnavailable = useCallback(
+    () => setState((prev) => ({ ...prev, available: false, unseen: false })),
+    [],
+  );
+  return { available: state.available, unseen: state.unseen, markUnavailable };
 }

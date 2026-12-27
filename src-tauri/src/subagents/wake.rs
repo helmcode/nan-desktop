@@ -236,7 +236,6 @@ impl WakeIo for AppWake<'_> {
                     conversation_id,
                 ),
                 generation,
-                false,
                 ShareOffer::Off,
                 None,
             )

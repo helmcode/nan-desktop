@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 // Centralized notifications in the shell (helmcode/nan-desktop#54): NaN
-// only. Helmcode mounts nothing and never calls a notify command; NaN runs
-// the session cycle, offers the "Novedades" bell next to the account chip
-// (nan-desktop#54, consistent with the web's bell), and a route
-// CTA to an app view opens that view in place.
+// and Helmcode run the session cycle against their own platform, offer the
+// "Novedades" bell next to the account chip, and a route CTA to an app view
+// opens that view in place.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emit, invoke, invokedWith, resetTauri } from "./test/tauriMock";
@@ -18,10 +17,12 @@ import { resetNotifyCycleForTests } from "./notify/cycle";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 
-function setup(profile: "nan" | "helmcode", notify: Record<string, (args: Record<string, unknown> | undefined) => unknown> = {}) {
+const LABEL: Record<string, string> = { nan: "NaN", helmcode: "Helmcode", other: "Otra" };
+
+function setup(profile: "nan" | "helmcode" | "other", notify: Record<string, (args: Record<string, unknown> | undefined) => unknown> = {}) {
   resetTauri({
     profiles_load: () => ({
-      profiles: [{ id: profile, name: profile === "nan" ? "NaN" : "Helmcode", has_key: true, key_mask: "sk-…abcd" }],
+      profiles: [{ id: profile, name: LABEL[profile], has_key: true, key_mask: "sk-…abcd" }],
       active_profile: profile,
       active_user: { email: "ana@example.com", realm: "realm-ana" },
     }),
@@ -48,20 +49,9 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("notifications in the shell", () => {
-  it("Helmcode mounts nothing and calls no notify command", async () => {
-    setup("helmcode");
-    await screen.findByRole("textbox", { name: "Mensaje" });
-    await act(async () => {});
-    const notifyCalls = invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("notify_"));
-    expect(notifyCalls).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "Novedades" })).toBeNull();
-  });
-
-  it("NaN shows the session's notification; a route CTA opens the app view", async () => {
+  it.each(["nan", "helmcode"] as const)("%s shows the session's notification; a route CTA opens the app view", async (profile) => {
     let shown = false;
-    setup("nan", {
+    setup(profile, {
       notify_unseen: () => {
         const reply = shown
           ? { notification: null, pending: 0 }
@@ -93,14 +83,15 @@ describe("notifications in the shell", () => {
     });
     await screen.findByText("Ajustes nuevos");
     fireEvent.click(screen.getByRole("button", { name: /Abrir ajustes/ }));
-    expect(invokedWith("notify_click")).toEqual([{ profileId: "nan", id: ID, item: 0 }]);
-    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: "nan", id: ID }]));
+    expect(invokedWith("notify_click")).toEqual([{ profileId: profile, id: ID, item: 0 }]);
+    await waitFor(() => expect(invokedWith("notify_seen")).toEqual([{ profileId: profile, id: ID }]));
+    expect(invokedWith("notify_unseen").every((args) => args?.profileId === profile)).toBe(true);
     expect(await screen.findByRole("navigation", { name: es.settings.sections })).toBeTruthy();
     expect(screen.queryByText("Ajustes nuevos")).toBeNull();
   });
 
-  it("NaN offers the 'Novedades' bell, with a dot while unseen, opening the history", async () => {
-    setup("nan", {
+  it.each(["nan", "helmcode"] as const)("%s offers the 'Novedades' bell, with a dot while unseen, opening the history", async (profile) => {
+    setup(profile, {
       notify_unseen: () => ({ notification: null, pending: 2 }),
       notify_history: () => ({
         items: [
@@ -135,8 +126,8 @@ describe("notifications in the shell", () => {
     expect(document.activeElement).toBe(bell);
   });
 
-  it("NaN with the module off shows no modal and no bell", async () => {
-    setup("nan", {
+  it.each(["nan", "helmcode"] as const)("%s with the module off shows no modal and no bell", async (profile) => {
+    setup(profile, {
       notify_unseen: () => {
         throw { code: "unavailable" };
       },
@@ -146,6 +137,18 @@ describe("notifications in the shell", () => {
     await act(async () => {});
     expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a profile without notifications mounts no bell and calls no notify command", async () => {
+    setup("other");
+    await screen.findByRole("textbox", { name: "Mensaje" });
+    await act(async () => {});
+    expect(invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("notify_"))).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
+    await screen.findByRole("menuitem", { name: "Cerrar sesión" });
+    expect(screen.queryByRole("button", { name: /^Novedades/ })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("signing out and back in within the same app run shows the cycle again", async () => {

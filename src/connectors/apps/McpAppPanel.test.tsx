@@ -103,7 +103,14 @@ function renderPanel(cards: CallCard[]) {
 }
 
 async function openFrame(index = 0): Promise<{ frame: HTMLIFrameElement; view: Window; posted: unknown[] }> {
-  const frame = (await screen.findAllByTitle<HTMLIFrameElement>("show_chart app from Charts"))[index];
+  const title = "show_chart app from Charts";
+  await screen.findAllByTitle(title);
+  // The panel opens its frame from a promise resolved outside act, so the
+  // bridge's message listener (a passive effect) can still be pending when
+  // the frame is already in the DOM. Flush it before spying or dispatching,
+  // or a message sent at once races the listener under load.
+  await act(async () => undefined);
+  const frame = (await screen.findAllByTitle<HTMLIFrameElement>(title))[index];
   const view = frame.contentWindow;
   if (!view) throw new Error("the frame has no window");
   const posted: unknown[] = [];

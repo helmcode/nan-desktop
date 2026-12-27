@@ -3,7 +3,7 @@ use super::{
     read_output,
     store::{ID_CHARS, OutputStore},
 };
-use crate::{chat::ToolCall, turn::TurnTracker};
+use crate::chat::ToolCall;
 use serde_json::{Value, json};
 
 pub(super) const LARGE_OUTPUT_CHARS: usize = 16_000;
@@ -139,7 +139,6 @@ impl TurnBudget {
         prefix_len: usize,
         call: &ToolCall,
         content: String,
-        tracker: &mut TurnTracker,
     ) -> String {
         let mut visible = &content;
         let preview;
@@ -185,7 +184,6 @@ impl TurnBudget {
                 );
                 visible = &preview;
                 entry.shown = Shown::Preview;
-                tracker.truncated_outputs += 1;
             }
             self.entries.push(entry);
         }
@@ -195,7 +193,7 @@ impl TurnBudget {
 
     /// Once per model round, outside the retry loop. Protect the last round
     /// while masking older results, then track the next round from this boundary.
-    pub(crate) fn begin_round(&mut self, live: &mut [Value], tracker: &mut TurnTracker) {
+    pub(crate) fn begin_round(&mut self, live: &mut [Value]) {
         let older = std::mem::replace(&mut self.latest_start, self.entries.len());
         let mut total: usize = self.entries[..older]
             .iter()
@@ -206,7 +204,6 @@ impl TurnBudget {
             return;
         }
 
-        let mut changed = false;
         // Full markers first. Compact ones only when full markers cannot reach the target.
         for compact in [false, true] {
             for i in 0..older {
@@ -215,12 +212,8 @@ impl TurnBudget {
                 }
                 if let Some(saved) = self.hide(live, i, compact) {
                     total -= saved;
-                    changed = true;
                 }
             }
-        }
-        if changed {
-            tracker.masked_batches += 1;
         }
     }
 

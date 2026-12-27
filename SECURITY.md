@@ -128,7 +128,7 @@ through the same private channel; we route them to the right team.
   folders, THIS conversation's temp folder (never another conversation's)
   and images this app generated (shareable as in the manual flow). The created link is stored on
   the reply in the local database (device-local, never synced to the
-  account) and is never logged or sent in telemetry (only the tool name).
+  account) and is never logged or sent in telemetry.
   Implementation: `src-tauri/src/tools/share_artifact.rs`.
 - **The assistant's browser is isolated and supervised.** Remote pages run
   in their own window with no access to any app or plugin command, a
@@ -253,25 +253,62 @@ Owner decision (2026-11-17): the app sends technical usage and error data
 to fix bugs and understand usage. It is **always on** and has no setting.
 Implementation: `src-tauri/src/telemetry.rs`.
 
-**Where.** `POST {platform}/api/desktop/telemetry` on the signed-in
-profile's own compiled-in platform (`cloud-api.nan.builders` or
-`cloud-api.helmcode.com`), authenticated with the login session JWT, exactly
-like the conversation memory sync. The JWT never leaves the Rust core; the
-renderer never talks to the network for telemetry. Events are tagged with
-the profile (and signed-in user) they were produced under and only ever go
-to that profile's platform: nothing crosses from one tenant to the other.
+**Where.** Telemetry events go to `POST {platform}/api/desktop/telemetry`
+on the signed-in profile's own compiled-in platform
+(`cloud-api.nan.builders` or `cloud-api.helmcode.com`), authenticated with
+the login session JWT, exactly like the conversation memory sync. The JWT
+never leaves the Rust core; the renderer never talks to the network for
+telemetry. Events are tagged with the profile (and signed-in user) they were
+produced under and only ever go to that profile's platform: no event crosses
+from one tenant to the other. The one exception to this rule is the install
+report below, which carries no events and no session and always goes to the
+NaN platform.
 Events recorded on a profile before any user signed in to it (for example a
 sign-in error on the login screen) are sent with that profile's next
 signed-in user. Install-level events recorded while no profile is active
 (`app_start` on the login screen, a crash there) carry no tenant data and go
 with the next flush of the active profile.
 
-**Every request** carries: `install_id` (random uuid generated once per
+**Install report (before sign-in).** So that installs that never sign in
+are counted, the app sends one request with no session, no token and no
+cookie: `POST https://cloud-api.nan.builders/api/desktop/install` with
+exactly `install_id`, `app_version`, `os` and `arch` (the same values every
+telemetry batch carries, described below), so `install_id` is the same one
+telemetry sends for either account. It always goes to the NaN platform,
+whichever account (NaN or Helmcode) is used later, or none. It carries no events, no OS
+version and no user data. The install record keeps no IP address and the
+server's request log leaves the IP out for this route; as with any request,
+Cloudflare, in front of the server, sees the connection's IP. It is retried at
+every flush (network errors, 408, 429 and 5xx back off as described under
+Delivery) until the server answers
+2xx (also for an install it already has) or an explicit 400/413 (invalid,
+never sent again); any other answer (401/403/404, 405, 422, a redirect, which
+is never followed...)
+waits for the next launch. The install id it was sent for is then saved in
+`telemetry/install_reported`, so it is sent once per install id. The report
+never holds your telemetry: each flush attempts it at most once, after the
+telemetry batches. Only the NaN platform links an install to an account,
+from the `install_id` in batches signed in to NaN; an install reported
+after the first of those batches is linked by the next one.
+
+**Every telemetry batch** carries: `install_id` (random uuid generated once per
 install, stored in the app data dir), `app_version`, `os`
 (`macos` / `windows` / `linux`), `os_version` (e.g. `15.1`,
 `ubuntu 22.04`, `10.0.22631.4317`), `arch` (`aarch64`, `x86_64`). **Every
 event** carries: a random event `id`, its `name`, a client timestamp `ts`
 and a `session_id` (random uuid per app launch).
+
+The four per-reply events were removed (issue #92, 2026-12-02: they were
+most of the volume): `turn_end`, `tool_call`, `attachment_added` and
+`vision_routed`, together with the per-reply `tool_call` cap. What is left
+is counted per install, per model request (`context_request`, recorded once
+per chat or subagent request attempt, including retries, carrying only the
+occupancy band and never a token count), per
+context overflow, per settled subagent run (`subagent_run`, which includes
+the run's model id), per error shown, per crash and per update. Records of
+the removed kinds already in the on-disk queue are dropped at the next
+launch, and the core refuses any event name the catalogue below does not
+list, so nothing can queue one again.
 
 **The complete event list** (props are built only from enums, counters,
 durations and fixed lists; tests pin every builder):
@@ -281,27 +318,17 @@ durations and fixed lists; tests pin every builder):
 | `app_start` | none |
 | `context_request` | `bucket` (estimated input as a percentage of the usable window per streaming attempt, including retries, grouped as `lt50`, `50_65`, `65_80`, `80_100`, `gt100` or `unknown`) |
 | `context_overflow` | `stage` (`received` for each context overflow HTTP 400, `recovered` when the immediate trimmed retry receives a 2xx) |
-| `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `truncated_outputs`, `masked_batches`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
-| `tool_call` | `tool` (only names from the app's fixed tool list, else `unknown`), `outcome` (`ok`, `error`, `timeout`, `denied`), `duration_ms` |
 | `error_shown` | `surface` (`chat`, `images`, `sign_in`, `memory`), `kind` (the classified error kind, e.g. `rate_limited`, `network`) |
-| `attachment_added` | `kind` (`image`, `pdf`, `docx`, `sheet`, `text`, `other`), `count` (how many files of that kind one sent message carried; one event per kind) |
-| `vision_routed` | `from_model`, `to_model` (only ids from the app's built-in model list, else `other`): a reply with images went to the model that can see them because the selected one cannot |
 | `update_install` | `from`, `to` (app versions): the user clicked Update, before the download |
 | `update_applied` | `from`, `to`, `seconds`: the next launch runs the new version; seconds from the click to that launch |
 | `update_not_applied` | `from`, `to`, `running`: the next launch runs a different version than the one installed (the install did not take) |
 | `subagent_run` | `agent` (`explore`, `general`, `verifier`, else `unknown`), `status` (`completed`, `error`, `cancelled`, `interrupted`, else `unknown`), `model` (only ids from the app's built-in model list, else `other`), `rounds`, `tool_calls`, `duration_ms`: one settled subagent run, never its task, prompt or result |
 | `crash` | `source` (`rust_panic`, `renderer`), `location` (Rust: `file:line` where the panic happened, the app's or a library's source file, build-machine path prefixes removed; renderer: the error name, only standard error classes such as `TypeError` or the `typeof` of a non-Error rejection, anything else is sent as `Error`) |
 
-The `tool` list includes the in-app browser tools (`browser_open`,
-`browser_read`, `browser_click`, `browser_type`, `browser_scroll`,
-`browser_back`, `browser_screenshot`, `browser_wait`): only the name,
-outcome and duration are sent, never the address, the site, the page or
-what was typed.
-
-**Never sent:** message text, prompts, replies, file names or contents,
-paths, URLs, command lines, search queries, emails, error or panic
-messages, stack traces. Tool arguments and results are inspected only to
-classify the outcome and are then discarded.
+**Never sent:** your message text, prompts, replies, file names or
+contents, paths, URLs, command lines, search queries, emails, error or
+panic messages, stack traces. Tool names, arguments and results are never
+sent either.
 
 **Delivery.** A bounded queue on disk (`telemetry/queue.jsonl`, at most
 1000 events, oldest dropped, events older than 30 days pruned) is flushed
@@ -321,12 +348,9 @@ and props only, timestamp shape, no control characters) and a damaged file
 is repaired on launch.
 
 **Volume guards.** At most 5000 events are recorded per UTC day on an
-install (counted in memory, saved at each flush and on exit), and at most
-20 `tool_call` events per reply (longer replies are counted in
-`turn_end.tool_calls`). The backends also cap each account at 20,000 events
-per 24 h and answer `202` with `dropped`; the app treats any `202` as
-delivered and never retries it. Automatic and "Continue" turns both
-report `continued: true`.
+install (counted in memory, saved at each flush and on exit). The backends
+also cap each account at 20,000 events per 24 h and answer `202` with
+`dropped`; the app treats any `202` as delivered and never retries it.
 
 ## Feedback (what "Send feedback" sends)
 
