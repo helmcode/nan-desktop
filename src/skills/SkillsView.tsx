@@ -300,14 +300,14 @@ export function SkillsView({
               setTab("mine");
               setNotice(s.team.duplicated(created.title));
             }}
-            onEditOwn={(skill, created, originalTitle) => {
+            onEditOwn={(skill, created, titleChanged) => {
               // A new linked copy joins the list first; then its form opens
               // (both land in the same render, so the form wins).
               if (created) onSaved(skill);
               setTab("mine");
               setNotice("");
               const draft: SkillFormDraft = draftFromSkill(skill);
-              if (created && skill.title !== cleanTitle(originalTitle)) draft.linkedCopyTitle = skill.title;
+              if (titleChanged) draft.linkedCopyTitle = skill.title;
               onFormChange(draft);
             }}
           />
@@ -1112,8 +1112,9 @@ function TeamPanel({
   onUseTeam: (meta: TeamMeta) => void;
   onDuplicated: (created: Skill) => void;
   /** Bug fix: open the author's own team skill in the form (`created`: a
-   *  new linked local copy was made for it). */
-  onEditOwn: (skill: Skill, created: boolean, originalTitle: string) => void;
+   *  new linked local copy was made for it; `titleChanged`: a local skill
+   *  already had the copy's title, so the core suffixed it). */
+  onEditOwn: (skill: Skill, created: boolean, titleChanged: boolean) => void;
 }) {
   const { t, locale } = useI18n();
   const s = t.skills.team;
@@ -1251,7 +1252,7 @@ function TeamPanel({
       return;
     }
     if (result.view !== team.state.view) team.onState({ ...team.state, view: result.view });
-    onEditOwn(result.skill, result.created, meta.title);
+    onEditOwn(result.skill, result.created, result.titleChanged);
   };
 
   const duplicate = async (meta: TeamMeta): Promise<void> => {

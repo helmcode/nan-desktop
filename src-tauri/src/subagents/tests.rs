@@ -1571,6 +1571,12 @@ fn the_wake_up_resolves_its_inputs_in_the_core() -> Result<(), String> {
     let inputs = wake::turn_inputs(&db.conn, db.conversation_id, &offered)?;
     assert_eq!(inputs.profile_id, "nan");
     assert_eq!(inputs.model, crate::chat::DEFAULT_MODEL, "no reply yet");
+    assert!(inputs.skill.is_none(), "a wake-up turn runs no skill");
+    assert_eq!(
+        inputs.share_offer,
+        crate::tools::share_artifact::ShareOffer::Off,
+        "a wake-up turn never offers to share"
+    );
     chat_store::insert_message(
         &db.conn,
         db.conversation_id,

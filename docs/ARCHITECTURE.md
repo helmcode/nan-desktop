@@ -358,11 +358,11 @@ context, so the parent's history gains only the `task` call, its immediate
   per run with counters and a transcript capped at 64 KiB; rows are pruned 30
   days after their last update and deleted with their conversation.
 - **Stop**: Stop on the conversation (also from the Chrome extension),
-  deleting it and each card's Stop (`subagents_stop`) abort children and mark
-  them `cancelled`; a realm switch marks them `interrupted`. A stopped run
-  delivers nothing.
+  deleting it and each activity line's Stop (`subagents_stop`) abort children
+  and mark them `cancelled`; a realm switch marks them `interrupted`. A
+  stopped run delivers nothing.
 - **Events**: `subagents://update` (phase, current tool, counters) and
-  `subagents://done` (status and report) drive the cards in the chat.
+  `subagents://done` (status and report) drive the activity lines in the chat.
 
 ## Send feedback (FEEDBACK.md F3)
 
