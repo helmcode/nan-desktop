@@ -101,7 +101,7 @@ pub const STAGED_SUBDIR: &str = "staged";
 // Kinds and errors
 // ---------------------------------------------------------------------------
 
-/// What an attachment is. Also the telemetry `attachment_added.kind` value.
+/// What an attachment is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
@@ -116,18 +116,6 @@ pub enum AttachmentKind {
 }
 
 impl AttachmentKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Image => "image",
-            Self::Zip => "zip",
-            Self::Pdf => "pdf",
-            Self::Docx => "docx",
-            Self::Sheet => "sheet",
-            Self::Text => "text",
-            Self::Other => "other",
-        }
-    }
-
     pub fn is_image(self) -> bool {
         self == Self::Image
     }
@@ -1505,39 +1493,6 @@ pub async fn wait_until(
 }
 
 // ---------------------------------------------------------------------------
-// Telemetry
-// ---------------------------------------------------------------------------
-
-/// Count of attachments per kind, in a fixed order (one `attachment_added`
-/// event per kind present).
-pub fn counts_by_kind(records: &[AttachmentRecord]) -> Vec<(AttachmentKind, usize)> {
-    const ORDER: [AttachmentKind; 6] = [
-        AttachmentKind::Image,
-        AttachmentKind::Pdf,
-        AttachmentKind::Docx,
-        AttachmentKind::Sheet,
-        AttachmentKind::Text,
-        AttachmentKind::Other,
-    ];
-    ORDER
-        .iter()
-        .map(|kind| {
-            (
-                *kind,
-                records
-                    .iter()
-                    .filter(|r| {
-                        r.kind == *kind
-                            || (*kind == AttachmentKind::Other && r.kind == AttachmentKind::Zip)
-                    })
-                    .count(),
-            )
-        })
-        .filter(|(_, count)| *count > 0)
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
 // Cleanup
 // ---------------------------------------------------------------------------
 
@@ -2476,19 +2431,6 @@ mod tests {
         let req = describe_request_body("glm5.3-flash", "data:image/jpeg;base64,AA");
         assert_eq!(req["stream"], false);
         assert_eq!(req["messages"][1]["content"][1]["type"], "image_url");
-    }
-
-    #[test]
-    fn telemetry_counts_are_per_kind_in_a_fixed_order() {
-        let records = vec![
-            record(AttachmentKind::Text, "a"),
-            record(AttachmentKind::Image, "b"),
-            record(AttachmentKind::Text, "c"),
-        ];
-        assert_eq!(
-            counts_by_kind(&records),
-            vec![(AttachmentKind::Image, 1), (AttachmentKind::Text, 2)]
-        );
     }
 
     #[test]

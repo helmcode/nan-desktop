@@ -127,7 +127,10 @@ describe("the in-chat activity line (round 16: one indicator, under the last mes
     renderApp();
     fireEvent.click(await screen.findByText("Notes"));
     expect(indicator()).toBeNull();
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "Date"] });
+    // A fixed clock: the elapsed line reads 0 s however long the steps take
+    // on a loaded runner, and only the test's own advances move it.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(0);
     await send("Build the report");
     const line = indicator();
     expect(line).not.toBeNull();
@@ -162,7 +165,8 @@ describe("the in-chat activity line (round 16: one indicator, under the last mes
   it("round 17 (S2): keeps the clock while text streams, next to the caret, counting across phases", async () => {
     renderApp();
     fireEvent.click(await screen.findByText("Notes"));
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(0);
     await send("Build the report");
     await act(async () => {
       vi.advanceTimersByTime(3_000);
@@ -192,6 +196,9 @@ describe("the in-chat activity line (round 16: one indicator, under the last mes
   });
 
   it("round 17 (S2): the streaming clock clears on stop and on error too, and speaks Spanish", async () => {
+    // Freeze the clock: the line must read 0 s until the test moves time.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
     renderApp("es");
     fireEvent.click(await screen.findByText("Notes"));
     await send("Primero");
@@ -221,6 +228,8 @@ describe("the in-chat activity line (round 16: one indicator, under the last mes
   });
 
   it("speaks Spanish and never shows two activity lines during a tool call", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
     renderApp("es");
     fireEvent.click(await screen.findByText("Notes"));
     await send("Haz el informe");

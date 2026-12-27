@@ -449,23 +449,28 @@ fn overflow_recovers_before_images_or_tools_and_counts_each_attempt() {
 #[test]
 fn overflow_keeps_output_handles_and_declines_after_rebasing() -> Result<(), &'static str> {
     let mut session = session(false);
-    let mut tracker = turn::TurnTracker::start("nan", "m", false);
     let calls = ["read_file", "write_file"].map(|name| chat::ToolCall {
         id: name.into(),
         name: name.into(),
         arguments: "{}".into(),
     });
-    session.begin_round(&mut tracker);
+    session.begin_round();
     session.messages.push(chat::live_tool_calls("", &calls));
     let output = "x".repeat(20_000);
-    session.push_result(&calls[0], output.clone(), &mut tracker);
+    session.push_result(&calls[0], output.clone());
+    let preview = session
+        .messages
+        .last()
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    assert!(preview.contains("[Output truncated:"), "{preview}");
     let declined = chat::outcome_for_model(Err(crate::tools::Rejection::new("declined", "no")));
-    session.push_result(&calls[1], declined, &mut tracker);
+    session.push_result(&calls[1], declined);
     super::note_skipped_calls(&mut session.messages);
-    session.begin_round(&mut tracker);
+    session.begin_round();
     let latest = exchange("latest");
     session.messages.extend_from_slice(&latest);
-    session.begin_round(&mut tracker);
+    session.begin_round();
 
     let mut script = Script::default();
     assert_eq!(
@@ -485,7 +490,6 @@ fn overflow_keeps_output_handles_and_declines_after_rebasing() -> Result<(), &'s
         .and_then(|s| s.strip_suffix(']'))
         .ok_or("missing output handle")?;
     assert_eq!(session.budget.store.get(id), Some(output.as_str()));
-    assert_eq!(tracker.truncated_outputs, 1);
     Ok(())
 }
 

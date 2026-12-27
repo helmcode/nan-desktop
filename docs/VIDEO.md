@@ -528,9 +528,10 @@ export_round_trip_against_the_mock -- --ignored` runs the whole flow.
 
 ## Telemetry
 
-Only the tool names `create_video` / `edit_video` with outcome and duration
-(the existing tool-call events). No titles, texts, scenes, paths or render
-ids.
+None. The tool-call events that carried `create_video` / `edit_video` names,
+outcomes and durations were removed with the per-reply events (issue #92),
+and the core refuses any name outside its catalogue. Videos report nothing
+of their own: no titles, texts, scenes, paths or render ids are sent.
 
 ## Release checklist (real app, every OS)
 

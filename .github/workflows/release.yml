@@ -218,7 +218,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -369,7 +369,7 @@ jobs:
       # stable rename (tauri-action's own one would point at versioned names).
       - name: Build (macOS)
         if: runner.os == 'macOS'
-        uses: tauri-apps/tauri-action@4092d6e7f198b7cb01ea63025c21e5c9159168c3 # v1 pre-release (dev branch)
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         with:
           args: ${{ matrix.args }}
           uploadUpdaterJson: false

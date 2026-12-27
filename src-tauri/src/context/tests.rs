@@ -1,7 +1,7 @@
 use super::{TurnBudget, estimate::tokens, read_output, store::OutputStore};
 use crate::browser::page::WEB_WARNING;
 use crate::chat::{self, ToolCall};
-use crate::turn::{self, TurnTracker};
+use crate::turn;
 use serde_json::{Value, json};
 
 fn call(index: usize, name: &str) -> ToolCall {
@@ -26,7 +26,10 @@ fn output_id(message: &Value) -> Result<&str, &'static str> {
 
 struct Reply {
     budget: TurnBudget,
-    tracker: TurnTracker,
+    /// Live results held as a preview (the output was truncated) and rounds
+    /// that masked older ones, read from the messages themselves.
+    truncated: usize,
+    masks: usize,
     messages: Vec<Value>,
     prefix: usize,
 }
@@ -35,7 +38,8 @@ impl Reply {
     fn new() -> Self {
         Self {
             budget: TurnBudget::default(),
-            tracker: TurnTracker::start("nan", "m", false),
+            truncated: 0,
+            masks: 0,
             messages: Vec::new(),
             prefix: 0,
         }
@@ -45,20 +49,41 @@ impl Reply {
         self.messages.push(chat::live_tool_calls("", calls));
         let mut prefixes = Vec::with_capacity(calls.len());
         for (call, content) in calls.iter().zip(results) {
-            prefixes.push(self.budget.push(
-                &mut self.messages,
-                self.prefix,
-                call,
-                content.clone(),
-                &mut self.tracker,
-            ));
+            prefixes.push(
+                self.budget
+                    .push(&mut self.messages, self.prefix, call, content.clone()),
+            );
+            if self
+                .messages
+                .last()
+                .is_some_and(|message| text(message).contains("[Output truncated:"))
+            {
+                self.truncated += 1;
+            }
         }
         prefixes
     }
 
     fn next(&mut self) {
-        self.budget
-            .begin_round(&mut self.messages[self.prefix..], &mut self.tracker);
+        let before = self.masked();
+        self.budget.begin_round(&mut self.messages[self.prefix..]);
+        if self.masked() > before {
+            self.masks += 1;
+        }
+    }
+
+    /// Live results replaced by a marker (hidden, compact or a kept refusal).
+    fn masked(&self) -> usize {
+        self.messages[self.prefix..]
+            .iter()
+            .filter(|message| {
+                let text = text(message);
+                text.contains("hidden to save context")
+                    || text.starts_with("[Hidden:")
+                    || text.starts_with("[Capped:")
+                    || text == super::trim::COMPACT_DECLINED
+            })
+            .count()
     }
 
     fn single(&mut self, index: usize, size: usize) {
@@ -114,7 +139,7 @@ fn declined_calls_survive_skipped_call_notes_and_both_masks() {
     for i in 1..=17 {
         reply.single(i, 10_000);
     }
-    assert_eq!(reply.tracker.masked_batches, 1);
+    assert_eq!(reply.masks, 1);
     assert!(text(&reply.messages[1]).contains("Do not retry"));
     super::trim::mask(&mut reply.messages, &mut reply.budget);
     assert!(text(&reply.messages[1]).contains("Do not retry"));
@@ -187,10 +212,7 @@ fn round_retains_only_trace_prefixes_for_large_reads() -> Result<(), &'static st
         let content = read(ch);
         let calls = std::slice::from_ref(&call);
         let expected = turn::trace_round(calls, std::slice::from_ref(&content));
-        let retained =
-            reply
-                .budget
-                .push(&mut reply.messages, 0, &call, content, &mut reply.tracker);
+        let retained = reply.budget.push(&mut reply.messages, 0, &call, content);
         assert_eq!(
             turn::trace_round(calls, std::slice::from_ref(&retained)),
             expected
@@ -451,7 +473,7 @@ fn thresholds_count_scalars_and_keep_the_original() -> Result<(), &'static str> 
         )
     );
     assert_eq!(reply.budget.store.get(id), Some(raw[2].as_str()));
-    assert_eq!(reply.tracker.truncated_outputs, 1);
+    assert_eq!(reply.truncated, 1);
     reply.check_pairs();
     Ok(())
 }
@@ -601,10 +623,7 @@ fn stale_ids_cannot_resolve_in_a_new_reply() -> Result<(), &'static str> {
         reader.arguments = json!({"id":key}).to_string();
         let err = budget.dispatch_reader(&reader).ok_or("reader skipped")?;
         assert!(err.contains("only last for one reply"));
-        assert_eq!(
-            crate::telemetry::tool_outcome_from_result(&err),
-            crate::telemetry::ToolOutcome::Error
-        );
+        assert!(err.contains("\"ok\":false"), "{err}");
     }
     Ok(())
 }
@@ -624,8 +643,8 @@ fn sixty_rounds_keep_the_latest_preview_and_reuse_its_id() -> Result<(), &'stati
         }
         reply.check_pairs();
     }
-    assert!(reply.tracker.masked_batches > 0);
-    assert_eq!(reply.tracker.truncated_outputs, 60);
+    assert!(reply.masks > 0);
+    assert_eq!(reply.truncated, 60);
     assert_eq!(
         text(&reply.messages[1]),
         format!(
@@ -673,10 +692,10 @@ fn attachment_pages_share_the_reply_budget_and_remain_readable()
                 first.clone_from(&raw);
             }
             reply.append(&[action], std::slice::from_ref(&raw));
-            let batches = reply.tracker.masked_batches;
+            let batches = reply.masks;
             reply.next();
             assert_eq!(text(&reply.messages[boundary + 1]), raw);
-            if reply.tracker.masked_batches > batches {
+            if reply.masks > batches {
                 assert!(cost(&reply.messages[..boundary]) <= 25_000);
             }
         }
@@ -684,7 +703,7 @@ fn attachment_pages_share_the_reply_budget_and_remain_readable()
     reply.check_pairs();
     let older = cost(&reply.messages[..reply.messages.len() - 2]);
     assert!(older <= 50_000, "{older} tokens in older attachment pages");
-    assert_eq!(reply.tracker.masked_batches, 1);
+    assert_eq!(reply.masks, 1);
     let marker = &reply.messages[1];
     assert!(text(marker).contains("read_tool_output"));
     let args = json!({"id": output_id(marker)?, "limit": 16_000}).to_string();
@@ -697,10 +716,10 @@ fn batches_are_strict_oldest_first_and_stable() -> Result<(), &'static str> {
     let mut reply = Reply::new();
     for i in 0..16 {
         reply.single(i, 10_000);
-        assert_eq!(reply.tracker.masked_batches, 0);
+        assert_eq!(reply.masks, 0);
     }
     reply.single(16, 10_000);
-    assert_eq!(reply.tracker.masked_batches, 1);
+    assert_eq!(reply.masks, 1);
     assert!(cost(&reply.messages[..32]) <= 25_000);
     assert!(text(&reply.messages[17]).contains("hidden to save context"));
     assert_eq!(text(&reply.messages[19]), "x".repeat(10_000));
@@ -711,10 +730,10 @@ fn batches_are_strict_oldest_first_and_stable() -> Result<(), &'static str> {
     for i in 17..25 {
         reply.single(i, 10_000);
         assert_eq!(&reply.messages[..prefix.len()], prefix.as_slice());
-        assert_eq!(reply.tracker.masked_batches, 1);
+        assert_eq!(reply.masks, 1);
     }
     reply.single(25, 10_000);
-    assert_eq!(reply.tracker.masked_batches, 2);
+    assert_eq!(reply.masks, 2);
     assert!(cost(&reply.messages[..50]) <= 25_000);
     assert_eq!(&reply.messages[..18], &prefix[..18]);
     reply.check_pairs();
@@ -733,7 +752,7 @@ fn exact_budget_and_multi_call_round_survive_rebase_and_screenshots() {
     reply.next();
     assert_eq!(cost(&reply.messages), 50_000);
     reply.single(16, 1);
-    assert_eq!(reply.tracker.masked_batches, 0);
+    assert_eq!(reply.masks, 0);
     let history = turn::trace_round(&[call(0, "read_file")], &["old".into()]);
     reply.messages = chat::rebase_messages(&reply.messages, 0, history.clone());
     reply.prefix = history.len();
@@ -742,7 +761,7 @@ fn exact_budget_and_multi_call_round_survive_rebase_and_screenshots() {
     let boundary = reply.messages.len() - calls.len() - 1;
     let latest = reply.messages[boundary..].to_vec();
     reply.next();
-    assert_eq!(reply.tracker.masked_batches, 1);
+    assert_eq!(reply.masks, 1);
     assert_eq!(&reply.messages[..reply.prefix], history.as_slice());
     assert!(cost(&reply.messages[reply.prefix..boundary]) <= 25_000);
     assert_eq!(&reply.messages[boundary..], latest.as_slice());
@@ -776,7 +795,7 @@ fn twenty_reads_keep_the_raw_replay_and_the_step_note_separate() -> Result<(), &
         }
         reply.next();
     }
-    assert_eq!(reply.tracker.masked_batches, 1);
+    assert_eq!(reply.masks, 1);
     let last = reply.messages.last().ok_or("missing tool")?;
     assert!(text(last).ends_with(&turn::budget_note(60, 60).ok_or("missing note")?));
     let id = output_id(last)?;
@@ -808,13 +827,13 @@ fn guarded_pages_can_be_masked_without_recursing_or_storing_step_notes() -> Resu
         turn::budget_note(58, 60)
     ));
     reply.next();
-    assert_eq!(reply.tracker.truncated_outputs, 0);
+    assert_eq!(reply.truncated, 0);
     for i in 1..=15 {
         reply.single(i, 10_000);
     }
     let hidden = output_id(&reply.messages[1])?;
     assert_eq!(reply.budget.store.get(hidden), Some(page.as_str()));
-    assert_eq!(reply.tracker.masked_batches, 1);
+    assert_eq!(reply.masks, 1);
     Ok(())
 }
 
@@ -841,7 +860,7 @@ fn unrelated_results_stay_intact_and_browser_and_command_text_remain_searchable(
     );
     reply.next();
     assert_eq!(text(&reply.messages[1]), outputs[0]);
-    assert_eq!(reply.tracker.truncated_outputs, 2);
+    assert_eq!(reply.truncated, 2);
     for i in [2, 3] {
         let id = output_id(&reply.messages[i])?;
         assert_eq!(reply.budget.store.get(id), Some(outputs[i - 1].as_str()));
@@ -970,7 +989,7 @@ fn browser_previews_and_pages_stay_between_fresh_markers() -> Result<(), &'stati
         &outputs,
     );
     reply.next();
-    assert_eq!(reply.tracker.truncated_outputs, 2);
+    assert_eq!(reply.truncated, 2);
     for (i, original) in outputs.iter().enumerate() {
         let preview = text(&reply.messages[i + 1]);
         let start = preview.find(WEB_WARNING).ok_or("missing warning")?;
@@ -1028,7 +1047,7 @@ fn older_results_fit_the_target_at_the_call_and_round_caps() -> Result<(), &'sta
         }
         reply.check_pairs();
     }
-    assert_eq!(reply.tracker.masked_batches, chat::MAX_TOOL_ROUNDS - 1);
+    assert_eq!(reply.masks, chat::MAX_TOOL_ROUNDS - 1);
     let oldest = text(&reply.messages[1]);
     assert!(oldest.starts_with("[Hidden: out_"));
     assert_eq!(oldest.chars().count(), 30);
@@ -1071,7 +1090,7 @@ fn retained_output_stays_under_the_store_limit_and_duplicates_are_kept_once()
         assert!(cost(&reply.messages[..reply.messages.len() - 33]) <= 25_000);
         reply.check_pairs();
     }
-    assert_eq!(reply.tracker.truncated_outputs, chat::MAX_TOOL_ROUNDS * 32);
+    assert_eq!(reply.truncated, chat::MAX_TOOL_ROUNDS * 32);
     let last = reply.messages.last().ok_or("missing tool")?;
     let (head, marker) = text(last)
         .split_once("\n[Output truncated: ")
@@ -1279,7 +1298,7 @@ fn invalid_batch_action_never_echoes_the_tool_name() -> Result<(), &'static str>
     assert!(result.len() < 256);
     assert!(result.contains("action 1") && result.contains("cannot run in a batch"));
     assert!(!result.contains("forged") && !result.contains("<<<"));
-    assert_eq!(reply.tracker.truncated_outputs, 0);
+    assert_eq!(reply.truncated, 0);
     Ok(())
 }
 

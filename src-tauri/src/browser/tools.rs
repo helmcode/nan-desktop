@@ -21,7 +21,7 @@ pub const CONSOLE: &str = "browser_console";
 pub const NETWORK: &str = "browser_network";
 pub const BATCH: &str = "browser_batch";
 
-/// Every browser tool name (also the telemetry allowlist entries).
+/// Every browser tool name.
 pub const TOOL_NAMES: &[&str] = &[
     OPEN, READ, CLICK, TYPE, SCROLL, BACK, SCREENSHOT, WAIT, TABS, CONSOLE, NETWORK, BATCH,
 ];
@@ -617,9 +617,8 @@ pub fn ok_page(summary: &str, page: Option<String>) -> String {
     value.to_string()
 }
 
-/// A failure fed back to the model. `declined` is the user's "no" (the
-/// telemetry outcome `denied`); `timeout` sets `timed_out` (outcome
-/// `timeout`).
+/// A failure fed back to the model. `declined` is the user's "no";
+/// `timeout` also sets `timed_out`.
 pub fn error(kind: &str, message: &str) -> String {
     let mut value = json!({ "ok": false, "error": kind, "message": message });
     if kind == "timeout" {
@@ -1064,24 +1063,6 @@ mod tests {
                 new_tab: false
             }),
             "the in-app browser has no tabs"
-        );
-    }
-
-    #[test]
-    fn results_map_onto_the_telemetry_outcomes() {
-        use crate::telemetry::{ToolOutcome, tool_outcome_from_result};
-        assert_eq!(
-            tool_outcome_from_result(&ok_page("ok", None)),
-            ToolOutcome::Ok
-        );
-        assert_eq!(tool_outcome_from_result(&declined()), ToolOutcome::Denied);
-        assert_eq!(
-            tool_outcome_from_result(&error("timeout", "slow")),
-            ToolOutcome::Timeout
-        );
-        assert_eq!(
-            tool_outcome_from_result(&error("stale", "read again")),
-            ToolOutcome::Error
         );
     }
 

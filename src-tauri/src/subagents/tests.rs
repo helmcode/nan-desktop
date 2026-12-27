@@ -345,16 +345,14 @@ fn attachment_delegation_keeps_system_warning_when_preview_hides_note()
             .iter()
             .any(|tool| agents::definition_name(tool) == call.name)
     );
-    let mut tracker = crate::turn::TurnTracker::for_subagent("m");
     crate::context::TurnBudget::default().push(
         &mut messages,
         2,
         &call,
         read_attachment::run_with_delegation(&db.conn, db.conversation_id, &call.arguments, false),
-        &mut tracker,
     );
-    assert_eq!(tracker.truncated_outputs, 1);
     let preview = messages[2]["content"].as_str().ok_or("missing preview")?;
+    assert!(preview.contains("[Output truncated:"), "{preview}");
     assert!(preview.contains("<attached_file") && !preview.contains(UNTRUSTED_NOTE));
     assert_eq!(messages[0]["role"], "system");
     assert!(
@@ -438,7 +436,7 @@ fn attachment_delegation_reads_only_the_parent_conversation()
     assert_eq!(page["next_offset"], 8000);
     assert!(page.get("attachment_delegation").is_none());
     assert_eq!(read("private")?["error"], "not_found");
-    assert!(host.tracker().is_some());
+    assert!(crate::agent_loop::Host::budgets_tool_output(&host));
     Ok(())
 }
 
@@ -493,10 +491,6 @@ fn a_child_runs_its_tools_and_reports_its_last_text() -> Result<(), String> {
         settlement
             .transcript
             .contains("The config is read in load().")
-    );
-    assert!(
-        crate::turn::tests::REPORTED.with(|reported| reported.borrow().is_empty()),
-        "a child never reports a turn"
     );
     Ok(())
 }
@@ -1571,6 +1565,12 @@ fn the_wake_up_resolves_its_inputs_in_the_core() -> Result<(), String> {
     let inputs = wake::turn_inputs(&db.conn, db.conversation_id, &offered)?;
     assert_eq!(inputs.profile_id, "nan");
     assert_eq!(inputs.model, crate::chat::DEFAULT_MODEL, "no reply yet");
+    assert!(inputs.skill.is_none(), "a wake-up turn runs no skill");
+    assert_eq!(
+        inputs.share_offer,
+        crate::tools::share_artifact::ShareOffer::Off,
+        "a wake-up turn never offers to share"
+    );
     chat_store::insert_message(
         &db.conn,
         db.conversation_id,

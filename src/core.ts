@@ -115,7 +115,8 @@ export type ChatSendArgs = {
   skillId?: string;
   projectScope?: { project_id: string; grant_id: string | null };
   /// A "Continue" click on an unfinished turn. The content is a normal
-  /// user message; the flag only reaches the core's turn summary.
+  /// user message; the flag picks the continuation model and marks the
+  /// send as not a new message (the browser guards are kept).
   continuation?: boolean;
   /// Files attached in the composer: the staged id, plus the text the
   /// renderer extracted for a document. Omitted when there are none.
