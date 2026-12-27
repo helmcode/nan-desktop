@@ -188,6 +188,54 @@ fn an_account_left_while_its_connectors_start_connects_nothing() {
 }
 
 #[test]
+fn a_dialog_cannot_connect_for_the_account_left_during_the_vault_read() {
+    let h = Harness::new();
+    let server = server();
+    let old = h.active.lock().unwrap().clone().unwrap();
+    let mut form = bearer("Docs", &server.url, "example");
+    let def = validate::to_def(&form, "a".into(), None);
+    Secrets::new(h.vault, &old.hash).save(&def, &form).unwrap();
+    form.bearer = None;
+    run(async {
+        h.vault.pause_reads();
+        let change = async {
+            eventually(|| h.vault.waiting_reads() > 0).await;
+            h.use_realm_b();
+            h.vault.resume_reads();
+        };
+        let test = h.manager.test(&old, &def, &form, false);
+        let (result, ()) = tokio::join!(test, change);
+        assert!(result.is_err());
+        assert_eq!(server.received("initialize"), 0);
+    });
+}
+
+#[test]
+fn changing_accounts_cancels_a_handshake_and_blocks_stale_starts() {
+    let h = Harness::new();
+    let old = h.active.lock().unwrap().clone().unwrap();
+    run(async {
+        let inner = &h.manager.inner;
+        let pending = inner.while_active(&old, std::future::pending::<()>());
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        let change = h.manager.changing_account();
+        let (cancelled, guard) = tokio::join!(&mut pending, change);
+        assert!(cancelled.is_none());
+        let stale = inner.while_active(&old, async { true });
+        tokio::pin!(stale);
+        assert!(futures_util::poll!(&mut stale).is_pending());
+        h.use_realm_b();
+        drop(guard);
+        assert_eq!(stale.await, None);
+        assert_eq!(
+            inner.while_active(&h.realm_b(), async { true }).await,
+            Some(true)
+        );
+    });
+}
+
+#[test]
 fn a_reply_gets_the_tools_of_its_connectors_only() {
     let (mine, other, own, drafted) = (server(), server(), server(), server());
     let down = MockServer::start(MockConfig::new(MockMode::Streamable).require("x-key", "k"));

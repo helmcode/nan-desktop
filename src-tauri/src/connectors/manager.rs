@@ -27,7 +27,7 @@ use rmcp::model::Tool;
 use rmcp::service::{Peer, RoleClient};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager as _};
-use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
+use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard, mpsc, watch};
 
 use crate::credentials::{CredError, CredentialStore};
 use crate::plugins::editor::Plugins;
@@ -180,6 +180,9 @@ struct Inner {
     state: Mutex<State>,
     /// Held while the realm or its connectors change.
     writing: Mutex<()>,
+    /// Account changes exclude connector handshakes, including dialog tests.
+    account: RwLock<()>,
+    interrupt: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -292,8 +295,22 @@ impl Manager {
                 deps,
                 state: Mutex::new(State::default()),
                 writing: Mutex::new(()),
+                account: RwLock::new(()),
+                interrupt: watch::channel(()).0,
             }),
         }
+    }
+
+    /// Hold through the login or logout write. Queue the writer first so
+    /// new readers cannot miss the interrupt and delay sign-out.
+    pub(crate) async fn changing_account(&self) -> RwLockWriteGuard<'_, ()> {
+        let change = self.inner.account.write();
+        tokio::pin!(change);
+        if let std::task::Poll::Ready(guard) = futures_util::poll!(&mut change) {
+            return guard;
+        }
+        self.inner.interrupt.send_replace(());
+        change.await
     }
 
     /// Follow the active realm: on a change, stop every session, load the
@@ -446,7 +463,11 @@ impl Manager {
             .await?;
         let login = keeps_tokens.then(|| self.inner.login(realm, def)).flatten();
         Ok(match credentials {
-            Some(credentials) => self.inner.test_connection(def, credentials, login).await,
+            Some(credentials) => self
+                .inner
+                .while_active(realm, self.inner.test_connection(def, credentials, login))
+                .await
+                .ok_or(SIGNED_OUT)?,
             None => TestResult::Failed {
                 reason: FailReason::MissingCredentials,
             },
@@ -523,6 +544,28 @@ impl Manager {
 }
 
 impl Inner {
+    /// Subscribe before taking the read lock. A switch cancels both the
+    /// final account check and the network attempt, without waiting for a
+    /// slow server. Never hold the lock for the lifetime of a live session.
+    async fn while_active<T>(
+        self: &Arc<Self>,
+        realm: &RealmRef,
+        attempt: impl Future<Output = T>,
+    ) -> Option<T> {
+        let mut interrupt = self.interrupt.subscribe();
+        let _account = self.account.read().await;
+        tokio::select! {
+            biased;
+            _ = interrupt.changed() => None,
+            result = async {
+                if self.active_realm().await.flatten().as_ref() != Some(realm) {
+                    return None;
+                }
+                Some(attempt.await)
+            } => result,
+        }
+    }
+
     /// The active realm. `None` if it could not be read, which says nothing
     /// about it: that is not a sign-out.
     async fn active_realm(self: &Arc<Self>) -> Option<Option<RealmRef>> {
@@ -769,10 +812,6 @@ impl Inner {
                 // An unreadable vault (a locked keychain) is retried.
                 Err(()) => None,
             };
-            // The account can change before the next `sync` stops this
-            // connector, which must not start to connect meanwhile.
-            let active = self.active_realm().await.flatten();
-            let credentials = credentials.filter(|_| active.as_ref() == Some(&sup.realm));
             let error = match credentials {
                 None => ConnectError::Failed(FailReason::Other),
                 Some(credentials) => {
@@ -782,9 +821,13 @@ impl Inner {
                         credentials,
                         oauth: self.login(&sup.realm, &sup.def),
                     };
+                    let connect = client::connect(&http, &target, sup.changed.clone());
                     let attempt = tokio::select! {
-                        result = client::connect(&http, &target, sup.changed.clone()) => result,
+                        biased;
                         _ = sup.stopped.changed() => return,
+                        result = self.while_active(&sup.realm, connect) => {
+                            result.unwrap_or(Err(ConnectError::Failed(FailReason::Other)))
+                        }
                     };
                     match attempt {
                         Ok(session) => {

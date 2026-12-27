@@ -416,7 +416,9 @@ fn a_plugin_kept_as_a_skill_says_so_when_it_is_opened() {
 
 #[test]
 fn an_account_of_a_version_without_plugins_opens_with_everything_working() {
-    let (site, server) = (Site::new(), private("one"));
+    let site = Site::new();
+    let config = MockConfig::new(MockMode::Streamable).tools(&["search", "write"]);
+    let server = MockServer::start(config.require("authorization", "Bearer one"));
     let (h, realm) = (&site.app.h, site.app.h.realm_a.path());
     let dir = site.root.join(".nan/skills/deploy");
     std::fs::create_dir_all(&dir).unwrap();
@@ -427,6 +429,15 @@ fn an_account_of_a_version_without_plugins_opens_with_everything_working() {
     run(async {
         let id = h.add(bearer("Docs", &server.url, "one")).await;
         site.app.wait_until(Connection::Connected).await;
+
+        h.manager
+            .change(Change::SetTool {
+                id: id.clone(),
+                tool: "write".into(),
+                enabled: false,
+            })
+            .await
+            .unwrap();
 
         let start = Start::default();
         start.describe(Default::default());
@@ -457,6 +468,16 @@ fn an_account_of_a_version_without_plugins_opens_with_everything_working() {
             assert!(picked.is_some(), "{folder}");
         }
         assert_eq!(reply.names()[&id], "Docs");
+        for restart in [false, true] {
+            if restart {
+                h.reload_realm_a().await;
+                site.app.wait_until(Connection::Connected).await;
+            }
+            assert!(h.vault.has(&id));
+            let tools = h.manager.reply_tools(reply.connectors()).await;
+            assert_eq!(tools.tools.len(), 1);
+            assert_eq!(tools.tools[0].tool.name, "search");
+        }
     });
 }
 

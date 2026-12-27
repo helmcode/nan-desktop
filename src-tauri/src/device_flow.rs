@@ -327,11 +327,13 @@ pub fn device_login_cancel(state: State<'_, DeviceLoginState>) -> Result<(), Str
 /// are KEPT: the same user gets everything back on their next login, any
 /// other user can only reach their own realm.
 #[tauri::command]
-pub fn device_logout(app: AppHandle, profile_id: String) -> Result<(), String> {
+pub async fn device_logout(app: AppHandle, profile_id: String) -> Result<(), String> {
     if profile::profile_by_id(&profile_id).is_none() {
         return Err(format!("unknown profile id: {profile_id:?}"));
     }
     let dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+    let connectors = app.state::<crate::connectors::Manager>();
+    let _change = connectors.changing_account().await;
     let accounts = logout_accounts(&dir, &profile_id);
     let refs: Vec<&str> = accounts.iter().map(String::as_str).collect();
     crate::credentials::store()
@@ -441,13 +443,15 @@ pub fn bind_and_store(
 /// [`bind_and_store`] against the running app: stops the previous realm's
 /// tasks first, then binds and stores, then reopens subagents for the realm
 /// active after it, also when the bind failed.
-fn store_credentials(
+async fn store_credentials(
     app: &AppHandle,
     profile_id: &str,
     identity: &crate::realm::Identity,
     api_key: &str,
     session_token: &str,
 ) -> Result<bool, ErrorKind> {
+    let connectors = app.state::<crate::connectors::Manager>();
+    let _change = connectors.changing_account().await;
     stop_realm_tasks(app);
     let stored = bind_realm(app, profile_id, identity, api_key, session_token);
     crate::subagents::open_realm(app);
@@ -611,6 +615,7 @@ async fn run_device_login(app: AppHandle, window: Window, profile_id: String) {
                 };
                 let fresh_realm =
                     match store_credentials(&app, &profile_id, &identity, &api_key, &session_token)
+                        .await
                     {
                         Ok(fresh) => fresh,
                         Err(kind) => {
