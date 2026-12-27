@@ -12,3 +12,12 @@ updates:
     directory: "/src-tauri"
     schedule:
       interval: "weekly"
+    ignore:
+      # Not a free standing dependency: the Linux screenshot path
+      # (src-tauri/src/browser/screenshot.rs) turns the cairo::Surface that
+      # webkit2gtk's snapshot returns into a cairo::ImageSurface, and that
+      # surface comes from the cairo-rs 0.18 that gtk 0.18 (webkit2gtk 2.0)
+      # already pulls in. A separate 0.22 would be a second copy of the crate
+      # and the two surface types would no longer match, so cairo-rs moves only
+      # together with gtk/webkit2gtk.
+      - dependency-name: "cairo-rs"

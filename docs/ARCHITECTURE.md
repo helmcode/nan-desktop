@@ -1266,6 +1266,10 @@ entry in `package.json`: `htmlparser2` (pulled in by `@hyperframes/*`)
 still allows the vulnerable 3.x line, and the lockfile kept `linkedom`'s
 `css-select` on 4.0.2. Remove the override once both require a patched
 release on their own.
+Dependabot keeps the GitHub Actions pins, `Cargo.lock` and `pnpm-lock.yaml`
+current; `.github/dependabot.yml` ignores `cairo-rs` on purpose, because the
+Linux screenshot path needs the same crate version `gtk`/`webkit2gtk` already
+use, so that bump only happens together with them.
 Rust-side auditing (cargo-audit / cargo-deny) is a MANUAL step for now:
 run `cargo install cargo-audit && cargo audit` from `src-tauri/` when
 reviewing dependency changes.
