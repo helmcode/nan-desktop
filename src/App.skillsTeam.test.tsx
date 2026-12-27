@@ -1323,6 +1323,8 @@ describe("Bug fix: editing your own team skill and its attached files", () => {
     expect(createdInput.references).toEqual([{ name: "notes.md", content: "Notes" }]);
     const localId = Object.keys(core.state.links)[0];
     expect(core.state.links[localId]).toMatchObject({ remote_id: BRAND_ROW, remote_name: "brand-kit" });
+    // No other skill shows that title, so there is no "existing skill" to mention.
+    expect(screen.queryByText(/You’re editing the team copy/)).toBeNull();
     expect(screen.getByText("notes.md")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove notes.md" })).toBeTruthy();
 

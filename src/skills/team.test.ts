@@ -964,7 +964,7 @@ describe("bug fix: editing your own team skill", () => {
     const core = fakeTeamCore(api([]));
     resetTauri({ ...core.handlers, skills_create: () => { throw new Error("must not create"); } });
     const result = await ownTeamSkillForEdit(P, row, [skill], v);
-    expect(result).toEqual({ ok: true, skill, view: v, created: false });
+    expect(result).toEqual({ ok: true, skill, view: v, created: false, titleChanged: false });
   });
 
   it("a link whose local skill is gone does not count: the bundle becomes a new local copy LINKED to the row", async () => {
@@ -991,6 +991,50 @@ describe("bug fix: editing your own team skill", () => {
       local_updated_at: 77,
     });
     expect(result.view.links[created.id]?.remote_id).toBe("sk_brand");
+  });
+
+  it("does not flag a changed title when the row was renamed elsewhere: the loaded bundle decides", async () => {
+    const row = meta("sk_brand", { name: "brand-kit", title: "Brand Kit", mine: true });
+    const renamed = { ...row, title: "Brand Kit Pro" };
+    const created = local({ id: "c".repeat(32), name: "brand-kit", title: "Brand Kit", updated_at: 77 });
+    const core = fakeTeamCore(
+      api([
+        { status: 200, body: { skills: [row] } },
+        { status: 200, body: { skills: [renamed] } },
+      ]),
+      () => [created],
+    );
+    core.state.adopted = [row.id];
+    resetTauri({
+      ...core.handlers,
+      skills_create: () => created,
+      skills_bundle: bundleHonoringName(() => [created]),
+    });
+    await syncTeam(P);
+    // The list is renamed on the server; the cached bundle keeps the old title.
+    const { view } = await syncTeam(P);
+    const result = await ownTeamSkillForEdit(P, renamed, [], view);
+    expect(result).toMatchObject({ ok: true, created: true, titleChanged: false });
+    if (!result.ok) return;
+    expect(result.skill.title).toBe("Brand Kit");
+  });
+
+  it("flags the notice only when a local skill took the loaded title and the core suffixed it", async () => {
+    const row = meta("sk_brand", { name: "brand-kit", title: "Brand Kit", mine: true });
+    const existing = local({ title: "Brand Kit" });
+    const created = local({ id: "c".repeat(32), name: "brand-kit-2", title: "Brand Kit 2", updated_at: 77 });
+    const core = fakeTeamCore(api([{ status: 200, body: { skills: [row] } }]), () => [created]);
+    core.state.adopted = [row.id];
+    resetTauri({
+      ...core.handlers,
+      skills_create: () => created,
+      skills_bundle: bundleHonoringName(() => [created]),
+    });
+    const { view } = await syncTeam(P);
+    const result = await ownTeamSkillForEdit(P, row, [existing], view);
+    expect(result).toMatchObject({ ok: true, created: true, titleChanged: true });
+    if (!result.ok) return;
+    expect(result.skill.title).toBe("Brand Kit 2");
   });
 
   it("recovers the author's pending revision without replacing the approved cache", async () => {

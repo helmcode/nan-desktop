@@ -39,7 +39,8 @@ active profile, with that profile's session.
   3. **Desktop release.**
 
 - Helmcode accepts the desktop session from helmcode/enterprise-api#215 on.
-  Deploy that version, with its migration, before the desktop release.
+  Deploy that version, with its migrations (103 and 104, see that
+  repository's docs/NOTIFY.md), before the desktop release.
 - The bucket and `NOTIFY_ASSETS_PUBLIC_BASE_URL` live in each platform's
   infra, not in this repo.
 - The modal shows the existing BrandMark: the repo has no NaN logo asset yet.
