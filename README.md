@@ -18,9 +18,20 @@ You need an account on one of them to use the app. Built with Tauri v2
 third parties**: the app only talks to the two platforms' own APIs.
 
 **Telemetry (always on, technical only).** To fix bugs and understand how
-the app is used, it sends technical usage and error data (app start, how a
-reply ended, which built-in tool ran and whether it worked, which kind of
-error was shown, where a crash happened) to the signed-in platform's own API.
+the app is used, it sends a few technical events (app start, request
+context pressure, a settled background subagent run, which kind of error was
+shown, where a crash happened, update installs) to the signed-in platform's
+own API. The four per-reply events (how a turn ended, which tools ran, what
+was attached, vision routing) were removed. `context_request` is sent once
+per chat or subagent request attempt, including retries, and says only which
+occupancy band the estimated input fell into (under 50%, 50-65%, 65-80%, 80-100%, over 100% of the window, or
+unknown), never a token count; a settled subagent run includes the model
+id. No event carries prompts, replies, or your file names or paths.
+On first run, whether or not you sign in, it also sends one install report (a random
+install id, the app version, the OS and the CPU architecture, nothing else)
+to the NaN platform's API (always the NaN platform, with the same install id
+telemetry uses for either account), so installs are counted even without an
+account.
 It never sends your conversations, prompts, files, file names, paths, URLs,
 commands, searches, emails or anything you write. It cannot be turned off.
 The exact events and fields are listed in

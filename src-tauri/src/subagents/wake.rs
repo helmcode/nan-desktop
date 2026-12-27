@@ -140,15 +140,19 @@ pub fn should_wake(
             .is_ok_and(|conn| store::pending(&conn, conversation_id).unwrap_or(false))
 }
 
-/// The inputs of a wake-up turn that depend on the conversation, resolved
-/// in the core. The turn runs with no skill, no share offer and no video
-/// note, as a new turn; the folder scope is the conversation's current one
-/// in `ToolsState`, read by the turn.
+/// The inputs of a wake-up turn, resolved in the core. `profile_id` and
+/// `model` depend on the conversation; a wake-up runs as a new turn with no
+/// skill and no share offer (and no video note). The folder scope is the
+/// conversation's current one in `ToolsState`, read by the turn.
 pub struct TurnInputs {
     pub profile_id: String,
     /// The conversation's last assistant model while it is offered, else
     /// [`chat::DEFAULT_MODEL`].
     pub model: String,
+    /// A wake-up turn never runs a skill.
+    pub skill: Option<crate::skills::ActiveSkill>,
+    /// A wake-up turn never offers to share artifacts.
+    pub share_offer: ShareOffer,
 }
 
 /// [`TurnInputs`] for the conversation, from its database. Fails when the
@@ -169,6 +173,8 @@ pub fn turn_inputs(
     Ok(TurnInputs {
         profile_id: conversation.profile_id,
         model,
+        skill: None,
+        share_offer: ShareOffer::Off,
     })
 }
 
@@ -229,15 +235,14 @@ impl WakeIo for AppWake<'_> {
                 conversation_id,
                 inputs.profile_id,
                 inputs.model,
-                None,
+                inputs.skill,
                 super::selected_scope(
                     &app.state::<SubagentState>(),
                     &app.state::<crate::tools::ToolsState>(),
                     conversation_id,
                 ),
                 generation,
-                false,
-                ShareOffer::Off,
+                inputs.share_offer,
                 None,
             )
             .await;

@@ -17,7 +17,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { startUsingTeamSkill as cacheAndStartUsing } from "./api";
-import { createSkill, fold, type ReferenceFile, type Skill } from "./skills";
+import { cleanTitle, createSkill, fold, type ReferenceFile, type Skill } from "./skills";
 
 /** The only tenant with orgs (and so with a team library). */
 export const TEAM_PROFILE = "helmcode";
@@ -863,13 +863,17 @@ export async function ownTeamSkillForEdit(
   meta: TeamMeta,
   skills: readonly Skill[],
   view: CacheView,
-): Promise<{ ok: true; skill: Skill; view: CacheView; created: boolean } | { ok: false; problem: TeamProblem } | { ok: false; error: unknown }> {
+): Promise<
+  | { ok: true; skill: Skill; view: CacheView; created: boolean; titleChanged: boolean }
+  | { ok: false; problem: TeamProblem }
+  | { ok: false; error: unknown }
+> {
   const linked = Object.entries(view.links).find(
     ([localId, link]) => link.remote_id === meta.id && skills.some((skill) => skill.id === localId),
   );
   if (linked) {
     const skill = skills.find((candidate) => candidate.id === linked[0]) as Skill;
-    return { ok: true, skill, view, created: false };
+    return { ok: true, skill, view, created: false, titleChanged: false };
   }
   // A rejected revision is also stored under ?version=pending. If that
   // revision cannot be fetched, avoid silently editing an older version.
@@ -877,6 +881,10 @@ export async function ownTeamSkillForEdit(
     ? await fetchBundle(profileId, meta.id, "pending")
     : await loadTeamSkill(profileId, meta.id);
   if ("problem" in loaded) return { ok: false, problem: loaded.problem };
+  // The loaded bundle's title, not the cached row's: a rename on the server
+  // leaves the two apart, and only a local skill already showing this title
+  // makes the core suffix the new copy.
+  const bundleTitle = cleanTitle(loaded.skill.title);
   let created: Skill;
   try {
     created = await createSkill({
@@ -902,7 +910,13 @@ export async function ownTeamSkillForEdit(
       sha,
       local_updated_at: created.updated_at,
     });
-    return { ok: true, skill: created, view: next, created: true };
+    return {
+      ok: true,
+      skill: created,
+      view: next,
+      created: true,
+      titleChanged: created.title !== bundleTitle,
+    };
   } catch (err) {
     return { ok: false, problem: problemForError(err) };
   }
