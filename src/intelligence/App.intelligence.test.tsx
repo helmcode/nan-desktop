@@ -56,6 +56,19 @@ function setup(extra: Record<string, () => unknown> = {}) {
   );
 }
 
+async function openRankedSlider() {
+  fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
+  const slider = screen.getByRole("slider", { name: "Intelligence level" });
+  // The headliner is the only option at boot, then first in the served
+  // list. Both catalogs put it in the middle once ranking finishes.
+  await waitFor(() => {
+    expect(slider.getAttribute("aria-valuemax")).toBe("2");
+    expect(slider.getAttribute("aria-valuenow")).toBe("1");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash");
+  });
+  return slider;
+}
+
 afterEach(() => cleanup());
 
 describe("intelligence level in the chat", () => {
@@ -68,10 +81,7 @@ describe("intelligence level in the chat", () => {
 
   it("sends with the model the slider picks", async () => {
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
-    const slider = screen.getByRole("slider", { name: "Intelligence level" });
-    // The headliner stays the default: Medium, in the middle.
-    await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash"));
+    const slider = await openRankedSlider();
     fireEvent.keyDown(slider, { key: "End" });
     fireEvent.keyDown(slider, { key: "Escape" });
     const box = screen.getByRole("textbox", { name: "Message" });
@@ -84,8 +94,7 @@ describe("intelligence level in the chat", () => {
 
   it("orders the slider by the catalog's intelligence", async () => {
     setup({ models_catalog: () => [rank("glm5.3", 1), rank("deepseek-v4-flash", 2), rank("glm5.3-flash", 3)] });
-    fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
-    const slider = screen.getByRole("slider", { name: "Intelligence level" });
+    const slider = await openRankedSlider();
     fireEvent.keyDown(slider, { key: "End" });
     await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("High, glm5.3-flash"));
     fireEvent.keyDown(slider, { key: "Home" });
