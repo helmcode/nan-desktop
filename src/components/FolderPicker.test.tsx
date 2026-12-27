@@ -4,12 +4,14 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { I18nProvider } from "../i18n";
 import type { GrantView } from "../types";
 import type { Workspace } from "../workspace";
+import { renderToStaticMarkup } from "react-dom/server";
+import { IconFolder } from "../icons";
 import { FolderPicker } from "./FolderPicker";
 
 afterEach(cleanup);
 
 function grant(id: string, path: string, overrides: Partial<GrantView> = {}): GrantView {
-  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", mode: "ask", ...overrides };
+  return { id, canonical_path: path, granted_at: "", profile_id: "nan", scope: "folder", ...overrides };
 }
 
 const PROYECTO = grant("g1", "/Users/ana/Proyecto");
@@ -19,15 +21,12 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     folders: [PROYECTO, FOTOS],
     computerWide: null,
-    modes: {},
     busy: false,
     error: "",
     clearError: vi.fn(),
     refresh: vi.fn(async () => {}),
-    addFolder: vi.fn(async () => true),
     pickFolder: vi.fn(async () => null),
     repickFolder: vi.fn(async () => true),
-    setMode: vi.fn(async () => null),
     enableComputerWide: vi.fn(async () => true),
     disableComputerWide: vi.fn(async () => {}),
     removeGrant: vi.fn(async () => {}),
@@ -54,6 +53,11 @@ function renderPicker(ws: Workspace, selected: string[], locale: "en" | "es" = "
 }
 
 const chip = () => screen.getByTitle("Where the assistant can work");
+const folderGlyph = (): string => {
+  const host = document.createElement("div");
+  host.innerHTML = renderToStaticMarkup(<IconFolder />);
+  return host.querySelector("svg")?.innerHTML ?? "";
+};
 
 describe("FolderPicker", () => {
   it("shows no folder selected by default (not all of them)", () => {
@@ -105,17 +109,61 @@ describe("FolderPicker", () => {
     expect(onChange).toHaveBeenLastCalledWith(["g1", "g9"]);
   });
 
-  it("with no folders at all, the chip opens the native folder picker", async () => {
+  it("offers a copy before opening a native picker and never grants folder access on attach", () => {
+    const ws = workspace({ folders: [] });
+    const onAttach = vi.fn(), onChange = vi.fn();
+    render(<I18nProvider initial="es">
+      <FolderPicker workspace={ws} selected={[]} onChange={onChange} onAttach={onAttach}
+        onAskComputerWide={vi.fn()} onOpenSettings={vi.fn()} />
+    </I18nProvider>);
+    const button = screen.getByTitle("Dónde puede trabajar el asistente");
+    fireEvent.click(button);
+    expect(screen.getByText(/sin dar acceso a la carpeta/)).toBeTruthy();
+    expect(screen.getByText(/hasta que la desmarques/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Adjuntar una copia" }));
+    expect(onAttach).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(ws.pickFolder).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("offers a folder grant without attachments when uploading is unavailable", async () => {
     const ws = workspace({ folders: [], pickFolder: vi.fn(async () => PROYECTO) });
     const { onChange } = renderPicker(ws, []);
-    expect(chip().textContent).toBe("Choose a working folder");
+    expect(chip().querySelector("svg")?.innerHTML).toBe(folderGlyph());
+    fireEvent.click(chip());
+    expect(ws.pickFolder).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menuitem", { name: "Attach a copy" })).toBeNull();
     await act(async () => {
-      fireEvent.click(chip());
+      fireEvent.click(screen.getByRole("menuitem", { name: "Add folder…" }));
     });
     expect(onChange).toHaveBeenLastCalledWith(["g1"]);
   });
 
-  it("keeps the whole-computer mode visible and asks before enabling it", () => {
+  it("shows paths for ambiguous names, limits and a keyboard way back", () => {
+    renderPicker(workspace({ folders: [PROYECTO, grant("g2", "/Volumes/share/Proyecto")] }), []);
+    fireEvent.click(chip());
+    expect(screen.getByText("/Volumes/share/Proyecto")).toBeTruthy();
+    expect(screen.getByText(PROYECTO.canonical_path)).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "All" }));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "None" }));
+    expect(screen.getByText(/until you deselect/)).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement).toBe(chip());
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("does not imply that clearing folder selection revokes whole computer access", () => {
+    renderPicker(workspace({ computerWide: grant("cw", "/Users/ana", { scope: "computer_wide" }) }), []);
+    fireEvent.click(chip());
+    expect(screen.getByText(/all chats until you turn it off/)).toBeTruthy();
+    expect(screen.queryByRole("menuitemcheckbox", { name: "None" })).toBeNull();
+  });
+
+  it("keeps whole-computer access visible and asks before enabling it", () => {
     const { onAskComputerWide } = renderPicker(workspace(), []);
     fireEvent.click(chip());
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Whole computer, at your own risk" }));

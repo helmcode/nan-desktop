@@ -54,7 +54,7 @@ const MAX_URL_CHARS: usize = 2048;
 /// `preview_read_file` reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FilePreview {
-    /// Standard base64 of the exact file bytes.
+    /// Standard base64 of the bytes. Empty when served by site_url.
     pub base64: String,
     pub size: u64,
     /// R20-D: true only when the core's gating marker says this is a
@@ -138,22 +138,36 @@ fn resolve_preview_file(
     let grant = store
         .grant_by_id(&grant_id)
         .ok_or_else(|| Rejection::new("no_grant", "the grant behind this path is gone"))?;
-    if grants::is_protected(app_data, &canonical) {
+    let len = check_previewable(&grant.canonical_path, raw, &canonical, app_data, home)?;
+    Ok((canonical, len))
+}
+
+/// The preview's checks on a path already resolved under the grant rooted
+/// at `root`: outside the app data folder and the sensitive deny-list,
+/// reached without any symlink, a regular file. Returns its size.
+pub(crate) fn check_previewable(
+    root: &Path,
+    raw: &str,
+    canonical: &Path,
+    app_data: &Path,
+    home: Option<&Path>,
+) -> Result<u64, Rejection> {
+    if grants::is_protected(app_data, canonical) {
         return Err(Rejection::new(
             "scope",
             "the app's own data folder is off limits",
         ));
     }
-    if grants::is_sensitive_write_target(home, &canonical) {
+    if grants::is_sensitive_write_target(home, canonical) {
         return Err(Rejection::new(
             "sensitive",
             "this file is on the sensitive-path deny-list",
         ));
     }
-    reject_symlink_traversal(&grant.canonical_path, Path::new(raw.trim()), &canonical)?;
-    grants::verify_stable(&grant.canonical_path, &canonical)?;
+    reject_symlink_traversal(root, Path::new(raw.trim()), canonical)?;
+    grants::verify_stable(root, canonical)?;
 
-    let meta = std::fs::symlink_metadata(&canonical)
+    let meta = std::fs::symlink_metadata(canonical)
         .map_err(|_| Rejection::new("io", "cannot stat the file"))?;
     if meta.file_type().is_symlink() {
         return Err(Rejection::new("symlink", "refusing to follow a symlink"));
@@ -164,7 +178,7 @@ fn resolve_preview_file(
             "only regular files can be previewed",
         ));
     }
-    Ok((canonical, meta.len()))
+    Ok(meta.len())
 }
 
 /// Read a file for the preview pane. `app_data` and `home` are injected so
@@ -206,7 +220,11 @@ pub fn read_preview_file_gated(
     };
     Ok(FilePreview {
         size: bytes.len() as u64,
-        base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        base64: if site_url.is_some() {
+            String::new()
+        } else {
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        },
         self_contained_website,
         html_document,
         site_url,
@@ -789,14 +807,14 @@ mod tests {
 
     #[test]
     fn a_large_user_html_is_read_whole_and_served_whole() {
-        // The owner's report: a ~159 KB styled HTML must not be cut.
+        // A compiled media kit must stay whole, without a second copy over IPC.
         let l = layout();
         let st = crate::tools::ToolsState::default();
         let sites = crate::site_preview::SiteRegistry::default();
         let mut html = String::from(
             "<!doctype html><html><head><style>td{padding:4px}</style></head><body><table>",
         );
-        while html.len() < 159 * 1024 {
+        while html.len() < 5_471_520 {
             html.push_str("<tr><td>deepinfer</td><td>throughput tokens per second</td></tr>");
         }
         html.push_str("</table><p>FIN</p></body></html>");
@@ -814,6 +832,7 @@ mod tests {
         .expect("read");
         assert_eq!(reply.size, html.len() as u64);
         assert!(reply.html_document);
+        assert!(reply.base64.is_empty());
         let token = reply
             .site_url
             .expect("url")
@@ -823,7 +842,10 @@ mod tests {
             .to_string();
         let served = crate::site_preview::respond(&sites, "GET", &format!("/{token}"));
         let body = String::from_utf8(served.body().clone()).expect("utf8");
-        assert_eq!(body, crate::site_preview::with_csp_meta(&html));
+        assert_eq!(
+            body,
+            crate::site_preview::preview_html(&html, crate::site_preview::SITE_CSP, true)
+        );
         assert!(body.ends_with("<p>FIN</p></body></html>"));
     }
 

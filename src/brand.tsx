@@ -8,7 +8,7 @@ import symbolUrl from "./assets/brand/helmcode-symbol-color.svg";
 
 export const BRAND_ASSETS = { logo: logoUrl, symbol: symbolUrl } as const;
 
-/// Named tile sizes (px) for the symbol. Surfaces pick a variant, never an
+/// Named sizes (px) for the symbol. Surfaces pick a variant, never an
 /// ad-hoc pixel size, so the mark stays consistent everywhere:
 /// - `sm`: sidebar, next to body text (text height).
 /// - `md`: Settings "About" row.
@@ -19,10 +19,9 @@ export const BRAND_ASSETS = { logo: logoUrl, symbol: symbolUrl } as const;
 export const BRAND_MARK_SIZES = { sm: 20, md: 28, lg: 32, xl: 40 } as const;
 export type BrandMarkSize = keyof typeof BRAND_MARK_SIZES;
 
-/// The Helmcode symbol inside a rounded tile (one corner-radius ratio at
-/// every size, like the avatar and the chips). The official symbol is tall
-/// (115x157), so the tile is square and the glyph keeps its aspect ratio
-/// inside it. Decorative by default (the product name is always next to it);
+/// The Helmcode symbol on the background, with no tile. The official symbol
+/// is tall (115x157), so the box is square and the glyph keeps its aspect
+/// ratio inside it. Decorative by default (the product name is always next to it);
 /// pass a label when it stands alone.
 export function BrandMark({ size = "sm", label }: { size?: BrandMarkSize; label?: string }) {
   return (

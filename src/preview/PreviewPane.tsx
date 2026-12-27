@@ -19,9 +19,12 @@ import { SitePreview } from "./sitePreview";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { folderName, hostOf } from "../copy";
 import { useT } from "../i18n";
-import { IconDownload, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
+import { IconDownload, IconExpand, IconPanel, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
 import { BrandMark } from "../brand";
 import { Markdown, openExternal } from "../Markdown";
+import { FileProjectButton, ProjectButton } from "../projects/ProjectButton";
+import type { SaveImageResult } from "../components/useSaveImage";
+import { ImageActions, useImageDimensions } from "../imageEdit/ImageActions";
 import { isEditableImagePath } from "../imageEdit/imageEdit";
 import { isTopLayer, useEscapeLayer } from "../escapeLayers";
 import { isArtifactShareUrl, previewKind, targetKey, type PreviewTarget } from "./kind";
@@ -114,7 +117,15 @@ function releaseArtifact(artifact: ArtifactLinkPreview): void {
 /// sandboxed frame, every other type in the existing renderers. A link the
 /// core cannot show here (restricted, expired, an unknown type) falls back
 /// to the open-in-browser card.
-function ArtifactBody({ url, onOpenLink }: { url: string; onOpenLink: (url: string) => void }) {
+function ArtifactBody({
+  url,
+  onOpenLink,
+  onSiteReady,
+}: {
+  url: string;
+  onOpenLink: (url: string) => void;
+  onSiteReady: (ready: boolean) => void;
+}) {
   const t = useT();
   const state = useLoad<ArtifactLinkPreview>(`artifact:${url}`, () => fetchArtifactLinkPreview(url), releaseArtifact);
   if (state.status === "loading") return <p className="preview-note">{t.preview.loading}</p>;
@@ -130,7 +141,7 @@ function ArtifactBody({ url, onOpenLink }: { url: string; onOpenLink: (url: stri
     // A direct child of .preview-body, like a local HTML file, so the frame
     // fills the pane (App.css `.preview-body:has(> .preview-site)`).
     return artifact.siteUrl !== null ? (
-      <SitePreview url={artifact.siteUrl} name={name} />
+      <SitePreview url={artifact.siteUrl} name={name} onReady={onSiteReady} />
     ) : (
       <LinkOutCard url={url} message={t.preview.artifactUnavailable} />
     );
@@ -264,9 +275,11 @@ function FileBody({
   profileId,
   path,
   onOpenLink,
+  onSiteReady,
 }: {
   profileId: string;
   path: string;
+  onSiteReady: (ready: boolean) => void;
   onOpenLink: (url: string) => void;
 }) {
   const t = useT();
@@ -288,7 +301,7 @@ function FileBody({
   // class). The core decides; the whitelist renderer is for non-HTML only.
   if (kind === "html") {
     return siteUrl !== null ? (
-      <SitePreview url={siteUrl} name={folderName(path)} />
+      <SitePreview url={siteUrl} name={folderName(path)} onReady={onSiteReady} />
     ) : (
       <p className="preview-note">{t.preview.failed}</p>
     );
@@ -317,6 +330,8 @@ export default function PreviewPane({
   onClose,
   onOpenLink,
   onEditImage,
+  onImageSaved,
+  editingImagePath,
   onRemove,
   onShare,
   onOpenVideo,
@@ -330,6 +345,9 @@ export default function PreviewPane({
   /// When set, an editable image (PNG/JPEG/WebP) shows a visible "Edit
   /// image" button that opens the chat's edit mode on it.
   onEditImage?: (target: PreviewTarget) => void;
+  onImageSaved?: (result: SaveImageResult) => void;
+  /// Avoid repeating the active editor's buttons in the adjacent preview.
+  editingImagePath?: string;
   /// When set, an image gets a small X on it that takes it OUT of the
   /// preview (the pane forgets it, so another image can be opened). It
   /// never deletes the file itself.
@@ -349,9 +367,10 @@ export default function PreviewPane({
   const t = useT();
   const isWeb = target.kind === "web";
   const isVideo = target.kind === "video";
+  const dimensions = useImageDimensions(target.ref);
   const isImage = target.kind === "media" || (target.kind === "file" && previewKind(target) === "image");
   const editable =
-    onEditImage !== undefined &&
+    onEditImage !== undefined && editingImagePath !== target.ref &&
     (target.kind === "media" || (target.kind === "file" && previewKind(target) === "image" && isEditableImagePath(target.ref)));
   const title = isWeb ? hostOf(target.ref) : isVideo ? t.video.previewTitle : folderName(target.ref);
   const key = targetKey(target);
@@ -368,6 +387,16 @@ export default function PreviewPane({
   const [exportingFor, setExportingFor] = useState<string | null>(null);
   const exporting = isVideo && exportingFor === key;
 
+  // Websites open beside the chat. Expanding one on request uses CSS
+  // so switching views preserves the page's scroll and interactive state.
+  const [siteReady, setSiteReady] = useState(false);
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = siteReady && expandedFor === key;
+  const toggleSite = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (expanded) toggleSite.current?.focus({ preventScroll: true });
+  }, [expanded]);
+
   // Round 17 review (U1): the pane is an escape layer like every other inner
   // surface. A surface opened after it (a row menu, a dialog) sits above it
   // and takes Escape first; a key another handler already consumed
@@ -379,18 +408,31 @@ export default function PreviewPane({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
       if (!isTopLayer(layer)) return;
-      onClose();
+      if (expanded) setExpandedFor(null);
+      else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [layer, onClose]);
+  }, [layer, onClose, expanded]);
 
   return (
-    <aside className="preview-pane" aria-label={t.preview.title}>
+    <aside className={expanded ? "preview-pane preview-expanded" : "preview-pane"} aria-label={t.preview.title}>
       <header className="preview-header">
+        {siteReady && (
+          <button
+            type="button"
+            ref={toggleSite}
+            className={expanded ? "btn btn-secondary btn-sm" : "icon-btn"}
+            aria-label={expanded ? t.preview.besideChat : t.video.fullscreen}
+            title={expanded ? t.preview.besideChat : t.video.fullscreen}
+            onClick={() => setExpandedFor(expanded ? null : key)}
+          >
+            {expanded ? <><IconPanel size={16} />{t.preview.besideChat}</> : <IconExpand size={16} />}
+          </button>
+        )}
         <span className="preview-title" title={target.ref}>
           {isWeb && <IconGlobe size={15} />}
-          {title}
+          <span>{title}</span>
         </span>
         {isWeb && (
           <button
@@ -415,6 +457,8 @@ export default function PreviewPane({
             {t.video.previewExport}
           </button>
         )}
+        {target.kind === "file" && <FileProjectButton path={target.ref} />}
+        {isVideo && <ProjectButton kind="video" id={target.ref} iconOnly />}
         {isVideo && onOpenVideo && (
           <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onOpenVideo(target.ref)}>
             <IconPencil size={14} />
@@ -427,37 +471,47 @@ export default function PreviewPane({
             {t.chat.editImage}
           </button>
         )}
-        {shareSource && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm preview-share"
-            aria-label={t.artifacts.shareLabel(title)}
-            onClick={() => onShare?.(shareSource)}
-          >
-            <IconShare size={14} />
-            {t.artifacts.share}
+        <div className="preview-end-actions">
+          {shareSource && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm preview-share"
+              aria-label={t.artifacts.shareLabel(title)}
+              onClick={() => onShare?.(shareSource)}
+            >
+              <IconShare size={14} />
+              {t.artifacts.share}
+            </button>
+          )}
+          {/* Show in folder stays right next to close (preview-scroll-reveal). */}
+          {revealable && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={t.preview.revealInFolder}
+              title={t.preview.revealInFolder}
+              onClick={reveal}
+            >
+              <IconFolder size={16} />
+            </button>
+          )}
+          <button type="button" className="icon-btn" aria-label={t.preview.close} title={t.preview.close} onClick={onClose}>
+            <IconX size={16} />
           </button>
-        )}
-        {/* Show in folder stays right next to close (preview-scroll-reveal). */}
-        {revealable && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={t.preview.revealInFolder}
-            title={t.preview.revealInFolder}
-            onClick={reveal}
-          >
-            <IconFolder size={16} />
-          </button>
-        )}
-        <button type="button" className="icon-btn" aria-label={t.preview.close} title={t.preview.close} onClick={onClose}>
-          <IconX size={16} />
-        </button>
+        </div>
       </header>
       {revealFailedFor === key && (
         <p className="preview-note preview-reveal-error" role="alert">
           {t.preview.revealFailed}
         </p>
+      )}
+      {target.kind === "media" && (
+        <div className="image-details">
+          {dimensions.label && <span>{dimensions.label}</span>}
+          {onImageSaved && editingImagePath !== target.ref && (
+            <ImageActions path={target.ref} onImageSaved={onImageSaved} />
+          )}
+        </div>
       )}
       <div className="preview-body" key={key}>
         <ErrorBoundary resetKey={key} fallback={<p className="preview-note">{t.preview.crashed}</p>}>
@@ -466,9 +520,9 @@ export default function PreviewPane({
               // The X sits on the image's own corner (the frame shrinks to it).
               <div className="preview-image-frame">
                 {target.kind === "media" ? (
-                  <img className="preview-image" src={convertFileSrc(target.ref)} alt={title} />
+                  <img className="preview-image" src={convertFileSrc(target.ref)} alt={title} onLoad={dimensions.onLoad} />
                 ) : (
-                  <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} />
+                  <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} onSiteReady={setSiteReady} />
                 )}
                 <button
                   type="button"
@@ -481,7 +535,7 @@ export default function PreviewPane({
                 </button>
               </div>
             ) : target.kind === "media" ? (
-              <img className="preview-image" src={convertFileSrc(target.ref)} alt={title} />
+              <img className="preview-image" src={convertFileSrc(target.ref)} alt={title} onLoad={dimensions.onLoad} />
             ) : isVideo ? (
               previewKind(target) === "video" ? (
                 <VideoBody profileId={profileId} projectId={target.ref} exporting={exporting} onSignIn={onSignIn} onFixLayout={onFixLayout} />
@@ -492,12 +546,12 @@ export default function PreviewPane({
               previewKind(target) !== "web" ? (
                 <p className="preview-note">{t.preview.unsupported}</p>
               ) : isArtifactShareUrl(target.ref) ? (
-                <ArtifactBody url={target.ref} onOpenLink={onOpenLink} />
+                <ArtifactBody url={target.ref} onOpenLink={onOpenLink} onSiteReady={setSiteReady} />
               ) : (
                 <WebBody profileId={profileId} url={target.ref} onOpenLink={onOpenLink} />
               )
             ) : (
-              <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} />
+              <FileBody profileId={profileId} path={target.ref} onOpenLink={onOpenLink} onSiteReady={setSiteReady} />
             )}
           </Suspense>
         </ErrorBoundary>

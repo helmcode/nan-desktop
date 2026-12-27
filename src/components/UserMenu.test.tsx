@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { I18nProvider } from "../i18n";
-import { LOCALE_STORAGE_KEY } from "../i18n/locale";
+import { THEME_STORAGE_KEY } from "../theme/theme";
 import { UserMenu } from "./UserMenu";
 
 afterEach(() => {
@@ -17,7 +17,6 @@ function renderMenu() {
     <I18nProvider initial="en">
       <UserMenu
         accountName="cristian"
-        accountDetail="Max"
         onOpenSettings={onOpenSettings}
         onSignOut={onSignOut}
         signingOut={false}
@@ -28,35 +27,37 @@ function renderMenu() {
 }
 
 describe("UserMenu (S20)", () => {
-  it("renders the chip with avatar initial, name and a closed menu", () => {
+  it("heads the menu with the account email only: no avatar, no plan text", () => {
+    renderMenu();
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    const menu = screen.getByRole("menu");
+    const first = menu.firstElementChild;
+    expect(first?.textContent).toBe("cristian");
+    expect(menu.querySelector(".avatar")).toBeNull();
+  });
+
+  it("renders the chip with the name, no avatar, and a closed menu", () => {
     renderMenu();
     const chip = screen.getByRole("button", { name: /Account menu/ });
     expect(chip.getAttribute("aria-expanded")).toBe("false");
-    expect(chip.textContent).toContain("C");
-    expect(chip.textContent).toContain("cristian");
+    expect(chip.textContent).toBe("cristian");
+    expect(chip.querySelector(".avatar")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("opens the menu with folders, memory, language, settings and sign out", () => {
-    renderMenu();
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    for (const label of ["Working folders", "Memory", "Settings", "Sign out"]) {
-      expect(screen.getByRole("menuitem", { name: label })).toBeTruthy();
-    }
-    expect(screen.getByRole("menuitemradio", { name: "English" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("menuitemradio", { name: "Español" }).getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("routes entries to the right settings section", () => {
+  it("opens the menu with settings and sign out only", () => {
     const { onOpenSettings } = renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Working folders" }));
-    expect(onOpenSettings).toHaveBeenLastCalledWith("folders");
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Memory" }));
-    expect(onOpenSettings).toHaveBeenLastCalledWith("memory");
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    for (const label of ["Settings", "Sign out"]) {
+      expect(screen.getByRole("menuitem", { name: label })).toBeTruthy();
+    }
+    // The sections live in Settings only, never repeated in this menu.
+    for (const label of ["Working folders", "Memory", "Shared links"]) {
+      expect(screen.queryByRole("menuitem", { name: label })).toBeNull();
+    }
+    expect(screen.queryByRole("menuitemradio", { name: "English" })).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "Español" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     expect(onOpenSettings).toHaveBeenLastCalledWith(null);
   });
@@ -69,14 +70,6 @@ describe("UserMenu (S20)", () => {
     // is what leads to Skills from there.
     fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     expect(onOpenSettings).toHaveBeenLastCalledWith(null);
-  });
-
-  it("switches language in place and persists it", () => {
-    renderMenu();
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Español" }));
-    expect(screen.getByRole("menuitem", { name: "Cerrar sesión" })).toBeTruthy();
-    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("es");
   });
 
   it("signs out and closes on Escape", () => {
@@ -100,8 +93,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={update}
+            update={update}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -116,8 +108,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={{ version: "0.2.3", onUpdate, busy: false }}
+            update={{ version: "0.2.3", onUpdate, busy: false }}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -136,8 +127,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={{ version: "0.2.3", onUpdate, busy: false }}
+            update={{ version: "0.2.3", onUpdate, busy: false }}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -185,8 +175,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          update={{ version: "0.2.3", onUpdate, busy: false }}
+            update={{ version: "0.2.3", onUpdate, busy: false }}
           onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
@@ -216,8 +205,7 @@ describe("UserMenu update button states (round 14 QA)", () => {
       <I18nProvider initial="en">
         <UserMenu
           accountName="cristian"
-          accountDetail="Max"
-          onOpenSettings={vi.fn()}
+            onOpenSettings={vi.fn()}
           onSignOut={vi.fn()}
           signingOut={false}
           onFeedback={onFeedback}
@@ -238,5 +226,58 @@ describe("UserMenu update button states (round 14 QA)", () => {
     renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
     expect(screen.queryByRole("menuitem", { name: /Send feedback/ })).toBeNull();
+  });
+});
+
+describe("UserMenu theme switch", () => {
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-theme");
+  });
+
+  function openMenu() {
+    renderMenu();
+    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
+  }
+
+  const option = (name: string) => screen.getByRole("menuitemradio", { name });
+
+  it("sits at the top of the menu, right under the email and before every item", () => {
+    openMenu();
+    const menu = screen.getByRole("menu");
+    const group = screen.getByRole("group", { name: "Theme" });
+    expect(menu.firstElementChild?.classList.contains("user-menu-email")).toBe(true);
+    expect(menu.children[1]?.contains(group)).toBe(true);
+    const settings = screen.getByRole("menuitem", { name: "Settings" });
+    expect(group.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(menu.lastElementChild?.contains(screen.getByRole("menuitem", { name: "Sign out" }))).toBe(true);
+  });
+
+  it("offers system, light and dark, with system selected by default", () => {
+    openMenu();
+    expect(screen.getByRole("group", { name: "Theme" })).toBeTruthy();
+    expect(option("System").getAttribute("aria-checked")).toBe("true");
+    expect(option("Light").getAttribute("aria-checked")).toBe("false");
+    expect(option("Dark").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("switches in place, persists the choice and keeps the menu open", () => {
+    openMenu();
+    fireEvent.click(option("Light"));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+    expect(option("Light").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.click(option("Dark"));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+    fireEvent.click(option("System"));
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
+  });
+
+  it("starts from the stored choice", () => {
+    window.localStorage.setItem(THEME_STORAGE_KEY, "dark");
+    openMenu();
+    expect(option("Dark").getAttribute("aria-checked")).toBe("true");
+    expect(option("System").getAttribute("aria-checked")).toBe("false");
   });
 });

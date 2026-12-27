@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  accountInitial,
   chatErrorLabel,
   commandErrorLabel,
   folderName,
@@ -35,6 +34,8 @@ describe("copy helpers", () => {
   });
 
   it("gives image errors a specific, actionable line (S23)", () => {
+    expect(imageErrorLabel(en, "busy")).toBe(en.chatErrors.rate_limited);
+    expect(imageErrorLabel(es, "busy")).toBe(es.chatErrors.rate_limited);
     expect(imageErrorLabel(en, "rate_limited")).toBe(en.imageErrors.rate_limited);
     expect(imageErrorLabel(en, "not_available")).toBe(en.imageErrors.not_available);
     expect(imageErrorLabel(en, "forbidden")).toBe(en.imageErrors.forbidden);
@@ -51,12 +52,6 @@ describe("copy helpers", () => {
     expect(grantErrorKind("boom")).toBe("generic");
     expect(grantErrorLabel(en, "")).toBe("");
     expect(grantErrorLabel(es, "scope")).toBe(es.grantErrors.scope);
-  });
-
-  it("derives the avatar initial", () => {
-    expect(accountInitial("cristian")).toBe("C");
-    expect(accountInitial("  Ángela")).toBe("Á");
-    expect(accountInitial("")).toBe("?");
   });
 
   it("folder names", () => {

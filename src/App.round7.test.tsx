@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
-// Round 7 spec (designer feedback): the composer's image button must not look
-// like "attach a file". It uses a sparkle icon (not a picture frame), has the
-// tooltip "Create image", and when the mode is ON the placeholder asks for the
-// image to create and the button shows the active accent state. Also: images
-// in the chat get the hover download icon.
+// The composer's image mode: "Create an image" in the + menu turns it on,
+// the placeholder asks for the image to create and a chip turns it off.
+// Also: images in the chat carry Save in their menu.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -16,7 +14,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { Locale } from "./i18n/locale";
-import { IconImage, IconPlus, IconSparkles } from "./icons";
+import { IconImage } from "./icons";
 import type { ChatMessageRow } from "./types";
 
 const SIGNED_IN = {
@@ -81,52 +79,40 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("composer image mode clarity (round 7)", () => {
-  it("uses a sparkle icon, not the picture frame nor the attach plus", async () => {
+describe("composer image mode from the + menu", () => {
+  it("'Create an image' in the + menu uses the picture icon and turns the mode on", async () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("hola");
-    const toggle = screen.getByRole("button", { name: "Create image" });
-    expect(glyph(toggle)).toBe(iconGlyph(<IconSparkles />));
-    expect(glyph(toggle)).not.toBe(iconGlyph(<IconImage />));
-    expect(glyph(toggle)).not.toBe(iconGlyph(<IconPlus />));
-  });
-
-  it("has the tooltip 'Create image' and switches placeholder + accent state when active", async () => {
-    resetTauri(handlers());
-    renderApp();
-    await screen.findByText("hola");
-    const toggle = screen.getByRole("button", { name: "Create image" });
-    expect(toggle.getAttribute("title")).toBe("Create image");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    expect(toggle.classList.contains("active")).toBe(false);
     const box = screen.getByRole("textbox", { name: "Message" });
-    expect(box.getAttribute("placeholder")).toBe("Write a message");
+    expect(box.getAttribute("placeholder")).toBe("Ask Helmcode");
+    fireEvent.click(screen.getByRole("button", { name: "Add files and more" }));
+    const item = screen.getByRole("menuitemcheckbox", { name: "Create an image" });
+    expect(glyph(item)).toBe(iconGlyph(<IconImage />));
+    expect(item.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(item);
 
-    fireEvent.click(toggle);
-    const active = screen.getByRole("button", { name: "Back to messages" });
-    expect(active).toBe(toggle);
-    expect(active.getAttribute("aria-pressed")).toBe("true");
-    expect(active.classList.contains("active")).toBe(true);
-    expect(active.classList.contains("image-toggle")).toBe(true);
     const imageBox = screen.getByRole("textbox", { name: "Image description" });
     expect(imageBox.getAttribute("placeholder")).toBe("Describe the image to create…");
     expect(imageBox.closest(".composer-box")?.classList.contains("image-mode")).toBe(true);
-
-    fireEvent.click(active);
-    expect(screen.getByRole("textbox", { name: "Message" }).getAttribute("placeholder")).toBe("Write a message");
+    // A chip next to the + shows the mode and turns it off.
+    const chip = screen.getByRole("button", { name: "Back to messages" });
+    expect(chip.textContent).toBe("Create image");
+    fireEvent.click(chip);
+    expect(screen.getByRole("textbox", { name: "Message" }).getAttribute("placeholder")).toBe("Ask Helmcode");
+    expect(screen.queryByRole("button", { name: "Back to messages" })).toBeNull();
   });
 
   it("speaks Spanish", async () => {
     resetTauri(handlers());
     renderApp("es");
     await screen.findByText("hola");
-    const toggle = screen.getByRole("button", { name: "Crear imagen" });
-    expect(toggle.getAttribute("title")).toBe("Crear imagen");
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Añadir archivos y más" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Crear una imagen" }));
     expect(screen.getByRole("textbox", { name: "Descripción de la imagen" }).getAttribute("placeholder")).toBe(
       "Describe la imagen que quieres crear…",
     );
+    expect(screen.getByRole("button", { name: "Volver a los mensajes" }).textContent).toBe("Crear imagen");
   });
 });
 

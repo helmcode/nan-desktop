@@ -1,12 +1,14 @@
 // S14: inline approval card in the chat stream. Pending: icon + action
-// summary + Deny/Allow in place. Resolved: a single line with the outcome.
+// summary + Deny, Allow in this chat (when the core offers it) and Allow
+// in place. Resolved: a single line with the outcome.
 // The card is an affordance only; the core mediates every decision.
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { ApprovalCardState } from "../chat/approvals";
 import type { ShareAsk } from "../core";
 import { isOpen } from "../chat/approvals";
 import { useT } from "../i18n";
+import { isConnectorAction } from "../connectors/types";
 import "./ApprovalShare.css";
 import {
   IconCheck,
@@ -15,6 +17,7 @@ import {
   IconGlobe,
   IconImage,
   IconMove,
+  IconPlug,
   IconShare,
   IconTerminal,
   IconTrash,
@@ -34,6 +37,9 @@ function actionIcon(action: string): ReactNode {
       return <IconImage size={16} />;
     case "share_artifact":
       return <IconShare size={16} />;
+    case "connector_tool":
+    case "connector_destructive":
+      return <IconPlug size={16} />;
     case "write_website":
     case "browser_site":
     case "browser_site_used":
@@ -82,6 +88,7 @@ function ShareDetails({ share }: { share: ShareAsk }) {
       <span className="approval-detail approval-share-who">{who}</span>
       {share.notify && <span className="approval-detail">{t.shareTool.notify}</span>}
       <span className="approval-detail">{t.shareTool.expires(share.expires_days)}</span>
+      <span className="approval-detail">{t.artifacts.snapshotBefore}</span>
       {risk && (
         <span className="approval-detail approval-share-risk" role="note">
           {risk} {t.shareTool.allowIsAck}
@@ -94,11 +101,16 @@ function ShareDetails({ share }: { share: ShareAsk }) {
 export function ApprovalCard({
   card,
   onRespond,
+  onAllowInChat,
 }: {
   card: ApprovalCardState;
   onRespond: (id: string, granted: boolean) => void;
+  /// "Allow in this chat"; the button shows only when the card offers it.
+  onAllowInChat: (id: string) => void;
 }) {
   const t = useT();
+  const durationId = useId();
+  const chatScopeId = useId();
   const summary = card.share
     ? t.shareTool.ask
     : (t.approval.actions[card.action] ?? t.approval.actions.unknown);
@@ -106,7 +118,8 @@ export function ApprovalCard({
     card.action === "delete_path" ||
     card.action === "run_command" ||
     card.action === "browser_payment" ||
-    card.action === "browser_irreversible";
+    card.action === "browser_irreversible" ||
+    card.action === "connector_destructive";
   const detail = (card.inChrome ? t.approval.chromeDetails[card.action] : undefined) ?? t.approval.details[card.action];
 
   if (card.notice) {
@@ -127,16 +140,22 @@ export function ApprovalCard({
       <div className={`approval-line${granted ? " granted" : " denied"}`} role="status">
         {granted ? <IconCheck size={14} /> : <IconX size={14} />}
         <span className="approval-line-text">
-          {granted ? t.approval.allowed : t.approval.denied}: {summary}
+          {granted ? (card.allowedInChat ? t.approval.allowedInChat : t.approval.allowed) : t.approval.denied}: {summary}
         </span>
         <code className="approval-line-target" title={card.target}>
           {card.target}
         </code>
+        {!granted && card.expired && <span className="approval-line-reason">{t.approval.expired}</span>}
       </div>
     );
   }
 
   const sending = card.status === "sending";
+  // A site grant is remembered for the chat. Other approvals are one-off
+  // unless the core explicitly offers a scoped "Allow in this chat".
+  const site = card.action === "browser_site" || card.action === "browser_local_site";
+  const scope = card.action === "run_command" ? t.approval.chatCommands
+    : card.action === "browser_irreversible" ? t.approval.chatPosts : t.approval.chatFiles;
   return (
     <div
       className={`approval-card${danger ? " danger" : ""}${card.share ? " approval-card-share" : ""}`}
@@ -171,13 +190,17 @@ export function ApprovalCard({
         {card.permanent && <span className="approval-permanent">{t.approval.permanent}</span>}
         {card.diffPreview && (
           <details className="approval-diff">
-            <summary>{t.approval.changes}</summary>
+            <summary>{isConnectorAction(card.action) ? t.approval.arguments : t.approval.changes}</summary>
             <pre>{card.diffPreview}</pre>
           </details>
         )}
+        <span className="approval-duration" id={durationId}>
+          {site ? t.approval.siteDuration : t.approval.once}
+        </span>
+        {card.allowInChat && <span className="approval-duration" id={chatScopeId}>{scope}</span>}
         {card.failed && (
           <span className="approval-error" role="alert">
-            {t.approval.failed}
+            {card.chatNotOffered ? t.approval.chatNotOffered : t.approval.failed}
           </span>
         )}
       </div>
@@ -191,9 +214,15 @@ export function ApprovalCard({
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
               {t.approval.deny}
             </button>
+            {card.allowInChat && (
+              <button type="button" className="btn btn-secondary btn-sm" aria-describedby={chatScopeId} onClick={() => onAllowInChat(card.id)}>
+                {t.approval.allowInChat}
+              </button>
+            )}
             <button
               type="button"
               className={`btn btn-sm ${danger ? "btn-warn-solid" : "btn-primary"}`}
+              aria-describedby={durationId}
               onClick={() => onRespond(card.id, true)}
             >
               {t.approval.allow}

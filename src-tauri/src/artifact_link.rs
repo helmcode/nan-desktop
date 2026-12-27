@@ -20,8 +20,8 @@
 //!    decides how to show it from the served `Content-Type` only
 //!    ([`kind_for_content_type`]): HTML is registered in the sandboxed
 //!    document class of [`crate::site_preview`] (opaque origin, scripts
-//!    only, no network: the same posture as the share page's own
-//!    `sandbox="allow-scripts"` frame and the content CSP), every other
+//!    only, no network, downloads via a native dialog instead of the
+//!    share page's browser download permission), every other
 //!    previewable type goes back as bytes for the existing renderers.
 //!
 //! Nothing here logs: no URL, no token, no ticket, no content.

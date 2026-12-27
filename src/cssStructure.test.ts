@@ -50,7 +50,6 @@ describe("layout guards", () => {
   };
 
   it("a long account email wraps inside the account menu instead of overflowing it", () => {
-    expect(rule(".user-menu-account-text strong")).toMatch(/overflow-wrap:\s*anywhere/);
-    expect(rule(".user-menu-account-text")).toMatch(/min-width:\s*0/);
+    expect(rule(".user-menu-email")).toMatch(/overflow-wrap:\s*anywhere/);
   });
 });

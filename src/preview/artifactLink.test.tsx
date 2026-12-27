@@ -76,6 +76,7 @@ describe("PreviewPane: shared artifact links (#57)", () => {
     const view = renderPane(NAN_LINK);
     const frame = (await screen.findByTitle("Website Calculadora")) as HTMLIFrameElement;
     expect(frame.tagName).toBe("IFRAME");
+    expect(screen.getByRole("button", { name: "Full screen" })).toBeTruthy();
     expect(frame.getAttribute("src")).toBe(SITE);
     expect(frame.getAttribute("sandbox")).toBe(SITE_SANDBOX);
     expect(invokedWith("artifact_link_preview")).toEqual([{ url: NAN_LINK }]);

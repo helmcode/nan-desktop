@@ -33,6 +33,7 @@ vi.mock("./preview/renderers", async () => {
   return { PdfPreview, ImagePreview: Stub, TextPreview: Stub, SheetPreview: Stub, DocxPreview: Stub };
 });
 
+import { openAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { AppErrorBoundary } from "./ErrorBoundary";
 import { I18nProvider } from "./i18n";
@@ -91,7 +92,7 @@ function setup(): void {
 }
 
 /// Chat with a PDF open in the preview pane, then "Save as skill" until the
-/// turn ends and the app switches to Settings on its own.
+/// turn ends and the user chooses to edit the draft in Settings.
 async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   await screen.findByText("weekly report please");
   messages.push(row(2, "assistant", "PDF listo.", { artifacts: [{ path: "/Users/ana/informe.pdf", kind: "file" }] }));
@@ -99,11 +100,14 @@ async function saveAsSkillWithPdfOpen(throwOnTeardown: boolean): Promise<void> {
   expect(await screen.findByText(/PDF READY/)).toBeTruthy();
 
   failure.onUnmount = throwOnTeardown;
+  openAddMenu("Add files and more");
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Save as skill" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
   });
   await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
   await act(async () => emit("chat://done", { conversation_id: 7 }));
+  const edit = await screen.findByRole("button", {name: "Edit"});
+  await act(async () => fireEvent.click(edit));
 }
 
 function rootRecoveryAbsent(): void {

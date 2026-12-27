@@ -47,6 +47,13 @@ export const IconBolt = (p: IconProps) => (
   </Icon>
 );
 
+/** Connectors: a plug, "another service plugged into the app". */
+export const IconPlug = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4" />
+  </Icon>
+);
+
 export const IconDownload = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 4v11" />
@@ -62,9 +69,18 @@ export const IconPencil = (p: IconProps) => (
   </Icon>
 );
 
+const folderOutline = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+
 export const IconFolder = (p: IconProps) => (
   <Icon {...p}>
-    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <path d={folderOutline} />
+  </Icon>
+);
+
+export const IconProjectFolder = ({ linked, ...p }: IconProps & { linked: boolean }) => (
+  <Icon {...p}>
+    <path d={folderOutline} />
+    <path strokeWidth={2} d={linked ? "M8.5 13l2.5 2.5 4.5-5" : "M9 13h6m-3-3v6"} />
   </Icon>
 );
 
@@ -128,8 +144,7 @@ export const IconImage = (p: IconProps) => (
   </Icon>
 );
 
-/// Round 7: the composer's "create an image" mode. A sparkle, NOT a picture
-/// frame: the frame read as "attach a file" (designer feedback).
+/// A sparkle: the video editor's AI actions.
 export const IconSparkles = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
@@ -153,6 +168,13 @@ export const IconTrash = (p: IconProps) => (
 export const IconChevronDown = (p: IconProps) => (
   <Icon {...p}>
     <path d="m6 9 6 6 6-6" />
+  </Icon>
+);
+
+/** Permission level (Settings > Permissions and the composer chip). */
+export const IconShield = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z" />
   </Icon>
 );
 
@@ -188,6 +210,14 @@ export const IconCopy = (p: IconProps) => (
 export const IconX = (p: IconProps) => (
   <Icon {...p}>
     <path d="M18 6 6 18M6 6l12 12" />
+  </Icon>
+);
+
+/** Updates (notify): a bell. */
+export const IconBell = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
   </Icon>
 );
 
@@ -345,5 +375,11 @@ export const IconPlay = (p: IconProps) => (
 export const IconGrip = (p: IconProps) => (
   <Icon {...p}>
     <path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01" />
+  </Icon>
+);
+
+export const IconBook = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
   </Icon>
 );

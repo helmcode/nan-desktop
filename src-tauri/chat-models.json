@@ -1,6 +1,9 @@
 {
   "headliner": "deepseek-v4-flash",
-  "models": ["deepseek-v4-flash", "glm5.3", "glm5.3-flash"],
-  "vision": ["deepseek-v4-flash", "glm5.3-flash"],
-  "vision_fallback": "glm5.3-flash"
+  "vision_fallback": "glm5.3-flash",
+  "models": [
+    { "id": "deepseek-v4-flash", "intelligence": 2, "vision": true },
+    { "id": "glm5.3", "intelligence": 3, "vision": false },
+    { "id": "glm5.3-flash", "intelligence": 1, "vision": true }
+  ]
 }

@@ -665,3 +665,59 @@ describe("ShareArtifactDialog: first open never throws (R20-A)", () => {
     });
   }
 });
+
+describe("ShareArtifactDialog: snapshot details", () => {
+  const summary = () => screen.getByRole("region", { name: "Link details" }).textContent;
+
+  it("reviews the selected people and duration together, then uses only the returned snapshot and expiry dates", async () => {
+    const created = "2026-03-08T15:05:00Z";
+    const expires = "2026-04-07T15:05:00Z";
+    renderDialog({
+      table: core({
+        artifact_share: () => ({ status: 201, body: {
+          artifact: { id: "123", created_at: created, expires_at: expires }, url: URL_OK,
+        } }),
+      }),
+    });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "bob@acme.com" }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "30" } });
+    expect(summary()).toContain("You and bob@acme.com");
+    expect(summary()).not.toContain("ana@acme.com");
+    expect(summary()).toContain("Expires in 30 days");
+    expect(summary()).toContain(new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date()));
+    expect(summary()).toContain("Later edits will not change this copy");
+    fireEvent.click(create());
+    await screen.findByText("Your link is ready");
+    const format = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+    expect(summary()).toContain("You and bob@acme.com");
+    expect(summary()).toContain("Copy created " + format.format(new Date(created)));
+    expect(summary()).toContain("Expires " + format.format(new Date(expires)));
+    expect(summary()).not.toContain("Expires in");
+  });
+
+  it("updates the audience when switching to public and distinguishes the requested duration from missing dates", async () => {
+    renderDialog({ profileId: "nan" });
+    addEmail("ana@example.com");
+    expect(summary()).toContain("You and ana@example.com");
+    fireEvent.click(screen.getByRole("radio", { name: /Public/ }));
+    expect(summary()).not.toContain("ana@example.com");
+    expect(summary()).toContain("anyone with the link");
+    expect(summary()).toContain("Expires in 7 days");
+    fireEvent.click(accept());
+    fireEvent.click(create());
+    await screen.findByText("Your link is ready");
+    expect(summary()).toContain("Requested duration: 7 days");
+    expect(summary()).not.toMatch(/Copy created|No expiry|Invalid Date/);
+  });
+
+  it("shows a Spanish review for a perpetual organization link", async () => {
+    renderDialog({ locale: "es" });
+    fireEvent.click(screen.getByRole("radio", { name: /Toda tu organización/ }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "0" } });
+    const text = screen.getByRole("region", { name: "Detalles del enlace" }).textContent;
+    expect(text).toContain("Toda tu organización");
+    expect(text).toContain("Sin caducidad");
+    expect(text).toContain("Los cambios posteriores no se reflejarán en esta copia");
+    await waitFor(() => expect(invokedWith("artifacts_request")).toHaveLength(1));
+  });
+});

@@ -4,3 +4,6 @@
 src-tauri/vendor/hyperframes/** -text
 src-tauri/src/video/testdata/** -text
 src-tauri/video-templates/** -text
+
+# The bundled default skills ship byte for byte; keep LF on Windows checkouts.
+src-tauri/src/skills/defaults/skill-creator/** -text

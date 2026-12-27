@@ -42,7 +42,7 @@ import {
 const THUMB_W = 144;
 const THUMB_H = 96;
 
-function ShotThumb({ shot, label }: { shot: Shot; label: string }) {
+function ShotThumb({ shot, label, expanded }: { shot: Shot; label: string; expanded: boolean }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     if (typeof createImageBitmap !== "function") return;
@@ -51,12 +51,12 @@ function ShotThumb({ shot, label }: { shot: Shot; label: string }) {
       .then((bitmap) => {
         const canvas = ref.current;
         const ctx = alive && canvas ? canvas.getContext("2d") : null;
-        if (ctx) {
-          // Cover: fill the thumbnail, centered.
-          const scale = Math.max(THUMB_W / bitmap.width, THUMB_H / bitmap.height);
+        if (ctx && canvas) {
+          // Fit the whole screenshot so even content near the edges can be checked.
+          const scale = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
           const w = bitmap.width * scale;
           const h = bitmap.height * scale;
-          ctx.drawImage(bitmap, (THUMB_W - w) / 2, (THUMB_H - h) / 2, w, h);
+          ctx.drawImage(bitmap, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
         }
         bitmap.close();
       })
@@ -64,8 +64,8 @@ function ShotThumb({ shot, label }: { shot: Shot; label: string }) {
     return () => {
       alive = false;
     };
-  }, [shot]);
-  return <canvas ref={ref} className="feedback-thumb" width={THUMB_W} height={THUMB_H} role="img" aria-label={label} />;
+  }, [shot, expanded]);
+  return <canvas ref={ref} className="feedback-thumb" width={expanded ? 1280 : THUMB_W} height={expanded ? 960 : THUMB_H} role="img" aria-label={label} />;
 }
 
 export function FeedbackModal({
@@ -97,6 +97,7 @@ export function FeedbackModal({
   const focusAfterRemove = useRef<number | null>(null);
   const [type, setType] = useState<FeedbackType | "">(draft.type);
   const [message, setMessage] = useState(draft.message);
+  const [review, setReview] = useState<number | null>(null);
   const [shots, setShots] = useState<Shot[]>(draft.shots);
   // Written by every setter so two drops in one tick see each other.
   const shotsRef = useRef<Shot[]>(draft.shots);
@@ -170,6 +171,7 @@ export function FeedbackModal({
   };
 
   const removeShot = (id: number): void => {
+    if (review === id) setReview(null);
     const index = shotsRef.current.findIndex((shot) => shot.id === id);
     const next = shotsRef.current.filter((shot) => shot.id !== id);
     shotsRef.current = next;
@@ -324,11 +326,15 @@ export function FeedbackModal({
           <div className="artifact-field">
             <span className="artifact-label">{f.shotsLabel}</span>
             <span className="skill-hint">{f.shotsHint(MAX_SHOTS)}</span>
+            {shots.length > 0 && <span className="skill-hint">{f.reviewHint}</span>}
             {shots.length > 0 && (
               <ul ref={shotsListRef} className="feedback-shots" aria-label={f.shotsLabel}>
                 {shots.map((shot, index) => (
-                  <li key={shot.id} className="feedback-shot">
-                    <ShotThumb shot={shot} label={f.shotAlt(index + 1)} />
+                  <li key={shot.id} className="feedback-shot" data-expanded={review === shot.id}>
+                    <button className="feedback-review" type="button" aria-label={f.reviewShot(index + 1)}
+                      aria-expanded={review === shot.id} onClick={() => setReview(review === shot.id ? null : shot.id)}>
+                      <ShotThumb shot={shot} label={f.shotAlt(index + 1)} expanded={review === shot.id} />
+                    </button>
                     <button
                       type="button"
                       className="feedback-shot-remove"

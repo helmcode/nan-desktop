@@ -3,7 +3,8 @@
 // "Share with my team" gating (hidden on NaN and without the org flag), the
 // share dialog (exactly what teammates see + the warning), the POST bundle,
 // the card states and "Share again" (PUT), the Team tab (featured first,
-// sanitized read-only view with provenance, Use in the chat, Duplicate),
+// sanitized read-only view with provenance, Use in the chat, Stop using,
+// Duplicate),
 // the 15-minute ETag refresh and the 404 / 429 / 401 states.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,9 +14,11 @@ import { fakeTeamCore, localBundleOf, meta, skillRoute, wireSkill, type ApiReply
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { writeProjects } from "./projects/store";
+import { openSkillPicker } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
-import type { Skill, SkillInput } from "./skills/skills";
+import { resolvedTitle, type Skill, type SkillInput } from "./skills/skills";
 import { TEAM_SYNC_INTERVAL_MS, planNextSync, type ShareLink, type TeamMeta } from "./skills/team";
 import type { ChatMessageRow } from "./types";
 
@@ -64,6 +67,8 @@ type Setup = {
   publish?: (req: ApiRequest) => ApiReply | null;
   /** `GET /api/skills/people[?...]`; unset answers 404 like a server without it. */
   people?: ApiReply | ((req: ApiRequest) => ApiReply);
+  /** Team skills already in use (pressed "Use" in an earlier session). */
+  adopted?: string[];
   /** Core command overrides, applied after the fake team core. */
   core?: Record<string, (args: Record<string, unknown> | undefined) => unknown>;
 };
@@ -128,6 +133,7 @@ function setup(opts: Setup = {}) {
   };
   const core = fakeTeamCore(route, () => store);
   Object.assign(core.state.links, opts.links ?? {});
+  core.state.adopted = [...(opts.adopted ?? [])];
   let next = 0;
   resetTauri({
     profiles_load: () => ({
@@ -142,6 +148,7 @@ function setup(opts: Setup = {}) {
     tools_grant_list: () => [],
     tts_stop: () => undefined,
     chat_send: () => undefined,
+    artifacts_request: () => ({ status: 200, body: { orgId: "12345678-1234-1234-1234-123456789abc" } }),
     skills_list: () => store,
     skills_create: (args: Record<string, unknown> | undefined) => {
       const input = args?.input as SkillInput;
@@ -149,7 +156,7 @@ function setup(opts: Setup = {}) {
       const skill: Skill = {
         id: `${"c".repeat(31)}${next}`,
         name: "copy",
-        title: input.title,
+        title: resolvedTitle(input.title, store),
         description: input.description,
         instructions: input.instructions,
         references: input.references,
@@ -227,6 +234,24 @@ afterEach(() => {
 });
 
 describe("Share with my team: gating", () => {
+  it("verifies the organization before reading or refreshing its local team cache", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const { core } = setup({ core: {
+      skills_team_request: async args => {
+        if (args?.path === "/api/auth/me") await pending;
+        return core.handlers.skills_team_request(args);
+      },
+    } });
+    renderApp();
+    await waitFor(() => expect(invokedWith("skills_team_request").some(req => req?.path === "/api/auth/me")).toBe(true));
+    expect(invokedWith("skills_team_cache_load")).toEqual([]);
+    expect(invokedWith("skills_team_request").some(req => req?.path === "/api/skills")).toBe(false);
+    await act(async () => { finish(); await pending; });
+    await waitFor(() => expect(invokedWith("skills_team_request").some(req => req?.path === "/api/skills")).toBe(true));
+    expect(invokedWith("skills_team_cache_load").length).toBeGreaterThan(0);
+  });
+
   it("round 13: the bottom-left chip shows the signed-in user's email", async () => {
     setup({ profile: "helmcode" });
     renderApp();
@@ -503,12 +528,33 @@ describe("The Team tab", () => {
     await waitFor(() => expect(invokedWith("chat_send")[0]?.skillId).toBe("team:a"));
   });
 
-  it("cached team skills are offered in the composer picker, next to the local ones", async () => {
-    setup({ rows, skills: [weekly()] });
+  it("sends a folderless project scope with the selected team skill", async () => {
+    const scope = "realm-ana:12345678-1234-1234-1234-123456789abc";
+    writeProjects("helmcode", scope, [{ id: "work", title: "Work", links: [{ kind: "chat", id: "7" }] }]);
+    localStorage.setItem("helmcode.projectContext.v1:helmcode:" + scope, JSON.stringify({ 7: { id: "work", enabled: true } }));
+    setup({ rows });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    fireEvent.click(await screen.findByRole("button", { name: 'Use "Alpha" in the chat' }));
+    expect((await screen.findByLabelText("Work") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Save scope" }));
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+    expect(invokedWith("skills_team_use")[0]).toMatchObject({ request: { project_ids: ["work"] } });
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "go" } });
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    await waitFor(() => expect(invokedWith("chat_send")[0]).toMatchObject({
+      skillId: "team:a", projectScope: { project_id: "work", grant_id: null },
+    }));
+  });
+
+  it("team skills in use are offered in the composer picker, next to the local ones", async () => {
+    setup({ rows, skills: [weekly()], adopted: ["a", "b"] });
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     await waitFor(() => expect(invokedWith("skills_team_cache_put").length).toBeGreaterThanOrEqual(2));
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    openSkillPicker();
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getByText("Beta")).toBeTruthy();
     expect(within(list).getByText("Alpha")).toBeTruthy();
@@ -539,7 +585,7 @@ describe("The Team tab", () => {
 
   it("refreshes every 15 minutes with If-None-Match (a 304 refetches nothing)", async () => {
     const timers = captureSyncTimers();
-    const { core } = setup({ rows });
+    const { core } = setup({ rows, adopted: ["a", "b"] });
     renderApp();
     await screen.findByText("Summarize my notes weekly");
     await waitFor(() => expect(invokedWith("skills_team_cache_put").length).toBeGreaterThanOrEqual(2));
@@ -557,6 +603,143 @@ describe("The Team tab", () => {
   });
 });
 
+describe("Use and Stop using a team skill", () => {
+  const rows = [meta("a", { title: "Alpha" }), meta("b", { title: "Beta" })];
+
+  it("the sync downloads no bundle: a skill not in use shows no badge, no switch and no Stop using", async () => {
+    const { core } = setup({ rows });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    const list = await screen.findByRole("list", { name: "Team" });
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
+    expect(core.requests.some((r) => r.path.startsWith("/api/skills/"))).toBe(false);
+    expect(invokedWith("skills_team_cache_put")).toHaveLength(0);
+    expect(within(list).queryByText("Preparing…")).toBeNull();
+    expect(within(list).queryByRole("switch")).toBeNull();
+    expect(within(list).queryByRole("button", { name: 'Stop using "Alpha"' })).toBeNull();
+    expect(within(list).getByRole("button", { name: 'Use "Alpha" in the chat' })).toBeTruthy();
+  });
+
+  it("Use says it is downloading while the bundle is fetched and put in use", async () => {
+    let answer: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let useCommand: (args: Record<string, unknown> | undefined) => unknown = () => null;
+    const { core } = setup({
+      rows,
+      core: {
+        skills_team_use: async (args) => {
+          await held;
+          return useCommand(args);
+        },
+      },
+    });
+    useCommand = core.handlers.skills_team_use;
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    const button = await screen.findByRole("button", { name: 'Use "Alpha" in the chat' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+    expect(button.textContent).toBe("Downloading…");
+    await act(async () => {
+      answer();
+      await held;
+    });
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+  });
+
+  it("Use puts the skill in use for the picker; Stop using takes it out and removes its bundle", async () => {
+    const { core } = setup({ rows, skills: [weekly()] });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: 'Use "Alpha" in the chat' }));
+    });
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+    expect(invokedWith("skills_team_use")[0]).toMatchObject({ request: { profile_id: "helmcode", skill: { id: "a" } } });
+    expect(core.state.adopted).toEqual(["a"]);
+    expect(core.state.cached).toHaveProperty("a");
+    // Use leaves Settings for the chat; back in the Team tab the card is in use.
+    await openSkills();
+    await openTeamTab();
+    const list = await screen.findByRole("list", { name: "Team" });
+    const alpha = within(list).getAllByRole("listitem").find((item) => item.textContent?.includes("Alpha")) as HTMLElement;
+    expect(within(alpha).getByRole("switch")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(within(alpha).getByRole("button", { name: 'Stop using "Alpha"' }));
+    });
+    await waitFor(() => expect(within(alpha).queryByRole("button", { name: 'Stop using "Alpha"' })).toBeNull());
+    expect(invokedWith("skills_team_stop_using")[0]).toEqual({ request: { profile_id: "helmcode", id: "a" } });
+    expect(core.state.adopted).toEqual([]);
+    expect(core.state.cached).not.toHaveProperty("a");
+    expect(within(alpha).queryByRole("switch")).toBeNull();
+  });
+
+  it("after Stop using, the chat's pill for that skill is gone and the next send does not carry it", async () => {
+    setup({ rows, skills: [weekly()] });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: 'Use "Alpha" in the chat' }));
+    });
+    expect(await screen.findByText("Using: Alpha")).toBeTruthy();
+
+    await openSkills();
+    await openTeamTab();
+    const list = await screen.findByRole("list", { name: "Team" });
+    const alpha = within(list).getAllByRole("listitem").find((item) => item.textContent?.includes("Alpha")) as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(alpha).getByRole("button", { name: 'Stop using "Alpha"' }));
+    });
+    await waitFor(() => expect(within(alpha).queryByRole("button", { name: 'Stop using "Alpha"' })).toBeNull());
+    fireEvent.click(screen.getAllByRole("button", { name: "Back to chat" })[0]);
+
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    expect(screen.queryByText("Using: Alpha")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off Alpha in this chat" })).toBeNull();
+    openSkillPicker();
+    const picker = await screen.findByRole("listbox", { name: "Your skills" });
+    expect(within(picker).queryByText("Alpha")).toBeNull();
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox", { name: "Your skills" })).toBeNull());
+
+    const composer = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(composer, { target: { value: "go" } });
+    await act(async () => {
+      fireEvent.keyDown(composer, { key: "Enter" });
+    });
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("skillId");
+  });
+
+  it("the picker's team section holds only the skills in use", async () => {
+    setup({ rows, skills: [weekly()], adopted: ["b"] });
+    renderApp();
+    await screen.findByText("Summarize my notes weekly");
+    await waitFor(() => expect(invokedWith("skills_team_cache_put").length).toBeGreaterThanOrEqual(1));
+    openSkillPicker();
+    const list = await screen.findByRole("listbox", { name: "Your skills" });
+    expect(within(list).getByText("Beta")).toBeTruthy();
+    expect(within(list).queryByText("Alpha")).toBeNull();
+  });
+
+  it("speaks Spanish: Stop using", async () => {
+    setup({ rows, adopted: ["a"] });
+    renderApp("es");
+    await openSkills("Ajustes", "Skills");
+    await openTeamTab("Equipo");
+    expect(await screen.findByRole("button", { name: "Dejar de usar «Alpha»" })).toBeTruthy();
+  });
+});
+
 describe("An interrupted bundle round (round 14/S3)", () => {
   it("retries in 60 seconds, then 5 minutes, then the normal interval", () => {
     expect(planNextSync("rate_limited", 0)).toEqual({ delayMs: 60_000, failures: 1 });
@@ -567,7 +750,11 @@ describe("An interrupted bundle round (round 14/S3)", () => {
   it("round 14 QA: the ladder escalates through App and resets after a success", async () => {
     const timers = captureSyncTimers();
     let failing = true;
-    const grab = setup({ rows: [meta("a", { title: "Alpha" })], bundle: () => (failing ? { status: 429 } : null) });
+    const grab = setup({
+      rows: [meta("a", { title: "Alpha" })],
+      adopted: ["a"],
+      bundle: () => (failing ? { status: 429 } : null),
+    });
     const rows = grab.rows as TeamMeta[];
     renderApp();
     await openSkills();
@@ -627,8 +814,8 @@ describe("An interrupted bundle round (round 14/S3)", () => {
     expect(planNextSync("generic", 0)).toEqual({ delayMs: TEAM_SYNC_INTERVAL_MS, failures: 0 });
   });
 
-  it("an approved row without a cached bundle says it is being prepared", async () => {
-    setup({ rows: [meta("a", { title: "Alpha" })], bundle: () => ({ status: 429 }) });
+  it("a row in use without a cached bundle says it is being prepared", async () => {
+    setup({ rows: [meta("a", { title: "Alpha" })], adopted: ["a"], bundle: () => ({ status: 429 }) });
     renderApp();
     await openSkills();
     await openTeamTab();
@@ -647,7 +834,7 @@ describe("An interrupted bundle round (round 14/S3)", () => {
   it("the retry in a minute caches the bundle and clears Preparing; cached rows keep their actions", async () => {
     const timers = captureSyncTimers();
     let stopped = true;
-    setup({ rows: [meta("a", { title: "Alpha" })], bundle: () => (stopped ? { status: 429 } : null) });
+    setup({ rows: [meta("a", { title: "Alpha" })], adopted: ["a"], bundle: () => (stopped ? { status: 429 } : null) });
     renderApp();
     await openSkills();
     await openTeamTab();
@@ -669,7 +856,7 @@ describe("An interrupted bundle round (round 14/S3)", () => {
   });
 
   it("round 15 (F1): the real server reply caches the bundle; the badge clears and Use works", async () => {
-    setup({ rows: [meta("a", { title: "Alpha" })] });
+    setup({ rows: [meta("a", { title: "Alpha" })], adopted: ["a"] });
     renderApp();
     await openSkills();
     await openTeamTab();
@@ -684,7 +871,8 @@ describe("An interrupted bundle round (round 14/S3)", () => {
   it("round 15 (F1): a reply without the bundle keeps Preparing and shows the problem", async () => {
     setup({
       rows: [meta("a", { title: "Alpha" })],
-      // What the app used to get: metadata only, bundle null.
+      adopted: ["a"],
+      // A reply with metadata only, bundle null.
       bundle: () => ({ status: 200, body: wireSkill(meta("a", { title: "Alpha" }), undefined, "") }),
     });
     renderApp();
@@ -696,7 +884,7 @@ describe("An interrupted bundle round (round 14/S3)", () => {
   });
 
   it("speaks Spanish: the preparing badge", async () => {
-    setup({ rows: [meta("a", { title: "Alpha" })], bundle: () => ({ status: 429 }) });
+    setup({ rows: [meta("a", { title: "Alpha" })], adopted: ["a"], bundle: () => ({ status: 429 }) });
     renderApp("es");
     await openSkills("Ajustes", "Skills");
     await openTeamTab("Equipo");
@@ -1168,6 +1356,19 @@ describe("Bug fix: editing your own team skill and its attached files", () => {
     expect(body.name).toBe("brand-kit");
     expect(body.files.map((f) => f.path)).toEqual(["SKILL.md", "references/notes.md", "references/palette.md"]);
     expect(body.files.find((f) => f.path === "references/notes.md")?.content).toBe("New notes");
+  });
+
+  it("explains the new linked copy when an unlinked local skill has the same title", async () => {
+    const { core } = setup({ rows: [brandRow()], skills: [weekly({ title: "Brand Kit" })] });
+    renderApp();
+    await openSkills();
+    await openTeamTab();
+    fireEvent.click(await screen.findByRole("button", { name: 'Edit your skill "Brand Kit"' }));
+    expect(await screen.findByDisplayValue("Brand Kit 2")).toBeTruthy();
+    expect(screen.getByText('You’re editing the team copy as "Brand Kit 2". Your existing skill is unchanged.')).toBeTruthy();
+    expect(core.state.links[LOCAL]).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/You’re editing the team copy/)).toBeNull();
   });
 
   it("with its linked local copy already here, Edit opens that copy and creates nothing", async () => {
@@ -1668,13 +1869,14 @@ describe("Share dialog: review fixes", () => {
     ).toBeTruthy();
   });
 
-  it("a rejected people -> org request shows its reason to the author while the people share stays", async () => {
+  it.each(["approved", "rejected"])("a rejected people -> org request shows its status and keeps the people share (%s)", async (status) => {
     setup({
       sharing: true,
       skills: [weekly({ updated_at: 5 })],
       rows: [
         meta("sk_1", {
-          status: "approved",
+          status,
+          approved_sha256: "old",
           mine: true,
           audience: "people",
           reject_reason: "Not for everyone",
@@ -1686,7 +1888,10 @@ describe("Share dialog: review fixes", () => {
     renderApp();
     await openSkills();
     expect(await screen.findByText("Reason: Not for everyone")).toBeTruthy();
+    expect(screen.getByText("Team sharing declined")).toBeTruthy();
     expect(screen.getByText(`Shared with ${ANA_EMAIL}`)).toBeTruthy();
+    await openTeamTab();
+    expect(screen.getByText("Team sharing declined")).toBeTruthy();
   });
 
   it("an edited people share says it goes to its people, not 'my team'", async () => {

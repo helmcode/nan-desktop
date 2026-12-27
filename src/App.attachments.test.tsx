@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Composer attachments over the mocked Tauri IPC: the paperclip asks the
+// Composer attachments over the mocked Tauri IPC: "Upload image or file" asks the
 // core for its native picker, documents are read back and their text
 // extracted locally, files dropped on the window arrive through the core's
 // event, and `chat_send` carries the staged ids (+ text for documents).
@@ -13,6 +13,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow } from "./types";
@@ -78,11 +79,11 @@ beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
 
 describe("composer attachments", () => {
-  it("the paperclip opens the core's picker, reads documents and sends ids plus extracted text", async () => {
+  it("Upload image or file opens the core's picker, reads documents and sends ids plus extracted text", async () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     expect(screen.getByText("notas.md")).toBeTruthy();
     expect(invokedWith("attachments_pick")).toEqual([undefined]);
@@ -105,11 +106,28 @@ describe("composer attachments", () => {
     expect(screen.getByRole("img", { name: "gato.png" })).toBeTruthy();
   });
 
+  it("shows a document cut in the tray and sends the warning with the message", async () => {
+    const text = "a".repeat(50_000);
+    resetTauri(handlers({ attachment_read: () => new TextEncoder().encode(text + " END").buffer }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await screen.findByText("notas.md");
+    await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
+    expect(screen.queryByText("Solo se ha usado el principio")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({
+      attachments: [{ id: "img-1" }, { id: "doc-1", text, truncated: true }],
+    });
+    expect(screen.getByText("Solo se ha usado el principio")).toBeTruthy();
+  });
+
   it("removing a chip discards the staged file and a plain-text message carries no attachments", async () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     fireEvent.click(screen.getByRole("button", { name: "Quitar gato.png" }));
     fireEvent.click(screen.getByRole("button", { name: "Quitar notas.md" }));
@@ -126,17 +144,45 @@ describe("composer attachments", () => {
     await screen.findByText("¿Qué tal?");
     act(() => emit("tauri://drag-enter", { paths: ["/x/a.png"], position: { x: 1, y: 1 } }));
     await screen.findByText("Suelta los archivos aquí para adjuntarlos");
-    act(() =>
+    act(() => {
+      emit("attachments://drop-started", "drop");
       emit("attachments://dropped", {
+        drop_id: "drop",
         staged: [{ id: "img-2", kind: "image", name: "foto.jpg", size: 10, preview_path: IMAGE_PATH }],
         rejected: [{ name: "programa.exe", reason: "unsupported" }],
-      }),
-    );
+      });
+    });
     await screen.findByText("foto.jpg");
     expect(screen.queryByText("Suelta los archivos aquí para adjuntarlos")).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain(
-      "No se puede leer «programa.exe». Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.",
+      "No se puede leer «programa.exe». Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.",
     );
+  });
+
+  describe.each(["es", "en"] as const)("ZIP rejection messages in %s", (locale) => {
+    it.each([
+      ["zip_empty", "está vacío", "is empty"],
+      ["zip_too_many_entries", "1.024 archivos y carpetas", "1,024 files and folders"],
+      ["zip_encrypted", "sin contraseña", "without a password"],
+      ["zip_unsafe_path", "rutas no permitidas", "unsupported paths"],
+      ["zip_expanded_too_large", "200 MiB al descomprimir", "200 MiB when unpacked"],
+      ["too_large", "20 MiB comprimido", "20 MiB compressed"],
+      ["not_allowed", "ubicación protegida", "protected location"],
+      ["unsupported", "archivo comprimido válido", "valid compressed file"],
+      ["unreadable", "archivo comprimido válido", "valid compressed file"],
+    ])("explains %s without suggesting another format", async (reason, es, en) => {
+      resetTauri(handlers());
+      render(<I18nProvider initial={locale}><App /></I18nProvider>);
+      await screen.findByText("¿Qué tal?");
+      act(() => {
+        emit("attachments://drop-started", "zip");
+        emit("attachments://dropped", { drop_id: "zip", staged: [], rejected: [{ name: "kit.ZIP", reason }] });
+      });
+      const message = (await screen.findByRole("alert")).textContent;
+      expect(message).toContain("kit.ZIP");
+      expect(message).toContain(locale === "es" ? es : en);
+      expect(message).not.toMatch(/Prueba con|Try an image/);
+    });
   });
 
   it("a refused send gives the files back and says why in plain words", async () => {
@@ -149,7 +195,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.change(screen.getByRole("textbox", { name: "Mensaje" }), { target: { value: "mira" } });
@@ -196,7 +242,7 @@ describe("composer attachments", () => {
     resetTauri(handlers({ attachments_pick: () => many }));
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("f9.png");
     expect(screen.queryByText("f10.png")).toBeNull();
     expect(screen.getByText("Se pueden adjuntar hasta 10 archivos por mensaje.")).toBeTruthy();
@@ -246,7 +292,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     fireEvent.click(screen.getByRole("button", { name: "Quitar gato.png" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Quitar notas.md" })));
@@ -258,7 +304,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("notas.md");
     fireEvent.click(screen.getByRole("button", { name: "Quitar notas.md" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Quitar gato.png" })));
@@ -274,13 +320,13 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     const tray = await screen.findByRole("list", { name: "Archivos adjuntos a este mensaje" });
     expect(tray.getAttribute("aria-live")).toBe("polite");
     const reading = screen.getByText("notas.md").closest("li");
     expect(reading?.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("alert").textContent).toContain(
-      "«x.key» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo o un archivo de texto.",
+      "«x.key» no se puede adjuntar. Prueba con una imagen, un PDF, un Word, una hoja de cálculo, un ZIP o un archivo de texto.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Cerrar aviso" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
@@ -292,7 +338,7 @@ describe("composer attachments", () => {
     resetTauri(handlers({ attachment_read: () => new Uint8Array([32, 32]).buffer }));
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText(
       "No se encontró texto en «notas.md». Si es un documento escaneado, adjunta una captura como imagen.",
     );
@@ -322,7 +368,7 @@ describe("composer attachments", () => {
     resetTauri(handlers({ attachment_read: () => new TextEncoder().encode("z".repeat(60_000)).buffer }));
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("notas.md");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
@@ -346,13 +392,98 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("d.txt");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
     await screen.findByText("Estos archivos ocupan demasiado juntos. Quita alguno y vuelve a intentarlo.");
     expect(invokedWith("chat_send")).toHaveLength(0);
     expect(screen.getByText("a.png")).toBeTruthy();
+  });
+
+  it("keeps an unsent draft's files out of a second chat and restores them on return", async () => {
+    resetTauri(handlers({ conversation_create: () => 9 }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    const composer = screen.getByRole("textbox", { name: "Mensaje" });
+    fireEvent.click(newChat);
+    fireEvent.change(composer, { target: { value: "Primer mensaje" } });
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await screen.findByText("notas.md");
+    await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
+
+    fireEvent.click(newChat);
+    expect.soft(screen.queryByRole("list", { name: "Archivos adjuntos a este mensaje" })).toBeNull();
+    fireEvent.change(composer, { target: { value: "Segundo mensaje" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 9, content: "Segundo mensaje" });
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("attachments");
+
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Primer mensaje/ }));
+    expect(screen.getByDisplayValue("Primer mensaje")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Quitar notas.md" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Quitar gato.png" })).toBeTruthy();
+  });
+
+  it("keeps a file-only draft accessible when a picker finishes after switching drafts", async () => {
+    let finishPick: (result: StageResult) => void = () => {};
+    resetTauri(handlers({ attachments_pick: () => new Promise<StageResult>((resolve) => (finishPick = resolve)) }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await waitFor(() => expect(invokedWith("attachments_pick")).toHaveLength(1));
+    fireEvent.click(newChat);
+    await act(async () => finishPick({ staged: [PICKED.staged[0]], rejected: [] }));
+    expect(screen.queryByText("gato.png")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*gato.png/ }));
+    expect(screen.getByRole("button", { name: "Quitar gato.png" })).toBeTruthy();
+  });
+
+  it("keeps delayed native drops with their drafts when staging finishes out of order", async () => {
+    resetTauri(handlers({ conversation_create: () => 9 }));
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    const composer = screen.getByRole("textbox", { name: "Mensaje" });
+    fireEvent.click(newChat);
+    fireEvent.change(composer, { target: { value: "Primer borrador" } });
+    act(() => emit("attachments://drop-started", "first"));
+    fireEvent.click(newChat);
+    fireEvent.change(composer, { target: { value: "Otro borrador" } });
+    act(() => emit("attachments://drop-started", "second"));
+
+    fireEvent.click(newChat);
+    act(() => {
+      emit("attachments://dropped", {
+        drop_id: "second", staged: [{ ...PICKED.staged[0], id: "img-2", name: "otro.png" }], rejected: [],
+      });
+      emit("attachments://dropped", { drop_id: "first", staged: [PICKED.staged[0]], rejected: [] });
+    });
+    expect.soft(screen.queryByRole("list", { name: "Archivos adjuntos a este mensaje" })).toBeNull();
+    fireEvent.change(composer, { target: { value: "Solo texto" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("attachments");
+
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Primer borrador/ }));
+    expect(screen.getByRole("button", { name: "Quitar gato.png" })).toBeTruthy();
+    expect(screen.queryByText("otro.png")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Otro borrador/ }));
+    expect(screen.getByRole("button", { name: "Quitar otro.png" })).toBeTruthy();
+    expect(screen.queryByText("gato.png")).toBeNull();
+  });
+
+  it("discards a native drop with no matching draft", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("¿Qué tal?");
+    act(() => emit("attachments://dropped", { drop_id: "unknown", staged: [PICKED.staged[0]], rejected: [] }));
+    expect(screen.queryByText("gato.png")).toBeNull();
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "img-1" }]);
   });
 
   it("each conversation keeps its own pending files", async () => {
@@ -368,7 +499,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     fireEvent.click(screen.getByText("Otra charla"));
     await screen.findByText("otra");
@@ -411,8 +542,8 @@ describe("composer attachments", () => {
       }),
     );
     renderApp();
-    await screen.findByRole("button", { name: "Adjuntar archivos" });
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    await screen.findByRole("button", { name: "Añadir archivos y más" });
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     await waitFor(() => expect(screen.queryByText("Leyendo…")).toBeNull());
     fireEvent.change(screen.getByRole("textbox", { name: "Mensaje" }), { target: { value: "mira" } });
@@ -421,9 +552,13 @@ describe("composer attachments", () => {
     await screen.findByText("Estos archivos ocupan demasiado juntos. Quita alguno y vuelve a intentarlo.");
     expect(screen.getByText("gato.png")).toBeTruthy();
     expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 11 });
+    expect(screen.getByDisplayValue("mira")).toBeTruthy();
     // The blank chat has its own, empty tray.
     fireEvent.click(screen.getByRole("button", { name: "Nueva conversación" }));
     await waitFor(() => expect(screen.queryByText("gato.png")).toBeNull());
+    expect(screen.queryByDisplayValue("mira")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Nueva" }));
+    expect(await screen.findByDisplayValue("mira")).toBeTruthy();
   });
 
   it("a late extraction notice stays with its own conversation", async () => {
@@ -441,7 +576,7 @@ describe("composer attachments", () => {
     );
     renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("notas.md");
     fireEvent.click(screen.getByText("Otra charla"));
     await screen.findByText("otra");
@@ -456,7 +591,7 @@ describe("composer attachments", () => {
     resetTauri(handlers());
     const view = renderApp();
     await screen.findByText("¿Qué tal?");
-    fireEvent.click(screen.getByRole("button", { name: "Adjuntar archivos" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
     await screen.findByText("gato.png");
     view.unmount();
     await waitFor(() =>

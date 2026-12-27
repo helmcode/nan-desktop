@@ -14,15 +14,13 @@ import {
   CLOSED_BROWSER,
   fetchWebPreview,
   getExtensionStatus,
-  getGrantMode,
   isDeclined,
   normalizeExtensionStatus,
   readFileForPreview,
   respondToApproval,
   setBrowserBackend,
-  setGrantMode,
 } from "./core";
-import { foldersStillAsking, loadGrants, useWorkspace } from "./workspace";
+import { loadGrants, useWorkspace } from "./workspace";
 import type { GrantView } from "./types";
 
 const grant = (overrides: Partial<GrantView> = {}): GrantView => ({
@@ -31,7 +29,6 @@ const grant = (overrides: Partial<GrantView> = {}): GrantView => ({
   granted_at: "",
   profile_id: "nan",
   scope: "folder",
-  mode: "ask",
   ...overrides,
 });
 
@@ -44,18 +41,10 @@ describe("core IPC contract", () => {
     expect(invokedWith("tools_approval_respond")).toEqual([{ approvalId: "a-1", granted: false }]);
   });
 
-  it("uses tools_grant_set_mode / tools_grant_mode_get / tools_grant_add with mode", async () => {
-    resetTauri({
-      tools_grant_set_mode: () => grant({ mode: "allow" }),
-      tools_grant_mode_get: () => "allow",
-      tools_grant_add: () => grant(),
-    });
-    expect((await setGrantMode("g1", "allow")).mode).toBe("allow");
-    expect(invokedWith("tools_grant_set_mode")).toEqual([{ grantId: "g1", mode: "allow" }]);
-    expect(await getGrantMode("g1")).toBe("allow");
-    expect(invokedWith("tools_grant_mode_get")).toEqual([{ grantId: "g1" }]);
-    await addGrant("nan", "allow");
-    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan", mode: "allow" }]);
+  it("adds a folder with tools_grant_add and the profile id", async () => {
+    resetTauri({ tools_grant_add: () => grant() });
+    expect(await addGrant("nan")).toEqual(grant());
+    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan" }]);
   });
 
   it("fetches web previews and decodes file previews", async () => {
@@ -100,111 +89,66 @@ describe("core IPC contract", () => {
   });
 });
 
-describe("workspace modes", () => {
-  it("R22: the whole-computer grant reports its stored mode like a folder", async () => {
+describe("workspace", () => {
+  it("loads the grants of the active profile only", async () => {
     resetTauri({
       tools_grant_list: () => [
-        grant({ id: "cw", scope: "computer_wide", canonical_path: "/Users/ana", mode: "allow" }),
-        grant({ mode: "allow" }),
-        grant({ id: "g2", mode: "bogus" as never }),
+        grant({ id: "cw", scope: "computer_wide", canonical_path: "/Users/ana" }),
+        grant(),
+        grant({ id: "x", profile_id: "helmcode" }),
       ],
     });
-    const { modes } = await loadGrants("nan");
-    expect(modes).toEqual({ cw: "allow", g1: "allow", g2: "ask" });
+    expect((await loadGrants("nan")).map((g) => g.id)).toEqual(["cw", "g1"]);
   });
 
-  it("R22: enabling the whole computer sends the chosen mode (ask by default)", async () => {
+  it("splits the whole-computer grant from the folders", async () => {
+    resetTauri({
+      tools_grant_list: () => [grant({ id: "cw", scope: "computer_wide", canonical_path: "/Users/ana" }), grant()],
+    });
+    const { result } = renderHook(() => useWorkspace("nan"));
+    await waitFor(() => expect(result.current.computerWide?.id).toBe("cw"));
+    expect(result.current.folders.map((g) => g.id)).toEqual(["g1"]);
+  });
+
+  it("enables the whole computer with tools_grant_computer_wide and the profile id", async () => {
     resetTauri({
       tools_grant_list: () => [],
       tools_grant_computer_wide: () => grant({ id: "cw", scope: "computer_wide" }),
     });
     const { result } = renderHook(() => useWorkspace("nan"));
     await act(async () => {
-      await result.current.enableComputerWide();
+      expect(await result.current.enableComputerWide()).toBe(true);
     });
-    await act(async () => {
-      await result.current.enableComputerWide("allow");
-    });
-    expect(invokedWith("tools_grant_computer_wide")).toEqual([
-      { profileId: "nan", mode: "ask" },
-      { profileId: "nan", mode: "allow" },
-    ]);
+    expect(invokedWith("tools_grant_computer_wide")).toEqual([{ profileId: "nan" }]);
   });
 
-  it("R22: the whole-computer mode switch persists through the core", async () => {
-    let stored = grant({ id: "cw", scope: "computer_wide", canonical_path: "/Users/ana" });
+  it("picks a folder with tools_grant_add and the profile id", async () => {
+    resetTauri({ tools_grant_list: () => [], tools_grant_add: () => grant({ id: "g2" }) });
+    const { result } = renderHook(() => useWorkspace("nan"));
+    await act(async () => {
+      expect((await result.current.pickFolder())?.id).toBe("g2");
+    });
+    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan" }]);
+  });
+
+  it("re-picks a folder: revokes the old grant only when the core returns another one", async () => {
+    let next = grant({ id: "g2" });
     resetTauri({
-      tools_grant_list: () => [stored],
-      tools_grant_set_mode: (args: { mode: "ask" | "allow" }) => {
-        stored = { ...stored, mode: args.mode };
-        return stored;
-      },
+      tools_grant_list: () => [grant()],
+      tools_grant_add: () => next,
+      tools_grant_revoke: () => undefined,
     });
-    const { result } = renderHook(() => useWorkspace("nan"));
-    await waitFor(() => expect(result.current.computerWide?.id).toBe("cw"));
-    await act(() => result.current.setMode("cw", "allow"));
-    expect(invokedWith("tools_grant_set_mode")).toEqual([{ grantId: "cw", mode: "allow" }]);
-    expect(result.current.modes.cw).toBe("allow");
-    // A fresh load (restart) reads the persisted mode back.
-    expect((await loadGrants("nan")).modes.cw).toBe("allow");
-  });
-
-  it("R22: lists the folders that still ask only in the mixed state", () => {
-    const cw = grant({ id: "cw", scope: "computer_wide", canonical_path: "/Users/ana" });
-    const strict = grant({ id: "s", canonical_path: "/Users/ana/Strict" });
-    const open = grant({ id: "o", canonical_path: "/Users/ana/Open" });
-    const folders = [strict, open];
-    const mixed = { cw: "allow", s: "ask", o: "allow" } as const;
-    expect(foldersStillAsking({ computerWide: cw, folders, modes: mixed })).toEqual([strict]);
-    // A folder with no known mode is ask (the core default).
-    expect(foldersStillAsking({ computerWide: cw, folders, modes: { cw: "allow" } })).toEqual(folders);
-    // Whole computer asks itself, is off, or every folder allows: nothing.
-    expect(foldersStillAsking({ computerWide: cw, folders, modes: { ...mixed, cw: "ask" } })).toEqual([]);
-    expect(foldersStillAsking({ computerWide: null, folders, modes: mixed })).toEqual([]);
-    expect(foldersStillAsking({ computerWide: cw, folders: [open], modes: mixed })).toEqual([]);
-  });
-
-  it("trusts the grant the core returns when the native confirmation is declined", async () => {
-    let stored = grant();
-    resetTauri({
-      tools_grant_list: () => [stored],
-      // Declined natively: the core returns the grant unchanged.
-      tools_grant_set_mode: () => stored,
-    });
-    const { result } = renderHook(() => useWorkspace("nan"));
-    await waitFor(() => expect(result.current.modes.g1).toBe("ask"));
-    await act(() => result.current.setMode("g1", "allow"));
-    expect(result.current.modes.g1).toBe("ask");
-
-    // Confirmed: the stored grant is now allow.
-    stored = grant({ mode: "allow" });
-    await act(() => result.current.setMode("g1", "allow"));
-    expect(result.current.modes.g1).toBe("allow");
-  });
-
-  it("adds a folder in one call with the requested mode", async () => {
-    resetTauri({ tools_grant_list: () => [], tools_grant_add: () => grant({ id: "g2", mode: "allow" }) });
     const { result } = renderHook(() => useWorkspace("nan"));
     await act(async () => {
-      expect(await result.current.addFolder("allow")).toBe(true);
+      expect(await result.current.repickFolder("g1")).toBe(true);
     });
-    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan", mode: "allow" }]);
-    expect(invokedWith("tools_grant_set_mode")).toEqual([]);
-  });
-
-  it("0.2.16: a folder added without a mode (chat picker, Settings default) asks for allow", async () => {
-    resetTauri({ tools_grant_list: () => [], tools_grant_add: () => grant({ id: "g2", mode: "allow" }) });
-    const { result } = renderHook(() => useWorkspace("nan"));
+    expect(invokedWith("tools_grant_add")).toEqual([{ profileId: "nan" }]);
+    expect(invokedWith("tools_grant_revoke")).toEqual([{ grantId: "g1" }]);
+    next = grant();
     await act(async () => {
-      await result.current.pickFolder();
-      await result.current.addFolder();
-      await result.current.addFolder("ask");
+      await result.current.repickFolder("g1");
     });
-    expect(invokedWith("tools_grant_add")).toEqual([
-      { profileId: "nan", mode: "allow" },
-      { profileId: "nan", mode: "allow" },
-      { profileId: "nan", mode: "ask" },
-    ]);
+    expect(invokedWith("tools_grant_revoke")).toEqual([{ grantId: "g1" }]);
   });
 });
 

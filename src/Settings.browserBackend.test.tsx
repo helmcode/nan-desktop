@@ -14,12 +14,13 @@ vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).c
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
 import { EXTENSION_STATUS_POLL_MS } from "./core";
-import { EXTENSION_STORE_URL } from "./communityLinks";
+const STORE_URL = "https://chromewebstore.google.com/detail/hlekhjngblhcickdlaafkmmjjnljehde";
 import { I18nProvider } from "./i18n";
 import type { Locale } from "./i18n/locale";
 import { Settings } from "./Settings";
 import type { SettingsSection } from "./components/UserMenu";
 import { emptyWorkspace } from "./test/workspace";
+import { stubPermission } from "./test/permission";
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
 afterEach(() => {
@@ -50,19 +51,21 @@ async function mount({
   // Each poll reads the next status; the last one repeats.
   let read = 0;
   resetTauri({
-    tools_settings_get: () => ({ tools_allow_run_command: true, browser_mode: "ask", browser_backend: backend }),
+    tools_settings_get: () => ({ tools_allow_run_command: true, browser_backend: backend }),
     tools_set_browser_backend: setBackend,
     extension_status: () =>
       extensionStatus ? extensionStatus(read++) : statuses[Math.min(read++, statuses.length - 1)],
     memory_settings_get: () => ({ mode: "remote" }),
     app_info: () => ({ version: "0.2.14" }),
     open_external: () => undefined,
+    extension_store_url: () => STORE_URL,
   });
   const view = render(
     <I18nProvider initial={locale}>
       <Settings
         profile={{ id: "nan", name: "NaN", has_key: true, key_mask: null }}
         workspace={workspace}
+        permission={stubPermission()}
         voice="ef_dora"
         onVoiceChange={vi.fn()}
         onAskComputerWide={vi.fn()}
@@ -98,8 +101,9 @@ describe("Settings > Browser: where the assistant browses", () => {
     // Nothing about the extension while the built-in browser is chosen.
     expect(statusLine()).toBeNull();
     expect(invokedWith("extension_status")).toEqual([]);
-    // The browser permission moved here, next to the choice it qualifies.
-    expect(within(section as HTMLElement).getByRole("radiogroup", { name: "Webs nuevas" })).toBeTruthy();
+    // The only choice in the section is where the assistant browses.
+    expect(within(section as HTMLElement).getAllByRole("radiogroup")).toHaveLength(1);
+    expect(within(section as HTMLElement).queryByRole("radiogroup", { name: "Webs nuevas" })).toBeNull();
   });
 
   it("switches to Chrome through the core and shows the extension's state", async () => {
@@ -144,16 +148,15 @@ describe("Settings > Browser: where the assistant browses", () => {
 
   it("offers the Web Store and the onboarding steps when there is no extension", async () => {
     await mount({ backend: "extension" });
-    const install = screen.getByRole("link", { name: "Instalar desde la Chrome Web Store" });
-    expect(install.getAttribute("href")).toBe(EXTENSION_STORE_URL);
-    // The extension's own listing (its id is checked against the native
-    // host's in communityLinks.test.ts), not the store's home page.
-    expect(EXTENSION_STORE_URL).toMatch(/^https:\/\/chromewebstore\.google\.com\/detail\/[a-p]{32}$/);
+    // The extension's own listing, as the core gives it (store_url in
+    // native_host/mod.rs), not the store's home page.
+    const install = await screen.findByRole("link", { name: "Instalar desde la Chrome Web Store" });
+    expect(install.getAttribute("href")).toBe(STORE_URL);
     await act(async () => {
       fireEvent.click(install);
     });
     // Opened in the system browser, never in the app window.
-    expect(invokedWith("open_external")).toEqual([{ url: EXTENSION_STORE_URL }]);
+    expect(invokedWith("open_external")).toEqual([{ url: STORE_URL }]);
     const steps = screen.getByRole("list", { name: "Cómo se usa" });
     const items = within(steps).getAllByRole("listitem").map((item) => item.textContent ?? "");
     expect(items).toHaveLength(4);

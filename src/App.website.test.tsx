@@ -93,6 +93,7 @@ describe("R20-D: a website the assistant built", () => {
     await waitFor(() => expect(within(pane).getByTitle(SITE_PATH)).toBeTruthy());
     // The site renders in the core's sandboxed frame; nothing of it runs or
     // lands in the app's own DOM.
+    expect(pane.classList.contains("preview-expanded")).toBe(false);
     const frame = await within(pane).findByTitle("Sitio web website-panaderia-ana.html");
     expect(frame.getAttribute("src")).toBe(SITE_URL);
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");

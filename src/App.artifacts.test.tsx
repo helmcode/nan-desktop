@@ -42,7 +42,7 @@ function setup(
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [
-      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: profile, scope: "folder", mode: "ask" },
+      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: profile, scope: "folder" },
     ],
     tts_stop: () => undefined,
     skills_list: () => [],
@@ -107,7 +107,9 @@ describe("share action gating", () => {
     await waitFor(() => expect(invokedWith("artifacts_request").length).toBeGreaterThan(0));
     expect(chipShare()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    expect(screen.queryByRole("menuitem", { name: "Shared links" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    const sections = await screen.findByRole("navigation", { name: "Settings sections" });
+    expect(within(sections).queryByRole("button", { name: "Shared links" })).toBeNull();
   });
 
   it("an unanswered /api/auth/me keeps it hidden", async () => {
@@ -185,13 +187,15 @@ describe("entry points", () => {
     expect(await screen.findByRole("dialog", { name: "Share as a link" })).toBeTruthy();
   });
 
-  it("Shared links opens from the account menu, in Spanish too", async () => {
+  it("Shared links opens from Settings, in Spanish too", async () => {
     setup("helmcode", { featureFlags: ["artifacts"] });
     renderApp("es");
     await openChipSections();
     await screen.findByRole("button", { name: "Compartir notes.md como enlace" });
     fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Enlaces compartidos" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ajustes" }));
+    const sections = await screen.findByRole("navigation", { name: "Secciones de ajustes" });
+    fireEvent.click(within(sections).getByRole("button", { name: "Enlaces compartidos" }));
     expect(await screen.findByRole("heading", { name: "Enlaces compartidos", level: 1 })).toBeTruthy();
     await waitFor(() =>
       expect(invokedWith("artifacts_request")).toContainEqual({ profileId: "helmcode", method: "GET", path: "/api/artifacts" }),

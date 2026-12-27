@@ -35,18 +35,92 @@
 //      (the document token was released); a write_website site still
 //      serves after a user document closes.
 
+import { invoke } from "@tauri-apps/api/core";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 
-/// The one sandbox token the site frame gets. Adding allow-same-origin
-/// (or any other token) would break the isolation the caption promises.
+// Save requests must pass through the app and its native dialog.
 export const SITE_SANDBOX = "allow-scripts";
+const MAX_BYTES = 20 * 1024 * 1024;
 
-export function SitePreview({ url, name }: { url: string; name: string }) {
+type Offer = { name: string; bytesB64: string };
+type Download = {
+  offer?: Offer;
+  saving?: boolean;
+  error?: "siteInvalid" | "siteExists" | "siteFailed" | "siteBusy";
+};
+
+function readOffer(data: unknown): Download | null {
+  if (!data || typeof data !== "object" || !("type" in data)) return null;
+  if (data.type === "site-download-error") return { error: "siteInvalid" };
+  if (data.type !== "site-download" || !("name" in data) || !("bytesB64" in data)) return null;
+  const { name, bytesB64 } = data;
+  if (typeof name !== "string" || name.length > 255 || typeof bytesB64 !== "string") return null;
+  const clean = name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+  if (!clean || !bytesB64 || bytesB64.length % 4) return null;
+  const padding = bytesB64.endsWith("==") ? 2 : bytesB64.endsWith("=") ? 1 : 0;
+  if (bytesB64.length / 4 * 3 - padding > MAX_BYTES) return { error: "siteInvalid" };
+  if (/[^A-Za-z0-9+/]/.test(bytesB64.slice(0, bytesB64.length - padding))) return null;
+  return { offer: { name: clean, bytesB64 } };
+}
+
+export function SitePreview({ url, name, onReady }: { url: string; name: string; onReady?: (ready: boolean) => void }) {
+  useLayoutEffect(() => {
+    onReady?.(true);
+    return () => onReady?.(false);
+  }, [onReady]);
+  // A new document must not inherit a pending file or a previous frame's window.
+  return <SiteFrame key={url} url={url} name={name} />;
+}
+
+function SiteFrame({ url, name }: { url: string; name: string }) {
   const t = useT();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [pending, setPending] = useState<Download | null>(null);
+
+  useLayoutEffect(() => {
+    if (pending) return;
+    function receive(event: MessageEvent) {
+      if (!event.source || event.source !== frame.current?.contentWindow || event.origin !== "null") return;
+      const next = readOffer(event.data);
+      if (next) setPending(current => current ?? next);
+    }
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [pending]);
+
+  async function save() {
+    if (!pending?.offer || pending.saving) return;
+    const { offer } = pending;
+    setPending({ offer, saving: true });
+    try {
+      // Both a successful save and cancelling the native dialog finish this request.
+      await invoke<boolean>("site_download_save", { siteUrl: url, ...offer });
+      setPending(null);
+    } catch (error) {
+      if (error === "invalid") setPending({ error: "siteInvalid" });
+      else setPending({ offer, error: error === "exists" ? "siteExists" : error === "busy" ? "siteBusy" : "siteFailed" });
+    }
+  }
+
   return (
     <figure className="preview-site">
-      <figcaption className="preview-note preview-site-caption">{t.preview.siteCaption}</figcaption>
+      <figcaption className="visually-hidden">{t.preview.siteCaption}</figcaption>
+      {pending && (
+        <div className="preview-download" aria-live="polite">
+          {pending.error && <span role="alert">{t.preview[pending.error]}</span>}
+          {pending.offer && (
+            <button type="button" className="btn btn-sm btn-secondary" disabled={pending.saving} onClick={save}>
+              <bdi>{t.preview.siteSave(pending.offer.name)}</bdi>
+            </button>
+          )}
+          <button type="button" className="btn btn-sm btn-ghost" disabled={pending.saving} onClick={() => setPending(null)}>
+            {t.app.cancel}
+          </button>
+        </div>
+      )}
       <iframe
+        ref={frame}
         className="preview-site-frame"
         src={url}
         sandbox={SITE_SANDBOX}

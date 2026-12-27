@@ -39,7 +39,7 @@ describe("videos in a reply", () => {
   });
 
   it("show one chip per project, never as a file chip", () => {
-    const files = messageFiles("Listo", "any", [
+    const files = messageFiles([
       { path: ID, kind: "video" },
       { path: ID, kind: "video" },
     ]);

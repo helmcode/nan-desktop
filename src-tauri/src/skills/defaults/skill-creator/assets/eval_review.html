@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>{{skill}} · Evaluation</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; color: #172f36; background: #f3f5ef; font: 16px/1.55 system-ui, sans-serif }
+    main { max-width: 70rem; margin: auto; padding: clamp(1rem, 5vw, 4rem); overflow-wrap: anywhere }
+    h1 { font: 500 clamp(2rem, 6vw, 3.75rem)/1.15 Georgia, serif; margin: .4rem 0 }
+    h2 { font-size: 1.15rem; margin: 0 }
+    h3, small { color: #116354; font: 700 .8rem/1.5 system-ui, sans-serif; letter-spacing: .06em; text-transform: uppercase }
+    section { border-top: 2px solid #116354; padding: 1.5rem 0; margin-top: 2rem }
+    .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 1rem }
+    article { padding: .5rem 1.25rem 1rem; border: 1px solid #cbd9d0; border-radius: .7rem; background: #fff }
+    pre { white-space: pre-wrap; font: inherit }
+    footer { border-top: 1px solid #cbd9d0; padding-top: 1rem }
+    @media print { body { background: white } section { break-inside: avoid } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <small>Skill evaluation · {{model}}</small>
+      <h1>{{skill}}</h1>
+      <p>{{summary}}</p>
+      <p>{{version_and_limits}}</p>
+    </header>
+    <section>
+      <h2>Case {{number}} · {{title}}</h2>
+      <p>{{prompt}}</p>
+      <div class="pair">
+        <article><h3>With skill</h3><pre>{{with_skill}}</pre></article>
+        <article><h3>Without skill</h3><pre>{{baseline}}</pre></article>
+      </div>
+      <p><strong>Evidence</strong> · {{criteria_and_findings}}</p>
+      <p><strong>Automatic activation</strong> · {{expected_and_observed}}</p>
+    </section>
+    <footer>Reply in the chat with the case number and what you would change.</footer>
+  </main>
+</body>
+</html>

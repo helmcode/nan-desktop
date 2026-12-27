@@ -22,13 +22,18 @@ const base: ApprovalCardState = {
   failed: false,
 };
 
-function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn()) {
+function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn()) {
   render(
     <I18nProvider initial="en">
-      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} />
+      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} />
     </I18nProvider>,
   );
   return onRespond;
+}
+
+/** The rendered permission card. */
+function permissionCard(): HTMLElement {
+  return screen.getByRole("group", { name: "Permission request" });
 }
 
 describe("ApprovalCard (S14)", () => {
@@ -76,7 +81,7 @@ describe("ApprovalCard (S14)", () => {
   it("names the website action naturally in Spanish", () => {
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "write_website" }} onRespond={vi.fn()} />
+        <ApprovalCard card={{ ...base, action: "write_website" }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.getByText("Guardar un sitio web")).toBeTruthy();
@@ -115,7 +120,7 @@ describe("ApprovalCard (S14)", () => {
   it("labels unknown actions generically and in Spanish", () => {
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "teleport" }} onRespond={() => {}} />
+        <ApprovalCard card={{ ...base, action: "teleport" }} onRespond={() => {}} onAllowInChat={() => {}} />
       </I18nProvider>,
     );
     expect(screen.getByText("Usar tus archivos")).toBeTruthy();
@@ -131,28 +136,28 @@ describe("ApprovalCard (S14)", () => {
     renderCard({ action: "browser_payment", target: "shop.example" });
     expect(screen.getByText("Pay or buy on this website")).toBeTruthy();
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
-    expect(screen.getByRole("group").className).toContain("danger");
+    expect(permissionCard().className).toContain("danger");
     cleanup();
     renderCard({ action: "browser_irreversible", target: "mail.example" });
     expect(screen.getByText("Send, publish or delete on this website")).toBeTruthy();
     expect(screen.getByText("Check the browser window before allowing it.")).toBeTruthy();
-    expect(screen.getByRole("group").className).toContain("danger");
+    expect(permissionCard().className).toContain("danger");
     cleanup();
     renderCard({ action: "browser_devtools", target: "shop.example" });
     expect(screen.getByText("Read this website's console and network activity")).toBeTruthy();
     expect(
       screen.getByText("Messages and addresses only, with tokens hidden; never form data."),
     ).toBeTruthy();
-    expect(screen.getByRole("group").className).not.toContain("danger");
+    expect(permissionCard().className).not.toContain("danger");
     cleanup();
     renderCard({ action: "browser_login", target: "mail.example" });
     expect(screen.getByText("Sign in to your account")).toBeTruthy();
-    expect(screen.getByRole("group").className).not.toContain("danger");
+    expect(permissionCard().className).not.toContain("danger");
     cleanup();
     // Local network: neutral style, plain-words copy.
     renderCard({ action: "browser_local_site", target: "192.168.1.1" });
     expect(screen.getByText("Open an address on your local network (router, NAS…)")).toBeTruthy();
-    expect(screen.getByRole("group").className).not.toContain("danger");
+    expect(permissionCard().className).not.toContain("danger");
     cleanup();
     // File actions get no detail line.
     renderCard();
@@ -161,7 +166,7 @@ describe("ApprovalCard (S14)", () => {
 
   it("shows the assistant's own words next to the host, as its claim (D23)", () => {
     renderCard({ action: "browser_payment", target: "shop.example", actionSummary: "Pay for the order" });
-    const group = screen.getByRole("group", { name: "Permission request" });
+    const group = permissionCard();
     // The core's localized action and the host stay first; the sentence is
     // quoted and attributed to the assistant, never presented as fact.
     expect(group.textContent).toMatch(/Pay or buy on this website.*shop\.example.*The assistant says: “Pay for the order”/);
@@ -172,6 +177,7 @@ describe("ApprovalCard (S14)", () => {
         <ApprovalCard
           card={{ ...base, action: "browser_site", target: "example.com", actionSummary: "Abrir la web" }}
           onRespond={vi.fn()}
+          onAllowInChat={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -198,7 +204,7 @@ describe("ApprovalCard (S14)", () => {
     }
     render(
       <I18nProvider initial="es">
-        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} />
+        <ApprovalCard card={{ ...base, action: "browser_payment", target: "shop.example", inChrome: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
       </I18nProvider>,
     );
     expect(screen.getByText("Revisa la pestaña en tu Chrome antes de permitirlo.")).toBeTruthy();
@@ -208,7 +214,7 @@ describe("ApprovalCard (S14)", () => {
     expect(screen.getByText("You will see what it does and can stop it.")).toBeTruthy();
   });
 
-  it("renders an allow-mode notice as a plain line with no buttons", () => {
+  it("renders a permission-level notice as a plain line with no buttons", () => {
     renderCard({ action: "browser_site_used", target: "example.com", status: "granted", notice: true });
     expect(screen.getByRole("status").textContent).toBe("Usingexample.com");
     expect(screen.queryByRole("button")).toBeNull();
@@ -216,10 +222,26 @@ describe("ApprovalCard (S14)", () => {
 
   it("says why it asks when only the browsing protection made it ask", () => {
     renderCard({ action: "write_file", target: "/Users/ana/a.txt", afterBrowsing: true });
-    expect(screen.getByText("Asked because the assistant visited web pages in this task.")).toBeTruthy();
+    expect(
+      screen.getByText("Asked because the assistant read web pages or connector results in this task."),
+    ).toBeTruthy();
     cleanup();
     renderCard({ action: "write_file", target: "/Users/ana/a.txt" });
-    expect(screen.queryByText(/visited web pages/)).toBeNull();
+    expect(screen.queryByText(/read web pages/)).toBeNull();
+  });
+
+  it("asks for a connector tool with its arguments, and warns for a destructive one", () => {
+    const diffPreview = '{\n  "q": "invoices"\n}';
+    renderCard({ action: "connector_tool", target: "Docs · search", diffPreview });
+    expect(screen.getByText("Use a connector tool")).toBeTruthy();
+    expect(screen.getByText("Docs · search")).toBeTruthy();
+    expect(screen.getByText("See what it sends")).toBeTruthy();
+    expect(permissionCard().className).not.toContain("danger");
+    cleanup();
+    renderCard({ action: "connector_destructive", target: "Docs · delete_page", diffPreview });
+    expect(screen.getByText("Use a connector tool that can change or delete data")).toBeTruthy();
+    expect(screen.getByText("The server marks this tool as able to change or delete data.")).toBeTruthy();
+    expect(permissionCard().className).toContain("danger");
   });
 });
 
@@ -245,6 +267,7 @@ describe("ApprovalCard: share_artifact", () => {
     expect(screen.getByText("Title: Informe Q3")).toBeTruthy();
     expect(screen.getByText("Public: anyone with the link")).toBeTruthy();
     expect(screen.getByText("Expires in 7 days")).toBeTruthy();
+    expect(screen.getByText(/Later edits will not change this copy/)).toBeTruthy();
     const risk = screen.getByRole("note");
     expect(risk.textContent).toContain("Anyone with this link can open this file");
     expect(risk.textContent).toContain("By allowing it, you accept this risk.");
@@ -299,6 +322,7 @@ describe("ApprovalCard: share_artifact", () => {
         <ApprovalCard
           card={{ ...base, action: "share_artifact", target: "informe.pdf", share: { ...share, audience: "org", expires_days: 0, risk: null } }}
           onRespond={vi.fn()}
+          onAllowInChat={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -312,5 +336,103 @@ describe("ApprovalCard: share_artifact", () => {
     renderCard({ action: "share_artifact", target: "informe.pdf", share, status: "granted" });
     expect(screen.getByRole("status").textContent).toContain("Share as a link");
     expect(screen.getByText("informe.pdf")).toBeTruthy();
+  });
+});
+
+describe("Allow in this chat", () => {
+  it("sits between Deny and Allow when the core offers it", () => {
+    const onAllowInChat = vi.fn();
+    renderCard({ allowInChat: true }, vi.fn(), onAllowInChat);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(
+      expect.arrayContaining(["Deny", "Allow in this chat", "Allow"]),
+    );
+    const names = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(names.indexOf("Deny")).toBeLessThan(names.indexOf("Allow in this chat"));
+    expect(names.indexOf("Allow in this chat")).toBeLessThan(names.indexOf("Allow"));
+    fireEvent.click(screen.getByRole("button", { name: "Allow in this chat" }));
+    expect(onAllowInChat).toHaveBeenCalledWith("act-1");
+  });
+
+  it("is absent without the offer or while sending", () => {
+    renderCard({});
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+    cleanup();
+    renderCard({ allowInChat: true, status: "sending" });
+    expect(screen.queryByRole("button", { name: "Allow in this chat" })).toBeNull();
+  });
+
+  it("says to choose Allow or Deny when the core does not offer it", () => {
+    renderCard({ failed: true, chatNotOffered: true });
+    expect(screen.getByRole("alert").textContent).toBe(
+      '"Allow in this chat" is not available for this request. Choose Allow or Deny.',
+    );
+    expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, failed: true, chatNotOffered: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
+    );
+  });
+
+  it("says why a card ended denied when the request had expired", () => {
+    renderCard({ status: "denied", expired: true });
+    const line = screen.getByRole("status");
+    expect(line.className).toContain("denied");
+    expect(line.textContent).toContain("Denied: Delete a file");
+    expect(line.textContent).toContain("This request expired.");
+    cleanup();
+    render(
+      <I18nProvider initial="es">
+        <ApprovalCard card={{ ...base, status: "denied", expired: true }} onRespond={vi.fn()} onAllowInChat={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("status").textContent).toContain("Esta petición ha caducado.");
+    cleanup();
+    renderCard({ status: "denied" });
+    expect(screen.getByRole("status").textContent).not.toContain("This request expired.");
+  });
+
+  it("names the scope once allowed in this chat", () => {
+    renderCard({ status: "granted", allowedInChat: true });
+    expect(screen.getByRole("status").textContent).toContain("Allowed in this chat: Delete a file");
+    cleanup();
+    renderCard({ status: "granted" });
+    expect(screen.getByRole("status").textContent).toContain("Allowed: Delete a file");
+  });
+});
+
+describe("scope and duration before approving", () => {
+  it.each(["browser_local_site", "browser_site"])("shows the site grant for %s", action => {
+    renderCard({ action, target: "portal.example" });
+    expect(screen.getByText("portal.example")).toBeTruthy();
+    expect(screen.getByText(/this site for this chat session/)).toBeTruthy();
+    expect(screen.queryByText(/only once/)).toBeNull();
+  });
+  it.each([
+    ["run_command", /other commands in the working folder/],
+    ["replace_file", /other file changes in the working folder/],
+    ["browser_irreversible", /other sends and posts on this site/],
+  ] as const)("distinguishes a one-time %s from chat permission for the same action", (action, line) => {
+    renderCard({ action, allowInChat: true });
+    expect(screen.getByText(line).textContent).toContain("this chat session");
+    expect(screen.getByText(/only once/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow in this chat" }).getAttribute("aria-describedby")).toBeTruthy();
+  });
+  it("shows one-time use in Spanish without implying permission for later payments", () => {
+    const onRespond = vi.fn();
+    render(<I18nProvider initial="es">
+      <ApprovalCard card={{ ...base, action: "browser_payment", target: "tienda.example" }}
+        onRespond={onRespond} onAllowInChat={vi.fn()} />
+    </I18nProvider>);
+    expect(screen.getByText("tienda.example")).toBeTruthy();
+    expect(screen.getByText(/solo esta vez/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Permitir en este chat" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Denegar" }));
+    expect(onRespond).toHaveBeenCalledWith(base.id, false);
   });
 });

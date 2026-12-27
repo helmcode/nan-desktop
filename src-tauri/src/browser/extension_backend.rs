@@ -79,7 +79,7 @@ impl ChromeExtension<'_> {
             .hub
             .request(&self.conversation_id.to_string(), tool, args, within)
             .await
-            .map_err(from_request)?;
+            .map_err(|error| from_request(error, || self.hub.status()))?;
         page::decode_page_value(data).map_err(BrowserError::Script)
     }
 
@@ -95,9 +95,15 @@ impl ChromeExtension<'_> {
 
 /// What a failed request means for the core (docs/PROTOCOL.md of the
 /// extension lists the codes).
-fn from_request(error: RequestError) -> BrowserError {
+/// `status` is read only when the extension is gone.
+fn from_request(
+    error: RequestError,
+    status: impl FnOnce() -> crate::native_host::ExtensionStatus,
+) -> BrowserError {
     match error {
-        RequestError::NotConnected | RequestError::Disconnected => BrowserError::NotConnected,
+        RequestError::NotConnected | RequestError::Disconnected => {
+            BrowserError::NotConnected(status())
+        }
         RequestError::Timeout => BrowserError::Timeout,
         RequestError::Tool(code) => match code.as_str() {
             "timeout" => BrowserError::Timeout,
@@ -371,6 +377,7 @@ mod tests {
 
     use super::peer::with_peer;
     use super::*;
+    use crate::native_host::ExtensionStatus;
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         tauri::async_runtime::block_on(future)
@@ -378,18 +385,21 @@ mod tests {
 
     #[test]
     fn request_errors_map_to_what_the_core_tells_the_model() {
-        let tool = |code: &str| from_request(RequestError::Tool(code.into()));
+        let from = |error| from_request(error, || ExtensionStatus::Disconnected);
+        let tool = |code: &str| from(RequestError::Tool(code.into()));
         assert_eq!(
-            from_request(RequestError::NotConnected),
-            BrowserError::NotConnected
+            from_request(RequestError::NotConnected, || ExtensionStatus::NotInstalled),
+            BrowserError::NotConnected(ExtensionStatus::NotInstalled)
         );
         assert_eq!(
-            from_request(RequestError::Disconnected),
-            BrowserError::NotConnected
+            from(RequestError::Disconnected),
+            BrowserError::NotConnected(ExtensionStatus::Disconnected)
         );
-        let away = BrowserError::NotConnected.for_model();
+        let away = from(RequestError::Disconnected).for_model();
         assert!(away.contains("extension_not_connected") && away.contains("Chrome"));
-        assert_eq!(from_request(RequestError::Timeout), BrowserError::Timeout);
+        let missing = BrowserError::NotConnected(ExtensionStatus::NotInstalled).for_model();
+        assert!(missing.contains("extension_not_installed"), "{missing}");
+        assert_eq!(from(RequestError::Timeout), BrowserError::Timeout);
         assert_eq!(tool("timeout"), BrowserError::Timeout);
         assert_eq!(tool("no_tab"), BrowserError::Closed);
         assert_eq!(tool("tab_closed"), BrowserError::Closed);
@@ -789,7 +799,10 @@ mod tests {
             title: String::new(),
             tab: Default::default(),
         };
-        assert_eq!(block_on(backend.read()), Err(BrowserError::NotConnected));
+        assert_eq!(
+            block_on(backend.read()),
+            Err(BrowserError::NotConnected(ExtensionStatus::NotInstalled))
+        );
     }
 
     #[test]

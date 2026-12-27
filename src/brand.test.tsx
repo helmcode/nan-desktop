@@ -1,7 +1,7 @@
 // Round 5 / TASK 2: the Helmcode symbol renders as a small rounded tile on
 // every surface (sidebar, empty state, about, preview link-out), sized by a
 // named variant so no surface picks an ad-hoc pixel size, with one shared
-// corner-radius ratio (the same rounded treatment as avatars and chips).
+// corner-radius ratio (the same rounded treatment as chips).
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { BRAND_MARK_SIZES, BrandMark } from "./brand";
@@ -64,15 +64,17 @@ describe("BrandMark", () => {
     }
   });
 
-  it("uses one rounded-corner ratio for every size and clips the content", () => {
+  it("shows the bare symbol on the background: no tile, border or rounded corners", () => {
     const base = ruleBody(".brand-mark");
-    expect(base).toMatch(/border-radius:\s*calc\(var\(--brand-mark-size\)\s*\*\s*0\.\d+\)/);
-    expect(base).toMatch(/overflow:\s*hidden/);
     expect(base).toMatch(/width:\s*var\(--brand-mark-size\)/);
     expect(base).toMatch(/height:\s*var\(--brand-mark-size\)/);
-    // Size variants only set the size: none may override the radius.
+    expect(base).not.toMatch(/background/);
+    expect(base).not.toMatch(/box-shadow/);
+    expect(base).not.toMatch(/border-radius/);
+    expect(base).not.toMatch(/overflow:\s*hidden/);
+    // Size variants only set the size.
     for (const name of Object.keys(BRAND_MARK_SIZES)) {
-      expect(ruleBody(`.brand-mark--${name}`)).not.toMatch(/border-radius/);
+      expect(ruleBody(`.brand-mark--${name}`)).not.toMatch(/border-radius|background/);
     }
   });
 

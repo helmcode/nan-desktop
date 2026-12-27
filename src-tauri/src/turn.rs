@@ -51,9 +51,9 @@ pub enum TurnEndReason {
     /// The user pressed Stop (or a new send / realm switch replaced the
     /// stream).
     UserStop,
-    /// A failure AFTER tool work was done (a later request was rejected or
-    /// failed, e.g. the context grew too long): the text and the tool trace
-    /// are kept and the user can continue. Never resumed automatically.
+    /// A failure after tool work or a reply with text but no runnable calls
+    /// because all indices exceeded the limit. The user can continue with
+    /// the received text and any completed tool rounds.
     Interrupted,
     /// A classified failure (`chat://error`) before any tool work; the reply
     /// is not kept.
@@ -150,16 +150,12 @@ pub fn budget_note(next_round: usize, max_rounds: usize) -> Option<String> {
     })
 }
 
-/// Append the step-budget note (if any, see [`budget_note`]) to the last
-/// message (the round's last tool result) before round `next_round`.
+/// Append `note` (if any, see [`budget_note`]) to the last message when
+/// it is a tool result (the round's last one, before the next round).
 /// Live request only: the stored trace is built from the raw results.
 /// Returns whether a note was added.
-pub fn apply_budget_note(
-    messages: &mut [serde_json::Value],
-    next_round: usize,
-    max_rounds: usize,
-) -> bool {
-    let Some(note) = budget_note(next_round, max_rounds) else {
+pub fn append_note(messages: &mut [serde_json::Value], note: Option<String>) -> bool {
+    let Some(note) = note else {
         return false;
     };
     let Some(last) = messages.last_mut() else {
@@ -213,9 +209,9 @@ pub fn retry_after_400(
 pub fn cut_outcome(
     ended: Option<TurnEndReason>,
     accumulated: &str,
-    trace_empty: bool,
+    no_completed_calls: bool,
 ) -> Option<ErrorKind> {
-    (ended == Some(TurnEndReason::StreamCut) && accumulated.trim().is_empty() && trace_empty)
+    (ended == Some(TurnEndReason::StreamCut) && accumulated.trim().is_empty() && no_completed_calls)
         .then_some(ErrorKind::Network)
 }
 
@@ -247,9 +243,7 @@ pub fn uniquify_call_ids(calls: &mut [ToolCall], row: i64, round: usize) {
 // Tool trace (device-local) and its replay
 // ---------------------------------------------------------------------------
 
-/// Longest tool result kept in a trace (chars). The live turn sends up to
-/// `MAX_TOOL_RESULT_CHARS`; the replay only needs enough to remember what
-/// happened.
+/// Longest tool result kept in a trace (chars), independent of live previews.
 pub const TRACE_RESULT_CHARS: usize = 4_000;
 /// Longest tool-call `arguments` kept verbatim in a trace (chars). Longer
 /// ones (a `write_file` body) are compacted while staying valid JSON.
@@ -272,8 +266,8 @@ pub const REPLAY_BUDGET_BYTES: usize = 32_000;
 /// it the round is left out.
 const MIN_SHRUNK_ROUND_BYTES: usize = 1_000;
 
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().nth(max).is_none() {
         return text.to_string();
     }
     let mut out: String = text.chars().take(max).collect();
@@ -329,10 +323,16 @@ pub fn trace_round(calls: &[ToolCall], results: &[String]) -> Vec<serde_json::Va
         "tool_calls": requested,
     })];
     for (call, result) in calls.iter().zip(results) {
+        // Only a freshly authorized skill can supply instructions in later turns.
+        let result = if call.name == crate::skills::load_tool::TOOL_NAME {
+            "Skill result omitted. Load resources again if needed."
+        } else {
+            result
+        };
         round.push(serde_json::json!({
             "role": "tool",
             "tool_call_id": call.id,
-            "content": format!("{TRACE_RESULT_MARKER}{}", truncate_chars(result, TRACE_RESULT_CHARS)),
+            "content": format!("{TRACE_RESULT_MARKER}{}", crate::context::trace::truncate(result, TRACE_RESULT_CHARS)),
         }));
     }
     round
@@ -383,10 +383,10 @@ pub fn shrink_round(round: &[serde_json::Value], budget: usize) -> Option<Vec<se
     // character cost more than a byte, so shrink until it fits.
     let mut per_result = (budget - fixed) / results;
     while per_result >= 64 {
-        let mut shrunk = round.to_vec();
+        let mut shrunk = crate::context::trace::project_round(round, Some(per_result));
         for message in shrunk.iter_mut().filter(|m| m["role"] == "tool") {
-            let text = message["content"].as_str().unwrap_or_default().to_string();
-            message["content"] = serde_json::Value::String(truncate_chars(&text, per_result));
+            let text = message["content"].as_str().unwrap_or_default();
+            message["content"] = crate::context::trace::truncate(text, per_result).into();
         }
         if json_len(&shrunk) <= budget {
             return Some(shrunk);
@@ -405,15 +405,16 @@ pub fn tail_rounds(trace: &[serde_json::Value], budget: usize) -> (Vec<serde_jso
     let mut kept: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut used = 0;
     for round in split_rounds(trace).into_iter().rev() {
-        let size = json_len(round);
+        let round = crate::context::trace::project_round(round, None);
+        let size = json_len(&round);
         if used + size <= budget {
             used += size;
-            kept.push(round.to_vec());
+            kept.push(round);
             continue;
         }
         let room = budget - used;
         if room >= MIN_SHRUNK_ROUND_BYTES
-            && let Some(shrunk) = shrink_round(round, room)
+            && let Some(shrunk) = shrink_round(&round, room)
         {
             used += json_len(&shrunk);
             kept.push(shrunk);
@@ -480,8 +481,8 @@ pub fn real_image_ids(rows: &[ChatMessageRow]) -> Vec<(i64, String)> {
 /// [`REPLAY_BUDGET_BYTES`]. `replay_traces: false` gives the plain history
 /// (the fallback for a server that rejects tool messages).
 ///
-/// Attachments: a user row's documents are inlined as delimited text
-/// blocks. Its images are sent as IMAGE parts only when `image_url` is
+/// A user row carries large documents by reference and smaller ones as
+/// delimited text blocks. Images are sent as IMAGE parts only when `image_url` is
 /// given (the request goes to a model that accepts images) and only the
 /// [`crate::attachments::MAX_IMAGES_PER_REQUEST`] newest ones; every other
 /// image becomes its text stand-in ([`crate::attachments::image_stand_in`]).
@@ -534,7 +535,13 @@ pub fn history_messages(
                 image_url.and_then(|load| load(record))
             })
         };
-        messages.push(serde_json::json!({ "role": row.role, "content": content }));
+        // A stored subagent result reaches the model as a user message.
+        let role = if row.role == crate::subagents::RESULT_ROLE {
+            "user"
+        } else {
+            row.role.as_str()
+        };
+        messages.push(serde_json::json!({ "role": role, "content": content }));
     }
     messages
 }
@@ -557,6 +564,8 @@ pub struct TurnSummary {
     pub rounds: usize,
     /// Tool calls run.
     pub tool_calls: usize,
+    pub truncated_outputs: usize,
+    pub masked_batches: usize,
     pub duration_ms: u64,
     pub model: String,
     /// The turn was a "Continuar" continuation of an unfinished one.
@@ -574,7 +583,9 @@ pub struct TurnTracker {
     continued: bool,
     pub rounds: usize,
     pub tool_calls: usize,
-    finished: bool,
+    pub truncated_outputs: usize,
+    pub masked_batches: usize,
+    report_on_drop: bool,
 }
 
 impl TurnTracker {
@@ -586,8 +597,17 @@ impl TurnTracker {
             continued,
             rounds: 0,
             tool_calls: 0,
-            finished: false,
+            truncated_outputs: 0,
+            masked_batches: 0,
+            report_on_drop: true,
         }
+    }
+
+    /// A child has its own tool budget but reports through its run, not turn telemetry.
+    pub(crate) fn for_subagent(model: &str) -> Self {
+        let mut tracker = Self::start("", model, false);
+        tracker.report_on_drop = false;
+        tracker
     }
 
     fn summary(&self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
@@ -597,6 +617,8 @@ impl TurnTracker {
             error_kind,
             rounds: self.rounds,
             tool_calls: self.tool_calls,
+            truncated_outputs: self.truncated_outputs,
+            masked_batches: self.masked_batches,
             duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             model: self.model.clone(),
             continued: self.continued,
@@ -605,7 +627,7 @@ impl TurnTracker {
 
     /// The turn ended: build its summary and report it.
     pub fn finish(mut self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
-        self.finished = true;
+        self.report_on_drop = false;
         let summary = self.summary(reason, error_kind);
         report_turn(&summary);
         summary
@@ -614,7 +636,7 @@ impl TurnTracker {
 
 impl Drop for TurnTracker {
     fn drop(&mut self) {
-        if !self.finished {
+        if self.report_on_drop {
             report_turn(&self.summary(TurnEndReason::UserStop, None));
         }
     }
@@ -632,12 +654,12 @@ pub fn report_turn(summary: &TurnSummary) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
     thread_local! {
-        pub(super) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
+        pub(crate) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
     }
 
     fn take_reported() -> Vec<TurnSummary> {
@@ -747,11 +769,11 @@ mod tests {
             serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": "ok" }),
         ];
         assert!(
-            !apply_budget_note(&mut live, 10, 60),
+            !append_note(&mut live, budget_note(10, 60)),
             "plenty left: no note"
         );
         assert_eq!(live[1]["content"], "ok");
-        assert!(apply_budget_note(&mut live, 58, 60));
+        assert!(append_note(&mut live, budget_note(58, 60)));
         let noted = live[1]["content"].as_str().expect("text");
         assert!(noted.starts_with("ok\n\n[Note from the app: 2 tool steps left"));
         // The stored trace comes from the raw results: no note in it.
@@ -759,7 +781,7 @@ mod tests {
         assert!(!stored.contains("Note from the app"));
         // Never on a non-tool message.
         let mut text_only = vec![serde_json::json!({ "role": "user", "content": "hi" })];
-        assert!(!apply_budget_note(&mut text_only, 60, 60));
+        assert!(!append_note(&mut text_only, budget_note(60, 60)));
     }
 
     #[test]
@@ -847,6 +869,28 @@ mod tests {
             name: name.into(),
             arguments: arguments.into(),
         }
+    }
+
+    #[test]
+    fn skill_text_does_not_follow_a_chat_into_another_project() {
+        let calls = [
+            call("s1", "load_skill", r#"{"key":"report"}"#),
+            call(
+                "s2",
+                "load_skill",
+                r#"{"key":"report","file":"references/note.md"}"#,
+            ),
+        ];
+        let round = trace_round(
+            &calls,
+            &["private instructions".into(), "private reference".into()],
+        );
+        assert_eq!(round.len(), 3);
+        assert!(
+            !serde_json::Value::Array(round)
+                .to_string()
+                .contains("private")
+        );
     }
 
     #[test]
@@ -1005,9 +1049,11 @@ mod tests {
             sources: vec![],
             artifacts: vec![],
             shares: vec![],
+            sync_revision: 0,
             parent_message_id: None,
             end_reason: None,
             tool_trace: trace.map(|t| serde_json::Value::Array(t).to_string()),
+            synced_document: false,
             attachments: vec![],
         }
     }
@@ -1026,6 +1072,7 @@ mod tests {
             text: None,
             truncated: false,
             description: description.map(str::to_string),
+            pdf_pages: None,
             vision_rejected: false,
         }
     }
@@ -1125,6 +1172,7 @@ mod tests {
             text: Some("Step one.".into()),
             truncated: false,
             description: None,
+            pdf_pages: None,
             vision_rejected: false,
         };
         let rows = vec![with_attachments(msg(1, "user", "read", None), vec![doc])];
@@ -1263,10 +1311,14 @@ mod tests {
         let mut tracker = TurnTracker::start("nan", "deepseek-v4-flash", true);
         tracker.rounds = 3;
         tracker.tool_calls = 5;
+        assert_eq!((tracker.truncated_outputs, tracker.masked_batches), (0, 0));
+        tracker.truncated_outputs = 4;
+        tracker.masked_batches = 2;
         let summary = tracker.finish(TurnEndReason::ToolCap, None);
         assert_eq!(summary.reason, TurnEndReason::ToolCap);
         assert_eq!(summary.rounds, 3);
         assert_eq!(summary.tool_calls, 5);
+        assert_eq!((summary.truncated_outputs, summary.masked_batches), (4, 2));
         assert_eq!(summary.model, "deepseek-v4-flash");
         assert!(summary.continued);
         assert_eq!(take_reported(), vec![summary], "reported exactly once");
@@ -1277,11 +1329,15 @@ mod tests {
         take_reported();
         let mut tracker = TurnTracker::start("nan", "m", false);
         tracker.rounds = 1;
+        tracker.truncated_outputs = 3;
+        tracker.masked_batches = 1;
         drop(tracker);
         let reported = take_reported();
         assert_eq!(reported.len(), 1);
         assert_eq!(reported[0].reason, TurnEndReason::UserStop);
         assert_eq!(reported[0].rounds, 1);
+        assert_eq!(reported[0].truncated_outputs, 3);
+        assert_eq!(reported[0].masked_batches, 1);
         assert_eq!(reported[0].error_kind, None);
     }
 

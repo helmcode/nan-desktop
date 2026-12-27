@@ -19,9 +19,10 @@ export type UpdateActionProps = {
   busy?: boolean;
   /** Inside the account menu's popover the row is a menuitem. */
   menuItem?: boolean;
+  onReport?: () => void;
 };
 
-export function UpdateAction({ version, onUpdate, busy = false, menuItem = false }: UpdateActionProps) {
+export function UpdateAction({ version, onUpdate, busy = false, menuItem = false, onReport }: UpdateActionProps) {
   const t = useT();
   const [ownBusy, setOwnBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -61,6 +62,8 @@ export function UpdateAction({ version, onUpdate, busy = false, menuItem = false
       {failed && (
         <p className="update-action-error" role="alert">
           {t.updater.failed}
+          {onReport && <button type="button" role={menuItem ? "menuitem" : undefined}
+            className="btn btn-ghost btn-sm" onClick={onReport}>{t.feedback.reportProblem}</button>}
         </p>
       )}
     </div>

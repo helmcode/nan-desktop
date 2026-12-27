@@ -4,19 +4,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./App.css";
 import { BrandLogo, BrandMark } from "./brand";
-import {
-  BROWSER_NUDGE_SHOWN_STORAGE_KEY,
-  decisionTarget,
-  initialNudgeState,
-  loadShownNudges,
-  nudgeFamily,
-  nudgeReducer,
-  countsForNudge,
-  saveShownNudges,
-  type Nudge,
-  type NudgeScope,
-} from "./chat/allowNudge";
-import { approvalsReducer, placeCards, type ApprovalCardState } from "./chat/approvals";
+import { approvalsReducer, pendingConversationIds, placeCards, type ApprovalCardState } from "./chat/approvals";
 import { lastProducedTarget, type DeclaredOutput } from "./chat/autoOpen";
 import { rowsForDisplay, titleFromFirstMessage, withConversation } from "./chat/conversationList";
 import { messageFiles } from "./chat/filePaths";
@@ -29,12 +17,12 @@ import {
   type Selections,
 } from "./chat/folderSelection";
 import { stripToolMarkup } from "./chat/toolMarkup";
-import { AllowNudgeCard } from "./components/AllowNudgeCard";
 import { BrowserBar, useBrowserView } from "./components/BrowserBar";
 import { ApprovalCard } from "./components/ApprovalCard";
-import { AttachmentTray, MessageAttachments, attachProblemText } from "./components/Attachments";
+import { AttachmentTray, attachProblemText } from "./components/Attachments";
 import { useComposerAttachments } from "./chat/useComposerAttachments";
 import {
+  attachRefusal,
   attachmentPayload,
   pendingAsMessageAttachments,
   type PendingAttachment,
@@ -71,13 +59,7 @@ import {
   onBrowserSiteUsed,
   browsingHostOf,
   onApprovalResolved,
-  onNativeDecision,
-  allowBrowserForSession,
-  setBrowserMode,
-  respondToApproval,
   sendChat,
-  DEFAULT_GRANT_MODE,
-  type GrantMode,
 } from "./core";
 import { onVideoChanged, videoGet, videoList, type Aspect, type VideoAskContext } from "./video/api";
 import { checkLayout, layoutProblems } from "./video/layoutCheck";
@@ -90,38 +72,41 @@ import {
   setExportFixScreen,
   setExportFixSender,
 } from "./video/exportFix";
-import { ModeSwitch } from "./components/ModeSwitch";
 import { useEscape } from "./escapeLayers";
 import { VOICE_UI } from "./flags";
 import { useI18n, useT, type Strings } from "./i18n";
 import {
+  IconArrowLeft,
   IconArrowUp,
   IconUser,
   IconBolt,
-  IconChevronDown,
   IconFile,
   IconFilm,
+  IconImage,
+  IconPaperclip,
   IconFolder,
   IconBrowser,
   IconGlobe,
   IconMemory,
   IconMic,
-  IconPaperclip,
   IconPanel,
   IconPencil,
-  IconImage,
   IconPlus,
-  IconSparkles,
+  IconShield,
   IconSpeaker,
   IconStop,
   IconTrash,
   IconWarning,
   IconX,
   IconShare,
+  IconPlug,
 } from "./icons";
 import { Markdown } from "./Markdown";
 import { targetKey, type PreviewTarget } from "./preview/kind";
 import { Settings } from "./Settings";
+import { LevelChip } from "./permissions/LevelChip";
+import { answerAllowInChat, answerApproval } from "./permissions/answerApproval";
+import { usePermissionLevel } from "./permissions/usePermissionLevel";
 import type {
   ChatMessageRow,
   ConversationView,
@@ -133,7 +118,14 @@ import { ImageEditPanel } from "./imageEdit/ImageEditPanel";
 import { useImageEdit } from "./imageEdit/useImageEdit";
 import { MAX_EDIT_INSTRUCTION } from "./imageEdit/imageEdit";
 import { SkillPicker } from "./skills/SkillPicker";
-import { SkillsView, type SkillFormDraft } from "./skills/SkillsView";
+import { ChatInstall } from "./skills/ChatInstall";
+import { useChatSkills } from "./chat/useChatSkills";
+import { SkillsView, reviewHintFor, type SkillFormDraft } from "./skills/SkillsView";
+import { ConnectorsSettings } from "./connectors/ConnectorsSettings";
+import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
+import { useConnectorCalls } from "./connectors/useConnectorCalls";
+import { McpAppPanel } from "./connectors/apps/McpAppPanel";
+import { useMcpApps } from "./connectors/apps/useMcpApps";
 import { fetchAccess, shareSourceFor, type ArtifactsAccess, type ShareSource } from "./artifacts/artifacts";
 import { SharedLinkCards } from "./artifacts/SharedLinkCards";
 import { ShareArtifactDialog } from "./artifacts/ShareArtifactDialog";
@@ -143,16 +135,18 @@ import {
   TEAM_PROFILE,
   fetchSkillsSharing,
   isTeamSkillId,
-  loadCache,
   planNextSync,
   setLink,
   syncTeam,
   teamAsSkill,
-  teamLibrary,
+  TEAM_PREFIX,
+  scopedTeamView,
   usableTeamSkills,
   type TeamMeta,
   type TeamState,
 } from "./skills/team";
+import { forgetTeamProject } from "./skills/api";
+import { withTeamConnected } from "./skills/connected";
 import {
   activeSkillFor,
   adoptActiveSkill,
@@ -170,8 +164,13 @@ import {
   type Skill,
   type DistilledDraft,
 } from "./skills/skills";
+import { useProjectSkills } from "./skills/useProjectSkills";
+import { ProjectSkillReview } from "./skills/ProjectSkillReview";
+import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
-import { TurnIndicator, useTurnStarts } from "./chat/TurnIndicator";
+import { Gallery, useGalleryStrings } from "./gallery/Gallery";
+import { ProjectProvider, ProjectButton, ProjectChatTitle } from "./projects/ProjectButton";
+import { TurnIndicator, useTurnStarts, type ChatActivity, type TurnActivity } from "./chat/TurnIndicator";
 import { AUTO_RETRY_DELAY_MS, isContinuable, shouldAutoRetry, UnfinishedTurn } from "./chat/UnfinishedTurn";
 import {
   dropQueue,
@@ -189,11 +188,42 @@ import {
   type Queues,
 } from "./chat/queue";
 import { QueuedMessages } from "./chat/QueuedMessages";
+import { NOTIFY_PROFILE } from "./notify/api";
+import { clearNotifyCycle } from "./notify/cycle";
+import { NotifyBell } from "./notify/NotifyBell";
+import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
+import { IntelligencePicker } from "./intelligence/IntelligencePicker";
+import { useChatModels } from "./models/useChatModels";
+import { ComposerAddMenu } from "./composer/ComposerAddMenu";
+import { useAutoGrow } from "./composer/useAutoGrow";
+import { useComposerDrafts } from "./composer/useComposerDrafts";
+import { Projects } from "./projects/Projects";
+import { useProjectStrings } from "./projects/strings";
+import { RecentsSection } from "./sidebar/RecentsSection";
+import { SubagentActivity } from "./subagents/SubagentActivity";
+import { lastReplyId, RESULT_ROLE } from "./subagents/types";
+import { useSubagents } from "./subagents/useSubagents";
+import { SidebarToggle } from "./sidebar/SidebarToggle";
+import { useSidebarPrefs } from "./sidebar/useSidebarPrefs";
+import "./sidebar/sidebar.css";
+import { NotifyHistory } from "./notify/NotifyHistory";
+import { NotifyHost } from "./notify/NotifyHost";
+import type { NotifyView } from "./notify/safety";
+import { useNotifyUnseen } from "./notify/useNotifyUnseen";
+import { ExtensionMissingCards } from "./browserExtension/ExtensionMissingCards";
+import { cardsAt } from "./browserExtension/extensionMissing";
+import { useExtensionMissing } from "./browserExtension/useExtensionMissing";
 import { FeedbackModal } from "./feedback/FeedbackModal";
 import { EMPTY_DRAFT, isFeedbackShortcut, isMacPlatform, pageFor, type FeedbackDraft } from "./feedback/feedback";
+import { UserMessage } from "./messageEdit/UserMessage";
+import { EditBox } from "./messageEdit/EditBox";
+import { useMessageEdit, type EditSubmit } from "./messageEdit/useMessageEdit";
+import { isEditRefusal, rowsBefore } from "./messageEdit/editDraft";
 
 // The preview pane and its renderers load on first use (S21).
 const PreviewPane = lazy(() => import("./preview/PreviewPane"));
+import { PreviewDivider } from "./preview/PreviewDivider";
+import { usePreviewWidth } from "./preview/usePreviewWidth";
 const VideosSurface = lazy(() => import("./video/VideosSurface").then((m) => ({ default: m.VideosSurface })));
 
 // The renderer never sees profile URLs, API keys or session tokens (S4/S12):
@@ -231,11 +261,6 @@ interface ChatError {
   conversation_id: number;
   kind: string;
 }
-// What the assistant is doing between text deltas.
-interface ChatActivity {
-  conversation_id: number;
-  activity: "searching" | "browsing" | "working" | "generating_image" | null;
-}
 interface TtsError {
   kind: string;
 }
@@ -262,22 +287,26 @@ const RENAME_MAX_CHARS = 100;
 
 // Round 14 (S2): the Settings surface lists its sections in the sidebar that
 // normally holds the chats, and shows one section at a time. Order is the
-// reading order of the owner's reference; Account comes first because it is
-// where "about" and sign out live.
+// reading order of the owner's reference; Permissions comes first: it decides
+// when the assistant asks. Account follows with "about" and sign out.
 // "links" (Shared links) only shows while shared artifacts are available.
 const SETTINGS_SECTIONS: readonly SettingsPane[] = [
+  "permissions",
   "account",
   "folders",
   "browser",
   "memory",
   "language",
   "skills",
+  "connectors",
   "links",
 ];
 
-/// The sidebar text of a Settings section (existing keys, no new copy).
+/// The sidebar text of a Settings section.
 function settingsSectionLabel(t: Strings, section: SettingsPane): string {
   switch (section) {
+    case "permissions":
+      return t.settings.permissions.title;
     case "account":
       return t.userMenu.account;
     case "folders":
@@ -290,6 +319,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
       return t.settings.language.title;
     case "skills":
       return t.skills.title;
+    case "connectors":
+      return t.connectors.title;
     case "links":
       return t.artifacts.links.title;
   }
@@ -298,6 +329,8 @@ function settingsSectionLabel(t: Strings, section: SettingsPane): string {
 /// The sidebar glyph of a Settings section (the same icon set as the rail).
 function SettingsSectionIcon({ section }: { section: SettingsPane }) {
   switch (section) {
+    case "permissions":
+      return <IconShield size={16} />;
     case "account":
       return <IconUser size={16} />;
     case "folders":
@@ -310,6 +343,8 @@ function SettingsSectionIcon({ section }: { section: SettingsPane }) {
       return <IconGlobe size={16} />;
     case "skills":
       return <IconBolt size={16} />;
+    case "connectors":
+      return <IconPlug size={16} />;
     case "links":
       return <IconShare size={16} />;
   }
@@ -350,7 +385,7 @@ function SourceChips({ sources, onOpen }: { sources: WebSource[]; onOpen: (url: 
   );
 }
 
-/// Chips for local files the assistant mentions (inside working folders).
+/// Chips for the local files recorded on a reply.
 function FileChips({
   paths,
   onOpen,
@@ -575,20 +610,18 @@ function Authorizing({
 // Conversation row menu (round 17, S4): the three dots on hover or focus
 // ---------------------------------------------------------------------------
 
-/// "Rename" and "Delete" for one conversation. Delete keeps the two-step
-/// confirmation (the first click arms it, the second deletes); Escape or a
-/// click outside closes the menu and gives focus back to its button.
+/// "Rename" and "Delete" for one conversation. Delete closes the menu and
+/// asks in a confirmation dialog; Escape or a click outside closes the menu
+/// and gives focus back to its button.
 function ConversationMenu({
   id,
   title,
-  armed,
   deleteLocked,
   onRename,
   onDelete,
 }: {
   id: number;
   title: string;
-  armed: boolean;
   /// An image job (creation or edit) writes to this chat: deleting waits.
   deleteLocked: boolean;
   onRename: () => void;
@@ -635,7 +668,7 @@ function ConversationMenu({
   };
 
   return (
-    <div className={`conv-menu${open || armed ? " open" : ""}`} ref={rootRef}>
+    <div className={`conv-menu${open ? " open" : ""}`} ref={rootRef}>
       <button
         ref={triggerRef}
         type="button"
@@ -666,17 +699,19 @@ function ConversationMenu({
           <button
             type="button"
             role="menuitem"
-            className={`ws-menu-item conv-menu-delete${armed ? " armed" : ""}`}
-            aria-label={armed ? t.sidebar.deleteArmedLabel(title) : t.sidebar.deleteLabel(title)}
+            className="ws-menu-item conv-menu-delete"
+            aria-label={t.sidebar.deleteLabel(title)}
             aria-disabled={deleteLocked ? "true" : undefined}
             aria-describedby={deleteLocked ? `conv-delete-lock-${id}` : undefined}
-            title={deleteLocked ? t.sidebar.deleteImageBusy : armed ? t.sidebar.deleteArmedTitle : t.sidebar.deleteTitle}
+            title={deleteLocked ? t.sidebar.deleteImageBusy : t.sidebar.deleteTitle}
             onClick={() => {
-              if (!deleteLocked) onDelete();
+              if (deleteLocked) return;
+              setOpen(false);
+              onDelete();
             }}
           >
             <IconTrash size={15} />
-            <span className="ws-menu-text">{armed ? t.sidebar.deleteArmed : t.sidebar.deleteTitle}</span>
+            <span className="ws-menu-text">{t.sidebar.deleteTitle}</span>
           </button>
           {deleteLocked && (
             <span id={`conv-delete-lock-${id}`} className="visually-hidden">
@@ -704,20 +739,17 @@ function IconDots({ size = 16 }: { size?: number }) {
 // Whole-computer confirmation (the composer folder picker opens it)
 // ---------------------------------------------------------------------------
 
-/// Plain-language warning before the whole-computer mode, with the same
-/// two approval modes as a folder (R22, default ask). Continuing asks the
-/// Rust core, which shows its own native confirmation naming the mode: this
-/// dialog explains, the native one decides (the renderer cannot grant
-/// anything).
+/// Plain-language warning before whole-computer access. Continuing asks
+/// the Rust core, which shows its own native confirmation: this dialog
+/// explains, the native one decides (the renderer cannot grant anything).
 function ComputerWideDialog({
   onCancel,
   onContinue,
 }: {
   onCancel: () => void;
-  onContinue: (mode: GrantMode) => void;
+  onContinue: () => void;
 }) {
   const t = useT();
-  const [mode, setMode] = useState<GrantMode>(DEFAULT_GRANT_MODE);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   // Focus once on open; re-renders of the shell must not steal focus back.
   useEffect(() => {
@@ -748,19 +780,17 @@ function ComputerWideDialog({
         <div id="cw-body">
           <ul className="modal-points">
             <li>{t.computerWide.point1}</li>
-            <li>{mode === "allow" ? t.computerWide.point2Allow : t.computerWide.point2}</li>
+            <li>{t.computerWide.point2}</li>
             <li>{t.computerWide.point3}</li>
             <li>{t.computerWide.point4}</li>
           </ul>
-          <ModeSwitch label={t.computerWide.modeLabel} value={mode} onChange={setMode} />
-          {mode === "allow" && <p className="modal-warn-line">{t.settings.folders.modeAllowHint}</p>}
           <p className="modal-note">{t.computerWide.note}</p>
         </div>
         <div className="modal-actions">
           <button ref={cancelRef} type="button" className="btn btn-ghost" onClick={onCancel}>
             {t.app.cancel}
           </button>
-          <button type="button" className="btn btn-warn-solid" onClick={() => onContinue(mode)}>
+          <button type="button" className="btn btn-warn-solid" onClick={onContinue}>
             {t.computerWide.continue}
           </button>
         </div>
@@ -772,15 +802,17 @@ function ComputerWideDialog({
 function ApprovalCards({
   cards,
   onRespond,
+  onAllowInChat,
 }: {
   cards: ApprovalCardState[] | undefined;
   onRespond: (id: string, granted: boolean) => void;
+  onAllowInChat: (id: string) => void;
 }) {
   if (!cards || cards.length === 0) return null;
   return (
     <>
       {cards.map((card) => (
-        <ApprovalCard key={card.id} card={card} onRespond={onRespond} />
+        <ApprovalCard key={card.id} card={card} onRespond={onRespond} onAllowInChat={onAllowInChat} />
       ))}
     </>
   );
@@ -808,12 +840,12 @@ function ChatShell({
   const activeProfile: ProfileView | undefined = overview.profiles.find((p) => p.id === overview.active_profile);
   const workspace = useWorkspace(overview.active_profile);
 
-  const [view, setView] = useState<"chat" | "settings" | "videos">("chat");
+  const gallery = useGalleryStrings();
+  const projectStrings = useProjectStrings();
+  const [projectPage, setProjectPage] = useState<string>();
+  const [view, setView] = useState<"chat" | "settings" | "videos" | "projects" | "gallery">("chat");
   // R-V1: the project the Videos surface shows in its editor (null: the lists).
   const [videoProject, setVideoProject] = useState<string | null>(null);
-  // R-V1: the video context attached to the next message (shown as a chip
-  // above the composer, sent hidden to the model, cleared once sent).
-  const [videoAsk, setVideoAsk] = useState<VideoAskContext | null>(null);
   // Titles of the user's videos, for the chips under the replies.
   const [videoTitles, setVideoTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
   const viewRef = useRef(view);
@@ -827,14 +859,19 @@ function ChatShell({
   const [askComputerWide, setAskComputerWide] = useState(false);
 
   const [conversations, setConversations] = useState<ConversationView[]>([]);
-  const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessageRow[]>([]);
   const [drafts, setDrafts] = useState<Map<number, string>>(() => new Map());
   const [streamingIds, setStreamingIds] = useState<Set<number>>(() => new Set());
-  const [activities, setActivities] = useState<Map<number, string>>(() => new Map());
-  const [composer, setComposer] = useState("");
-  const [models, setModels] = useState<string[]>([]);
+  const [activities, setActivities] = useState<Map<number, TurnActivity>>(() => new Map());
+  const {
+    activeConvId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
+    composerText, videoText, videoAsk, setComposer, setPlainComposer, clearVideoDraft, insertVideo, appendDictation,
+  } = useComposerDrafts();
+  const [chatSearch, setChatSearch] = useState("");
+  const visibleChats = conversations.filter(c =>
+    (c.title || t.sidebar.newChat).toLocaleLowerCase().includes(chatSearch.trim().toLocaleLowerCase()));
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const models = useChatModels(setModel, DEFAULT_MODEL);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [inlineError, setInlineError] = useState("");
   // Turn continuity: the conversation whose cut / too-long reply is about
@@ -907,37 +944,31 @@ function ChatShell({
 
   // Inline approval cards (S14) and per-conversation preview pane (S21).
   const [approvals, dispatchApproval] = useReducer(approvalsReducer, [] as ApprovalCardState[]);
+  const permission = usePermissionLevel();
   const [previews, setPreviews] = useState<Map<number, PreviewState>>(() => new Map());
 
   // Per-conversation folder selection (composer picker): none by default.
   const [selections, setSelections] = useState<Selections>(() => loadSelections(realm));
   useEffect(() => saveSelections(selections, realm), [selections, realm]);
-  const selectionsRef = useRef(selections);
-  useEffect(() => {
-    selectionsRef.current = selections;
-  }, [selections]);
-  const workspaceRef = useRef(workspace);
-  useEffect(() => {
-    workspaceRef.current = workspace;
-  });
-
-  // Allow-mode suggestion: one per conversation, remembered across runs.
-  const [nudges, dispatchNudge] = useReducer(nudgeReducer, undefined, () =>
-    initialNudgeState(loadShownNudges(realm), loadShownNudges(realm, BROWSER_NUDGE_SHOWN_STORAGE_KEY)),
-  );
-  useEffect(() => saveShownNudges(nudges.shown, realm), [nudges.shown, realm]);
-  useEffect(
-    () => saveShownNudges(nudges.shownBrowser, realm, BROWSER_NUDGE_SHOWN_STORAGE_KEY),
-    [nudges.shownBrowser, realm],
-  );
-  const countedApprovals = useRef<Set<string>>(new Set());
 
   // Image mode: the composer sends the prompt to `image_generate`. It is a
   // per-conversation setting (round 4): switching chats shows that chat's
   // own mode; the unsaved new chat uses NEW_CHAT_KEY until its row exists.
   const [imageModes, setImageModes] = useState<Set<number>>(() => new Set());
-  const imageMode = imageModes.has(activeConvId ?? NEW_CHAT_KEY);
+  const imageMode = !videoAsk && imageModes.has(activeConvId ?? NEW_CHAT_KEY);
+  const [imageFailures, setImageFailures] = useState(new Map<number, { prompt: string; kind: string }>());
+  const imageFailure = activeConvId !== null ? imageFailures.get(activeConvId) : undefined;
+  const composer = videoAsk ? videoText : imageMode && imageFailure ? imageFailure.prompt : composerText;
+  const clearImageFailure = useCallback((id: number) => {
+    setImageFailures(prev => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
   const [imageSize, setImageSize] = useState(DEFAULT_IMAGE_SIZE);
+  const [retryingImages, setRetryingImages] = useState<Set<number>>(() => new Set());
   const [imageGeneratingIds, setImageGeneratingIds] = useState<Set<number>>(() => new Set());
   const imageGeneratingIdsRef = useRef(imageGeneratingIds);
   imageGeneratingIdsRef.current = imageGeneratingIds;
@@ -950,7 +981,6 @@ function ChatShell({
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const [skillForm, setSkillForm] = useState<SkillFormDraft | null>(null);
   const [activeSkills, setActiveSkills] = useState<ActiveSkills>(() => new Map());
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
 
@@ -958,33 +988,49 @@ function ChatShell({
   // library as the core caches it plus the last sync problem, and the org's
   // `skills_sharing` flag (the share actions). A team skill turns on like a
   // local one; its id is `team:<id>` and the core reads the cached bundle.
+  // Only team skills in use resolve for the picker and the pill, so a skill
+  // the user stopped using (or the org revoked) drops out of the composer.
   const teamProfile = overview.active_profile === TEAM_PROFILE ? TEAM_PROFILE : null;
   const [teamState, setTeamState] = useState<TeamState>({ view: EMPTY_VIEW, problem: null });
   const [skillsSharing, setSkillsSharing] = useState<boolean | null>(null);
-  const teamSkills = useMemo(() => teamLibrary(teamState.view).map(teamAsSkill), [teamState.view]);
-  const pickerSkills = useMemo(() => [...skills, ...usableTeamSkills(teamState.view)], [skills, teamState.view]);
-  const knownSkills = useMemo(() => [...skills, ...teamSkills], [skills, teamSkills]);
-  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, knownSkills);
 
   // Shared artifacts (design 5.1): whether the share action shows for the
   // active profile (Helmcode org flag, community capability) and whether
   // the user is an org admin (the Organization tab of Shared links). Read
   // from /api/auth/me on every profile change; hidden until it answers.
+  const [accessLoading, setAccessLoading] = useState(true);
+  const [accessAttempt, setAccessAttempt] = useState(0);
   const [artifactsAccess, setArtifactsAccess] = useState<ArtifactsAccess>({ availability: "off", admin: false });
+  // The open conversation's folder selection (only folders that exist).
+  const projectSpace = useProjectWorkspace(overview.active_profile, realm,
+    accessLoading ? undefined : artifactsAccess.orgId, activeConvId, () => setInlineError(projectStrings.saveError));
+  const selectedFolders = pruneSelection(projectSpace.folders(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY)), workspace.folders);
+  const projectId = projectSpace.project?.id ?? null;
+  const grant = projectSpace.project?.folderGrantId;
+  const grantId = grant && selectedFolders.includes(grant) ? grant : null;
+  const projectSkills = useProjectSkills(projectId, grantId);
+  const localPicker = useMemo(() => [...projectSkills.skills, ...skills], [projectSkills.skills, skills]);
+  const scopedTeam = useMemo(() => scopedTeamView(teamState.view, projectId), [teamState.view, projectId]);
+  const pickerSkills = useMemo(() => [...localPicker, ...usableTeamSkills(scopedTeam)], [localPicker, scopedTeam]);
+  const activeSkill = activeSkillFor(activeSkills, activeConvId ?? NEW_CHAT_KEY, pickerSkills);
   const [sharingSource, setSharingSource] = useState<ShareSource | null>(null);
   useEffect(() => {
     const profileId = overview.active_profile;
+    setAccessLoading(!!profileId);
     setArtifactsAccess({ availability: "off", admin: false });
     setSharingSource(null);
     if (!profileId) return;
     let alive = true;
     void fetchAccess(profileId).then((access) => {
-      if (alive) setArtifactsAccess(access);
+      if (alive) {
+        setArtifactsAccess(access);
+        setAccessLoading(false);
+      }
     });
     return () => {
       alive = false;
     };
-  }, [overview.active_profile]);
+  }, [overview.active_profile, accessAttempt]);
   const artifactsOn = artifactsAccess.availability !== "off";
   const openShare = useCallback((source: ShareSource): void => setSharingSource(source), []);
   const closeShare = useCallback((): void => setSharingSource(null), []);
@@ -1010,9 +1056,9 @@ function ChatShell({
   const lentFromTrayRef = useRef<Map<string, { item: PendingAttachment; preexisting: boolean }>>(new Map());
   // The tray's image chips when the edit mode opened (the only ones that
   // can go back to it).
-  const trayAtEditOpenRef = useRef<Set<string>>(new Set());
+  const trayAtEditOpenRef = useRef({ key: activeKey, ids: new Set<string>() });
   const attachDiscardRef = useRef<(id: string) => void>(() => undefined);
-  const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: number) => void>(
+  const attachRestoreRef = useRef<(items: PendingAttachment[], reason: string | undefined, key: string) => void>(
     () => undefined,
   );
   // The ref is updated synchronously so the image event handlers always know
@@ -1082,13 +1128,6 @@ function ChatShell({
   useEffect(() => {
     activeProfileRef.current = overview.active_profile;
   }, [overview.active_profile]);
-  const activeConvRef = useRef<number | null>(activeConvId);
-  // Synced in the commit (layout effect), not after it: at boot the open
-  // conversation and its messages paint together, and a click on a file
-  // chip before passive effects ran keyed the preview to "new chat".
-  useLayoutEffect(() => {
-    activeConvRef.current = activeConvId;
-  }, [activeConvId]);
   // Round 25: videos whose turn ended while their conversation was off
   // screen are checked again (as they are now) when it comes back.
   useEffect(() => {
@@ -1103,24 +1142,31 @@ function ChatShell({
     streamingIdsRef.current = streamingIds;
   }, [streamingIds]);
 
+  const imagePrompts = useRef(new Map<number, string>());
+  const restoreImagePrompt = useCallback((id: number, kind: string) => {
+    const prompt = imagePrompts.current.get(id);
+    imagePrompts.current.delete(id);
+    if (prompt) setImageFailures(prev => new Map(prev).set(id, { prompt, kind }));
+    return !!prompt;
+  }, []);
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  useAutoGrow(composerRef, composer);
 
   // Composer attachments (paperclip, drop on the window, pasted images).
   // They stay usable while a reply runs: they then go with the queued
   // message.
   // Attaching leaves image mode: files go with a chat message.
-  // Per conversation (like the queue): switching chats keeps each one's
-  // pending files apart; the blank chat uses NEW_CHAT_KEY.
   const attach = useComposerAttachments({
     enabled: view === "chat",
-    conversationKey: activeConvId ?? NEW_CHAT_KEY,
+    draftKey: activeKey,
     pastedImageName: t.attachments.pastedImage,
     onAdded: () => {
       const key = activeConvRef.current ?? NEW_CHAT_KEY;
       setImageModes((prev) => (prev.has(key) ? withoutKey(prev, key) : prev));
     },
   });
+  const unsavedDrafts = listUnsavedDrafts(attach.firstFileName);
   // Why the core refused a queued message's files (read by the flush).
   const queueRefusalRef = useRef<string | null>(null);
   // Conversations deleted in this session (a flush in flight must not
@@ -1153,16 +1199,30 @@ function ChatShell({
     }
   }, []);
 
+  const messageLoad = useRef(0);
   const loadMessages = useCallback(async (conversationId: number): Promise<void> => {
+    if (activeConvRef.current !== conversationId) return;
+    const request = ++messageLoad.current;
+    const isCurrent = () => activeConvRef.current === conversationId && request === messageLoad.current;
     try {
       const rows = await invoke<ChatMessageRow[]>("messages_list", { conversationId });
+      if (!isCurrent()) return;
       // A conversation still streaming (the user switched away and back)
       // shows its live draft, not the core's in-progress copy of it.
       setMessages(rowsForDisplay(rows, streamingIdsRef.current.has(conversationId)));
     } catch {
-      setMessages([]);
+      if (isCurrent()) setMessages([]);
     }
   }, []);
+
+  // A wake-up turn (the core resumed the chat for a subagent's result)
+  // streams like any turn, so the composer queues meanwhile.
+  const subagents = useSubagents(activeConvId, (conversationId) => {
+    setStreamingIds((prev) => new Set(prev).add(conversationId));
+    setDrafts((prev) => new Map(prev).set(conversationId, ""));
+    declaredOutputsRef.current.delete(conversationId);
+    if (activeConvRef.current === conversationId) void loadMessages(conversationId);
+  }, messages);
 
   // Round 15 (F4): "Save as skill" drafts. The model's distilled draft per
   // conversation (chat://skill_draft), the conversations whose "Save as
@@ -1242,6 +1302,12 @@ function ChatShell({
     settleSkillTurn(conversationId, rows);
   }, [settleSkillTurn]);
 
+  const refreshMemory = useCallback(async (): Promise<void> => {
+    await refreshConversations();
+    const current = activeConvRef.current;
+    if (current !== null) await loadMessages(current);
+  }, [refreshConversations, loadMessages]);
+
   // Account memory: reconcile with the account in the background. Silent
   // by design: any failure keeps the local copy; nothing is ever shown.
   const syncMemory = useCallback(async (): Promise<void> => {
@@ -1249,34 +1315,22 @@ function ChatShell({
     if (!profileId) return;
     try {
       const changed = await invoke<boolean>("memory_sync", { profileId });
-      if (changed) {
-        await refreshConversations();
-        const current = activeConvRef.current;
-        if (current !== null) void loadMessages(current);
-      }
+      if (changed) await refreshMemory();
     } catch {
       // Silent: memory sync never interrupts the user.
     }
-  }, [refreshConversations, loadMessages]);
+  }, [refreshMemory]);
 
-  // Boot: conversations, models, most recent conversation open, then sync.
+  // Boot: conversations, most recent conversation open, then sync.
   useEffect(() => {
     void refreshConversations().then((list) => {
       if (list.length > 0) {
-        setActiveConvId(list[0].id);
+        adoptDraft(list[0].id);
         void loadMessages(list[0].id);
       }
       void syncMemory();
     });
-    void invoke<string[]>("models_list")
-      .then((list) => {
-        setModels(list);
-        setModel((current) => (list.includes(current) ? current : (list[0] ?? DEFAULT_MODEL)));
-      })
-      .catch(() => {
-        // Offline or no key: keep the default; sending surfaces the error.
-      });
-  }, [refreshConversations, loadMessages, syncMemory]);
+  }, [refreshConversations, loadMessages, syncMemory, adoptDraft]);
 
   // Local skills: listed once; every save/delete updates the list in place.
   useEffect(() => {
@@ -1305,16 +1359,22 @@ function ChatShell({
   // Round 14/S3: a round stopped by a rate limit or an expired session left
   // the rows listed with no bundles on disk, so it retries in a minute
   // instead of waiting the full 15 minutes.
+  const teamRound = useRef(0);
   const syncTeamLibrary = useCallback(async (): Promise<TeamState | null> => {
     const profileId = activeProfileRef.current;
     if (profileId !== TEAM_PROFILE) return null;
-    const [next, sharing] = await Promise.all([
-      syncTeam(profileId).catch(() => null),
-      fetchSkillsSharing(profileId),
-    ]);
-    if (activeProfileRef.current !== profileId) return next;
+    const round = ++teamRound.current;
+    const current = () => round === teamRound.current && activeProfileRef.current === profileId;
+    // A verified organization change invalidates the old cache in the core.
+    // Wait for that check before showing cached rows or using their ETag.
+    const sharing = await fetchSkillsSharing(profileId);
+    if (!current()) return null;
     setSkillsSharing(sharing);
-    if (!next) return null;
+    const next = await syncTeam(profileId, {
+      current,
+      onCache: view => setTeamState(prev => ({ ...prev, view })),
+    }).catch(() => null);
+    if (!current() || !next) return null;
     setTeamState(next);
     if (next.problem === "expired") setSessionExpired(true);
     return next;
@@ -1341,17 +1401,13 @@ function ChatShell({
       if (alive) scheduleNext(state);
     }
 
-    loadCache(teamProfile)
-      .then((view) => {
-        if (alive) setTeamState((prev) => (prev.view === EMPTY_VIEW ? { view, problem: null } : prev));
-      })
-      .catch(() => {});
     void runRound();
     return () => {
       alive = false;
+      teamRound.current++;
       window.clearTimeout(timer);
     };
-  }, [teamProfile, syncTeamLibrary]);
+  }, [teamProfile, realm, syncTeamLibrary]);
 
   // Chat event transport. Registered once; refs carry the active ids.
   useEffect(() => {
@@ -1394,7 +1450,9 @@ function ChatShell({
         const { conversation_id, activity } = event.payload;
         setActivities((prev) => {
           const next = new Map(prev);
-          if (activity) next.set(conversation_id, activity);
+          // A local read can finish before the next paint. Keep one chip for the turn.
+          const attachmentLookup = activity === "reading_attachment" || prev.get(conversation_id)?.attachmentLookup === true;
+          if (activity || attachmentLookup) next.set(conversation_id, { activity, attachmentLookup });
           else next.delete(conversation_id);
           return next;
         });
@@ -1506,7 +1564,7 @@ function ChatShell({
           }),
         );
       }),
-      // In-app browser allow mode: a one-line "Using <host>" per new site.
+      // The assistant started using a site without a card: one "Using <host>" line per site and conversation.
       onBrowserSiteUsed((used) => {
         dispatchApproval({
           type: "notice",
@@ -1525,86 +1583,12 @@ function ChatShell({
     };
   }, []);
 
-  const respondApproval = useCallback(async (id: string, granted: boolean): Promise<void> => {
-    dispatchApproval({ type: "sending", id });
-    try {
-      await respondToApproval(id, granted);
-      dispatchApproval({ type: "resolved", id, granted });
-    } catch {
-      dispatchApproval({ type: "failed", id });
-    }
+  const respondApproval = useCallback((id: string, granted: boolean): void => {
+    void answerApproval(id, granted, dispatchApproval);
   }, []);
 
-  // Allow-mode suggestion inputs: every answered card counts once (the
-  // card can be resolved both by the answer and by the core's event), and
-  // native decisions (computer-wide) arrive as their own event. Actions
-  // count towards the conversation's SELECTED folders only.
-  const nudgeDecision = useCallback(
-    (conversationId: number, action: string, afterBrowsing: boolean | undefined, path: string | null, granted: boolean): void => {
-      const ws = workspaceRef.current;
-      const selected = selectionFor(selectionsRef.current, conversationId);
-      const folders = ws.folders.filter((grant) => selected.includes(grant.id));
-      dispatchNudge({
-        type: "decision",
-        conversationId,
-        target: decisionTarget(action, afterBrowsing, path, folders, ws.computerWide),
-        granted,
-        anchorIndex: activeConvRef.current === conversationId ? messageCountRef.current : Number.MAX_SAFE_INTEGER,
-      });
-    },
-    [],
-  );
-
-  useEffect(() => {
-    for (const card of approvals) {
-      if (card.status !== "granted" && card.status !== "denied") continue;
-      if (countedApprovals.current.has(card.id)) continue;
-      countedApprovals.current.add(card.id);
-      // A share never counts towards, nor resets, any suggestion family.
-      if (card.conversationId === null || !countsForNudge(card.action)) continue;
-      nudgeDecision(card.conversationId, card.action, card.afterBrowsing, card.cwd ?? card.target, card.status === "granted");
-    }
-  }, [approvals, nudgeDecision]);
-
-  useEffect(() => {
-    const unlisten = onNativeDecision((decision) => {
-      const conversationId = decision.conversation_id ?? activeConvRef.current;
-      if (conversationId !== null && countsForNudge(decision.action)) {
-        nudgeDecision(conversationId, decision.action, decision.after_browsing, decision.path, decision.granted);
-      }
-    });
-    return () => {
-      void unlisten.then((fn) => fn());
-    };
-  }, [nudgeDecision]);
-
-  const allowFromNudge = useCallback(
-    async (nudge: Nudge): Promise<void> => {
-      if (nudge.target.kind !== "folder") return;
-      const conversationId = nudge.conversationId;
-      dispatchNudge({ type: "switching", conversationId });
-      // The core asks for its own native confirmation; trust what it stored.
-      const stored = await workspace.setMode(nudge.target.grantId, "allow");
-      dispatchNudge(stored === "allow" ? { type: "allowed", conversationId } : { type: "dismiss", conversationId });
-    },
-    [workspace],
-  );
-
-  // Browser suggestion: the core confirms natively; a cancel (or any
-  // failure) dismisses the card.
-  const allowBrowserFromNudge = useCallback(async (nudge: Nudge, scope: NudgeScope): Promise<void> => {
-    const conversationId = nudge.conversationId;
-    dispatchNudge({ type: "switching", conversationId, family: "browser" });
-    try {
-      if (scope === "always") {
-        if ((await setBrowserMode("allow")) !== "allow") throw new Error("not stored");
-      } else {
-        await allowBrowserForSession();
-      }
-      dispatchNudge({ type: "allowed", conversationId, family: "browser", scope });
-    } catch {
-      dispatchNudge({ type: "dismiss", conversationId, family: "browser" });
-    }
+  const allowApprovalInChat = useCallback((id: string): void => {
+    void answerAllowInChat(id, dispatchApproval);
   }, []);
 
   // Image event transport: the core persists the row before `done`.
@@ -1617,6 +1601,7 @@ function ChatShell({
         return next;
       });
       if (!generating) {
+        setRetryingImages(prev => withoutKey(prev, conversationId));
         markEditing(conversationId, false);
       }
     };
@@ -1626,6 +1611,7 @@ function ChatShell({
       }),
       listen<ChatIdPayload>("images://done", (event) => {
         const conversationId = event.payload.conversation_id;
+        imagePrompts.current.delete(conversationId);
         // Read before the edit mode handles the same event.
         const editingHere = editModeOnRef.current(conversationId);
         markGenerating(conversationId, false);
@@ -1637,17 +1623,19 @@ function ChatShell({
         const { conversation_id, kind } = event.payload;
         // Read before markGenerating clears it: edits get their own copy.
         const prefix = editingIdsRef.current.has(conversation_id) ? "edit" : "image";
+        const restored = prefix === "image" && restoreImagePrompt(conversation_id, kind);
         // The edit mode takes its own job's errors (shown in its panel).
         const inPanel = editTakesErrorRef.current(conversation_id, kind);
         markGenerating(conversation_id, false);
         if (kind === "unauthorized") {
           setSessionExpired(true);
-        } else if (activeConvRef.current === conversation_id && !inPanel) {
+        } else if (activeConvRef.current === conversation_id && !inPanel && !restored) {
           setInlineError(`${prefix}:${kind}`);
         }
         void refreshConversations();
       }),
       listen<ChatIdPayload>("images://stopped", (event) => {
+        imagePrompts.current.delete(event.payload.conversation_id);
         markGenerating(event.payload.conversation_id, false);
       }),
     ];
@@ -1656,7 +1644,7 @@ function ChatShell({
         void promise.then((unlisten) => unlisten());
       });
     };
-  }, [reloadAfterReply, refreshConversations, syncMemory, markEditing]);
+  }, [reloadAfterReply, refreshConversations, syncMemory, markEditing, restoreImagePrompt]);
 
   // Voice transport: one global playback.
   useEffect(() => {
@@ -1690,13 +1678,13 @@ function ChatShell({
   const selectConversation = useCallback(
     (conversationId: number): void => {
       setView("chat");
-      setActiveConvId(conversationId);
+      selectDraft(conversationId);
       setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
       setInlineError("");
       setSessionExpired(false);
       void loadMessages(conversationId);
     },
-    [loadMessages],
+    [loadMessages, selectDraft],
   );
 
   const toggleSpeak = useCallback(
@@ -1746,8 +1734,8 @@ function ChatShell({
           mime: blob.type,
         });
         if (text.trim().length > 0) {
-          setComposer((prev) => (prev.trim().length > 0 ? `${prev} ${text}` : text));
-          composerRef.current?.focus();
+          appendDictation(text);
+          if (isCurrentDraft()) composerRef.current?.focus();
         } else {
           setSttHint(t.chat.sttNotUnderstood);
         }
@@ -1757,7 +1745,7 @@ function ChatShell({
         setSttBusy(false);
       }
     },
-    [t],
+    [t, appendDictation, isCurrentDraft],
   );
 
   const toggleRecording = useCallback(async (): Promise<void> => {
@@ -1792,9 +1780,9 @@ function ChatShell({
     }
   }, [recording, finishRecording, t]);
 
-  const newChat = useCallback((): void => {
+  const openUnsavedChat = useCallback((key: string | null): void => {
     setView("chat");
-    setActiveConvId(null);
+    selectDraft(key);
     setMessages([]);
     setInlineError("");
     setSessionExpired(false);
@@ -1811,9 +1799,10 @@ function ChatShell({
     });
     setImageModes((prev) => withoutKey(prev, NEW_CHAT_KEY));
     composerRef.current?.focus();
-  }, []);
+  }, [selectDraft]);
 
   const newChatBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sidebar = useSidebarPrefs();
   const deleteConversation = useCallback(
     async (conversationId: number): Promise<void> => {
       try {
@@ -1822,16 +1811,16 @@ function ChatShell({
         return; // keep the list untouched on failure
       }
       if (activeConvRef.current === conversationId) {
-        activeConvRef.current = null;
-        setActiveConvId(null);
+        selectDraft(null);
         setMessages([]);
       }
       dispatchApproval({ type: "clearConversation", conversationId });
-      dispatchNudge({ type: "clearConversation", conversationId });
       // Its queued and pending files are discarded with it; a send in
       // flight for it never brings its queue back.
       deletedConvsRef.current.add(conversationId);
-      attach.discardFor(conversationId);
+      const draftKey = discardDraft(conversationId);
+      clearImageFailure(conversationId);
+      if (draftKey) attach.discardFor(draftKey);
       for (const item of queueOf(queuesRef.current, conversationId).items) {
         for (const file of item.attachments ?? []) void discardAttachment(file.id).catch(() => {});
         if (item.exportFix) exportFixDropped(item.exportFix, "deleted");
@@ -1856,29 +1845,18 @@ function ChatShell({
       newChatBtnRef.current?.focus();
       void syncMemory();
     },
-    [refreshConversations, syncMemory],
+    [refreshConversations, syncMemory, discardDraft, selectDraft],
   );
 
-  // Deletion is permanent: the first click arms an inline confirmation
-  // (auto-disarmed after 4 s); the second, explicit click deletes.
+  // Deletion is permanent: the chat a confirmation dialog is asking about.
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
-  const deleteArmTimer = useRef<number | null>(null);
-  const confirmDeleteConversation = useCallback(
-    (conversationId: number): void => {
-      // An image job (creation or edit) still writes to this chat.
-      if (imageGeneratingIdsRef.current.has(conversationId)) return;
-      if (pendingDeleteId !== conversationId) {
-        setPendingDeleteId(conversationId);
-        if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
-        deleteArmTimer.current = window.setTimeout(() => setPendingDeleteId(null), 4000);
-        return;
-      }
-      if (deleteArmTimer.current !== null) window.clearTimeout(deleteArmTimer.current);
-      setPendingDeleteId(null);
-      void deleteConversation(conversationId);
-    },
-    [pendingDeleteId, deleteConversation],
-  );
+  const confirmDeleteConversation = useCallback((): void => {
+    const conversationId = pendingDeleteId;
+    setPendingDeleteId(null);
+    // An image job (creation or edit) still writes to this chat.
+    if (conversationId === null || imageGeneratingIdsRef.current.has(conversationId)) return;
+    void deleteConversation(conversationId);
+  }, [pendingDeleteId, deleteConversation]);
 
   // Round 17 (S4): rename a conversation inline from its row menu. Enter
   // (or leaving the field) saves, Escape cancels; focus goes back to the
@@ -1925,11 +1903,14 @@ function ChatShell({
   );
 
   const streamingActive = activeConvId !== null && streamingIds.has(activeConvId);
+  const imageStarts = useTurnStarts(imageGeneratingIds);
   const turnStarts = useTurnStarts(streamingIds);
   const activeTurnStart = activeConvId !== null ? turnStarts.get(activeConvId) : undefined;
   const activeDraft = activeConvId !== null ? drafts.get(activeConvId) : undefined;
   const visibleDraft = activeDraft !== undefined ? stripToolMarkup(activeDraft, { streaming: true }) : undefined;
-  const activeActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
+  const turnActivity = activeConvId !== null ? activities.get(activeConvId) : undefined;
+  const activeActivity = turnActivity?.activity;
+  const readingAttachment = activeActivity === "reading_attachment";
   const browser = useBrowserView();
   const browsingHost = browsingHostOf(browser.view);
   const imageGeneratingActive = activeConvId !== null && imageGeneratingIds.has(activeConvId);
@@ -1938,10 +1919,15 @@ function ChatShell({
   // Preview pane (S21): one state per conversation.
   const previewKey = activeConvId ?? NEW_CHAT_KEY;
   const preview = previews.get(previewKey);
+  const previewWidth = usePreviewWidth();
   const openPreview = useCallback((target: PreviewTarget): void => {
     const key = activeConvRef.current ?? NEW_CHAT_KEY;
     setPreviews((prev) => new Map(prev).set(key, { target, open: true }));
   }, []);
+  const openResult = useCallback((id: number, target: PreviewTarget) => {
+    selectConversation(id);
+    setPreviews(prev => new Map(prev).set(id, { target, open: true }));
+  }, [selectConversation]);
   const openWebPreview = useCallback((url: string) => openPreview({ kind: "web", ref: url }), [openPreview]);
   const openFilePreview = useCallback((path: string) => openPreview({ kind: "file", ref: path }), [openPreview]);
   const openVideoPreview = useCallback((id: string) => openPreview({ kind: "video", ref: id }), [openPreview]);
@@ -1975,16 +1961,11 @@ function ChatShell({
     });
   }, []);
 
-  const fileRoots: string[] | "any" = workspace.computerWide
-    ? "any"
-    : workspace.folders.map((grant) => grant.canonical_path);
-
-  // The open conversation's folder selection (only folders that exist).
-  const selectedFolders = pruneSelection(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY), workspace.folders);
   const changeSelection = useCallback((grantIds: string[]): void => {
     const key = String(activeConvRef.current ?? NEW_CHAT_KEY);
-    setSelections((prev) => ({ ...prev, [key]: grantIds }));
-  }, []);
+    const manual = projectSpace.manual(grantIds);
+    setSelections((prev) => ({ ...prev, [key]: manual }));
+  }, [projectSpace]);
 
   // Stop: abort the stream; what already arrived stays persisted.
   // Stop a conversation's reply: the composer's Stop and the browser bar's
@@ -2028,8 +2009,8 @@ function ChatShell({
     if (!profileId) return null;
     if (activeConvRef.current !== null) return activeConvRef.current;
     const created = await invoke<number>("conversation_create", { profileId });
-    activeConvRef.current = created;
-    setActiveConvId(created);
+    adoptDraft(created, activeKey);
+    if (!isCurrentDraft()) return created;
     // Carry a preview opened on the blank chat over to the new row.
     setPreviews((prev) => {
       const pending = prev.get(NEW_CHAT_KEY);
@@ -2050,7 +2031,7 @@ function ChatShell({
     // ...and the skill turned on there.
     setActiveSkills((prev) => adoptActiveSkill(prev, NEW_CHAT_KEY, created));
     return created;
-  }, []);
+  }, [adoptDraft, activeKey, isCurrentDraft]);
 
   // Image edits happen in the chat: "Edit" on any chat image (or the
   // composer's "Edit images") opens the edit mode above the composer; the
@@ -2059,7 +2040,7 @@ function ChatShell({
   const imageEdit = useImageEdit({
     profileId: overview.active_profile,
     activeConversationId: activeConvId,
-    visible: view === "chat",
+    visible: view === "chat" && !videoAsk,
     ensureConversation,
     onJob: useCallback(
       (conversationId: number, running: boolean, instruction: string): void => {
@@ -2075,8 +2056,8 @@ function ChatShell({
       [markEditing],
     ),
     onDone: useCallback((instruction: string): void => {
-      setComposer((current) => (current.trim() === instruction ? "" : current));
-    }, []),
+      setPlainComposer((current) => (current.trim() === instruction ? "" : current));
+    }, [setPlainComposer]),
     annotationSuffix: t.imageEdit.annotationSuffix,
     // Attached images the edit mode took from the composer's tray. Only the
     // ones that were in the tray when the edit mode opened, and only when
@@ -2084,7 +2065,7 @@ function ChatShell({
     // next message). Images pasted or dropped while editing, and images an
     // edit used, belong to the edit and are dropped.
     onRelease: useCallback(
-      (images: { path: string }[], conversationId: number | null, used: boolean): void => {
+      (images: { path: string }[], _conversationId: number | null, used: boolean): void => {
         const back: PendingAttachment[] = [];
         for (const image of images) {
           const lent = lentFromTrayRef.current.get(image.path);
@@ -2096,7 +2077,7 @@ function ChatShell({
           // sweep removes it.)
           else if (!used) attachDiscardRef.current(lent.item.id);
         }
-        if (back.length > 0) attachRestoreRef.current(back, undefined, conversationId ?? NEW_CHAT_KEY);
+        if (back.length > 0) attachRestoreRef.current(back, undefined, trayAtEditOpenRef.current.key);
       },
       [],
     ),
@@ -2128,34 +2109,36 @@ function ChatShell({
   // taken first in the commit that opens the edit mode.
   const editOpen = imageEdit.editing;
   useEffect(() => {
-    trayAtEditOpenRef.current = editOpen
-      ? new Set(attachItemsRef.current.filter((item) => item.kind === "image").map((item) => item.id))
-      : new Set();
+    if (editOpen) {
+      const images = attachItemsRef.current.filter((item) => item.kind === "image");
+      trayAtEditOpenRef.current = { key: activeKey, ids: new Set(images.map((item) => item.id)) };
+    }
   }, [editOpen]);
   const addEditImages = imageEdit.addImages;
-  const editRoom = imageEdit.editing && !imageEdit.preparing ? imageEdit.max - imageEdit.images.length : 0;
+  const editingImage = imageEdit.editing && !videoAsk;
+  const editRoom = editingImage && !imageEdit.preparing ? imageEdit.max - imageEdit.images.length : 0;
   // What stays in the tray while editing (documents, or images once the
   // edit is full), known only once the base is ready: no flicker of image
   // chips that are about to move into the edit.
   const trayKeptWhileEditing =
-    imageEdit.editing &&
+    editingImage &&
     !imageEdit.preparing &&
     attach.items.some(
       (item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0,
     );
   useEffect(() => {
-    if (editRoom <= 0) return;
+    if (editRoom <= 0 || trayAtEditOpenRef.current.key !== activeKey) return;
     const taken = takeTrayImages(editRoom);
     if (taken.length === 0) return;
     for (const item of taken) {
       if (item.previewPath) {
-        lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.has(item.id) });
+        lentFromTrayRef.current.set(item.previewPath, { item, preexisting: trayAtEditOpenRef.current.ids.has(item.id) });
       }
     }
     addEditImages(
       taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
     );
-  }, [editRoom, attach.items, takeTrayImages, addEditImages]);
+  }, [editRoom, activeKey, attach.items, takeTrayImages, addEditImages]);
   const startEdit = useCallback(
     (messageId: number | null, path: string, label: string): void => {
       setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
@@ -2189,6 +2172,8 @@ function ChatShell({
   // typed, never with a fixed text.
   // `videoOverride` (round 24): a fixed video request's hidden context (the
   // automatic check's "fix it"); the composer's own video chip is untouched.
+  // `edit`: an edited sent message; it replaces that message and every
+  // later one on screen, and a failure goes back to the edit box.
   const send = useCallback(async (
     override?: string,
     continuation = false,
@@ -2197,6 +2182,7 @@ function ChatShell({
     skipSkill = false,
     autoFix = false,
     exportFix = 0,
+    edit?: EditSubmit,
   ): Promise<boolean> => {
     const text = (override ?? composer).trim();
     const fromTray = queuedFiles === undefined && override === undefined && attach.items.length > 0;
@@ -2225,8 +2211,8 @@ function ChatShell({
       if (conversationId === null) return false;
       const id = conversationId;
       // Optimistic user bubble; the core persists the real row first.
-      setMessages((prev) => [
-        ...prev,
+      if (activeConvRef.current === id) setMessages((prev) => [
+        ...(edit ? rowsBefore(prev, edit.messageId) : prev),
         {
           id: -Date.now(),
           conversation_id: id,
@@ -2237,7 +2223,7 @@ function ChatShell({
           partial: false,
           media_path: null,
           sources: [],
-          attachments: shownAttachments,
+          attachments: edit ? [...edit.kept, ...shownAttachments] : shownAttachments,
         },
       ]);
       if (override === undefined) setComposer("");
@@ -2261,24 +2247,59 @@ function ChatShell({
         content: text,
         grantIds,
         ...(skillId ? { skillId } : {}),
+        ...(projectId ? { projectScope: { project_id: projectId, grant_id: grantId } } : {}),
         ...(continuation ? { continuation: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
-        // Offers the share-by-talking tool (the core still asks per share),
+        // Offers the share-by-talking tool (whether the core asks first depends on the permission level),
         // or behind the paywall only a hint so the model can explain.
         ...(artifactsAccess.availability !== "off" ? { artifacts: artifactsAccess.availability } : {}),
         ...(videoContext ? { videoContext } : {}),
+        ...(edit ? { edit: { messageId: edit.messageId, revision: edit.revision, keepAttachments: edit.kept.map((file) => file.id) } } : {}),
       });
-      if (videoContext && !videoOverride) setVideoAsk(null);
+      if (videoContext && !videoOverride) clearVideoDraft();
+      // An edit follows a stopped or failed turn: the held queue goes out
+      // after the new reply, and typing goes on in the composer.
+      if (edit) {
+        setQueues((prev) => release(prev, id));
+        composerRef.current?.focus();
+      }
       void refreshConversations();
       return true;
     } catch (err) {
+      // Refused before anything was stored: the turn stops streaming and
+      // the conversation, when on screen, reloads.
+      const dropTurn = (stop: boolean): void => {
+        if (conversationId === null) return;
+        const id = conversationId;
+        if (stop) {
+          setStreamingIds((prev) => withoutKey(prev, id));
+          setDrafts((prev) => {
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+          });
+        }
+        if (activeConvRef.current === id) void loadMessages(id);
+      };
+      // An edit the core refused before saving goes back to the edit box
+      // alone. A removed skill and any other failure also take the paths
+      // below (skill recovery, normal send error).
+      if (edit) {
+        const refused = isEditRefusal(err);
+        dropTurn(refused);
+        edit.onError(err);
+        if (refused) {
+          void refreshConversations();
+          return false;
+        }
+      }
       // Nothing was sent: give the files back (to the composer, or to the
       // queued message through queueRefusalRef).
-      const refusal = String(err).startsWith("attachments:") ? String(err).slice("attachments:".length) : null;
+      const refusal = attachRefusal(err);
       // Explicit key: a new chat was created (and the screen may have
       // changed) while the send ran.
       if (takenAttachments.length > 0) {
-        attach.restore(takenAttachments, refusal ?? undefined, conversationId ?? NEW_CHAT_KEY);
+        attach.restore(takenAttachments, refusal ?? undefined, activeKey);
       }
       if (withFiles) {
         // The core refused the files before storing anything: the text
@@ -2286,17 +2307,7 @@ function ChatShell({
         if (refusal) {
           if (!fromTray) queueRefusalRef.current = refusal;
           if (override === undefined) setComposer(text);
-          if (conversationId !== null) {
-            const id = conversationId;
-            setStreamingIds((prev) => withoutKey(prev, id));
-            setDrafts((prev) => {
-              const next = new Map(prev);
-              next.delete(id);
-              return next;
-            });
-            // Only reload what is on screen.
-            if (activeConvRef.current === id) void loadMessages(id);
-          }
+          dropTurn(true);
           void refreshConversations();
           return false;
         }
@@ -2309,6 +2320,7 @@ function ChatShell({
         setSkills((prev) => prev.filter((skill) => skill.id !== skillId));
         // A team skill revoked since the last sync: refresh the library.
         if (isTeamSkillId(skillId)) void syncTeamLibrary();
+        if (skillId.startsWith("project:")) projectSkills.refresh();
         if (override === undefined) setComposer(text);
         if (conversationId !== null) {
           const id = conversationId;
@@ -2320,7 +2332,7 @@ function ChatShell({
           });
           void loadMessages(id);
         }
-        setInlineError("skill");
+        if (!edit) setInlineError("skill");
         void refreshConversations();
         return false;
       }
@@ -2337,11 +2349,18 @@ function ChatShell({
           return next;
         });
       }
-      setInlineError("send");
+      if (isCurrentDraft()) setInlineError("send");
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk]);
+  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, projectSkills.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
+
+  const messageEdit = useMessageEdit({
+    conversationId: activeConvId,
+    messages,
+    busy: streamingActive || imageGeneratingActive,
+    send: (request) => send(request.text, false, request.files, undefined, false, false, 0, request),
+  });
 
   const sendImage = useCallback(async (): Promise<void> => {
     const prompt = composer.trim();
@@ -2354,6 +2373,9 @@ function ChatShell({
       if (conversationId === null) return;
       const id = conversationId;
       setImageGeneratingIds((prev) => new Set(prev).add(id));
+      if (imageFailure) setRetryingImages(prev => new Set(prev).add(id));
+      clearImageFailure(id);
+      imagePrompts.current.set(id, prompt);
       setComposer("");
       setConversations((prev) => withConversation(prev, id, titleFromFirstMessage(prompt)));
       await invoke("image_generate", { conversationId: id, prompt, size: imageSize });
@@ -2367,32 +2389,72 @@ function ChatShell({
           return next;
         });
       }
-      setInlineError(`image:${String(err)}`);
+      if (conversationId !== null) {
+        const failedId = conversationId;
+        setRetryingImages(prev => withoutKey(prev, failedId));
+        restoreImagePrompt(failedId, String(err));
+      }
+      else setInlineError(`image:${String(err)}`);
       void refreshConversations();
     }
-  }, [composer, imageGeneratingActive, ensureConversation, imageSize, refreshConversations]);
+  }, [composer, imageGeneratingActive, imageFailure, ensureConversation, imageSize, refreshConversations, restoreImagePrompt, clearImageFailure, setComposer]);
 
-  // Auto-scroll to the newest content.
-  useEffect(() => {
+  // Keep the reader in control even when several deltas arrive in one frame.
+  const following = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
+  const jumpToLatest = useCallback(() => {
+    following.current = true;
+    setShowLatest(false);
     const el = messagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, activeDraft, activeActivity, streamingActive, imageGeneratingActive, approvals, nudges.active]);
+  }, []);
+  useLayoutEffect(jumpToLatest, [activeConvId, view, jumpToLatest]);
+  useLayoutEffect(() => {
+    const el = messagesRef.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  }, [messages, activeDraft, activeActivity, streamingActive, imageGeneratingActive, approvals, inlineError]);
 
   const confirmComputerWide = useCallback(
-    async (mode: GrantMode): Promise<void> => {
+    async (): Promise<void> => {
       setAskComputerWide(false);
-      await workspace.enableComputerWide(mode);
+      await workspace.enableComputerWide();
     },
     [workspace],
   );
 
-  // Settings opens on a section; `null` asks for the first section
-  // (Account), which is what the menu's own "Settings" entry means.
+  // Settings opens on a section; `null` opens Account, which is what the
+  // menu's own "Settings" entry means.
   const openSettings = useCallback((target: SettingsSection): void => {
     setSettingsSection(target ?? "account");
     setView("settings");
   }, []);
   const openFolderSettings = useCallback((): void => openSettings("folders"), [openSettings]);
+  // Chat cards from core events: the Chrome extension cannot act
+  // (browserExtension/), and connector tool calls (connectors/).
+  const anchorFor = (id: number): number | null => (activeConvRef.current === id ? messageCountRef.current : null);
+  const extensionMissing = useExtensionMissing(anchorFor);
+  const connectorCalls = useConnectorCalls(anchorFor, activeConvId);
+  const mcpApps = useMcpApps(connectorCalls.state.cards, activeConvId, setComposer, closePreview);
+  const appsShown = mcpApps.shown && !preview?.open;
+
+  // Centralized notifications: NaN only. In Helmcode nothing below mounts
+  // and no notify command is ever called.
+  const notifyOn = overview.active_profile === NOTIFY_PROFILE;
+  const notifyUnseen = useNotifyUnseen(notifyOn);
+  const [notifyHistoryOpen, setNotifyHistoryOpen] = useState(false);
+  const openNotifyView = useCallback(
+    (target: NotifyView): void => {
+      if (target === "settings") openSettings(null);
+      else setView("chat");
+    },
+    [openSettings],
+  );
+  const closeNotifyHistory = useCallback((): void => setNotifyHistoryOpen(false), []);
+  const markNotifyUnavailable = notifyUnseen.markUnavailable;
+  const notifyHistoryUnavailable = useCallback((): void => {
+    setNotifyHistoryOpen(false);
+    markNotifyUnavailable();
+  }, [markNotifyUnavailable]);
 
   // Leaving Settings returns to the chat. The chat pane is
   // unmounted while Settings is open (its state lives here, so the open
@@ -2431,12 +2493,14 @@ function ChatShell({
   // to the chat with the request in the composer, ready to complete.
   // The composer keeps what the user was writing: the request is added on
   // a new line. The technical details ride along hidden (see videoAsk).
+  const composeVideo = useCallback((text: string, context: VideoAskContext, prepend = false): void => {
+    insertVideo(text, context, imageEdit.editing || imageMode, prepend);
+  }, [imageEdit.editing, imageMode, insertVideo]);
   const askAssistantAboutVideo = useCallback((text: string, context: VideoAskContext): void => {
-    setComposer((prev) => (prev.trim() ? `${prev.trimEnd()}\n${text}` : text));
-    setVideoAsk(context);
+    composeVideo(text, context);
     focusChatOnReturn.current = true;
     setView("chat");
-  }, []);
+  }, [composeVideo]);
   // The automatic check's "Ask the assistant to fix it" (round 24): a
   // complete request, so it is SENT right away, as if the user had typed and
   // sent it, without touching the composer (its draft and its video chip
@@ -2460,10 +2524,10 @@ function ChatShell({
         return;
       }
       void send(text, false, undefined, context, true).then((sent) => {
-        if (!sent) askAssistantAboutVideo(text, context);
+        if (!sent) composeVideo(text, context);
       });
     },
-    [send, askAssistantAboutVideo, streamingIds],
+    [send, composeVideo, streamingIds],
   );
 
   // Export on demand (video/exportFix.ts): a format the user exports that
@@ -2591,13 +2655,14 @@ function ChatShell({
     const seq = queueSeq.current;
     // The tray's files leave with the queued message.
     const files = attach.takeAll();
-    setQueues((prev) => enqueue(prev, id, composer, seq, files));
+    setQueues((prev) => enqueue(prev, id, composer, seq, files, { videoContext: videoAsk ?? undefined }));
+    clearVideoDraft();
     setComposer("");
   };
   const submit = (): void => {
     // The edit mode sends the composer text as the edit instruction; like
     // image mode it never queues.
-    if (imageEdit.editing) {
+    if (editingImage) {
       if (!composerBusy) void imageEdit.submit(composer);
       return;
     }
@@ -2616,13 +2681,12 @@ function ChatShell({
 
   // ---- skills -------------------------------------------------------------
   // While a reply runs a leading "/" is plain text: skills wait too.
-  const slash = imageMode || imageEdit.editing || slashDismissed || composerBusy ? null : slashQuery(composer);
-  const pickerVisible = view === "chat" && !composerBusy && (skillPickerOpen || slash !== null);
+  const slash = imageMode || editingImage || slashDismissed || composerBusy ? null : slashQuery(composer);
+  const pickerVisible = view === "chat" && !composerBusy && slash !== null;
   const pickerItems = pickerVisible ? filterSkills(pickerSkills, slash ?? "") : [];
   const pickerActive = Math.min(pickerIndex, Math.max(pickerItems.length - 1, 0));
 
   const closeSkillPicker = useCallback((): void => {
-    setSkillPickerOpen(false);
     setPickerIndex(0);
   }, []);
 
@@ -2630,23 +2694,29 @@ function ChatShell({
   const activateSkill = useCallback(
     (skill: Skill): void => {
       setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, skill.id));
-      setSkillPickerOpen(false);
       setPickerIndex(0);
       // A "/query" typed to find it is not part of the message.
       setComposer((prev) => (slashQuery(prev) !== null ? "" : prev));
       setView("chat");
       composerRef.current?.focus();
     },
-    [],
+    [setComposer],
   );
 
   const deactivateSkill = useCallback((): void => {
     setActiveSkills((prev) => withActiveSkill(prev, activeConvRef.current ?? NEW_CHAT_KEY, null));
   }, []);
 
+  // The "View skills" submenu changed a skill's "Connected" switch.
+  const setConnectedLocally = useCallback((id: string, connected: boolean): void => {
+    if (id.startsWith(TEAM_PREFIX)) {
+      const teamId = id.slice(TEAM_PREFIX.length);
+      setTeamState((prev) => ({ ...prev, view: withTeamConnected(prev.view, teamId, connected) }));
+    } else setSkills((prev) => prev.map((skill) => (skill.id === id ? { ...skill, connected } : skill)));
+  }, []);
+
   const openSkills = useCallback(
     (form: SkillFormDraft | null): void => {
-      setSkillPickerOpen(false);
       setSkillForm(form);
       openSettings("skills");
     },
@@ -2658,7 +2728,7 @@ function ChatShell({
   useEffect(() => {
     if (activeConvId === null || streamingIds.has(activeConvId)) return;
     const draft = readySkillDrafts.get(activeConvId);
-    if (!draft) return;
+    if (!draft || draft.distilled) return;
     setReadySkillDrafts((prev) => {
       const next = new Map(prev);
       next.delete(activeConvId);
@@ -2773,12 +2843,14 @@ function ChatShell({
     setQueues((prev) => removeQueued(prev, id, itemId));
     // Back into the composer, ahead of anything typed since; its files go
     // back to the tray.
-    setComposer((prev) => (prev.trim() ? `${item.text}\n${prev}` : item.text));
+    if (item.videoContext) {
+      composeVideo(item.text, item.videoContext, true);
+    } else {
+      setComposer(prev => prev.trim() ? `${item.text}\n${prev}` : item.text);
+    }
     attachAppendRef.current(item.attachments ?? []);
-    // A video request keeps its hidden context (the chip shows it).
-    if (item.videoContext) setVideoAsk(item.videoContext);
     composerRef.current?.focus();
-  }, []);
+  }, [composeVideo, setComposer]);
   const removeQueuedMessage = useCallback((itemId: number): void => {
     const id = activeConvRef.current;
     if (id === null) return;
@@ -2867,25 +2939,23 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
-  // The open conversation's allow-mode suggestions (folder and browser),
-  // anchored like the cards.
-  const activeNudges = nudges.active.filter((nudge) => nudge.conversationId === activeConvId);
-  const nudgeCardsAt = (slot: number): ReactNode =>
-    activeNudges
-      .filter((nudge) => Math.min(nudge.anchorIndex, messages.length) === slot)
-      .map((nudge) => (
-        <AllowNudgeCard
-          key={nudgeFamily(nudge.target)}
-          nudge={nudge}
-          folderName={nudge.target.kind === "folder" ? folderName(nudge.target.path) : ""}
-          onAllow={() => void allowFromNudge(nudge)}
-          onAllowBrowser={(scope) => void allowBrowserFromNudge(nudge, scope)}
-          onOpenSettings={() => openSettings("folders")}
-          onDismiss={() =>
-            dispatchNudge({ type: "dismiss", conversationId: nudge.conversationId, family: nudgeFamily(nudge.target) })
-          }
-        />
-      ));
+  const awaitingIds = pendingConversationIds(approvals);
+  const chatCardsFor = (slot: number): ReactNode => (
+    <>
+      <ConnectorCallCards
+        calls={connectorCalls}
+        conversationId={activeConvId}
+        slot={slot}
+        messages={messages}
+        onOpenApp={mcpApps.open}
+      />
+      <ExtensionMissingCards
+        cards={cardsAt(extensionMissing.cards, activeConvId, slot, messages.length)}
+        onOpenSettings={() => openSettings("browser")}
+        onDismiss={extensionMissing.dismiss}
+      />
+    </>
+  );
   const workspaceError = grantErrorLabel(t, workspace.error);
 
   // The lineage link of an edited image: bring its original into view.
@@ -2894,19 +2964,25 @@ function ChatShell({
     target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
   };
 
+  const { candidates, chatProps, suggestion, dismiss } = useChatSkills({
+    messages, activeConvId, activeConvRef, streamingActive, projectId, grantId, activeSkill,
+    readySkillDrafts, setReadySkillDrafts,
+    installed(skill, destination, use) {
+      if (destination) projectSkills.refresh();
+      else setSkills(prev => upsertSkill(prev, skill));
+      if (use) activateSkill(skill);
+    },
+  });
   const renderMessage = (m: ChatMessageRow): ReactNode => {
+    if (m.role === RESULT_ROLE) return null;
     if (m.role !== "assistant") {
       return (
-        <article className="msg msg-user">
-          {m.attachments && m.attachments.length > 0 && (
-            <MessageAttachments
-              attachments={m.attachments}
-              onEdit={(path, name) => startEdit(m.id, path, name)}
-              onSaved={onImageSaved}
-            />
-          )}
-          {m.content.trim().length > 0 && <p className="msg-user-text">{m.content}</p>}
-        </article>
+        <UserMessage
+          message={m}
+          edit={messageEdit}
+          onEditImage={videoAsk ? undefined : (path, name) => startEdit(m.id, path, name)}
+          onImageSaved={onImageSaved}
+        />
       );
     }
     if (m.media_path) {
@@ -2919,7 +2995,8 @@ function ChatShell({
             path={mediaPath}
             alt={m.content}
             onResult={onImageSaved}
-            onEdit={() => startEdit(m.id, mediaPath, m.content)}
+            onEdit={videoAsk ? undefined : () => startEdit(m.id, mediaPath, m.content)}
+            previewed={preview?.open && preview.target.kind === "media" && preview.target.ref === mediaPath}
             selected={imageEdit.base?.path === mediaPath}
           />
           {parentId !== null && (
@@ -2937,14 +3014,15 @@ function ChatShell({
       );
     }
     const visible = stripToolMarkup(m.content);
-    const files = messageFiles(visible, fileRoots, m.artifacts);
+    const offers = candidates.filter(c => c.message_id === m.id && m.role === "assistant");
+    const files = messageFiles(m.artifacts, offers);
     // Only the latest reply offers to continue, and not while a reply runs.
     // A queued message about to go out replaces it too.
     const offerContinue =
       !streamingActive &&
       !(activeConvId !== null && wantsFlush(queues, activeConvId)) &&
       isContinuable(m.end_reason) &&
-      messages[messages.length - 1]?.id === m.id;
+      lastReplyId(messages) === m.id;
     // A row that was only tool markup has nothing to show (S16).
     if (
       visible.trim().length === 0 &&
@@ -2966,7 +3044,8 @@ function ChatShell({
               path={path}
               alt={t.chat.generatedImage}
               onResult={onImageSaved}
-              onEdit={() => startEdit(m.id, path, t.chat.generatedImage)}
+              onEdit={videoAsk ? undefined : () => startEdit(m.id, path, t.chat.generatedImage)}
+              previewed={preview?.open && preview.target.kind === "media" && preview.target.ref === path}
               selected={imageEdit.base?.path === path}
             />
           </figure>
@@ -2989,6 +3068,12 @@ function ChatShell({
         <SharedLinkCards links={m.shares ?? []} />
         <VideoChips ids={files.videos} titles={videoTitles} onOpen={openVideoPreview} />
         <FileChips paths={files.chips} onOpen={openFilePreview} onShare={artifactsOn ? openShare : undefined} />
+        {chatProps && offers.filter(c => files.chips.includes(c.path)).map(candidate => (
+          <section className="chat-skill-offer" key={candidate.path}>
+            <strong title={candidate.path}>{candidate.path.split(/[\\/]/).slice(-2).join("/")}</strong>
+            <ChatInstall candidate={candidate} {...chatProps} />
+          </section>
+        ))}
         {VOICE_UI && visible.trim().length > 0 && (
           <div className="msg-actions">
             <button
@@ -3006,34 +3091,76 @@ function ChatShell({
   };
 
   return (
-    <main className="shell">
+    <ProjectProvider profileId={overview.active_profile} realm={realm} orgId={artifactsAccess.orgId}
+      workspaceRevision={projectSpace.revision} onProjectsChanged={projectSpace.changed}
+      loading={accessLoading} messages={messages} onRetry={() => setAccessAttempt(n => n + 1)}>
+    <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
           instead of the chats, so the whole window becomes Settings. */}
-      <aside className="sidebar" aria-label={view === "settings" ? t.settings.sections : t.sidebar.conversations}>
+      <aside
+        className={`sidebar${sidebar.collapsed ? " collapsed" : ""}`}
+        aria-label={view === "settings" ? t.settings.sections : t.sidebar.conversations}
+      >
         <div className="sidebar-top">
-          <div className="sidebar-brand">
-            <BrandMark size="sm" />
-            <span className="sidebar-name">{t.app.name}</span>
+          <div className="sidebar-head">
+            <div className="sidebar-brand">
+              <BrandMark size="sm" />
+              <span className="sidebar-name">{t.app.name}</span>
+            </div>
+            <SidebarToggle collapsed={sidebar.collapsed} onToggle={sidebar.toggleCollapsed} />
           </div>
-          {view !== "settings" && (
+          {view === "settings" ? (
+            <button
+              type="button"
+              className="sidebar-link"
+              title={sidebar.collapsed ? t.settings.back : undefined}
+              onClick={leaveSettings}
+            >
+              <IconArrowLeft size={16} />
+              <span className="sidebar-label">{t.settings.back}</span>
+            </button>
+          ) : (
             <>
               <button
                 ref={newChatBtnRef}
                 type="button"
-                className="btn btn-primary new-chat-btn"
-                onClick={newChat}
+                className="sidebar-link sidebar-link-new"
+                title={sidebar.collapsed ? t.sidebar.newChat : undefined}
+                onClick={() => openUnsavedChat(null)}
               >
                 <IconPlus size={16} />
-                {t.sidebar.newChat}
+                <span className="sidebar-label">{t.sidebar.newChat}</span>
+              </button>
+              {realm && (
+                <button
+                  type="button"
+                  className={`sidebar-link${view === "projects" ? " active" : ""}`}
+                  aria-current={view === "projects" ? "page" : undefined}
+                  title={sidebar.collapsed ? projectStrings.title : undefined}
+                  onClick={() => { setProjectPage(undefined); setView("projects"); }}
+                >
+                  <IconFolder size={16} />
+                  <span className="sidebar-label">{projectStrings.title}</span>
+                </button>
+              )}
+              <button type="button"
+                className={`sidebar-link${view === "gallery" ? " active" : ""}`}
+                aria-current={view === "gallery" ? "page" : undefined}
+                title={sidebar.collapsed ? gallery.title : undefined}
+                onClick={() => setView("gallery")}
+              >
+                <IconImage size={16} />
+                <span className="sidebar-label">{gallery.title}</span>
               </button>
               <button
                 type="button"
                 className={`sidebar-link${view === "videos" ? " active" : ""}`}
                 aria-current={view === "videos" ? "page" : undefined}
+                title={sidebar.collapsed ? t.video.sidebar : undefined}
                 onClick={() => openVideos(view === "videos" ? null : videoProject)}
               >
                 <IconFilm size={16} />
-                {t.video.sidebar}
+                <span className="sidebar-label">{t.video.sidebar}</span>
               </button>
             </>
           )}
@@ -3046,16 +3173,39 @@ function ChatShell({
                 type="button"
                 className={`sidebar-link${settingsSection === section ? " active" : ""}`}
                 aria-current={settingsSection === section ? "page" : undefined}
+                title={sidebar.collapsed ? settingsSectionLabel(t, section) : undefined}
                 onClick={() => setSettingsSection(section)}
               >
                 <SettingsSectionIcon section={section} />
-                {settingsSectionLabel(t, section)}
+                <span className="sidebar-label">{settingsSectionLabel(t, section)}</span>
               </button>
             ))}
           </nav>
-        ) : (
+        ) : sidebar.collapsed ? null : (
           <nav className="conv-list" aria-label={t.sidebar.history}>
-            {conversations.length === 0 && <p className="conv-empty">{t.sidebar.empty}</p>}
+            <RecentsSection open={sidebar.recentsOpen} onToggle={sidebar.toggleRecents}>
+            {unsavedDrafts.map(({ key, title }) => (
+              <div key={key} className="conv-item">
+                <button type="button" className="conv-main" onClick={() => openUnsavedChat(key)}>
+                  <IconPencil size={13} />
+                  <span className="conv-title">{t.sidebar.draft}{title && ` · ${title}`}</span>
+                </button>
+              </div>
+            ))}
+            {(conversations.length > 1 || chatSearch) && (
+              <input type="search" className="chat-search" aria-label={t.sidebar.find}
+                placeholder={t.sidebar.find} value={chatSearch}
+                onChange={event => setChatSearch(event.currentTarget.value)}
+                onKeyDown={event => {
+                  if (event.key === "Escape" && chatSearch) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setChatSearch("");
+                  }
+                }} />
+            )}
+            {!!conversations.length && !visibleChats.length && <p className="conv-empty" role="status">{t.sidebar.noMatches}</p>}
+            {!conversations.length && !unsavedDrafts.length && <p className="conv-empty">{t.sidebar.empty}</p>}
             {renameError && (
               <p className="inline-error conv-error" role="alert">
                 {t.sidebar.renameFailed}
@@ -3065,8 +3215,7 @@ function ChatShell({
             <span id="conv-unread-hint" className="visually-hidden">
               {t.sidebar.unread}
             </span>
-            {conversations.map((c) => {
-              const armed = pendingDeleteId === c.id;
+            {visibleChats.map((c) => {
               const unread = unreadIds.has(c.id) && c.id !== activeConvId;
               const live = streamingIds.has(c.id) || imageGeneratingIds.has(c.id);
               return (
@@ -3103,10 +3252,16 @@ function ChatShell({
                       className="conv-main"
                       onClick={() => selectConversation(c.id)}
                       title={c.title}
-                      aria-current={c.id === activeConvId ? "page" : undefined}
+                      aria-current={view === "chat" && c.id === activeConvId ? "page" : undefined}
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
-                      <span className="conv-title">{c.title}</span>
+                      <ProjectChatTitle id={c.id} title={c.title} />
+                      {awaitingIds.has(c.id) && (
+                        <>
+                          <span className="conv-approval-dot" aria-hidden="true" />{" "}
+                          <span className="visually-hidden">{t.sidebar.pendingApproval}</span>
+                        </>
+                      )}
                       {live && (
                         <>
                           <span className="pulse-dot" aria-hidden="true" />
@@ -3120,20 +3275,29 @@ function ChatShell({
                   <ConversationMenu
                     id={c.id}
                     title={c.title}
-                    armed={armed}
                     deleteLocked={imageGeneratingIds.has(c.id)}
                     onRename={() => setRenaming({ id: c.id, draft: c.title })}
-                    onDelete={() => confirmDeleteConversation(c.id)}
+                    onDelete={() => setPendingDeleteId(c.id)}
                   />
                 </div>
               );
             })}
+            </RecentsSection>
           </nav>
+        )}
+        {pendingDeleteId !== null && (
+          <DeleteConversationDialog
+            onConfirm={confirmDeleteConversation}
+            onCancel={() => {
+              setFocusMenuOf(pendingDeleteId);
+              setPendingDeleteId(null);
+            }}
+          />
         )}
         <div className="sidebar-bottom">
           <UserMenu
             accountName={accountName}
-            accountDetail={activeProfile ? profileDescription(t, activeProfile.id) : ""}
+            organization={artifactsAccess.orgName}
             update={
               availableUpdate
                 ? { version: availableUpdate.version, onUpdate: startInstall, busy: installing }
@@ -3142,10 +3306,12 @@ function ChatShell({
             onOpenSettings={openSettings}
             onSignOut={onSignOut}
             signingOut={busy}
-            sharedLinks={artifactsOn}
             onFeedback={openFeedback}
             feedbackShortcut={feedbackShortcut}
           />
+          {notifyOn && notifyUnseen.available && (
+            <NotifyBell unseen={notifyUnseen.unseen} onOpen={() => setNotifyHistoryOpen(true)} />
+          )}
         </div>
       </aside>
 
@@ -3194,7 +3360,33 @@ function ChatShell({
           </Suspense>
         </ErrorBoundary>
       )}
-      {view === "videos" ? null : view === "settings" ? (
+      {view === "gallery" && overview.active_profile ? (
+        <Gallery profileId={overview.active_profile} chats={conversations} onOpen={openResult}
+          onVideo={openVideos} onClose={() => setView("chat")} />
+      ) : view === "projects" && overview.active_profile ? (
+        <Projects
+          profileId={overview.active_profile}
+          realm={realm}
+          orgId={artifactsAccess.orgId}
+          chats={conversations}
+          activeChat={activeConvId}
+          folders={workspace.folders} onAddFolder={workspace.pickFolder}
+          initialProjectId={projectPage}
+          onForgetProject={teamProfile ? async id => {
+            const view = await forgetTeamProject(teamProfile, id);
+            setTeamState(prev => ({ ...prev, view }));
+          } : undefined}
+          onBindFolder={projectSpace.bind} folderError={!!workspace.error}
+          onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
+          onNewChat={project => void projectSpace.start(project, id => {
+            void refreshConversations();
+            selectConversation(id);
+          })}
+          onFile={(path, id) => openResult(id, { kind: "file", ref: path })}
+          onVideo={openVideos}
+          onClose={() => setView("chat")}
+        />
+      ) : view === "videos" ? null : view === "settings" ? (
         // The surface shows one section at a time; the section list in the
         // sidebar picks it. `data-section` is what App.css keys the visible
         // section off (see .settings-surface there).
@@ -3207,19 +3399,26 @@ function ChatShell({
               onNotice={artifactsNotice}
               onSignIn={onSignOut}
             />
+          ) : settingsSection === "connectors" ? (
+            <ConnectorsSettings onBack={leaveSettings} />
           ) : settingsSection === "skills" ? (
             <SkillsView
+              activeProjectId={projectId}
+              onProjectInstalled={() => projectSkills.refresh()}
+              projectReview={projectId && <ProjectSkillReview {...projectSkills} />}
               skills={skills}
               loadError={skillsLoadError}
               form={skillForm}
               onFormChange={setSkillForm}
               onSaved={onSkillSaved}
+              onUpdated={(saved) => setSkills((prev) => upsertSkill(prev, saved))}
               onDeleted={onSkillDeleted}
               onUse={activateSkill}
               onBack={leaveSettings}
               team={
                 teamProfile
                   ? {
+                      activeProjectId: projectId,
                       profileId: teamProfile,
                       sharing: skillsSharing,
                       state: teamState,
@@ -3234,7 +3433,10 @@ function ChatShell({
           ) : (
             <Settings
               profile={activeProfile}
+              onMemoryChanged={refreshMemory}
+              onReport={openFeedback}
               workspace={workspace}
+              permission={permission}
               voice={voice}
               onVoiceChange={setVoice}
               onAskComputerWide={() => setAskComputerWide(true)}
@@ -3263,7 +3465,11 @@ function ChatShell({
             </div>
           }
         >
-        <div className={`chat-area${preview?.open ? " with-preview" : ""}`}>
+        <div
+          ref={previewWidth.areaRef}
+          className={`chat-area${preview?.open || appsShown ? " with-preview" : ""}`}
+          style={previewWidth.areaStyle}
+        >
           <section className="chat-main">
             {sessionExpired && (
               <div className="banner" role="alert">
@@ -3274,28 +3480,7 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
-              <label className="model-picker">
-                <span className="visually-hidden">{t.chat.model}</span>
-                <select value={model} onChange={(e) => setModel(e.currentTarget.value)} aria-label={t.chat.modelLabel}>
-                  {(models.length > 0 ? models : [model]).map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                </select>
-                <IconChevronDown size={14} />
-              </label>
-              {messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm save-skill-btn"
-                  disabled={streamingActive}
-                  onClick={() => void saveChatAsSkill()}
-                >
-                  <IconBolt size={14} />
-                  {t.skills.saveFromChat}
-                </button>
-              )}
+              {activeConvId !== null && <ProjectButton kind="chat" id={activeConvId} />}
               {preview && (
                 <button
                   type="button"
@@ -3311,6 +3496,7 @@ function ChatShell({
             </header>
             <UpdateBanner
               update={availableUpdate}
+              onReport={openFeedback}
               checkSeq={updates.checkSeq}
               install={startInstall}
               externalBusy={installing}
@@ -3318,17 +3504,36 @@ function ChatShell({
               onDismiss={updates.dismiss}
             />
 
-            <div className="messages" ref={messagesRef}>
+            <div className="messages" ref={messagesRef} onScroll={({ currentTarget: el }) => {
+              following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
+              setShowLatest(!following.current);
+            }}>
               <div className="messages-inner">
                 {messages.length === 0 && activeDraft === undefined && placed.tail.length === 0 && (
                   <div className="empty-state">
                     <BrandMark size="xl" />
-                    <p className="empty-title">{t.chat.emptyTitle}</p>
-                    <p className="empty-hint">{t.chat.emptyHint}</p>
+                    <p className="empty-title">{imageMode ? t.chat.placeholderImage : t.chat.emptyTitle}</p>
+                    {!videoAsk && !imageMode && !editingImage && !composerBusy && !attach.items.length && (
+                      <div className="start-actions">
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void attach.pick()}>
+                          <IconPaperclip size={16} />{t.attachments.attach}
+                        </button>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                          toggleImageMode();
+                          composerRef.current?.focus();
+                        }}>
+                          <IconImage size={16} />{t.composerAdd.createImage}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
-                <ApprovalCards cards={placed.after.get(0)} onRespond={(id, g) => void respondApproval(id, g)} />
-                {messages.length > 0 && nudgeCardsAt(0)}
+                <ApprovalCards
+                  cards={placed.after.get(0)}
+                  onRespond={respondApproval}
+                  onAllowInChat={allowApprovalInChat}
+                />
+                {messages.length > 0 && chatCardsFor(0)}
                 {messages.map((m, index) => (
                   <Fragment key={m.id}>
                     <ErrorBoundary
@@ -3343,15 +3548,33 @@ function ChatShell({
                     </ErrorBoundary>
                     <ApprovalCards
                       cards={placed.after.get(index + 1)}
-                      onRespond={(id, g) => void respondApproval(id, g)}
+                      onRespond={respondApproval}
+                      onAllowInChat={allowApprovalInChat}
                     />
-                    {index + 1 < messages.length && nudgeCardsAt(index + 1)}
+                    {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
                 ))}
-                <ApprovalCards cards={placed.tail} onRespond={(id, g) => void respondApproval(id, g)} />
-                {nudgeCardsAt(messages.length)}
+                {chatProps && suggestion && (
+                  <section className="chat-skill-offer">
+                    <p className="skill-hint">{reviewHintFor(t.skills, suggestion)}</p>
+                    <ChatInstall {...chatProps} input={suggestion} onDismiss={dismiss}
+                      onEdit={() => { dismiss(); openSkills(suggestion); }} />
+                  </section>
+                )}
+                <ApprovalCards
+                  cards={placed.tail}
+                  onRespond={respondApproval}
+                  onAllowInChat={allowApprovalInChat}
+                />
+                {chatCardsFor(messages.length)}
+                {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}
                 {streamingActive && visibleDraft !== undefined && (
                   <article className="msg msg-assistant streaming" aria-live="polite">
+                    {turnActivity?.attachmentLookup && !readingAttachment && (
+                      <div className="artifact-chips">
+                        <span className="artifact-chip"><IconFile size={13} />{t.chat.attachmentLookup}</span>
+                      </div>
+                    )}
                     {visibleDraft.length > 0 && <Markdown text={visibleDraft} onOpenLink={openWebPreview} />}
                     {activeActivity || visibleDraft.length === 0 ? (
                       <TurnIndicator
@@ -3359,6 +3582,8 @@ function ChatShell({
                         icon={
                           activeActivity === "searching" || activeActivity === "browsing" ? (
                             <IconGlobe size={15} />
+                          ) : readingAttachment ? (
+                            <IconFile size={15} />
                           ) : activeActivity && activeActivity !== "generating_image" ? (
                             <IconFolder size={15} />
                           ) : undefined
@@ -3372,9 +3597,11 @@ function ChatShell({
                                 : t.chat.browsing
                               : activeActivity === "generating_image"
                                 ? t.chat.generatingImage
-                                : activeActivity
-                                  ? t.chat.working
-                                  : t.chat.thinking
+                                : readingAttachment
+                                  ? t.chat.readingAttachment
+                                  : activeActivity
+                                    ? t.chat.working
+                                    : t.chat.thinking
                         }
                       />
                     ) : (
@@ -3386,18 +3613,30 @@ function ChatShell({
                     )}
                   </article>
                 )}
+                <SubagentActivity runs={subagents.runs} messages={messages} onStop={subagents.stop} />
                 {imageGeneratingActive && (
-                  <article className="msg msg-assistant" role="status">
-                    <p className="activity">
-                      <span className="pulse-dot" aria-hidden="true" />
-                      {activeConvId !== null && editingIds.has(activeConvId) ? t.chat.editingImage : t.chat.generatingImage}
-                    </p>
+                  <article className="msg msg-assistant">
+                    <TurnIndicator startedAt={imageStarts.get(activeConvId)}
+                      label={editingIds.has(activeConvId) ? t.chat.editingImage
+                        : retryingImages.has(activeConvId) ? t.chat.retryImage : t.chat.generatingImage} />
                   </article>
                 )}
                 {ttsHint && (
                   <p className="inline-error" role="status">
                     {errorText(ttsHint)}
                   </p>
+                )}
+                {imageFailure && (
+                  <div className="inline-error image-failure" role="alert">
+                    <span>{imageErrorLabel(t, imageFailure.kind)}</span>
+                    <button className="btn btn-ghost btn-sm" type="button" onClick={openFeedback}>
+                      {t.feedback.reportProblem}
+                    </button>
+                    <button className="icon-btn" type="button" aria-label={t.attachments.dismissProblem}
+                      onClick={() => { if (activeConvId !== null) clearImageFailure(activeConvId); }}>
+                      <IconX size={15} />
+                    </button>
+                  </div>
                 )}
                 {inlineError && (
                   <p className="inline-error" role="alert">
@@ -3415,6 +3654,11 @@ function ChatShell({
               onStopAssistant={(id) => void stopConversation(id)}
             />
             <footer className="composer">
+              {showLatest && (
+                <button type="button" className="btn btn-sm jump-latest" onClick={jumpToLatest}>
+                  <IconArrowUp size={14} />{t.chat.jumpToLatest}
+                </button>
+              )}
               {activeSkill && (
                 <div className="skill-pill-row">
                   <span className="skill-pill" role="status">
@@ -3423,8 +3667,8 @@ function ChatShell({
                     <button
                       type="button"
                       className="skill-pill-x"
-                      aria-label={t.skills.stopUsing(activeSkill.title)}
-                      title={t.skills.stopUsing(activeSkill.title)}
+                      aria-label={t.skills.turnOff(activeSkill.title)}
+                      title={t.skills.turnOff(activeSkill.title)}
                       onClick={deactivateSkill}
                     >
                       <IconX size={13} />
@@ -3451,18 +3695,18 @@ function ChatShell({
                   />
                 </div>
               )}
-              {imageEdit.editing && (
-                <ImageEditPanel edit={imageEdit} onOpenSettings={openFolderSettings} trayShown={trayKeptWhileEditing} />
+              {editingImage && (
+                <ImageEditPanel onImageSaved={onImageSaved} edit={imageEdit} onOpenSettings={openFolderSettings} trayShown={trayKeptWhileEditing} />
               )}
               <div
-                className={`composer-box${imageMode || imageEdit.editing ? " image-mode" : ""}${attach.dragging ? " drop-target" : ""}`}
+                className={`composer-box${imageMode || editingImage ? " image-mode" : ""}${attach.dragging ? " drop-target" : ""}`}
               >
                 {attach.dragging && (
                   <p className="drop-hint" role="status">
-                    {imageEdit.editing ? t.imageEdit.dropHint : t.attachments.dropHint}
+                    {editingImage ? t.imageEdit.dropHint : t.attachments.dropHint}
                   </p>
                 )}
-                {imageEdit.editing && (
+                {editingImage && (
                   <div className="edit-chip" role="status">
                     <IconPencil size={13} />
                     <span className="edit-chip-text">
@@ -3497,7 +3741,10 @@ function ChatShell({
                       className="icon-btn"
                       aria-label={t.video.contextRemove}
                       title={t.video.contextRemove}
-                      onClick={() => setVideoAsk(null)}
+                      onClick={() => {
+                        if (!imageEdit.editing && !imageModes.has(previewKey)) setPlainComposer(videoText);
+                        clearVideoDraft();
+                      }}
                     >
                       <IconX size={12} />
                     </button>
@@ -3509,147 +3756,52 @@ function ChatShell({
                   </p>
                 )}
                 <AttachmentTray
-                  items={imageEdit.editing && !trayKeptWhileEditing ? [] : attach.items}
+                  items={editingImage && !trayKeptWhileEditing ? [] : attach.items}
                   onRemove={attach.remove}
                   onFocusComposer={() => composerRef.current?.focus()}
                   disabled={imageGeneratingActive}
                 />
-                <textarea
-                  ref={composerRef}
-                  className="composer-input"
-                  value={composer}
-                  onChange={(e) => {
-                    const value = e.currentTarget.value;
-                    setComposer(value);
-                    setPickerIndex(0);
-                    if (!value.startsWith("/")) setSlashDismissed(false);
-                  }}
-                  onPaste={attach.paste}
-                  onKeyDown={(e) => {
-                    if (pickerKey(e)) return;
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      submit();
-                    }
-                  }}
-                  placeholder={
-                    sttBusy
-                      ? t.chat.placeholderTranscribing
-                      : imageEdit.editing
-                        ? t.imageEdit.placeholder
-                        : imageMode
-                          ? t.chat.placeholderImage
-                          : t.chat.placeholder
-                  }
-                  aria-label={
-                    imageEdit.editing
-                      ? t.imageEdit.instructionLabel
-                      : imageMode
-                        ? t.chat.imagePromptLabel
-                        : t.chat.messageLabel
-                  }
-                  maxLength={imageEdit.editing ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
-                  rows={2}
-                  disabled={imageGeneratingActive}
-                />
                 <div className="composer-bar">
-                  <FolderPicker
-                    workspace={workspace}
-                    selected={selectedFolders}
-                    onChange={changeSelection}
-                    onAskComputerWide={() => setAskComputerWide(true)}
-                    onOpenSettings={() => openSettings("folders")}
-                    locked={streamingActive}
+                  <textarea
+                    ref={composerRef}
+                    className="composer-input"
+                    value={composer}
+                    onChange={(e) => {
+                      const value = e.currentTarget.value;
+                      if (!videoAsk && imageFailure && activeConvId !== null) clearImageFailure(activeConvId);
+                      setComposer(value);
+                      setPickerIndex(0);
+                      if (!value.startsWith("/")) setSlashDismissed(false);
+                    }}
+                    onPaste={attach.paste}
+                    onKeyDown={(e) => {
+                      if (pickerKey(e)) return;
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        submit();
+                      }
+                    }}
+                    placeholder={
+                      sttBusy
+                        ? t.chat.placeholderTranscribing
+                        : editingImage
+                          ? t.imageEdit.placeholder
+                          : imageMode
+                            ? t.chat.placeholderImage
+                            : t.chat.placeholder
+                    }
+                    aria-label={
+                      editingImage
+                        ? t.imageEdit.instructionLabel
+                        : imageMode
+                          ? t.chat.imagePromptLabel
+                          : t.chat.messageLabel
+                    }
+                    maxLength={editingImage ? MAX_EDIT_INSTRUCTION - imageEdit.reserved : undefined}
+                    rows={1}
+                    disabled={imageGeneratingActive}
                   />
                   <div className="composer-tools">
-                    {imageMode && (
-                      <label className="size-picker">
-                        <span className="visually-hidden">{t.chat.imageSizeLabel}</span>
-                        <select
-                          value={imageSize}
-                          onChange={(e) => setImageSize(e.currentTarget.value)}
-                          aria-label={t.chat.imageSizeLabel}
-                        >
-                          {IMAGE_SIZES.map((size) => (
-                            <option key={size} value={size}>
-                              {t.imageSizes[size] ?? size}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    {!imageMode && !imageEdit.editing && (
-                      <button
-                        type="button"
-                        className="icon-btn attach-btn"
-                        aria-label={t.attachments.attach}
-                        title={t.attachments.attach}
-                        onClick={() => void attach.pick()}
-                        disabled={imageGeneratingActive}
-                      >
-                        <IconPaperclip size={18} />
-                      </button>
-                    )}
-                    {!imageMode && !imageEdit.editing && (
-                      <button
-                        type="button"
-                        className={`icon-btn skill-toggle${pickerVisible ? " active" : ""}`}
-                        aria-expanded={pickerVisible}
-                        aria-label={t.skills.useSkill}
-                        title={t.skills.useSkill}
-                        onClick={() => {
-                          if (!pickerVisible) {
-                            setSkillPickerOpen(true);
-                            return;
-                          }
-                          if (slash !== null) setSlashDismissed(true);
-                          closeSkillPicker();
-                        }}
-                        disabled={composerBusy}
-                      >
-                        <IconBolt size={18} />
-                      </button>
-                    )}
-                    {!imageEdit.editing && (
-                      <button
-                        type="button"
-                        className="icon-btn edit-images-btn"
-                        aria-label={t.imageEdit.editImagesLabel}
-                        title={t.imageEdit.editImagesLabel}
-                        onClick={() => {
-                          setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
-                          void imageEdit.pick();
-                        }}
-                        disabled={composerBusy || imageEdit.picking}
-                      >
-                        <IconImage size={18} />
-                      </button>
-                    )}
-                    {!imageEdit.editing && (
-                      <button
-                        type="button"
-                        className={`icon-btn image-toggle${imageMode ? " active" : ""}`}
-                        aria-pressed={imageMode}
-                        aria-label={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                        title={imageMode ? t.chat.imageModeOff : t.chat.imageModeOn}
-                        onClick={toggleImageMode}
-                        disabled={composerBusy}
-                      >
-                        <IconSparkles size={18} />
-                      </button>
-                    )}
-                    {VOICE_UI && (
-                      <button
-                        type="button"
-                        className={`icon-btn${recording ? " recording" : ""}`}
-                        aria-label={recording ? t.chat.stopDictation : t.chat.dictate}
-                        title={recording ? t.chat.stopDictation : t.chat.dictate}
-                        onClick={() => void toggleRecording()}
-                        disabled={sttBusy || (composerBusy && !recording)}
-                      >
-                        {recording ? <IconStop size={18} /> : <IconMic size={18} />}
-                      </button>
-                    )}
                     {imageGeneratingActive ? (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void cancelImage()}>
                         <IconStop size={14} />
@@ -3667,7 +3819,7 @@ function ChatShell({
                           onClick={submit}
                           disabled={
                             imageMode ||
-                            imageEdit.editing ||
+                            editingImage ||
                             (composer.trim().length === 0 && attach.items.length === 0) ||
                             attach.reading
                           }
@@ -3683,19 +3835,94 @@ function ChatShell({
                         className="send-btn"
                         onClick={submit}
                         disabled={
-                          imageEdit.editing
+                          editingImage
                             ? !imageEdit.canSubmit(composer)
                             : imageMode
                               ? composer.trim().length === 0
                               : (composer.trim().length === 0 && attach.items.length === 0) || attach.reading
                         }
-                        aria-label={imageEdit.editing ? t.imageEdit.apply : imageMode ? t.chat.createImage : t.chat.send}
-                        title={imageEdit.editing ? t.imageEdit.apply : imageMode ? t.chat.createImage : t.chat.send}
+                        aria-label={editingImage ? t.imageEdit.apply : imageMode ? t.chat.createImage : t.chat.send}
+                        title={editingImage ? t.imageEdit.apply : imageMode ? t.chat.createImage : t.chat.send}
                       >
                         <IconArrowUp size={18} />
                       </button>
                     )}
                   </div>
+                </div>
+              </div>
+              <div className="composer-under">
+                <div className="composer-under-start">
+                  {!editingImage && (
+                    <ComposerAddMenu
+                      imageMode={imageMode}
+                      skills={{
+                        skills: localPicker,
+                        onProjectConnected: projectSkills.approve,
+                        team: scopedTeam,
+                        onConnected: setConnectedLocally,
+                        onCreate: () => openSkills(emptyDraft()),
+                        onManage: () => openSkills(null),
+                      }}
+                      disabled={imageGeneratingActive}
+                      uploadOnly={streamingActive || !!videoAsk}
+                      onUpload={() => void attach.pick()}
+                      onSaveSkill={
+                        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
+                          ? () => void saveChatAsSkill()
+                          : undefined
+                      }
+                      onToggleImage={toggleImageMode}
+                      onManageConnectors={() => openSettings("connectors")}
+                    />
+                  )}
+                  {projectSpace.project && <button className="btn btn-ghost btn-sm" type="button"
+                    aria-label={projectStrings.type.project + " · " + projectSpace.project.title}
+                    onClick={() => { setProjectPage(projectSpace.project?.id); setView("projects"); }}>
+                    {projectSpace.project.title}
+                  </button>}
+                  <FolderPicker
+                    onAttach={imageMode || editingImage || imageGeneratingActive ? undefined : () => void attach.pick()}
+                    workspace={workspace}
+                    selected={selectedFolders}
+                    onChange={changeSelection}
+                    onAskComputerWide={() => setAskComputerWide(true)}
+                    onOpenSettings={() => openSettings("folders")}
+                    locked={streamingActive}
+                  />
+                  <LevelChip permission={permission} />
+                </div>
+                <div className="composer-under-end">
+                  {!imageMode && !editingImage && (
+                    <IntelligencePicker models={models} value={model} onChange={setModel} />
+                  )}
+                  {imageMode && (
+                    <label className="size-picker">
+                      <span className="visually-hidden">{t.chat.imageSizeLabel}</span>
+                      <select
+                        value={imageSize}
+                        onChange={(e) => setImageSize(e.currentTarget.value)}
+                        aria-label={t.chat.imageSizeLabel}
+                      >
+                        {IMAGE_SIZES.map((size) => (
+                          <option key={size} value={size}>
+                            {t.imageSizes[size] ?? size}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {VOICE_UI && (
+                    <button
+                      type="button"
+                      className={`icon-btn${recording ? " recording" : ""}`}
+                      aria-label={recording ? t.chat.stopDictation : t.chat.dictate}
+                      title={recording ? t.chat.stopDictation : t.chat.dictate}
+                      onClick={() => void toggleRecording()}
+                      disabled={sttBusy || (composerBusy && !recording)}
+                    >
+                      {recording ? <IconStop size={18} /> : <IconMic size={18} />}
+                    </button>
+                  )}
                 </div>
               </div>
               {attach.problem && (
@@ -3750,12 +3977,14 @@ function ChatShell({
             {preview?.open && overview.active_profile && (
               <Suspense fallback={<aside className="preview-pane" aria-busy="true" />}>
                 <PreviewPane
+                  editingImagePath={editingImage ? imageEdit.base?.path : undefined}
+                  onImageSaved={onImageSaved}
                   key={previewKey}
                   target={preview.target}
                   profileId={overview.active_profile}
                   onClose={closePreview}
                   onOpenLink={openWebPreview}
-                  onEditImage={editFromPreview}
+                  onEditImage={videoAsk ? undefined : editFromPreview}
                   onRemove={removeFromPreview}
                   onShare={artifactsOn ? openShare : undefined}
                   onOpenVideo={openVideos}
@@ -3764,14 +3993,16 @@ function ChatShell({
                 />
               </Suspense>
             )}
+            {appsShown && <McpAppPanel apps={mcpApps} />}
           </ErrorBoundary>
+          {(preview?.open || appsShown) && <PreviewDivider width={previewWidth} />}
         </div>
         </ErrorBoundary>
       )}
       </ErrorBoundary>
 
       {askComputerWide && (
-        <ComputerWideDialog onCancel={() => setAskComputerWide(false)} onContinue={(mode) => void confirmComputerWide(mode)} />
+        <ComputerWideDialog onCancel={() => setAskComputerWide(false)} onContinue={() => void confirmComputerWide()} />
       )}
       {/* Stays open if the server turns the feature off mid-share (404), so
           the dialog can say so; the share buttons are gone by then. */}
@@ -3789,7 +4020,21 @@ function ChatShell({
           }}
           onNotice={artifactsNotice}
           onSignIn={onSignOut}
-          onDisabled={() => setArtifactsAccess({ availability: "off", admin: false })}
+          onDisabled={() => setArtifactsAccess(prev => ({ ...prev, availability: "off", admin: false }))}
+        />
+      )}
+      {notifyOn && (
+        <NotifyHost
+          userKey={overview.active_user?.realm ?? NOTIFY_PROFILE}
+          onOpenView={openNotifyView}
+          onShowAll={() => setNotifyHistoryOpen(true)}
+        />
+      )}
+      {notifyOn && notifyHistoryOpen && (
+        <NotifyHistory
+          onClose={closeNotifyHistory}
+          onUnavailable={notifyHistoryUnavailable}
+          onOpenView={openNotifyView}
         />
       )}
       {feedbackOpen && (
@@ -3803,6 +4048,7 @@ function ChatShell({
       )}
       <Toast notice={notice} onDismiss={dismissNotice} />
     </main>
+    </ProjectProvider>
   );
 }
 
@@ -3857,7 +4103,11 @@ function App() {
       const next = await refreshOverview();
       setOverview(next);
       const active = next.profiles.find((p) => p.id === next.active_profile);
-      setScreen(active && active.has_key ? "chat" : "picker");
+      const signedIn = Boolean(active && active.has_key);
+      // No session (signed out, or found gone): the next sign-in owns a
+      // new notify cycle.
+      if (!signedIn) clearNotifyCycle();
+      setScreen(signedIn ? "chat" : "picker");
     } catch {
       setScreen("error");
     }
@@ -3933,6 +4183,8 @@ function App() {
     setBusy(true);
     try {
       await invoke("device_logout", { profileId });
+      // The sign-in ended: the next one runs its notify cycle again.
+      clearNotifyCycle();
       const next = await refreshOverview();
       setOverview(next);
       setScreen("picker");

@@ -108,8 +108,7 @@ async function main() {
   }
   let failures = 0;
   try {
-    for (const model of CONFIG.models) {
-      const vision = CONFIG.vision.includes(model);
+    for (const { id: model, vision } of CONFIG.models) {
       const result = await post(base, key, imageRequest(model));
       const ok = vision
         ? result.status === 200

@@ -8,8 +8,10 @@ import { fakeTeamCore, localBundleOf, meta, skillRoute, wireSkill, type ApiReque
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 
 import type { Skill } from "./skills";
+import { stopUsingTeamSkill } from "./api";
 import {
   EMPTY_VIEW,
+  startUsingTeamSkill,
   TEAM_PREFIX,
   bundlePath,
   bundlesToFetch,
@@ -93,16 +95,46 @@ function api(listReplies: ApiReply[], extra: (req: ApiRequest) => ApiReply | nul
 beforeEach(() => resetTauri());
 
 describe("syncTeam", () => {
-  it("stores the list with its ETag and caches every approved bundle", async () => {
+  it("discards a superseded response before writing to another organization's cache", async () => {
+    let current = true;
+    const onCache = vi.fn();
+    const core = fakeTeamCore(() => {
+      current = false;
+      return { status: 200, body: { skills: [meta("old")] } };
+    });
+    resetTauri(core.handlers);
+    await syncTeam(P, { onCache, current: () => current });
+    expect(onCache).toHaveBeenCalledTimes(1);
+    expect(core.state.skills).toEqual([]);
+    expect(invoke.mock.calls.map(call => call[0])).not.toContain("skills_team_cache_store_list");
+  });
+
+  it("downloads no bundle on its own: a list refresh only stores titles, descriptions and status", async () => {
+    const core = fakeTeamCore(
+      api([{ status: 200, etag: '"v1"', body: { skills: [meta("a"), meta("b", { title: "New title" })], etag: '"v1"' } }]),
+    );
+    resetTauri(core.handlers);
+    const { view, problem } = await syncTeam(P);
+    expect(problem).toBeNull();
+    expect(core.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/skills"]);
+    expect(core.calls).not.toContain("put");
+    expect(view.cached).toEqual({});
+    expect(view.adopted).toEqual([]);
+    expect(view.skills.map((m) => m.title)).toEqual(["Title a", "New title"]);
+    expect(usableTeamSkills(view)).toEqual([]);
+  });
+
+  it("stores the list with its ETag and caches the bundles of the skills in use", async () => {
     const core = fakeTeamCore(
       api([
         {
           status: 200,
           etag: '"v1"',
-          body: { skills: [meta("a"), meta("p", { status: "pending" }), meta("b")], etag: '"v1"' },
+          body: { skills: [meta("a"), meta("p", { status: "pending" }), meta("b"), meta("c")], etag: '"v1"' },
         },
       ]),
     );
+    core.state.adopted = ["a", "b"];
     resetTauri(core.handlers);
     const { view, problem } = await syncTeam(P);
     expect(problem).toBeNull();
@@ -115,6 +147,7 @@ describe("syncTeam", () => {
 
   it("round 15 (F1): asks for ?version=approved and caches the row plus bundle.files", async () => {
     const core = fakeTeamCore(api([{ status: 200, etag: '"v1"', body: { skills: [meta("a")], etag: '"v1"' } }]));
+    core.state.adopted = ["a"];
     resetTauri(core.handlers);
     const { view, problem } = await syncTeam(P);
     expect(problem).toBeNull();
@@ -133,6 +166,7 @@ describe("syncTeam", () => {
         req.path.startsWith("/api/skills/a") ? { status: 200, body: wireSkill(meta("a"), undefined, "") } : null,
       ),
     );
+    core.state.adopted = ["a", "b"];
     resetTauri(core.handlers);
     const { view, problem } = await syncTeam(P);
     expect(problem).toBe("invalid");
@@ -148,6 +182,7 @@ describe("syncTeam", () => {
         { status: 304, etag: '"v1"' },
       ]),
     );
+    core.state.adopted = ["a"];
     resetTauri(core.handlers);
     await syncTeam(P);
     core.requests.length = 0;
@@ -162,19 +197,21 @@ describe("syncTeam", () => {
     expect(view.cached).toHaveProperty("a");
   });
 
-  it("purges a cached skill the next list no longer contains (revocation)", async () => {
+  it("purges a skill in use the next list no longer contains, with its adoption (revocation)", async () => {
     const core = fakeTeamCore(
       api([
         { status: 200, etag: '"v1"', body: { skills: [meta("a"), meta("b")] } },
         { status: 200, etag: '"v2"', body: { skills: [meta("b")] } },
       ]),
     );
+    core.state.adopted = ["a", "b"];
     resetTauri(core.handlers);
     await syncTeam(P);
     expect("skill" in (await loadTeamSkill(P, "a"))).toBe(true);
 
     const { view } = await syncTeam(P);
     expect(view.cached).not.toHaveProperty("a");
+    expect(view.adopted).toEqual(["b"]);
     expect(view.skills.map((m) => m.id)).toEqual(["b"]);
     expect(core.state.bundles).not.toHaveProperty("a");
     // "Use" can no longer resolve it from the cache.
@@ -188,6 +225,7 @@ describe("syncTeam", () => {
         { status: 200, etag: '"v2"', body: { skills: [meta("a", { updated_at: "2026-11-02T00:00:00Z" })] } },
       ]),
     );
+    core.state.adopted = ["a"];
     resetTauri(core.handlers);
     await syncTeam(P);
     core.requests.length = 0;
@@ -203,6 +241,7 @@ describe("syncTeam", () => {
         { status: 404, body: { error: "not_found" } },
       ]),
     );
+    core.state.adopted = ["a"];
     resetTauri(core.handlers);
     await syncTeam(P);
     const { view, problem } = await syncTeam(P);
@@ -210,6 +249,7 @@ describe("syncTeam", () => {
     expect(core.calls).toContain("clear");
     expect(view.skills).toEqual([]);
     expect(view.cached).toEqual({});
+    expect(core.state.adopted).toEqual([]);
   });
 
   it("429, 401, 403 and offline keep the cached copy and report the problem", async () => {
@@ -221,6 +261,7 @@ describe("syncTeam", () => {
       [{ fail: "no_session" }, "expired"],
     ] as const) {
       const core = fakeTeamCore(api([{ status: 200, etag: '"v1"', body: { skills: [meta("a")] } }, reply]));
+      core.state.adopted = ["a"];
       resetTauri(core.handlers);
       await syncTeam(P);
       const { view, problem } = await syncTeam(P);
@@ -236,11 +277,104 @@ describe("syncTeam", () => {
         req.path === "/api/skills/a?version=approved" ? { status: 429 } : null,
       ),
     );
+    core.state.adopted = ["a", "b"];
     resetTauri(core.handlers);
     const { problem, view } = await syncTeam(P);
     expect(problem).toBe("rate_limited");
     expect(core.requests.map((r) => r.path)).toEqual(["/api/skills", "/api/skills/a?version=approved"]);
     expect(view.cached).toEqual({});
+  });
+});
+
+describe("Use and Stop using", () => {
+  const listed = (rows = [meta("a"), meta("b")]) =>
+    api([{ status: 200, etag: '"v1"', body: { skills: rows, etag: '"v1"' } }]);
+
+  it("Use downloads the approved bundle, caches it and puts the skill in use", async () => {
+    const core = fakeTeamCore(listed());
+    resetTauri(core.handlers);
+    await syncTeam(P);
+    core.requests.length = 0;
+
+    const result = await startUsingTeamSkill(P, "a");
+    if (!("view" in result)) throw new Error("expected a view");
+    expect(core.requests.map((r) => r.path)).toEqual(["/api/skills/a?version=approved"]);
+    const sent = invoke.mock.calls.find(([cmd]) => cmd === "skills_team_use")?.[1] as {
+      request: { profile_id: string; skill: Record<string, unknown> };
+    };
+    expect(sent.request.profile_id).toBe(P);
+    expect(sent.request.skill).toEqual({ ...meta("a"), files: wireSkill(meta("a")).bundle?.files });
+    expect(result.view.adopted).toEqual(["a"]);
+    expect(result.view.cached).toEqual({ a: meta("a").updated_at });
+    expect(usableTeamSkills(result.view).map((s) => s.id)).toEqual([`${TEAM_PREFIX}a`]);
+  });
+
+  it("a sync returns a fresh view: a Use done while it fetches a bundle is in the result", async () => {
+    const core = fakeTeamCore(listed());
+    core.state.adopted = ["b"];
+    const request = core.handlers.skills_team_request;
+    resetTauri({
+      ...core.handlers,
+      skills_team_request: async (args?: Record<string, unknown>) => {
+        if (String(args?.path).startsWith("/api/skills/b")) await startUsingTeamSkill(P, "a");
+        return request(args);
+      },
+    });
+
+    const { view, problem } = await syncTeam(P);
+    expect(problem).toBeNull();
+    expect([...(view.adopted ?? [])].sort()).toEqual(["a", "b"]);
+    expect(Object.keys(view.cached).sort()).toEqual(["a", "b"]);
+    expect(usableTeamSkills(view).map((s) => s.id)).toEqual([`${TEAM_PREFIX}a`, `${TEAM_PREFIX}b`]);
+  });
+
+  it("Use reports a failed download and puts nothing in use", async () => {
+    const core = fakeTeamCore(
+      api([{ status: 200, etag: '"v1"', body: { skills: [meta("a")] } }], (req) =>
+        req.path.startsWith("/api/skills/a") ? { status: 429 } : null,
+      ),
+    );
+    resetTauri(core.handlers);
+    await syncTeam(P);
+    expect(await startUsingTeamSkill(P, "a")).toEqual({ problem: "rate_limited" });
+    expect(core.calls).not.toContain("use");
+    expect(core.state.adopted).toEqual([]);
+  });
+
+  it("Stop using removes the adoption and the cached bundle; the next sync fetches nothing", async () => {
+    const core = fakeTeamCore(listed());
+    resetTauri(core.handlers);
+    await syncTeam(P);
+    await startUsingTeamSkill(P, "a");
+
+    const view = await stopUsingTeamSkill(P, "a");
+    expect(invoke).toHaveBeenCalledWith("skills_team_stop_using", { request: { profile_id: P, id: "a" } });
+    expect(view.adopted).toEqual([]);
+    expect(view.cached).toEqual({});
+    expect(usableTeamSkills(view)).toEqual([]);
+    core.requests.length = 0;
+    await syncTeam(P);
+    expect(core.requests.map((r) => r.path)).toEqual(["/api/skills"]);
+  });
+
+  it("a skill in use takes the newest served version on the next sync, without a new Use", async () => {
+    const newer = meta("a", { updated_at: "2026-11-05T00:00:00Z", description: "Shared again with changes" });
+    const core = fakeTeamCore(
+      api([
+        { status: 200, etag: '"v1"', body: { skills: [meta("a")] } },
+        { status: 200, etag: '"v2"', body: { skills: [newer] } },
+      ]),
+    );
+    resetTauri(core.handlers);
+    await syncTeam(P);
+    await startUsingTeamSkill(P, "a");
+    core.calls.length = 0;
+
+    const { view } = await syncTeam(P);
+    expect(core.calls).not.toContain("use");
+    expect(view.adopted).toEqual(["a"]);
+    expect(view.cached.a).toBe("2026-11-05T00:00:00Z");
+    expect(usableTeamSkills(view)[0].description).toBe("Shared again with changes");
   });
 });
 
@@ -463,8 +597,8 @@ describe("derived state", () => {
     expect(teamLibrary(v).map((m) => m.id)).toEqual(["b", "d", "a", "c"]);
   });
 
-  it("only cached team skills are offered in the picker, with a team: id", () => {
-    const v = view({ skills: [meta("a"), meta("b")], cached: { b: "x" } });
+  it("only cached team skills in use are offered in the picker, with a team: id", () => {
+    const v = view({ skills: [meta("a"), meta("b"), meta("c")], cached: { b: "x", c: "x" }, adopted: ["a", "b"] });
     expect(usableTeamSkills(v).map((s) => s.id)).toEqual([`${TEAM_PREFIX}b`]);
     expect(teamAsSkill(meta("a")).title).toBe("Title a");
   });
@@ -481,6 +615,7 @@ describe("derived state", () => {
     expect(shareStateFor(skill, withRow("approved"))).toMatchObject({ kind: "approved", edited: false });
     expect(shareStateFor(skill, withRow("rejected", "Too vague"))).toEqual({
       kind: "rejected",
+      live: false,
       edited: false,
       reason: "Too vague",
       audience: "org",
@@ -588,14 +723,15 @@ describe("derived state", () => {
     expect(core.requests).toHaveLength(0);
   });
 
-  it("parses the list body and needs only missing or outdated approved bundles", () => {
+  it("parses the list body and needs only missing or outdated bundles of skills in use", () => {
     expect(parseList({ nope: 1 })).toBeNull();
     const parsed = parseList({ skills: [meta("a"), { id: "" }, "x", meta("b")], etag: '"e"' });
     expect(parsed?.skills.map((m) => m.id)).toEqual(["a", "b"]);
     expect(parsed?.etag).toBe('"e"');
     const v = view({
-      skills: [meta("a"), meta("b"), meta("p", { status: "pending" })],
+      skills: [meta("a"), meta("b"), meta("p", { status: "pending" }), meta("n")],
       cached: { a: meta("a").updated_at, b: "old" },
+      adopted: ["a", "b", "p"],
     });
     expect(bundlesToFetch(v).map((m) => m.id)).toEqual(["b"]);
   });
@@ -680,6 +816,7 @@ describe("share with people: the row fields", () => {
     expect(teamLibrary(v).map((m) => m.id)).toEqual(["sk"]);
     expect(shareStateFor(local(), v)).toEqual({
       kind: "approved",
+      live: true,
       edited: false,
       reason: null,
       audience: "people",
@@ -771,7 +908,11 @@ describe("share with people: the members", () => {
     expect(isServed(meta("a", { status: "pending", approved_sha256: "abc" }))).toBe(true);
     expect(isServed(meta("a", { status: "pending" }))).toBe(false);
     expect(isServed(meta("a", { status: "hidden", approved_sha256: "abc" }))).toBe(false);
-    const v = { ...EMPTY_VIEW, skills: [meta("a", { status: "pending", approved_sha256: "abc" }), meta("b", { status: "pending" })] };
+    const v = {
+      ...EMPTY_VIEW,
+      skills: [meta("a", { status: "pending", approved_sha256: "abc" }), meta("b", { status: "pending" })],
+      adopted: ["a", "b"],
+    };
     expect(teamLibrary(v).map((m) => m.id)).toEqual(["a"]);
     expect(bundlesToFetch(v).map((m) => m.id)).toEqual(["a"]);
   });
@@ -852,6 +993,51 @@ describe("bug fix: editing your own team skill", () => {
     expect(result.view.links[created.id]?.remote_id).toBe("sk_brand");
   });
 
+  it("recovers the author's pending revision without replacing the approved cache", async () => {
+    const pending = { ...row, status: "pending", approved_sha256: "old" };
+    const created = local({ instructions: "New text", references: [{ name: "notes.md", content: "Updated" }] });
+    const core = fakeTeamCore(api([{ status: 200, body: { skills: [pending] } }], (req) => {
+      if (req.path.endsWith("?version=approved")) return { status: 200, body: wireSkill(pending, "Old text") };
+      if (!req.path.endsWith("?version=pending")) return null;
+      const body = wireSkill(pending, "New text");
+      body.bundle!.files[1].content = "Updated";
+      return { status: 200, body: { ...body, version: "pending" } };
+    }), () => [created]);
+    core.state.adopted = [row.id];
+    const parse = vi.fn(() => created);
+    const create = vi.fn(() => created);
+    core.state.adopted = [row.id];
+    resetTauri({ ...core.handlers, skills_team_parse_draft: parse, skills_create: create });
+    const { view } = await syncTeam(P);
+    const result = await ownTeamSkillForEdit(P, pending, [], view);
+    expect(result.ok).toBe(true);
+    expect(parse).toHaveBeenCalledWith(expect.objectContaining({
+      skill: expect.objectContaining({ files: [
+        expect.objectContaining({ content: expect.stringContaining("New text") }),
+        { path: "references/notes.md", content: "Updated" },
+      ] }),
+    }));
+    expect(create).toHaveBeenCalledWith({ input: expect.objectContaining({
+      instructions: "New text", references: created.references,
+    }) });
+    expect(core.state.bundles[row.id].instructions).toBe("Old text");
+    expect(core.state.links[created.id].remote_id).toBe(row.id);
+  });
+
+  it.each([
+    [{ status: 404 }, "stale"],
+    [{ status: 200, body: wireSkill(row) }, "invalid"],
+    [{ fail: "offline" }, "offline"],
+  ] as const)("never edits an old copy if the pending revision is unavailable (%s)", async (reply, problem) => {
+    const core = fakeTeamCore(() => reply);
+    const create = vi.fn();
+    resetTauri({ ...core.handlers, skills_create: create });
+    const result = await ownTeamSkillForEdit(P, { ...row, status: "pending" }, [], EMPTY_VIEW);
+    expect(result).toEqual({ ok: false, problem });
+    expect(core.requests[0].path).toBe("/api/skills/sk_brand?version=pending");
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("a bundle that cannot load reports the problem and creates nothing", async () => {
     const core = fakeTeamCore(() => ({ status: 429 }));
     let creates = 0;
@@ -888,6 +1074,11 @@ describe("review fixes", () => {
     expect(publishedRow(parsed, { id: "sk" }, previous, null)).toMatchObject({
       audience: "people",
       recipients: [{ user_id: "u9", name: "Old" }],
+    });
+    // During org review the approved audience is still the previous people.
+    expect(publishedRow(meta("sk", { status: "pending", audience: "people", pending_audience: "org" }),
+      { id: "sk", audience: "people" }, previous, { audience: "org" })).toMatchObject({
+      audience: "people", recipients: previous.recipients,
     });
     // A reply that says it wins.
     expect(

@@ -19,6 +19,17 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n";
 
+// What the assistant is doing between text deltas.
+export interface ChatActivity {
+  conversation_id: number;
+  activity: "searching" | "browsing" | "working" | "generating_image" | "reading_attachment" | null;
+}
+
+export interface TurnActivity {
+  activity: ChatActivity["activity"];
+  attachmentLookup: boolean;
+}
+
 /** Whole seconds between `startedAt` and `now`, never negative. */
 export function elapsedSeconds(startedAt: number, now: number): number {
   return Math.max(0, Math.floor((now - startedAt) / 1000));

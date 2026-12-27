@@ -344,7 +344,9 @@ export function useImageEdit({
       try {
         const ready = await invoke<StagedEditSource>("image_edit_stage", { profileId, path });
         if (genRef.current !== gen) return;
-        const chosen: EditImage = { path: ready.path, label: ready.path === path ? label : ready.name, messageId };
+        const chosen: EditImage = ready.path === path
+          ? { path, label, messageId }
+          : { ...stagedImage(ready), messageId };
         setSession((cur) =>
           cur ? { ...cur, images: addToImages([chosen], cur.images, max).images } : cur,
         );

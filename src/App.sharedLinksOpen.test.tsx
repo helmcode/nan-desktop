@@ -19,7 +19,7 @@ const pdf = vi.hoisted(() => ({ destroy: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
-vi.mock("pdfjs-dist", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: () => ({
     promise: Promise.resolve({
@@ -32,7 +32,7 @@ vi.mock("pdfjs-dist", () => ({
     destroy: pdf.destroy,
   }),
 }));
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.js" }));
 
 import App from "./App";
 import { I18nProvider } from "./i18n";
@@ -90,7 +90,7 @@ function setup(list: unknown): void {
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [
-      { id: "g1", canonical_path: DIR, granted_at: "", profile_id: "helmcode", scope: "folder", mode: "ask" },
+      { id: "g1", canonical_path: DIR, granted_at: "", profile_id: "helmcode", scope: "folder" },
     ],
     tts_stop: () => undefined,
     skills_list: () => [],
@@ -147,7 +147,9 @@ describe("R20-A: the first open of Shared links", () => {
       await openChipSections();
       await openPdfPreview();
       fireEvent.click(screen.getByRole("button", { name: /Menú de la cuenta/ }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Enlaces compartidos" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Ajustes" }));
+      const sections = await screen.findByRole("navigation", { name: "Secciones de ajustes" });
+      fireEvent.click(within(sections).getByRole("button", { name: "Enlaces compartidos" }));
       expect(await screen.findByRole("heading", { name: "Enlaces compartidos", level: 1 })).toBeTruthy();
       await waitFor(() =>
         expect(invokedWith("artifacts_request")).toContainEqual({ profileId: "helmcode", method: "GET", path: "/api/artifacts" }),

@@ -4,11 +4,25 @@
 // form (name, what it is for, instructions) plus optional reference files;
 // the user never sees the generated SKILL.md or its frontmatter.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import "./skills.css";
+import { ScopePicker, ScopeLabel, useScopeStrings, type SkillScope } from "./ScopePicker";
 import { useEscape } from "../escapeLayers";
 import { useI18n, useT, type Strings } from "../i18n";
 import { Markdown } from "../Markdown";
 import { IconArrowLeft, IconBolt, IconFile, IconPencil, IconPlus, IconTrash, IconX } from "../icons";
+import { stopUsingTeamSkill, type ImportSource, type InstallSource } from "./api";
+import { useProjectLibrary } from "../projects/ProjectProvider";
+import { ExportSkillButton } from "./ExportSkillButton";
+import { InstallPreview } from "./InstallPreview";
+import { useInstallDraft } from "./useInstallDraft";
+import { useInstallStrings } from "./installStrings";
+import { isTeamConnected, withTeamConnected } from "./connected";
+import { ConnectedSwitch } from "./ConnectedSwitch";
+import { SkillFiles } from "./SkillFiles";
+import { UnreadableSkills } from "./UnreadableSkills";
+import { useArmedDelete } from "./useArmedDelete";
+import { useUnreadableSkills } from "./useUnreadableSkills";
 import {
   REFERENCE_ACCEPT,
   addReferenceFiles,
@@ -18,6 +32,7 @@ import {
   deleteSkill,
   draftFromSkill,
   emptyDraft,
+  folderErrorText,
   resolvedTitle,
   skillErrorText,
   updateSkill,
@@ -25,11 +40,15 @@ import {
   type SkillDraft,
 } from "./skills";
 import {
+  startUsingTeamSkill,
   fetchPeople,
   filterPeople,
   peopleComplete,
+  isAdopted,
   isBundleCached,
+  scopedTeamView,
   loadTeamSkill,
+  problemForError,
   MAX_RECIPIENTS,
   MAX_SHARED_TITLE_CHARS,
   ownTeamSkillForEdit,
@@ -50,6 +69,7 @@ import {
 
 /** The team side of the view (Helmcode only; `null` hides all of it). */
 export type TeamProps = {
+  activeProjectId?: string | null;
   profileId: string;
   /** The org's `skills_sharing` flag: share is enabled only with it, shown
    *  disabled (with the reason) when it is off, and absent while unknown. */
@@ -57,14 +77,18 @@ export type TeamProps = {
   state: TeamState;
   onState: (state: TeamState) => void;
   onRetry: () => void;
-  /** Turn a team skill on in the chat (its bundle is cached first). */
+  /** Turn a team skill on in the chat (it is put in use and its bundle
+   *  cached first). */
   onUse: (meta: TeamMeta) => void;
   /** The session-expired flow. */
   onSignIn: () => void;
 };
 
 export type SkillsViewProps = {
+  projectReview?: ReactNode;
   skills: Skill[];
+  activeProjectId?: string | null;
+  onProjectInstalled?: (skill: Skill, projectId: string) => void;
   /** The skills could not be listed. */
   loadError: boolean;
   /** The open form (null shows the list). Owned by the shell so "Save as
@@ -72,6 +96,8 @@ export type SkillsViewProps = {
   form: SkillFormDraft | null;
   onFormChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
+  /** A skill changed outside the form (files added or removed). */
+  onUpdated: (skill: Skill) => void;
   onDeleted: (id: string) => void;
   onUse: (skill: Skill) => void;
   onBack: () => void;
@@ -95,7 +121,11 @@ const PEOPLE_SEARCH_DELAY_MS = 250;
  * but no summary arrived (the chat's start was copied instead). `proposed`:
  * the model called save_chat_as_skill without the user asking for it.
  */
-export type SkillFormDraft = SkillDraft & { origin?: "fallback" | "proposed" };
+export type SkillFormDraft = SkillDraft & {
+  origin?: "fallback" | "proposed";
+  /** The linked copy received a suffix to preserve an existing local skill. */
+  linkedCopyTitle?: string;
+};
 
 /** The review hint above a form opened from a chat. */
 export function reviewHintFor(
@@ -117,11 +147,15 @@ function draftHasContent(form: SkillDraft): boolean {
 }
 
 export function SkillsView({
+  projectReview,
   skills,
+  activeProjectId,
+  onProjectInstalled,
   loadError,
   form,
   onFormChange,
   onSaved,
+  onUpdated,
   onDeleted,
   onUse,
   onBack,
@@ -129,15 +163,21 @@ export function SkillsView({
 }: SkillsViewProps) {
   const t = useT();
   const s = t.skills;
+  const install = useInstallDraft(form);
+  const strings = useInstallStrings();
+  const library = useProjectLibrary();
   const [tab, setTab] = useState<Tab>("mine");
-  const [armedId, setArmedId] = useState<string | null>(null);
+  const projectKey = useProjectLibrary()?.key;
+  const armedDelete = useArmedDelete();
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
+  const [importing, setImporting] = useState<ImportSource | "default" | null>(null);
   const [sharing, setSharing] = useState<{ skill: Skill; mode: ShareMode; state: ShareState } | null>(null);
   const showTabs = !form && team !== null;
   const activeTab: Tab = showTabs ? tab : "mine";
   const formOpen = form !== null;
   const formFilled = form !== null && draftHasContent(form);
+  const { unreadable, refresh: refreshUnreadable } = useUnreadableSkills(skills);
 
   // Round 14 (C2): Esc closes the form before it reaches the Settings surface,
   // which would otherwise exit Settings. Captured, so it runs before the
@@ -146,18 +186,14 @@ export function SkillsView({
   // button closes it -- and an Escape that cancels an IME composition is not a
   // dismissal at all. Round 14 review (F2): only the innermost open surface
   // consumes the key (see escapeLayers).
-  useEscape(formOpen, (e) => {
+  useEscape(formOpen && !install.draft, (e) => {
     // Consumed either way, so the Settings surface behind the form stays put.
     e.preventDefault();
     if (!formFilled) onFormChange(null);
   });
 
   const remove = async (skill: Skill): Promise<void> => {
-    if (armedId !== skill.id) {
-      setArmedId(skill.id);
-      return;
-    }
-    setArmedId(null);
+    if (!armedDelete.confirm(skill.id)) return;
     try {
       await deleteSkill(skill.id);
       setListError("");
@@ -172,6 +208,48 @@ export function SkillsView({
     setNotice("");
   };
 
+  const runImport = async (source: ImportSource | { source: "default"; name: string }): Promise<void> => {
+    if (importing) return;
+    const request = typeof source === "string" ? { source } : source;
+    setImporting(request.source);
+    setListError("");
+    setNotice("");
+    try {
+      await install.prepare(request);
+    } catch (err) {
+      setListError(folderErrorText(t, err));
+    } finally {
+      setImporting(null);
+    }
+  };
+
+  if (install.draft) {
+    const update = install.draft.source === "default"
+      ? skills.find(skill => skill.name === install.draft?.name)
+      : undefined;
+    return <section className="settings skills-view" aria-labelledby="skills-title">
+      <header className="settings-header">
+        <h1 id="skills-title">{strings.review}</h1>
+      </header>
+      <div className="settings-body">
+        <InstallPreview key={install.draft.draft_id} draft={install.draft}
+          activeProjectId={update ? null : activeProjectId} initialConnected={update?.connected}
+          onCancel={install.cancel} onInstalled={(saved, projectId) => {
+            if (!install.finish()) return;
+            if (projectId !== null) {
+              onProjectInstalled?.(saved, projectId);
+              onFormChange(null);
+              const title = library?.projects?.find(project => project.id === projectId)?.title;
+              setNotice(strings.installed(saved.title, title ?? s.title));
+            } else {
+              onSaved(saved);
+              if (!form) setNotice(s.imported(saved.title));
+            }
+          }} />
+      </div>
+    </section>;
+  }
+
   return (
     <section className="settings skills-view" aria-labelledby="skills-title">
       <header className="settings-header">
@@ -181,6 +259,7 @@ export function SkillsView({
         </button>
         <h1 id="skills-title">{form ? (form.id ? s.formEditTitle : s.formNewTitle) : s.title}</h1>
         {!form && <p className="section-lede">{activeTab === "team" ? s.team.intro : s.intro}</p>}
+        {form && <p className="skill-hint">{team?.sharing ? s.team.draftHint : s.privateCopy}</p>}
         {showTabs && (
           <div className="skills-tabs" role="tablist" aria-label={s.team.tabsLabel}>
             {(["mine", "team"] as const).map((key) => (
@@ -210,9 +289,9 @@ export function SkillsView({
           </p>
         )}
         {form ? (
-          <SkillForm form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} />
+          <SkillForm onPrepare={install.prepare} form={form} skills={skills} onChange={onFormChange} onSaved={onSaved} onUpdated={onUpdated} />
         ) : activeTab === "team" && team ? (
-          <TeamPanel
+          <TeamPanel key={projectKey}
             team={team}
             skills={skills}
             onUseTeam={team.onUse}
@@ -221,13 +300,15 @@ export function SkillsView({
               setTab("mine");
               setNotice(s.team.duplicated(created.title));
             }}
-            onEditOwn={(skill, created) => {
+            onEditOwn={(skill, created, originalTitle) => {
               // A new linked copy joins the list first; then its form opens
               // (both land in the same render, so the form wins).
               if (created) onSaved(skill);
               setTab("mine");
               setNotice("");
-              onFormChange(draftFromSkill(skill));
+              const draft: SkillFormDraft = draftFromSkill(skill);
+              if (created && skill.title !== cleanTitle(originalTitle)) draft.linkedCopyTitle = skill.title;
+              onFormChange(draft);
             }}
           />
         ) : (
@@ -242,6 +323,8 @@ export function SkillsView({
                 {listError}
               </p>
             )}
+            {projectReview}
+            <UnreadableSkills skills={unreadable} onDeleted={refreshUnreadable} />
             {skills.length === 0 ? (
               <div className="skills-empty">
                 <IconBolt size={28} />
@@ -251,10 +334,15 @@ export function SkillsView({
                   <IconPlus size={16} />
                   {s.create}
                 </button>
+                <ImportButtons importing={importing} onImport={runImport} />
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onFormChange({ ...emptyDraft(), ...s.weeklyExample })}>
+                  {s.tryExample}
+                </button>
               </div>
             ) : (
               <>
                 <div className="skills-toolbar">
+                  <ImportButtons importing={importing} onImport={runImport} />
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onFormChange(emptyDraft())}>
                     <IconPlus size={16} />
                     {s.newSkill}
@@ -265,10 +353,17 @@ export function SkillsView({
                     {s.team.shareOff}
                   </p>
                 )}
+                {team?.sharing && team.state.problem && (
+                  <p className="skill-hint" role="status">{s.team.visibilityUnknown}</p>
+                )}
                 <ul className="grant-list skills-list" aria-label={s.title}>
                   {skills.map((skill) => {
-                    const armed = armedId === skill.id;
-                    const state: ShareState | null = team?.sharing ? shareStateFor(skill, team.state.view) : null;
+                    const armed = armedDelete.isArmed(skill.id);
+                    // A record that could not move into a folder is read-only:
+                    // no Edit, no Share, no Connected switch.
+                    const readOnly = Boolean(skill.migration_failed);
+                    const state: ShareState | null =
+                      team?.sharing && !readOnly ? shareStateFor(skill, team.state.view) : null;
                     const canShare = state !== null && state.kind === "local";
                     const canReshare = state !== null && state.kind !== "local" && state.edited;
                     // People sharing needs no review: who can see it changes
@@ -277,7 +372,7 @@ export function SkillsView({
                       state !== null && state.kind === "approved" && state.audience === "people" && !state.edited;
                     // Round 15 (F3): on Helmcode the action is always visible;
                     // with the org flag off it is disabled and says why.
-                    const shareOff = team !== null && team.sharing === false;
+                    const shareOff = team !== null && team.sharing === false && !readOnly;
                     return (
                       <li key={skill.id} className="grant-card skill-card">
                         <div className="skill-text">
@@ -289,14 +384,28 @@ export function SkillsView({
                           {state && state.kind !== "local" && state.kind !== "pending" && state.reason && (
                             <p className="skill-share-note">{s.team.rejectReason(state.reason)}</p>
                           )}
-                          {state && state.kind !== "local" && state.audience === "people" && state.recipients.length > 0 && (
+                          {!team && <p className="skill-share-note">{s.privateCopy}</p>}
+                          {state && !team?.state.problem && <ShareVersion state={state} />}
+                          {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
+                          {readOnly && <p className="skill-share-note">{s.migrationFailed}</p>}
+                          {skill.default_update && (
                             <p className="skill-share-note">
-                              {state.kind === "pending" && state.pendingAudience === "org"
-                                ? s.team.pendingOrgFromPeople(state.recipients.length)
-                                : s.team.sharedWithNames(state.recipients.map(recipientLabel).join(", "))}
+                              {strings.updateHint}{" "}
+                              <button type="button" className="btn btn-ghost btn-sm" disabled={importing !== null}
+                                aria-label={strings.reviewLabel(skill.title)}
+                                onClick={() => void runImport({ source: "default", name: skill.name })}>
+                                {strings.reviewUpdate}
+                              </button>
                             </p>
                           )}
-                          {canReshare && <p className="skill-share-note">{s.team.editedNote}</p>}
+                          {!readOnly && (
+                            <ConnectedSwitch
+                              id={skill.id}
+                              title={skill.title}
+                              connected={skill.connected !== false}
+                              onChanged={(connected) => onUpdated({ ...skill, connected })}
+                            />
+                          )}
                         </div>
                         <div className="grant-actions">
                           <button
@@ -307,6 +416,7 @@ export function SkillsView({
                           >
                             {s.use}
                           </button>
+                          {!readOnly && <ExportSkillButton skill={skill} project={null} />}
                           {(canShare || canReshare) && (
                             <button
                               type="button"
@@ -345,21 +455,32 @@ export function SkillsView({
                               {s.team.share}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label={s.editLabel(skill.title)}
-                            onClick={() => onFormChange(draftFromSkill(skill))}
-                          >
-                            <IconPencil size={14} />
-                            {s.edit}
-                          </button>
+                          {readOnly ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.duplicateLabel(skill.title)}
+                              onClick={() => onFormChange({ ...draftFromSkill(skill), id: null })}
+                            >
+                              {s.duplicateAsNew}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={s.editLabel(skill.title)}
+                              onClick={() => onFormChange(draftFromSkill(skill))}
+                            >
+                              <IconPencil size={14} />
+                              {s.edit}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={`btn btn-sm ${armed ? "btn-danger" : "btn-ghost"}`}
                             aria-label={armed ? s.deleteArmedLabel(skill.title) : s.deleteLabel(skill.title)}
                             onClick={() => void remove(skill)}
-                            onBlur={() => armed && setArmedId(null)}
+                            onBlur={() => armed && armedDelete.disarm()}
                           >
                             {armed ? s.deleteArmed : <IconTrash size={14} />}
                           </button>
@@ -418,6 +539,27 @@ function personDetail(person: Person): string {
   return name && person.email && name.toLowerCase() !== person.email.toLowerCase() ? person.email : "";
 }
 
+function TeamSharingDeclined() {
+  const s = useT().skills.team;
+  return <span className="skill-badge skill-badge-rejected">{s.teamSharingDeclined}</span>;
+}
+
+// The badge describes the latest submission. Its audience can still
+// have access to an older approved version while that change is pending.
+function ShareVersion({ state }: { state: ShareState }) {
+  const { skills } = useT();
+  const s = skills.team;
+  let note: string;
+  if (state.kind === "local") note = skills.privateCopy;
+  else if (!state.live) note = state.kind === "pending" ? s.notLive : s.unavailable;
+  else if (state.audience === "people") {
+    if (!state.recipients.length) note = s.peopleLive;
+    else if (state.kind === "pending" && state.pendingAudience === "org") note = s.pendingOrgFromPeople(state.recipients.length);
+    else note = s.sharedWithNames(state.recipients.map(recipientLabel).join(", "));
+  } else note = state.kind === "approved" && !state.edited ? s.live : s.previousLive;
+  return <p className="skill-share-note">{note}</p>;
+}
+
 function ShareBadge({ state }: { state: ShareState }) {
   const s = useT().skills.team;
   const label =
@@ -426,21 +568,24 @@ function ShareBadge({ state }: { state: ShareState }) {
       : state.kind === "pending"
         ? s.statusPending
         : state.kind === "approved"
-          ? s.statusApproved
+          ? (state.edited ? s.statusEdited : s.statusApproved)
           : state.kind === "rejected"
             ? s.statusRejected
             : s.statusHidden;
-  // Round 17 (S3): a share still awaiting an admin says so, with the why in
-  // a tooltip (and in the badge's text for assistive tech). The next sync
-  // that brings the row approved or rejected replaces it.
+  // Only the request to reach the whole team was declined. Existing
+  // recipients keep their access to the previously approved version.
+  if ((state.kind === "rejected" || (state.kind === "approved" && state.reason)) && state.audience === "people") {
+    return <TeamSharingDeclined />;
+  }
   if (state.kind === "approved" && state.audience === "people") {
     return <span className="skill-badge skill-badge-approved">{s.statusSharedWith(state.recipients.length)}</span>;
   }
   if (state.kind === "pending") {
+    const hint = state.live ? s.pendingVersionHint : s.pendingHint;
     return (
-      <span className="skill-badge skill-badge-pending" title={s.pendingHint} data-testid="share-pending">
+      <span className="skill-badge skill-badge-pending" title={hint} data-testid="share-pending">
         {label}
-        <span className="visually-hidden">. {s.pendingHint}</span>
+        <span className="visually-hidden">. {hint}</span>
       </span>
     );
   }
@@ -968,14 +1113,22 @@ function TeamPanel({
   onDuplicated: (created: Skill) => void;
   /** Bug fix: open the author's own team skill in the form (`created`: a
    *  new linked local copy was made for it). */
-  onEditOwn: (skill: Skill, created: boolean) => void;
+  onEditOwn: (skill: Skill, created: boolean, originalTitle: string) => void;
 }) {
   const { t, locale } = useI18n();
   const s = t.skills.team;
   const [viewing, setViewing] = useState<{ meta: TeamMeta; skill: TeamSkill } | null>(null);
   const [problem, setProblem] = useState<TeamProblem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [duplicateError, setDuplicateError] = useState("");
+  const libraryProjects = useProjectLibrary()?.projects;
+  const projects = libraryProjects ?? [];
+  const labels = useScopeStrings();
+  const active = team.activeProjectId ?? null;
+  const [editingScope, setEditingScope] = useState<{ id: string; activate: boolean } | null>(null);
+  const restoreScopeFocus = useRef<typeof editingScope>(null);
+  const [unavailableId, setUnavailableId] = useState<string | null>(null);
   const library = teamLibrary(team.state.view);
   const syncProblem = team.state.problem;
 
@@ -993,17 +1146,23 @@ function TeamPanel({
     setBusyId(meta.id);
     setProblem(null);
     setDuplicateError("");
-    const result = await loadTeamSkill(team.profileId, meta.id);
-    setBusyId(null);
-    if ("problem" in result) {
-      setProblem(result.problem);
+    try {
+      const result = await loadTeamSkill(team.profileId, meta.id);
+      if ("problem" in result) {
+        setProblem(result.problem);
+        return null;
+      }
+      const { view } = team.state;
+      if (isAdopted(view, meta.id) && !(meta.id in view.cached)) {
+        team.onState({ ...team.state, view: { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } } });
+      }
+      return result.skill;
+    } catch (err) {
+      setProblem(problemForError(err));
       return null;
+    } finally {
+      setBusyId(null);
     }
-    const { view } = team.state;
-    if (!(meta.id in view.cached)) {
-      team.onState({ ...team.state, view: { ...view, cached: { ...view.cached, [meta.id]: meta.updated_at } } });
-    }
-    return result.skill;
   };
 
   const open = async (meta: TeamMeta): Promise<void> => {
@@ -1011,8 +1170,73 @@ function TeamPanel({
     if (skill) setViewing({ meta, skill });
   };
 
+  const closeScope = () => {
+    restoreScopeFocus.current = editingScope;
+    setEditingScope(null);
+  };
+
+  const focusAction = (id: string, activate: boolean) => (node: HTMLButtonElement | null) => {
+    const target = restoreScopeFocus.current;
+    if (node && target?.id === id && target.activate === activate) {
+      restoreScopeFocus.current = null;
+      node.focus();
+    }
+  };
+
+  const startUsing = async (meta: TeamMeta, ids: SkillScope, activate: boolean): Promise<void> => {
+    setBusyId(meta.id);
+    setDownloadingId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    try {
+      const result = await startUsingTeamSkill(team.profileId, meta.id, ids);
+      if ("problem" in result) {
+        setProblem(result.problem);
+        return;
+      }
+      closeScope();
+      team.onState({ ...team.state, view: result.view });
+      if (activate && (ids === null || (active && ids.includes(active)))) onUseTeam(meta);
+      else if (activate) setUnavailableId(meta.id);
+    } catch (err) {
+      setProblem(problemForError(err));
+    } finally {
+      setBusyId(null);
+      setDownloadingId(null);
+    }
+  };
+
   const use = async (meta: TeamMeta): Promise<void> => {
-    if (await load(meta)) onUseTeam(meta);
+    setUnavailableId(null);
+    if (isAdopted(scopedTeamView(team.state.view, active), meta.id)) {
+      setDownloadingId(meta.id);
+      try {
+        if (await load(meta)) onUseTeam(meta);
+      } catch (err) {
+        setProblem(problemForError(err));
+      } finally {
+        setDownloadingId(null);
+      }
+    } else if (!libraryProjects || projects.length || isAdopted(team.state.view, meta.id)) {
+      setEditingScope({ id: meta.id, activate: true });
+    } else {
+      await startUsing(meta, null, true);
+    }
+  };
+
+  const stopUsing = async (meta: TeamMeta): Promise<void> => {
+    setBusyId(meta.id);
+    setProblem(null);
+    setDuplicateError("");
+    try {
+      const view = await stopUsingTeamSkill(team.profileId, meta.id);
+      closeScope();
+      team.onState({ ...team.state, view });
+    } catch (err) {
+      setProblem(problemForError(err));
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const editOwn = async (meta: TeamMeta): Promise<void> => {
@@ -1027,7 +1251,7 @@ function TeamPanel({
       return;
     }
     if (result.view !== team.state.view) team.onState({ ...team.state, view: result.view });
-    onEditOwn(result.skill, result.created);
+    onEditOwn(result.skill, result.created, meta.title);
   };
 
   const duplicate = async (meta: TeamMeta): Promise<void> => {
@@ -1055,17 +1279,58 @@ function TeamPanel({
     );
   }
 
+  const scope = (meta: TeamMeta) => {
+    const saved = team.state.view.project_ids?.[meta.id] ?? null;
+    const adopted = isAdopted(team.state.view, meta.id);
+    if (editingScope?.id !== meta.id) return adopted ? <>
+      <ScopeLabel ids={saved} projects={projects} />
+      {unavailableId === meta.id && saved && (!active || !saved.includes(active)) &&
+        <p role="status" className="skill-hint">{labels.elsewhere}</p>}
+    </> : null;
+    const initial = adopted ? saved : active && projects.some(p => p.id === active) ? [active] : null;
+    return <ScopePicker key={meta.id} projects={projects} initial={initial} multiple
+      allowStop={adopted && saved !== null} busy={busyId === meta.id}
+      onCancel={closeScope} onSave={ids => {
+        setUnavailableId(null);
+        if (ids?.length === 0) void stopUsing(meta);
+        else if (adopted && saved && ids && saved.length === ids.length && saved.every(id => ids.includes(id))) {
+          closeScope();
+          if (editingScope.activate) setUnavailableId(meta.id);
+        } else void startUsing(meta, ids, editingScope.activate);
+      }}>
+      {!libraryProjects && <p className="skill-hint">{labels.projectsUnavailable}</p>}
+    </ScopePicker>;
+  };
+
   const actions = (meta: TeamMeta) => (
     <>
       <button
         type="button"
         className="btn btn-primary btn-sm"
         aria-label={s.useLabel(meta.title)}
+        aria-busy={downloadingId === meta.id}
         disabled={busyId === meta.id}
+        ref={focusAction(meta.id, true)}
         onClick={() => void use(meta)}
       >
-        {s.use}
+        {downloadingId === meta.id ? s.downloading : s.use}
       </button>
+      {isAdopted(team.state.view, meta.id) && <>
+        <button type="button" className="btn btn-ghost btn-sm" aria-label={labels.editLabel(meta.title)}
+          ref={focusAction(meta.id, false)} disabled={busyId === meta.id}
+          onClick={() => setEditingScope({ id: meta.id, activate: false })}>
+          {labels.edit}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={s.stopUsingLabel(meta.title)}
+          disabled={busyId === meta.id}
+          onClick={() => void stopUsing(meta)}
+        >
+          {s.stopUsing}
+        </button>
+      </>}
       {/* The author edits their own skill (its files too) and shares the
           new version to the same row; anyone else duplicates it. */}
       {meta.mine ? (
@@ -1133,7 +1398,8 @@ function TeamPanel({
           </>
         )}
         {problems}
-        <div className="grant-actions">{actions(meta)}</div>
+        {scope(meta)}
+        {editingScope?.id !== meta.id && <div className="grant-actions">{actions(meta)}</div>}
       </article>
     );
   }
@@ -1157,14 +1423,18 @@ function TeamPanel({
         <ul className="grant-list skills-list" aria-label={s.tabTeam}>
           {library.map((meta) => {
             const date = formatDate(meta.updated_at, locale);
-            // Approved but not cached yet: the round that fetches the bundle
-            // has not finished, so the skill is not usable in the chat yet.
-            const preparing = !isBundleCached(team.state.view, meta);
+            // In use but its current version is not cached yet: the round
+            // that fetches the bundle has not finished.
+            const inUse = isAdopted(team.state.view, meta.id);
+            const preparing = inUse && !isBundleCached(team.state.view, meta);
             return (
               <li key={meta.id} className="grant-card skill-card">
                 <div className="skill-text">
                   <p className="skill-title">
                     {meta.title}
+                    {meta.mine && meta.audience === "people" && (meta.status === "rejected" || meta.reject_reason) && (
+                      <TeamSharingDeclined />
+                    )}
                     {meta.featured && (
                       <>
                         {" "}
@@ -1186,8 +1456,19 @@ function TeamPanel({
                     {provenanceFor(s, meta)}
                     {date && ` · ${s.updated(date)}`}
                   </p>
+                  {scope(meta)}
+                  {inUse && !preparing && editingScope?.id !== meta.id && (
+                    <ConnectedSwitch
+                      id={`team:${meta.id}`}
+                      title={meta.title}
+                      connected={isTeamConnected(team.state.view, meta.id)}
+                      onChanged={(on) =>
+                        team.onState({ ...team.state, view: withTeamConnected(team.state.view, meta.id, on) })
+                      }
+                    />
+                  )}
                 </div>
-                <div className="grant-actions">
+                {editingScope?.id !== meta.id && <div className="grant-actions">
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -1198,7 +1479,7 @@ function TeamPanel({
                     {s.view}
                   </button>
                   {actions(meta)}
-                </div>
+                </div>}
               </li>
             );
           })}
@@ -1210,27 +1491,66 @@ function TeamPanel({
 
 // ------------------------------------------------------------- the form --
 
+/** "Import folder" and "Import zip": the core opens the native dialog. */
+/** "Import folder" and "Import zip". While an import runs both say they
+ *  are busy and ignore clicks, and the one pressed reads "Importing…". */
+function ImportButtons({
+  importing,
+  onImport,
+}: {
+  importing: ImportSource | "default" | null;
+  onImport: (source: ImportSource) => Promise<void>;
+}) {
+  const s = useT().skills;
+  const strings = useInstallStrings();
+  const sources: Array<{ source: ImportSource; label: string }> = [
+    { source: "folder", label: s.importFolder },
+    { source: "zip", label: strings.archive },
+  ];
+  return (
+    <>
+      {sources.map(({ source, label }) => (
+        <button
+          key={source}
+          type="button"
+          className="btn btn-ghost btn-sm"
+          aria-label={label}
+          aria-busy={importing !== null}
+          onClick={() => void onImport(source)}
+        >
+          {importing === source ? s.importing : label}
+        </button>
+      ))}
+    </>
+  );
+}
+
 function SkillForm({
   form,
+  onPrepare,
   skills,
   onChange,
   onSaved,
+  onUpdated,
 }: {
   form: SkillFormDraft;
-  /** Every local skill: a new one with a taken title shows its suffixed name. */
+  onPrepare: (source: InstallSource) => Promise<void>;
   skills: Skill[];
   onChange: (form: SkillFormDraft | null) => void;
   onSaved: (skill: Skill) => void;
+  onUpdated: (skill: Skill) => void;
 }) {
   const t = useT();
   const s = t.skills;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const labels = useInstallStrings();
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   const set = (patch: Partial<SkillFormDraft>): void => onChange({ ...form, ...patch });
-  // Round 15 (F2): only NEW skills are suffixed; an edit keeps its title.
+  // The destination is chosen during review. A global collision is only a hint.
   const resolved = form.id ? "" : resolvedTitle(form.title, skills);
+  const current = form.id ? skills.find((skill) => skill.id === form.id) : undefined;
   const renamed = resolved !== "" && resolved !== cleanTitle(form.title);
 
   const attach = async (list: FileList | null): Promise<void> => {
@@ -1257,8 +1577,8 @@ function SkillForm({
     setSaving(true);
     setError("");
     try {
-      const saved = form.id ? await updateSkill(form.id, input) : await createSkill(input);
-      onSaved(saved);
+      if (form.id) onSaved(await updateSkill(form.id, input));
+      else await onPrepare({ source: "form", input });
     } catch (err) {
       setError(skillErrorText(t, err));
     } finally {
@@ -1274,6 +1594,9 @@ function SkillForm({
         void save();
       }}
     >
+      {form.linkedCopyTitle && (
+        <p className="skills-notice" role="status">{s.team.linkedCopy(form.linkedCopyTitle)}</p>
+      )}
       {form.fromChat && (
         <p className="skill-review-hint" role="note">
           {reviewHintFor(s, form)}
@@ -1295,7 +1618,7 @@ function SkillForm({
           role=status would announce it on every keystroke. */}
       {renamed && (
         <span className="skill-hint" id="skill-name-resolved">
-          {s.nameTaken(resolved)}
+          {labels.duplicate}
         </span>
       )}
       <label className="skill-field">
@@ -1366,6 +1689,7 @@ function SkillForm({
           />
         </div>
       </div>
+      {current && <SkillFiles skill={current} onUpdated={onUpdated} />}
 
       {error && (
         <p className="inline-error" role="alert">
@@ -1377,7 +1701,7 @@ function SkillForm({
           {s.cancel}
         </button>
         <button type="submit" className="btn btn-primary" disabled={saving}>
-          {saving ? s.saving : s.save}
+          {saving ? s.saving : form.id ? s.save : labels.review}
         </button>
       </div>
     </form>

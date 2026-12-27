@@ -22,9 +22,10 @@ export function chatErrorLabel(t: Strings, kind: string): string {
   return t.chatErrors[kind] ?? t.app.genericError;
 }
 
-/// Image errors: on this surface 429 means the monthly allowance is used up;
+/// Image errors: temporary throttling and the monthly limit have different copy;
 /// tenant-specific kinds (not_available, forbidden) get an actionable line.
 export function imageErrorLabel(t: Strings, kind: string): string {
+  if (kind === "busy") return t.chatErrors.rate_limited;
   return t.imageErrors[kind] ?? chatErrorLabel(t, kind);
 }
 
@@ -92,10 +93,4 @@ export function hostOf(url: string): string {
   } catch {
     return url;
   }
-}
-
-/// The avatar initial for an account name ("Comunidad NaN" -> "C").
-export function accountInitial(name: string): string {
-  const first = Array.from(name.trim())[0];
-  return first ? first.toLocaleUpperCase() : "?";
 }

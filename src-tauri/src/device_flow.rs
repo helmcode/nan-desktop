@@ -340,7 +340,10 @@ pub fn device_logout(app: AppHandle, profile_id: String) -> Result<(), String> {
     stop_realm_tasks(&app);
     let mut store = profile::load_or_seed(&dir)?;
     store.clear_active_profile();
-    profile::save(&dir, &store)
+    profile::save(&dir, &store)?;
+    // Connector sessions follow the active realm, which is now none.
+    crate::connectors::sync_in_background(&app);
+    Ok(())
 }
 
 /// Every vault account a sign-out of `profile_id` deletes: the bound user's
@@ -362,12 +365,21 @@ pub fn logout_accounts(root: &std::path::Path, profile_id: &str) -> Vec<String> 
 /// temp namespace): a realm switch must not leak a reply, an approval card
 /// or a temp file into the next user's window.
 fn stop_realm_tasks(app: &AppHandle) {
+    // Children first: it closes the registry, so no wake-up turn starts
+    // after the streams are aborted.
+    crate::subagents::abort_all(app);
     crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();
+    app.state::<crate::skills::install::drafts::Registry>()
+        .clear();
     // The previous user's sandboxed site previews go with their realm.
     app.state::<crate::site_preview::SiteRegistry>().clear();
+    // Connector call results kept for MCP App views go with it too.
+    if let Some(results) = app.try_state::<crate::connectors::apps::Results>() {
+        results.clear();
+    }
     // The assistant's browser closes and forgets its site approvals.
     crate::browser::reset_for_realm_switch(app);
     // A previous user's rejected session must not park the next user's
@@ -425,7 +437,8 @@ pub fn bind_and_store(
 }
 
 /// [`bind_and_store`] against the running app: stops the previous realm's
-/// tasks first, then binds and stores.
+/// tasks first, then binds and stores, then reopens subagents for the realm
+/// active after it, also when the bind failed.
 fn store_credentials(
     app: &AppHandle,
     profile_id: &str,
@@ -434,9 +447,25 @@ fn store_credentials(
     session_token: &str,
 ) -> Result<bool, ErrorKind> {
     stop_realm_tasks(app);
+    let stored = bind_realm(app, profile_id, identity, api_key, session_token);
+    crate::subagents::open_realm(app);
+    stored
+}
+
+/// The bind and store steps of [`store_credentials`].
+fn bind_realm(
+    app: &AppHandle,
+    profile_id: &str,
+    identity: &crate::realm::Identity,
+    api_key: &str,
+    session_token: &str,
+) -> Result<bool, ErrorKind> {
     let root = app.path().app_data_dir().map_err(|_| ErrorKind::Protocol)?;
     let vault = crate::credentials::store().map_err(credential_error)?;
-    bind_and_store(&root, vault, profile_id, identity, api_key, session_token)
+    let fresh = bind_and_store(&root, vault, profile_id, identity, api_key, session_token)?;
+    // Connector sessions follow the active realm, which is now this user's.
+    crate::connectors::sync_in_background(app);
+    Ok(fresh)
 }
 
 /// Credential-storage failures are local device failures, not server errors.
@@ -1077,7 +1106,6 @@ mod tests {
                 granted_at: "t".into(),
                 profile_id: "nan".into(),
                 scope: grants::GrantScope::Folder,
-                mode: grants::ApprovalMode::Ask,
             });
             grants::save(root, &tools).unwrap();
             vault

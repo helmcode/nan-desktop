@@ -108,6 +108,11 @@ describe("the final deliverable wins over intermediates (round 15/F5)", () => {
     expect(lastProducedTarget([rewritten])).toEqual({ kind: "file", ref: "/u/p/scrape.py" });
   });
 
+  it("D2: a single file the assistant showed (show_files) opens like a single written file", () => {
+    const reply = row(2, "assistant", { content: "Listo.", artifacts: [file("/u/p/existing-report.pdf")] });
+    expect(lastProducedTarget([row(1, "user"), reply])).toEqual({ kind: "file", ref: "/u/p/existing-report.pdf" });
+  });
+
   it("D2: with two or more files a script is scratch again and a real file wins", () => {
     const reply = row(2, "assistant", {
       content: "Done.",
@@ -378,5 +383,43 @@ describe("tool-declared deliverables win over name heuristics (round 17/S1)", ()
       kind: "file",
       ref: `${W}/shot.png`,
     });
+  });
+});
+
+describe("compiled website selection", () => {
+  const built = "C:\\work\\kit\\launch.html";
+  const fragments = ["kit-head.html", "kit-body.html", "build.py"];
+  const turn = (content: string, paths: string[]) => [
+    row(1, "user", { content }),
+    row(2, "assistant", { content: paths.join(" "), artifacts: paths.map(path => ({ kind: "file", path })) }),
+  ];
+  it("chooses the compiled HTML when a command built it and the assistant listed the fragments", () => {
+    expect(lastProducedTarget(turn("Construye una página (artifact)", [built, ...fragments]), [
+      { path: built, role: "byproduct", kind: null },
+    ])).toEqual({ kind: "file", ref: built });
+  });
+  it("does not show an incomplete head or body when a website build was interrupted", () => {
+    expect(lastProducedTarget(turn("Build a website", fragments))).toBeNull();
+  });
+  it("keeps the preview closed when an interrupted website produces only a head fragment", () => {
+    expect(lastProducedTarget([
+      row(1, "user", { content: "Build a website" }),
+      row(2, "assistant", { partial: true, content: "", artifacts: [{ kind: "file", path: "/w/site kit-head.html" }] }),
+    ])).toBeNull();
+  });
+  it("prefers the assembled page if a download was also built during the turn", () => {
+    expect(lastProducedTarget(turn("Haz un artifact con un PDF para descargar", [built, "sheet.pdf", ...fragments]), [
+      { path: "sheet.pdf", role: "deliverable", kind: "document" },
+      { path: built, role: "byproduct", kind: null },
+    ])).toEqual({ kind: "file", ref: built });
+  });
+  it("still opens a spreadsheet made from a web page", () => {
+    expect(lastProducedTarget(turn("Convert this website to Excel", [built, "report.xlsx"])))
+      .toEqual({ kind: "file", ref: "report.xlsx" });
+  });
+  it("preserves the requested PDF if the source HTML was also produced", () => {
+    expect(lastProducedTarget(turn("Convierte esta web a PDF", [built, "final.pdf"]), [
+      { path: "final.pdf", role: "deliverable", kind: "document" },
+    ])).toEqual({ kind: "file", ref: "final.pdf" });
   });
 });

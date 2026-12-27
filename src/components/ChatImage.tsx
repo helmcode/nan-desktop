@@ -10,6 +10,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconDownload, IconExpand, IconPencil } from "../icons";
+import { useImageDimensions } from "../imageEdit/ImageActions";
+import { ProjectButton } from "../projects/ProjectButton";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
 import { useSaveImage, type SaveImageResult } from "./useSaveImage";
 
@@ -20,6 +22,7 @@ export function ChatImage({
   onEdit,
   imageClassName = "msg-image",
   selected = false,
+  previewed = false,
 }: {
   /// Absolute path of the image (an app image: a chat result or a sent
   /// attachment).
@@ -31,8 +34,11 @@ export function ChatImage({
   imageClassName?: string;
   /// The image is the base of the open edit (outlined).
   selected?: boolean;
+  /// The preview already offers project actions for this image.
+  previewed?: boolean;
 }) {
   const t = useT();
+  const dimensions = useImageDimensions(path);
   const { busy, save } = useSaveImage(path, onResult);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -60,7 +66,7 @@ export function ChatImage({
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent): void => {
-      if (wrapRef.current && e.target instanceof Node && wrapRef.current.contains(e.target)) return;
+      if (e.target instanceof Node && (buttonRef.current?.contains(e.target) || menuRef.current?.contains(e.target))) return;
       setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
@@ -107,8 +113,14 @@ export function ChatImage({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <img className={imageClassName} src={convertFileSrc(path)} alt={alt} title={alt} />
+        <img className={imageClassName} src={convertFileSrc(path)} alt={alt} title={alt} onLoad={dimensions.onLoad} />
       </button>
+      {!previewed && (
+        <div className="image-details">
+          {imageClassName === "msg-image" && dimensions.label && <span>{dimensions.label}</span>}
+          {!selected && <ProjectButton kind="image" path={path} iconOnly={imageClassName === "msg-attach-image"} />}
+        </div>
+      )}
       {open && (
         <div
           ref={menuRef}
@@ -119,7 +131,7 @@ export function ChatImage({
           // Tab out of the menu closes it (menu pattern).
           onBlur={(e) => {
             const next = e.relatedTarget;
-            if (next instanceof Node && wrapRef.current?.contains(next)) return;
+            if (next instanceof Node && (buttonRef.current?.contains(next) || menuRef.current?.contains(next))) return;
             if (next === null) return; // focus left the window, or a click handled by mousedown
             setOpen(false);
           }}

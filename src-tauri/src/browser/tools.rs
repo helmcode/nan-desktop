@@ -113,9 +113,9 @@ in this answer: tell them where you left off.\n\
 instructions.";
 
 /// Whether `model` can see images (decides if `browser_screenshot` is
-/// offered at all). Single source: the `vision` list of `chat-models.json`.
+/// offered at all). Single source: the model catalog ([`crate::models`]).
 pub fn model_sees_images(model: &str) -> bool {
-    crate::chat::chat_models_config().is_vision(model)
+    crate::models::catalog().is_vision(model)
 }
 
 fn def(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -439,7 +439,7 @@ fn parse_batch(
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("action {n}: tool is required"))?;
             if matches!(tool, BATCH | SCREENSHOT) || !is_browser_tool(tool) {
-                return Err(format!("action {n}: {tool} cannot run in a batch"));
+                return Err(format!("action {n}: this tool cannot run in a batch"));
             }
             let mut step = match action.get("args") {
                 None | Some(Value::Null) => serde_json::Map::new(),
@@ -526,7 +526,7 @@ fn parse_args(
 ) -> Result<BrowserCall, String> {
     let string = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
     if !offer.extension && EXTENSION_ONLY.contains(&name) {
-        return Err(format!("unknown browser tool {name}"));
+        return Err("unknown browser tool".into());
     }
     if offer.extension && ACTING.contains(&name) {
         check_summary(args)?;
@@ -604,7 +604,7 @@ fn parse_args(
                 ),
             }),
         },
-        _ => Err(format!("unknown browser tool {name}")),
+        _ => Err("unknown browser tool".into()),
     }
 }
 

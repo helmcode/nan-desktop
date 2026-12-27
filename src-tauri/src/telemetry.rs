@@ -192,12 +192,16 @@ pub fn sanitize_os_version(raw: &str) -> String {
 /// Any other name the model invents is reported as `unknown`.
 pub const TOOL_NAMES: &[&str] = &[
     crate::web_search::TOOL_NAME,
+    crate::context::read_output::TOOL_NAME,
     crate::images::TOOL_NAME,
     crate::tools::save_skill::TOOL_NAME,
+    crate::skills::load_tool::TOOL_NAME,
     crate::tools::website::TOOL_NAME,
     crate::video::tool::CREATE,
     crate::video::tool::EDIT,
     crate::tools::share_artifact::TOOL_NAME,
+    crate::tools::show_files::TOOL_NAME,
+    crate::compaction::read_attachment::TOOL_NAME,
     "list_files",
     "read_file",
     "write_file",
@@ -217,6 +221,7 @@ pub const TOOL_NAMES: &[&str] = &[
     crate::browser::tools::CONSOLE,
     crate::browser::tools::BATCH,
     crate::browser::tools::NETWORK,
+    crate::subagents::TOOL_NAME,
 ];
 
 /// The registry name for `name`, or `unknown`.
@@ -237,10 +242,7 @@ pub fn model_id(raw: &str) -> String {
     let shaped = matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
         && raw.len() <= 64
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
-    let known = crate::chat::chat_models_config()
-        .models
-        .iter()
-        .any(|model| model == raw);
+    let known = crate::models::catalog().contains(raw);
     if shaped && known {
         raw.to_string()
     } else {
@@ -341,6 +343,24 @@ fn spec(name: &'static str, props: Value) -> EventSpec {
     EventSpec { name, props }
 }
 
+pub fn context_request(tokens: u64, window: Option<u64>) -> EventSpec {
+    let used = u128::from(tokens) * 100;
+    let bucket = match window.filter(|&n| n > 0).map(u128::from) {
+        None => "unknown",
+        Some(w) if used < 50 * w => "lt50",
+        Some(w) if used < 65 * w => "50_65",
+        Some(w) if used < 80 * w => "65_80",
+        Some(w) if used <= 100 * w => "80_100",
+        Some(_) => "gt100",
+    };
+    spec("context_request", json!({"bucket":bucket}))
+}
+
+pub fn context_overflow(recovered: bool) -> EventSpec {
+    let stage = if recovered { "recovered" } else { "received" };
+    spec("context_overflow", json!({"stage":stage}))
+}
+
 /// `app_start {}`.
 pub fn app_start() -> EventSpec {
     spec("app_start", Value::Object(Map::new()))
@@ -390,9 +410,48 @@ pub fn turn_end(summary: &TurnSummary) -> EventSpec {
             "error_kind": summary.error_kind.as_ref().map(kind_str),
             "rounds": summary.rounds,
             "tool_calls": summary.tool_calls,
+            "truncated_outputs": summary.truncated_outputs,
+            "masked_batches": summary.masked_batches,
             "duration_ms": summary.duration_ms,
             "model": model_id(&summary.model),
             "continued": summary.continued,
+        }),
+    )
+}
+
+/// The fixed values of `subagent_run`'s `agent` and `status`.
+const SUBAGENT_AGENTS: &[&str] = &["explore", "general", "verifier"];
+const SUBAGENT_STATUSES: &[&str] = &["completed", "error", "cancelled", "interrupted"];
+
+/// `value` when it is one of `allowed`, else `unknown`.
+fn fixed(value: &str, allowed: &[&'static str]) -> &'static str {
+    allowed
+        .iter()
+        .find(|known| **known == value)
+        .copied()
+        .unwrap_or("unknown")
+}
+
+/// `subagent_run`: one settled subagent run. The agent and status come
+/// from fixed sets and the model goes through [`model_id`]; never the
+/// task, the prompt or the result.
+pub fn subagent_run(
+    agent: &str,
+    status: &str,
+    model: &str,
+    rounds: usize,
+    tool_calls: usize,
+    duration_ms: u64,
+) -> EventSpec {
+    spec(
+        "subagent_run",
+        serde_json::json!({
+            "agent": fixed(agent, SUBAGENT_AGENTS),
+            "status": fixed(status, SUBAGENT_STATUSES),
+            "model": model_id(model),
+            "rounds": rounds,
+            "tool_calls": tool_calls,
+            "duration_ms": duration_ms,
         }),
     )
 }
@@ -521,16 +580,28 @@ pub fn crash_renderer(name: &str) -> EventSpec {
 pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "app_start" => &[],
+        "context_request" => &["bucket"],
+        "context_overflow" => &["stage"],
         "turn_end" => &[
             "reason",
             "error_kind",
             "rounds",
             "tool_calls",
+            "truncated_outputs",
+            "masked_batches",
             "duration_ms",
             "model",
             "continued",
         ],
         "tool_call" => &["tool", "outcome", "duration_ms"],
+        "subagent_run" => &[
+            "agent",
+            "status",
+            "model",
+            "rounds",
+            "tool_calls",
+            "duration_ms",
+        ],
         "error_shown" => &["surface", "kind"],
         "crash" => &["source", "location"],
         "attachment_added" => &["kind", "count"],
@@ -1753,6 +1824,8 @@ mod tests {
             error_kind: Some(crate::chat::ErrorKind::RateLimited),
             rounds: 60,
             tool_calls: 59,
+            truncated_outputs: 8,
+            masked_batches: 2,
             duration_ms: 123_456,
             model: model.into(),
             continued: true,
@@ -1832,6 +1905,12 @@ mod tests {
         ] {
             out.push(attachment_added(kind, 3));
         }
+        for n in [49, 50, 65, 80, 101] {
+            out.push(context_request(n, Some(100)));
+        }
+        out.push(context_request(1, None));
+        out.push(context_overflow(false));
+        out.push(context_overflow(true));
         out.push(vision_routed("glm5.3", "glm5.3-flash"));
         out.push(vision_routed("made-up", "glm5.3-flash"));
         out.push(update_install("0.2.19", "0.2.20"));
@@ -1839,6 +1918,12 @@ mod tests {
         out.push(update_not_applied("0.2.19", "0.2.20", "0.2.19"));
         // Anything outside the version grammar is reported as `unknown`.
         out.push(update_install("0.2.19\n/Users/x", ""));
+        for agent in ["explore", "general", "verifier", "made_up"] {
+            for status in ["completed", "error", "cancelled", "interrupted", "running"] {
+                out.push(subagent_run(agent, status, "glm5.3", 4, 7, 9_000));
+            }
+        }
+        out.push(subagent_run("explore", "completed", "made-up", 0, 0, 0));
         out
     }
 
@@ -1846,6 +1931,11 @@ mod tests {
     fn allowed(name: &str, key: &str, value: &Value) -> bool {
         let s = value.as_str();
         match (name, key) {
+            ("context_request", "bucket") => matches!(
+                s,
+                Some("lt50" | "50_65" | "65_80" | "80_100" | "gt100" | "unknown")
+            ),
+            ("context_overflow", "stage") => matches!(s, Some("received" | "recovered")),
             ("turn_end", "reason") => matches!(
                 s,
                 Some(
@@ -1859,7 +1949,10 @@ mod tests {
                 )
             ),
             ("turn_end", "error_kind") => value.is_null() || s.is_some_and(valid_name),
-            ("turn_end", "rounds" | "tool_calls" | "duration_ms")
+            (
+                "turn_end",
+                "rounds" | "tool_calls" | "duration_ms" | "truncated_outputs" | "masked_batches",
+            )
             | ("tool_call", "duration_ms") => value.is_u64(),
             ("turn_end", "model") => s.is_some_and(|m| model_id(m) == m),
             ("turn_end", "continued") => value.is_boolean(),
@@ -1881,6 +1974,15 @@ mod tests {
                 s.is_some_and(|v| v == "unknown" || valid_app_version(v))
             }
             ("update_applied", "seconds") => value.is_u64(),
+            ("subagent_run", "agent") => {
+                matches!(s, Some("explore" | "general" | "verifier" | "unknown"))
+            }
+            ("subagent_run", "status") => matches!(
+                s,
+                Some("completed" | "error" | "cancelled" | "interrupted" | "unknown")
+            ),
+            ("subagent_run", "model") => s.is_some_and(|m| model_id(m) == m),
+            ("subagent_run", "rounds" | "tool_calls" | "duration_ms") => value.is_u64(),
             ("crash", "location") => s.is_some_and(|l| {
                 l.len() <= MAX_PROP_STRING_CHARS
                     && l.chars().all(|c| {
@@ -1896,10 +1998,43 @@ mod tests {
     }
 
     #[test]
+    fn context_telemetry_contains_only_counts_and_a_registered_name() {
+        let event = turn_end(&summary("glm5.3"));
+        assert_eq!(event.props["truncated_outputs"], 8);
+        assert_eq!(event.props["masked_batches"], 2);
+        assert_eq!(event.props.len(), 9);
+        assert_eq!(tool_name("read_tool_output"), "read_tool_output");
+        assert_eq!(tool_name("out_1"), "unknown");
+    }
+
+    #[test]
     fn every_browser_tool_is_a_known_tool_name() {
         for name in crate::browser::tools::TOOL_NAMES {
             assert_eq!(tool_name(name), *name);
         }
+    }
+
+    #[test]
+    fn context_events_only_carry_ranges_and_outcomes() {
+        for (n, want) in [
+            (499, "lt50"),
+            (500, "50_65"),
+            (649, "50_65"),
+            (650, "65_80"),
+            (799, "65_80"),
+            (800, "80_100"),
+            (1000, "80_100"),
+            (1001, "gt100"),
+        ] {
+            assert_eq!(context_request(n, Some(1000)).props["bucket"], want);
+        }
+        assert_eq!(context_request(9, None).props["bucket"], "unknown");
+        assert_eq!(
+            context_request(u64::MAX, Some(u64::MAX)).props["bucket"],
+            "80_100"
+        );
+        assert_eq!(context_overflow(false).props["stage"], "received");
+        assert_eq!(context_overflow(true).props["stage"], "recovered");
     }
 
     #[test]
@@ -1910,6 +2045,8 @@ mod tests {
             names,
             HashSet::from([
                 "app_start",
+                "context_request",
+                "context_overflow",
                 "turn_end",
                 "tool_call",
                 "error_shown",
@@ -1919,6 +2056,7 @@ mod tests {
                 "update_install",
                 "update_applied",
                 "update_not_applied",
+                "subagent_run",
             ])
         );
         for event in &events {

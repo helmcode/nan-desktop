@@ -72,12 +72,23 @@ fn windows_tree_kill_args(pid: u32) -> [String; 4] {
 // Commands running for a conversation (Stop ends them)
 // ---------------------------------------------------------------------------
 
-/// Commands running right now, by conversation: `(conversation_id, pid)`.
-static RUNNING: Mutex<Vec<(i64, u32)>> = Mutex::new(Vec::new());
+/// Who started a command inside a conversation: its chat turn, or one
+/// subagent run (by run id). Stopping one owner leaves the others running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    Turn,
+    Run(i64),
+}
+
+/// Commands running right now: `(conversation_id, owner, pid)`.
+static RUNNING: Mutex<Vec<(i64, Owner, u32)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// The conversation whose tool action this thread is executing.
     static SCOPE: Cell<Option<i64>> = const { Cell::new(None) };
+    /// Who that tool action belongs to (the turn unless a subagent run
+    /// entered its own [`OwnerScope`]).
+    static OWNER: Cell<Owner> = const { Cell::new(Owner::Turn) };
 }
 
 /// While alive, commands spawned on this thread belong to
@@ -96,15 +107,32 @@ impl Drop for ConversationScope {
     }
 }
 
-/// Registration of one running command; dropping it unregisters.
-pub struct RunningCommand(Option<(i64, u32)>);
+/// While alive, commands spawned on this thread belong to `owner` within
+/// their conversation. Restores the previous owner.
+pub struct OwnerScope(Owner);
 
-/// Register `pid` under this thread's conversation scope (no scope: not
-/// registered, nothing can stop it but its timeout).
+impl OwnerScope {
+    pub fn enter(owner: Owner) -> Self {
+        Self(OWNER.with(|current| current.replace(owner)))
+    }
+}
+
+impl Drop for OwnerScope {
+    fn drop(&mut self) {
+        OWNER.with(|current| current.set(self.0));
+    }
+}
+
+/// Registration of one running command; dropping it unregisters.
+pub struct RunningCommand(Option<(i64, Owner, u32)>);
+
+/// Register `pid` under this thread's conversation scope and owner (no
+/// scope: not registered, nothing can stop it but its timeout).
 pub fn register_running(pid: u32) -> RunningCommand {
+    let owner = OWNER.with(Cell::get);
     let entry = SCOPE
         .with(Cell::get)
-        .map(|conversation_id| (conversation_id, pid));
+        .map(|conversation_id| (conversation_id, owner, pid));
     if let Some(entry) = entry
         && let Ok(mut running) = RUNNING.lock()
     {
@@ -128,22 +156,33 @@ impl Drop for RunningCommand {
 /// the registry through it).
 #[cfg(test)]
 pub fn running_for(conversation_id: i64) -> Vec<u32> {
+    running_matching(|conversation, _| conversation == conversation_id)
+}
+
+/// The pids of the commands one owner runs in a conversation.
+#[cfg(test)]
+pub fn running_for_owner(conversation_id: i64, owner: Owner) -> Vec<u32> {
+    running_matching(|conversation, who| conversation == conversation_id && who == owner)
+}
+
+#[cfg(test)]
+fn running_matching(matches: impl Fn(i64, Owner) -> bool) -> Vec<u32> {
     RUNNING
         .lock()
         .map(|running| {
             running
                 .iter()
-                .filter(|(conversation, _)| *conversation == conversation_id)
-                .map(|(_, pid)| *pid)
+                .filter(|(conversation, owner, _)| matches(*conversation, *owner))
+                .map(|(_, _, pid)| *pid)
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// Stop: end the process tree of every command running for the
-/// conversation (the waiting `run_command` then returns at once instead of
-/// running on, invisibly, until its timeout). Returns how many were ended.
-pub fn stop_conversation_commands(conversation_id: i64) -> usize {
+/// End the process tree of every registered command `matches` selects
+/// (the waiting `run_command` then returns at once instead of running on,
+/// invisibly, until its timeout). Returns how many were ended.
+fn stop_matching(matches: impl Fn(i64, Owner) -> bool) -> usize {
     // Killed while holding the registry lock: a command still registered
     // has not finished `run_captured` (its guard unregisters under this
     // same lock), which narrows the window for signalling a reused pid.
@@ -151,9 +190,9 @@ pub fn stop_conversation_commands(conversation_id: i64) -> usize {
         return 0;
     };
     let mut ended = 0;
-    for (_, pid) in running
+    for (_, _, pid) in running
         .iter()
-        .filter(|(conversation, _)| *conversation == conversation_id)
+        .filter(|(conversation, owner, _)| matches(*conversation, *owner))
     {
         kill_tree(*pid);
         ended += 1;
@@ -161,9 +200,22 @@ pub fn stop_conversation_commands(conversation_id: i64) -> usize {
     ended
 }
 
-/// Ends the commands running for a conversation when dropped while armed:
-/// held by the chat stream task, so an aborted task (Stop, a new send, a
-/// realm switch) does not leave its command running until the timeout.
+/// Stop on a conversation (and a realm switch): end every command running
+/// for it, the turn's and every subagent run's.
+pub fn stop_conversation_commands(conversation_id: i64) -> usize {
+    stop_matching(|conversation, _| conversation == conversation_id)
+}
+
+/// End only the commands `owner` runs in the conversation: a superseded or
+/// aborted turn ends the turn's, a stopped subagent run ends its own.
+pub fn stop_owner_commands(conversation_id: i64, owner: Owner) -> usize {
+    stop_matching(|conversation, who| conversation == conversation_id && who == owner)
+}
+
+/// Ends the commands the conversation's turn is running when dropped
+/// while armed: held by the chat stream task, so an aborted task (Stop, a
+/// new send, a realm switch) does not leave its command running until the
+/// timeout. Subagent runs' commands are not the turn's and keep running.
 pub struct StopCommandsOnDrop {
     conversation_id: i64,
     armed: bool,
@@ -186,7 +238,7 @@ impl StopCommandsOnDrop {
 impl Drop for StopCommandsOnDrop {
     fn drop(&mut self) {
         if self.armed {
-            stop_conversation_commands(self.conversation_id);
+            stop_owner_commands(self.conversation_id, Owner::Turn);
         }
     }
 }
@@ -260,6 +312,100 @@ mod tests {
         let _scope = ConversationScope::enter(Some(903));
         drop(register_running(FAKE[3]));
         assert!(running_for(903).is_empty());
+    }
+
+    #[test]
+    fn running_commands_are_tracked_per_owner() {
+        // Fake pids above i32::MAX (see the test above).
+        const FAKE: [u32; 4] = [4_000_000_021, 4_000_000_022, 4_000_000_023, 4_000_000_024];
+        let _scope = ConversationScope::enter(Some(911));
+        let turn = register_running(FAKE[0]);
+        let (first, second) = {
+            let _owner = OwnerScope::enter(Owner::Run(1));
+            let first = register_running(FAKE[1]);
+            let _owner = OwnerScope::enter(Owner::Run(2));
+            (first, register_running(FAKE[2]))
+        };
+        assert_eq!(running_for_owner(911, Owner::Turn), vec![FAKE[0]]);
+        assert_eq!(running_for_owner(911, Owner::Run(1)), vec![FAKE[1]]);
+        assert_eq!(running_for_owner(911, Owner::Run(2)), vec![FAKE[2]]);
+        assert_eq!(running_for(911).len(), 3, "the conversation sees all three");
+        let after = register_running(FAKE[3]);
+        assert_eq!(
+            running_for_owner(911, Owner::Turn),
+            vec![FAKE[0], FAKE[3]],
+            "the owner scope ended: back to the turn"
+        );
+        drop((turn, first, second, after));
+        assert!(running_for(911).is_empty());
+    }
+
+    /// A `sleep 60` registered under `owner` in `conversation_id`, on its
+    /// own thread; returns once it is registered. The thread answers
+    /// whether the command exited successfully.
+    #[cfg(unix)]
+    fn spawn_owned(
+        conversation_id: i64,
+        owner: Owner,
+    ) -> Result<std::thread::JoinHandle<Result<bool, String>>, String> {
+        use std::os::unix::process::CommandExt;
+        let runner = std::thread::spawn(move || {
+            let _scope = ConversationScope::enter(Some(conversation_id));
+            let _owner = OwnerScope::enter(owner);
+            let mut child = hidden_command("sh")
+                .args(["-c", "sleep 60"])
+                .process_group(0)
+                .spawn()
+                .map_err(|err| err.to_string())?;
+            let _running = register_running(child.id());
+            child
+                .wait()
+                .map(|status| status.success())
+                .map_err(|err| err.to_string())
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while running_for_owner(conversation_id, owner).is_empty() {
+            if std::time::Instant::now() > deadline {
+                return Err("the command never registered".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(runner)
+    }
+
+    #[cfg(unix)]
+    fn joined(runner: std::thread::JoinHandle<Result<bool, String>>) -> Result<bool, String> {
+        runner
+            .join()
+            .map_err(|_| "the runner panicked".to_string())?
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_owner_stops_only_its_own_commands() -> Result<(), String> {
+        let turn = spawn_owned(5050, Owner::Turn)?;
+        let first = spawn_owned(5050, Owner::Run(1))?;
+        let second = spawn_owned(5050, Owner::Run(2))?;
+
+        // A superseded or aborted turn: only the turn's command ends.
+        drop(StopCommandsOnDrop::new(5050));
+        assert!(!joined(turn)?, "the turn's command was killed");
+        assert_eq!(running_for_owner(5050, Owner::Run(1)).len(), 1);
+        assert_eq!(running_for_owner(5050, Owner::Run(2)).len(), 1);
+
+        // Stop on one run: only that run's command ends.
+        assert_eq!(stop_owner_commands(5050, Owner::Run(1)), 1);
+        assert!(!joined(first)?, "run 1's command was killed");
+        assert_eq!(running_for_owner(5050, Owner::Run(2)).len(), 1);
+        assert!(!second.is_finished(), "run 2's command keeps running");
+
+        // Stop on the conversation: everything left ends.
+        let turn = spawn_owned(5050, Owner::Turn)?;
+        assert_eq!(stop_conversation_commands(5050), 2);
+        assert!(!joined(turn)?);
+        assert!(!joined(second)?);
+        assert!(running_for(5050).is_empty());
+        Ok(())
     }
 
     #[test]

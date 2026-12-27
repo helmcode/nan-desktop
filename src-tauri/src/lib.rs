@@ -14,6 +14,8 @@
 // metadata (never conversation content, files, paths or anything the user
 // writes) goes only to the signed-in profile's own platform API.
 
+// The model ↔ tool rounds loop shared by every run of the model with tools.
+mod agent_loop;
 // Shared artifacts (F1): snapshot upload of a granted file + link list/revoke.
 mod artifacts;
 // Chat attachments: composer files (pick, drop, paste), vision routing.
@@ -23,7 +25,12 @@ mod attachments;
 mod browser;
 mod chat;
 mod chat_store;
+// Older attachments of long conversations: references and read_attachment.
+mod compaction;
 mod conn_test;
+// MCP connectors (issue #99): Settings → Connectors and their sessions.
+mod connectors;
+mod context;
 // Credential vault: one encrypted file, one master key (round 5).
 mod credentials;
 mod device_flow;
@@ -38,25 +45,38 @@ mod images;
 mod links;
 // Conversation memory: account-synced (default) or this-device-only.
 mod memory;
+// Editing a sent user message: replaces it and removes every later message.
+mod message_edit;
+mod message_uuid;
+// The chat-model catalog: allowlist, capabilities and limits of each model.
+mod models;
+// Centralized notifications (NaN only): in-app channel + local images.
+mod notifications;
 // Native host transport to the browser extension (F1): framing, protocol,
 // the app's IPC server and the relay Chrome launches.
 mod native_host;
 // Preview pane backends (S21): granted-file reads + platform page fetch.
 mod preview;
+// The global permission level: when the assistant asks.
+mod permissions;
 // Issue #57: shared artifact links shown with their content in the pane.
 mod artifact_link;
 // Child processes: every spawn hides its console window on Windows.
 mod process;
 mod profile;
+mod projects;
 // R20-D: sandboxed preview of the websites write_website built.
+mod site_download;
 mod site_preview;
 // Per-user data realms (privacy fix): user binding, realm folders, the
 // one-time claim of pre-realm data.
 mod realm;
-// Local skills (T14/S1): store, bundle validation and the context block.
+// Skills: local store, bundle validation, the context block, the team
+// library and the save_chat_as_skill tool.
 mod skills;
-// Shared skills (S4): org library API passthrough + offline team cache.
-mod skills_team;
+use skills::team as skills_team;
+// Subagents: the task tool, child runs, their store and live events.
+mod subagents;
 // Incremental SSE parser shared by the streaming chat surface.
 mod sse;
 mod stt;
@@ -66,7 +86,7 @@ mod telemetry;
 // Tool-call markup leaked into content (DSML): streaming filter + parser
 // that turns it into real tool calls and keeps it out of the UI (S16).
 mod tool_markup;
-// Tools subsystem: folder grants (ask/allow modes) + propose / approve
+// Tools subsystem: folder grants + propose / approve
 // (auto, inline card or native dialog) / execute tool actions.
 mod tools;
 mod tts;
@@ -188,6 +208,7 @@ fn profiles_load(app: AppHandle) -> Result<ProfileOverview, String> {
     let dir = profiles_dir(&app)?;
     let store = profile::load_or_seed(&dir)?;
     purge_legacy_credentials();
+    connectors::sync_in_background(&app);
     store_overview(&store)
 }
 
@@ -284,7 +305,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(device_flow::DeviceLoginState::default())
         .manage(chat::ChatState::default())
+        .manage(subagents::SubagentState::default())
         .manage(attachments::AttachmentsState::default())
+        .manage(skills::install::drafts::Registry::default())
         .manage(image_edit::EditDropState::default())
         .manage(feedback::FeedbackDropState::default())
         .manage(tts::TtsState::default())
@@ -293,6 +316,7 @@ pub fn run() {
         .manage(memory::MemoryState::default())
         .manage(updater::UpdaterState::default())
         .manage(site_preview::SiteRegistry::default())
+        .manage(connectors::apps::Results::default())
         .manage(browser::BrowserState::default())
         .manage(video::UploadsState::default())
         // R20-D: the sandboxed website preview frame. Serves ONLY bytes
@@ -345,16 +369,28 @@ pub fn run() {
             // Browser extension (F1): the local IPC server the native host
             // relay connects to. Background; never fails startup.
             native_host::init(app);
+            connectors::init(app.handle());
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            // The signed-in realm opens: subagent housekeeping (background).
+            subagents::open_realm(app.handle());
+            let main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")
                 .inner_size(1180.0, 780.0)
                 .min_inner_size(820.0, 560.0)
-                .on_navigation(|url| links::navigation_allowed(url.as_str()))
-                .build()?;
+                // Website downloads always require the native save dialog.
+                .on_download(|_, _| false)
+                .on_navigation(|url| links::navigation_allowed(url.as_str()));
+            // macOS: no native title; the page runs to the top edge with the
+            // traffic lights centred in its 52px header (src/titlebar).
+            #[cfg(target_os = "macos")]
+            let main = main
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(18.0, 24.0));
+            main.build()?;
             Ok(())
         })
         // A (re)loaded chat page starts with the edit mode closed: a reload
@@ -403,12 +439,16 @@ pub fn run() {
             device_flow::device_logout,
             chat::chat_send,
             chat::chat_stop,
-            chat::models_list,
+            subagents::subagents_stop,
+            models::models_list,
+            models::models_catalog,
             chat::conversation_list,
             chat::conversation_create,
             chat::conversation_delete,
             chat::conversation_rename,
             chat::messages_list,
+            chat::gallery_list,
+            message_edit::message_edit_check,
             attachments::attachments_pick,
             attachments::attachments_stage_bytes,
             attachments::attachment_read,
@@ -419,19 +459,39 @@ pub fn run() {
             memory::memory_set_mode,
             memory::memory_sync,
             skills::skills_list,
+            skills::scope::skills_project_list,
+            skills::scope::skills_project_approve,
+            skills::skills_unreadable,
             skills::skills_create,
             skills::skills_update,
             skills::skills_delete,
             skills::skills_bundle,
+            skills::install::drafts::chat::skills_chat_candidates,
+            skills::export::skills_export,
+            skills::install::drafts::skills_prepare_install,
+            skills::install::drafts::skills_confirm_install,
+            skills::install::drafts::skills_discard_install,
+            skills::import::skills_add_files,
+            skills::import::skills_remove_file,
+            skills::catalog::skills_set_connected,
             skills_team::skills_team_request,
+            skills_team::skills_team_parse_draft,
             skills_team::skills_team_cache_load,
             skills_team::skills_team_cache_store_list,
             skills_team::skills_team_cache_put,
             skills_team::skills_team_cache_get,
             skills_team::skills_team_cache_clear,
             skills_team::skills_team_link,
+            skills_team::skills_team_use,
+            skills_team::skills_team_forget_project,
+            skills_team::skills_team_stop_using,
             artifacts::artifacts_request,
             artifacts::artifact_share,
+            notifications::notify_unseen,
+            notifications::notify_history,
+            notifications::notify_get,
+            notifications::notify_seen,
+            notifications::notify_click,
             tts::tts_speak,
             tts::tts_stop,
             stt::stt_transcribe,
@@ -448,15 +508,17 @@ pub fn run() {
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
+            projects::projects_bind_folder,
+            projects::projects_resolve_folder,
             tools::tools_grant_revoke,
-            tools::tools_grant_mode_get,
-            tools::tools_grant_set_mode,
             tools::tools_approval_respond,
             tools::tools_settings_get,
             tools::tools_set_run_command_enabled,
-            tools::tools_set_browser_mode,
-            tools::tools_browser_allow_for_session,
+            permissions::commands::permissions_get_level,
+            permissions::commands::permissions_set_level,
+            permissions::commands::permissions_allow_in_chat,
             preview::preview_read_file,
+            site_download::site_download_save,
             preview::preview_release_site,
             preview::preview_reveal_location,
             preview::web_preview_fetch,
@@ -489,8 +551,19 @@ pub fn run() {
             browser::browser_set_language,
             // Browser extension (F1).
             native_host::extension_status,
+            native_host::extension_store_url,
             // Browser extension UX (F5).
-            tools::tools_set_browser_backend
+            tools::tools_set_browser_backend,
+            // MCP connectors (issue #99).
+            connectors::commands::connectors_list,
+            connectors::commands::connectors_save,
+            connectors::commands::connectors_change,
+            connectors::commands::connectors_authorize,
+            connectors::commands::connectors_authorize_cancel,
+            connectors::history::connectors_call_history,
+            connectors::apps::connectors_app_open,
+            connectors::apps::connectors_app_call,
+            connectors::apps::connectors_app_open_link
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -9,10 +9,9 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import { LOCALE_STORAGE_KEY } from "./i18n/locale";
-import { APPROVAL_NATIVE_EVENT, APPROVAL_REQUEST_EVENT, APPROVAL_RESOLVED_EVENT, type ApprovalRequest } from "./core";
+import { APPROVAL_REQUEST_EVENT, APPROVAL_RESOLVED_EVENT, type ApprovalRequest } from "./core";
 import type { ChatMessageRow } from "./types";
 import { FOLDER_SELECTION_STORAGE_KEY } from "./chat/folderSelection";
-import { BROWSER_NUDGE_SHOWN_STORAGE_KEY, NUDGE_SHOWN_STORAGE_KEY } from "./chat/allowNudge";
 import { openChipSections } from "./test/chips";
 
 const PROFILES = {
@@ -56,10 +55,10 @@ function chatHandlers(messages: ChatMessageRow[]) {
         granted_at: "",
         profile_id: "nan",
         scope: "folder",
-        mode: "ask",
       },
     ],
     tools_approval_respond: () => undefined,
+    permissions_get_level: () => "automatic",
     tts_stop: () => undefined,
   };
 }
@@ -216,18 +215,22 @@ describe("chat shell", () => {
     expect(screen.queryByRole("button", { name: "Listen" })).toBeNull();
   });
 
-  it("offers file chips for files inside working folders only (S21)", async () => {
+  it("counts and previews only recorded files, even when the reply mentions other paths", async () => {
     resetTauri(
       chatHandlers([
         row(1, "user", "make a pdf"),
-        row(2, "assistant", "Saved to `/Users/ana/Proyecto/report.pdf`, not /etc/x.pdf"),
+        {
+          ...row(2, "assistant", "Read `/Users/ana/Proyecto/notes.pdf` and skipped /etc/x.pdf"),
+          artifacts: [{ path: "/Users/ana/Proyecto/report.pdf", kind: "file" }],
+        },
       ]),
     );
     renderApp("en");
-    const files = await screen.findByRole("button", { name: /^Files/, expanded: false });
+    const files = await screen.findByRole("button", { name: /^Files\s*1$/, expanded: false });
     expect(screen.queryByRole("button", { name: "Open preview: report.pdf" })).toBeNull();
     fireEvent.click(files);
     expect(await screen.findByRole("button", { name: "Open preview: report.pdf" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open preview: notes.pdf" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open preview: x.pdf" })).toBeNull();
   });
 
@@ -268,9 +271,10 @@ describe("chat shell", () => {
     });
     renderApp("en");
     fireEvent.click(await screen.findByRole("button", { name: /Account menu: NaN Community/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Working folders" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    const sections = await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(sections).getByRole("button", { name: "Working folders" }));
     expect(await screen.findByRole("heading", { name: "Working folders" })).toBeTruthy();
-    expect(screen.getByRole("radiogroup", { name: "Approval mode for Proyecto" })).toBeTruthy();
     expect(screen.getByText("Helmcode Desktop")).toBeTruthy();
   });
 });
@@ -282,11 +286,86 @@ describe("Settings as a surface (round 14, S2)", () => {
     app_info: () => ({ version: "0.2.2" }),
   };
 
-  async function openSettings(menuItem = "Settings"): Promise<HTMLElement> {
+  /// Opens Settings from the account menu (the menu has no per-section
+  /// entries), then the given section from the section list.
+  async function openSettings(section?: string): Promise<HTMLElement> {
     fireEvent.click(await screen.findByRole("button", { name: /Account menu/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: menuItem }));
-    return screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Settings" }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    if (section) fireEvent.click(within(nav).getByRole("button", { name: section }));
+    return nav;
   }
+
+  it("refreshes history and the open chat when Local takes over a pending download", async () => {
+    let cancelDownload!: (changed: boolean) => void;
+    const download = new Promise<boolean>((resolve) => { cancelDownload = resolve; });
+    let migrated = false;
+    const initial = chatHandlers([]);
+    resetTauri({
+      ...initial,
+      ...settingsHandlers,
+      memory_sync: () => download,
+      memory_set_mode: async () => {
+        await download;
+        migrated = true;
+        return { mode: "local", changed: true };
+      },
+      conversation_list: () => migrated
+        ? [{ id: 9, title: "Downloaded chat", updated_at: "", last_message: null }, ...initial.conversation_list()]
+        : initial.conversation_list(),
+      messages_list: () => [row(1, "user", migrated ? "Updated report" : "Original report")],
+    });
+    renderApp("en");
+    await screen.findByText("Original report");
+    expect(invokedWith("memory_sync")).toEqual([{ profileId: "nan" }]);
+    await openSettings("Memory");
+    fireEvent.click(await screen.findByRole("radio", { name: /Only on this device/ }));
+    expect(invokedWith("memory_set_mode")).toEqual([{ profileId: "nan", mode: "local" }]);
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
+    await act(async () => cancelDownload(false));
+    expect(await screen.findByRole("button", { name: "Downloaded chat" })).toBeTruthy();
+    expect(await screen.findByText("Updated report")).toBeTruthy();
+    expect(invokedWith("memory_sync")).toHaveLength(1);
+  });
+
+  it.each([
+    ["success", "New chat", "How can I help?"],
+    ["error", "Notes", "Current notes"],
+    ["success", "Report", "Reopened report"],
+  ])("ignores a late migration %s after navigating to %s", async (result, destination, expected) => {
+    const refresh = Promise.withResolvers<ChatMessageRow[]>();
+    let reportLoads = 0;
+    resetTauri({
+      ...chatHandlers([]),
+      ...settingsHandlers,
+      conversation_list: () => [
+        { id: 7, title: "Report", updated_at: "", last_message: null },
+        { id: 9, title: "Notes", updated_at: "", last_message: null },
+      ],
+      memory_set_mode: () => ({ mode: "local", changed: true }),
+      messages_list: (args) => {
+        if (args?.conversationId === 9) return [{ ...row(2, "user", "Current notes"), conversation_id: 9 }];
+        reportLoads += 1;
+        if (reportLoads === 2) return refresh.promise;
+        return [row(1, "user", reportLoads === 1 ? "Original report" : "Reopened report")];
+      },
+    });
+    renderApp("en");
+    await screen.findByText("Original report");
+    await openSettings("Memory");
+    fireEvent.click(await screen.findByRole("radio", { name: /Only on this device/ }));
+    await waitFor(() => expect(reportLoads).toBe(2));
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
+    if (destination === "Report") fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: destination }));
+    await screen.findByText(expected);
+    await act(async () => {
+      if (result === "error") refresh.reject(new Error("Download failed"));
+      else refresh.resolve([row(1, "user", "Stale report")]);
+    });
+    expect(screen.queryByText("Stale report")).toBeNull();
+    expect(screen.queryByText(expected)).toBeTruthy();
+  });
 
   it("swaps the chat history for the section list and opens the Account section", async () => {
     resetTauri({ ...chatHandlers([row(1, "user", "Keep this chat")]), ...settingsHandlers });
@@ -295,12 +374,14 @@ describe("Settings as a surface (round 14, S2)", () => {
 
     const nav = await openSettings();
     expect(within(nav).getAllByRole("button").map((item) => item.textContent)).toEqual([
+      "Permissions",
       "Account",
       "Working folders",
       "Browser",
       "Memory",
       "Language",
       "Skills",
+      "Connectors",
     ]);
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
     expect(within(nav).getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");
@@ -318,13 +399,14 @@ describe("Settings as a surface (round 14, S2)", () => {
     const { container } = renderApp("en");
     await screen.findByText("Keep this chat");
 
-    const nav = await openSettings("Working folders");
+    const nav = await openSettings();
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
-    expect(current()).toBe("folders");
-    const folders = within(nav).getByRole("button", { name: "Working folders" });
-    expect(folders.getAttribute("aria-current")).toBe("page");
     // The keyboard lands in the section list, on the open section.
-    await waitFor(() => expect(document.activeElement).toBe(folders));
+    await waitFor(() => expect(document.activeElement).toBe(within(nav).getByRole("button", { name: "Account" })));
+    const folders = within(nav).getByRole("button", { name: "Working folders" });
+    fireEvent.click(folders);
+    expect(current()).toBe("folders");
+    expect(folders.getAttribute("aria-current")).toBe("page");
 
     // F5: the browser choice has a section of its own.
     fireEvent.click(within(nav).getByRole("button", { name: "Browser" }));
@@ -358,7 +440,7 @@ describe("Settings as a surface (round 14, S2)", () => {
     fireEvent.change(box, { target: { value: "half written reply" } });
 
     await openSettings();
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Settings" })).getByRole("button", { name: "Back to chat" }));
 
     expect(await screen.findByText("Notes keep")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Notes" }).getAttribute("aria-current")).toBe("page");
@@ -391,10 +473,11 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     update_install: install,
   });
 
-  async function openSettings(menuItem = "Settings"): Promise<void> {
+  async function openSettings(section?: string): Promise<void> {
     fireEvent.click(await screen.findByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: menuItem }));
-    await screen.findByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    if (section) fireEvent.click(within(nav).getByRole("button", { name: section }));
   }
 
   it("B1: Escape closes the account menu and stays in Settings", async () => {
@@ -419,6 +502,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await screen.findByText("hi");
     await openSettings("Working folders");
 
+    fireEvent.click(screen.getByText("Advanced options"));
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -427,7 +511,7 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
   });
 
-  it("R22: the whole-computer dialog offers both modes, ask by default", async () => {
+  it("the whole-computer dialog sends only the profile", async () => {
     resetTauri({
       ...chatHandlers([row(1, "user", "hi")]),
       ...settingsHandlers,
@@ -437,31 +521,17 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     await screen.findByText("hi");
     await openSettings("Working folders");
 
+    fireEvent.click(screen.getByText("Advanced options"));
     fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
-    let dialog = await screen.findByRole("alertdialog");
-    const group = within(dialog).getByRole("radiogroup", { name: "Approval mode for the whole computer" });
-    expect(within(group).getByRole("radio", { name: "Ask every time" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(dialog).queryByText("Covered actions run without asking, including deletes.")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue at my own risk" }));
-    await waitFor(() => expect(invokedWith("tools_grant_computer_wide")).toEqual([{ profileId: "nan", mode: "ask" }]));
-
-    // Allow: the warning tone and the deletes line appear before continuing.
-    fireEvent.click(await screen.findByRole("button", { name: /Give access to the whole computer/ }));
-    dialog = await screen.findByRole("alertdialog");
-    fireEvent.click(within(dialog).getByRole("radio", { name: "Allow without asking" }));
-    expect(within(dialog).getByText("Covered actions run without asking, including deletes.")).toBeTruthy();
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
     expect(
       within(dialog).getByText(
-        "It will not ask: it runs actions directly, including deletes. Folders set to Ask every time keep asking.",
+        "When it asks depends on your permission level. If you accept something by mistake, it could break important files.",
       ),
     ).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Continue at my own risk" }));
-    await waitFor(() =>
-      expect(invokedWith("tools_grant_computer_wide")).toEqual([
-        { profileId: "nan", mode: "ask" },
-        { profileId: "nan", mode: "allow" },
-      ]),
-    );
+    await waitFor(() => expect(invokedWith("tools_grant_computer_wide")).toEqual([{ profileId: "nan" }]));
   });
 
   it("C6: the Account section offers the update and shares the busy state", async () => {
@@ -555,12 +625,12 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Skills" }));
     expect(await screen.findByRole("heading", { name: "Skills", level: 1 })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(within(screen.getByRole("complementary", { name: "Settings sections" })).getByRole("button", { name: "Back to chat" }));
     expect(await screen.findByRole("region", { name: "Image editing" })).toBeTruthy();
   });
 });
 
-describe("folder selection and allow-mode suggestion", () => {
+describe("folder selection", () => {
   const chipLabel = () => screen.getByTitle("Where the assistant can work").textContent;
 
   async function sendMessage(text: string): Promise<void> {
@@ -592,242 +662,6 @@ describe("folder selection and allow-mode suggestion", () => {
     await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
     await sendMessage("read it");
     await waitFor(() => expect(invokedWith("chat_send")[0]?.grantIds).toEqual(["g1"]));
-  });
-
-  it("suggests always allowing a folder after three approvals and switches it in one click", async () => {
-    window.localStorage.setItem(FOLDER_SELECTION_STORAGE_KEY, JSON.stringify({ "7": ["g1"] }));
-    resetTauri({
-      ...chatHandlers([row(1, "user", "Tidy the folder")]),
-      tools_grant_set_mode: () => ({
-        id: "g1",
-        canonical_path: "/Users/ana/Proyecto",
-        granted_at: "",
-        profile_id: "nan",
-        scope: "folder",
-        mode: "allow",
-      }),
-    });
-    renderApp("en");
-    await screen.findByText("Tidy the folder");
-    await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
-    const suggestion = "You are approving many actions in Proyecto. Always allow in this folder?";
-    for (const n of [1, 2, 3]) {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `pa-${n}`, path: `/Users/ana/Proyecto/f${n}.txt` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `pa-${n}`, granted: true });
-      });
-      if (n < 3) expect(screen.queryByText(suggestion)).toBeNull();
-    }
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
-    await waitFor(() => expect(invokedWith("tools_grant_set_mode")).toEqual([{ grantId: "g1", mode: "allow" }]));
-    expect(await screen.findByText("Actions in Proyecto are now always allowed.")).toBeTruthy();
-    // Shown once: remembered for this conversation.
-    expect(JSON.parse(window.localStorage.getItem(NUDGE_SHOWN_STORAGE_KEY) ?? "[]")).toEqual([7]);
-  });
-
-  it("share_artifact answers neither count nor reset (inline or native)", async () => {
-    window.localStorage.setItem(FOLDER_SELECTION_STORAGE_KEY, JSON.stringify({ "7": ["g1"] }));
-    resetTauri(chatHandlers([row(1, "user", "Tidy and share")]));
-    renderApp("en");
-    await screen.findByText("Tidy and share");
-    await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
-    const suggestion = "You are approving many actions in Proyecto. Always allow in this folder?";
-    const folderYes = (n: number) => {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `pf-${n}`, path: `/Users/ana/Proyecto/f${n}.txt` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `pf-${n}`, granted: true });
-      });
-    };
-    const share = {
-      file_name: "informe.pdf",
-      source: "folder",
-      location: "~/Proyecto/informe.pdf",
-      title: "Informe",
-      audience: "public",
-      recipients: [],
-      expires_days: 7,
-      notify: false,
-      risk: "public" as const,
-    };
-    folderYes(1);
-    folderYes(2);
-    // Inline share: a "no" must not reset, a "yes" must not count.
-    for (const [n, granted] of [[1, false], [2, true], [3, true]] as const) {
-      act(() => {
-        emit(
-          APPROVAL_REQUEST_EVENT,
-          approvalPayload({ approval_id: `ps-${n}`, action: "share_artifact", path: "/Users/ana/Proyecto/informe.pdf", share }),
-        );
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `ps-${n}`, granted });
-      });
-    }
-    // Native share decisions (computer-wide) are ignored too.
-    act(() => {
-      emit(APPROVAL_NATIVE_EVENT, { conversation_id: 7, action: "share_artifact", path: "/Users/ana/Proyecto/informe.pdf", granted: false });
-    });
-    expect(screen.queryByText(suggestion)).toBeNull();
-    folderYes(3);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-  });
-
-  it("a denial resets the count", async () => {
-    window.localStorage.setItem(FOLDER_SELECTION_STORAGE_KEY, JSON.stringify({ "7": ["g1"] }));
-    resetTauri(chatHandlers([row(1, "user", "Tidy")]));
-    renderApp("en");
-    await screen.findByText("Tidy");
-    await waitFor(() => expect(chipLabel()).toBe("Proyecto"));
-    const answers = [true, true, false, true, true];
-    answers.forEach((granted, n) => {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `pd-${n}`, path: `/Users/ana/Proyecto/f${n}.txt` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `pd-${n}`, granted });
-      });
-    });
-    await screen.findAllByText(/Allowed: Delete a file/);
-    expect(screen.queryByText(/You are approving many actions/)).toBeNull();
-  });
-});
-
-describe("in-app browser suggestion", () => {
-  const suggestion = "You are approving many permissions while the assistant browses. Should the browser stop asking?";
-
-  // Two new-site cards and one native dialog asked only after browsing.
-  function approveBrowserActions(prefix: string, answers: boolean[]): void {
-    answers.forEach((granted, n) => {
-      if (n === 2) {
-        act(() => {
-          emit(APPROVAL_NATIVE_EVENT, {
-            conversation_id: 7,
-            action: "write_file",
-            path: "/Users/ana/notes.txt",
-            granted,
-            after_browsing: true,
-          });
-        });
-        return;
-      }
-      act(() => {
-        emit(
-          APPROVAL_REQUEST_EVENT,
-          approvalPayload({ approval_id: `${prefix}-${n}`, action: "browser_site", path: `site${n}.example` }),
-        );
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `${prefix}-${n}`, granted });
-      });
-    });
-  }
-
-  it("share_artifact answers neither count nor reset the browser suggestion (inline or native)", async () => {
-    resetTauri(chatHandlers([row(1, "user", "Find flights and share them")]));
-    renderApp("en");
-    await screen.findByText("Find flights and share them");
-    const share = {
-      file_name: "vuelos.html",
-      source: "website",
-      location: "vuelos.html",
-      title: "Vuelos",
-      audience: "public",
-      recipients: [],
-      expires_days: 7,
-      notify: false,
-      risk: "public" as const,
-    };
-    const site = (n: number) => {
-      act(() => {
-        emit(APPROVAL_REQUEST_EVENT, approvalPayload({ approval_id: `bs-${n}`, action: "browser_site", path: `site${n}.example` }));
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `bs-${n}`, granted: true });
-      });
-    };
-    site(1);
-    site(2);
-    // Even flagged as after-browsing, a share is not a browser approval.
-    for (const [n, granted] of [[1, false], [2, true]] as const) {
-      act(() => {
-        emit(
-          APPROVAL_REQUEST_EVENT,
-          approvalPayload({ approval_id: `sh-${n}`, action: "share_artifact", path: "/tmp/vuelos.html", after_browsing: true, share }),
-        );
-      });
-      act(() => {
-        emit(APPROVAL_RESOLVED_EVENT, { approval_id: `sh-${n}`, granted });
-      });
-    }
-    act(() => {
-      emit(APPROVAL_NATIVE_EVENT, {
-        conversation_id: 7,
-        action: "share_artifact",
-        path: "/Users/ana/vuelos.html",
-        granted: false,
-        after_browsing: true,
-      });
-    });
-    expect(screen.queryByText(suggestion)).toBeNull();
-    site(3);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-  });
-
-  it("offers to stop asking after three browser approvals; 'only this session' asks the core", async () => {
-    resetTauri({ ...chatHandlers([row(1, "user", "Find flights")]), tools_browser_allow_for_session: () => undefined });
-    renderApp("en");
-    await screen.findByText("Find flights");
-    approveBrowserActions("pb", [true, true, true]);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Only this session" }));
-    await waitFor(() => expect(invokedWith("tools_browser_allow_for_session")).toHaveLength(1));
-    expect(await screen.findByText("The browser will not ask until you quit the app.")).toBeTruthy();
-    expect(JSON.parse(window.localStorage.getItem(BROWSER_NUDGE_SHOWN_STORAGE_KEY) ?? "[]")).toEqual([7]);
-    expect(JSON.parse(window.localStorage.getItem(NUDGE_SHOWN_STORAGE_KEY) ?? "[]")).toEqual([]);
-  });
-
-  it("'always' stores allow through the core; a declined confirmation drops the card", async () => {
-    resetTauri({ ...chatHandlers([row(1, "user", "Find flights")]), tools_set_browser_mode: () => "allow" });
-    renderApp("en");
-    await screen.findByText("Find flights");
-    approveBrowserActions("pa", [true, true, true]);
-    fireEvent.click(await screen.findByRole("button", { name: "Always allow" }));
-    await waitFor(() => expect(invokedWith("tools_set_browser_mode")).toEqual([{ mode: "allow" }]));
-    expect(await screen.findByText("The browser no longer asks. You can change this in Settings.")).toBeTruthy();
-  });
-
-  it("a declined native confirmation removes the suggestion", async () => {
-    resetTauri({
-      ...chatHandlers([row(1, "user", "Find flights")]),
-      tools_browser_allow_for_session: () => {
-        throw new Error("declined");
-      },
-    });
-    renderApp("en");
-    await screen.findByText("Find flights");
-    approveBrowserActions("pc", [true, true, true]);
-    fireEvent.click(await screen.findByRole("button", { name: "Only this session" }));
-    await waitFor(() => expect(screen.queryByText(suggestion)).toBeNull());
-    expect(screen.queryByText(/The browser will not ask/)).toBeNull();
-  });
-
-  it("a denial resets the count", async () => {
-    resetTauri(chatHandlers([row(1, "user", "Find flights")]));
-    renderApp("en");
-    await screen.findByText("Find flights");
-    // 2 approvals, a denial, then 2 more: never 3 in a row.
-    approveBrowserActions("pd", [true, true]);
-    approveBrowserActions("pe", [false, true, true]);
-    await screen.findAllByText(/site1.example/);
-    expect(screen.queryByText(suggestion)).toBeNull();
-    // One more approval reaches 3 since the denial.
-    approveBrowserActions("pf", [true]);
-    expect(await screen.findByText(suggestion)).toBeTruthy();
   });
 });
 
@@ -1015,18 +849,31 @@ describe("round 17 (S4): the conversation row menu", () => {
     expect(invokedWith("conversation_rename")).toEqual([]);
   });
 
-  it("Delete keeps the destructive two-step confirmation", async () => {
+  it("Delete asks in a dialog; Cancel keeps the chat, Delete removes it", async () => {
     setupRows();
     renderApp("en");
     fireEvent.click(await kebab());
-    fireEvent.click(screen.getByRole("menuitem", { name: 'Delete chat "Report"' }));
+    const item = screen.getByRole("menuitem", { name: 'Delete chat "Report"' });
+    expect(item.textContent).toBe("Delete");
+    fireEvent.click(item);
     expect(invokedWith("conversation_delete")).toEqual([]);
-    const armed = screen.getByRole("menuitem", { name: 'Click again to delete "Report" forever' });
-    expect(armed.textContent).toBe("Delete?");
+    // The menu closes and the confirmation takes over.
+    expect(screen.queryByRole("menu")).toBeNull();
+    screen.getByRole("alertdialog", { name: "Delete chat?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(invokedWith("conversation_delete")).toEqual([]);
+    // Cancel gives focus back to the row's options button.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: 'Options for "Report"' })));
+
+    fireEvent.click(await kebab());
+    fireEvent.click(screen.getByRole("menuitem", { name: 'Delete chat "Report"' }));
+    const dialog = screen.getByRole("alertdialog", { name: "Delete chat?" });
     await act(async () => {
-      fireEvent.click(armed);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     });
     expect(invokedWith("conversation_delete")).toEqual([{ conversationId: 7 }]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     // Round 17 review (U4): focus lands on "New chat", not on <body>.
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "New chat" })));
   });
@@ -1069,12 +916,11 @@ describe("round 17 (S4): the conversation row menu", () => {
     setupRows();
     renderApp("es");
     fireEvent.click(await screen.findByRole("button", { name: "Opciones de «Report»" }));
-    // Round 17 review (U2): "Borrar", like the skills list and v0.2.5.
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Renombrar", "Borrar"]);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Borrar la conversación «Report»" }));
-    expect(screen.getByRole("menuitem", { name: "Pulsa otra vez para borrar «Report» para siempre" }).textContent).toBe(
-      "¿Borrar?",
-    );
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Renombrar", "Eliminar"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Eliminar la conversación «Report»" }));
+    screen.getByRole("alertdialog", { name: "¿Eliminar la conversación?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Opciones de «Report»" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Renombrar" }));
     const input = screen.getByRole("textbox", { name: "Nuevo nombre para «Report»" });
     // Round 17 review (U5): the tooltip reads as a sentence.
@@ -1216,11 +1062,11 @@ describe("round 17 (S5): unread replies are bold in the sidebar", () => {
     await screen.findByText("hola");
     await act(async () => emit("chat://done", { conversation_id: 8 }));
     await waitFor(() => expect(item("Other")?.classList.contains("unread")).toBe(true));
-    // The two-step delete: arm, then confirm.
+    // Delete, then confirm in the dialog.
     fireEvent.click(screen.getByRole("button", { name: 'Options for "Other"' }));
     fireEvent.click(screen.getByRole("menuitem", { name: 'Delete chat "Other"' }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: 'Click again to delete "Other" forever' }));
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
     });
     expect(invokedWith("conversation_delete")).toEqual([{ conversationId: 8 }]);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Other" })).toBeNull());

@@ -1,8 +1,9 @@
 // Round-2 IPC contract with the Rust core, in ONE typed module.
 //
 // Every command name, event name and payload shape introduced in round 2
-// (inline approvals, per-grant approval modes, web preview, local file
-// preview) lives here and mirrors the core exactly:
+// (inline approvals, web preview, local file preview) lives here and
+// mirrors the core exactly (the permission level lives in
+// `src/permissions/api.ts`):
 //   - event payloads are serde structs WITHOUT rename_all, so their fields
 //     are snake_case (src-tauri/src/tools/approvals.rs, src/preview.rs);
 //   - command arguments are Tauri's default camelCase (`approval_id` in
@@ -12,7 +13,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AttachmentKind, BrowserBackend, GrantView } from "./types";
+import type { AttachmentKind, BrowserBackend, GrantView, MemoryMode, MemorySettingsView } from "./types";
+
+export function changeMemoryMode(profileId: string, mode: MemoryMode) {
+  return invoke<MemorySettingsView & { changed: boolean }>("memory_set_mode", { profileId, mode });
+}
 
 // ---------------------------------------------------------------------------
 // Inline approvals (S14) - src-tauri/src/tools/approvals.rs
@@ -56,8 +61,8 @@ export interface ApprovalRequest {
   diff_preview: string | null;
   /// delete_path without a reachable trash: the deletion is permanent.
   permanent: boolean;
-  /// The folder allows this without asking, but the assistant browsed the
-  /// web in this task (in-app browser protection).
+  /// The level would run this without asking, but the assistant read
+  /// outside content (a web page) in this task.
   after_browsing?: boolean;
   expires_in_secs: number;
   /// `share_artifact` only: what the share does (built by the core).
@@ -68,6 +73,8 @@ export interface ApprovalRequest {
   /// Browser cards: the request comes from the user's Chrome (the core
   /// knows the backend), so the card points at a Chrome tab.
   in_chrome?: boolean;
+  /// The card can offer "Allow in this chat".
+  allow_in_chat?: boolean;
 }
 
 /// The share a `share_artifact` card asks about (`ShareAsk` in the core).
@@ -94,25 +101,6 @@ export interface ApprovalResolved {
   granted: boolean;
 }
 
-/// Event the core emits after a NATIVE per-action dialog (computer-wide)
-/// was answered. Informational only (it carries no capability): the chat
-/// counts it for the allow-mode suggestion.
-export const APPROVAL_NATIVE_EVENT = "tools://approval-native";
-
-/// `tools://approval-native` payload (`NativeDecision` in the core).
-export interface NativeDecision {
-  conversation_id: number | null;
-  action: ApprovalAction;
-  path: string | null;
-  granted: boolean;
-  /// Asked only because the assistant browsed the web in this task.
-  after_browsing?: boolean;
-}
-
-export function onNativeDecision(handler: (decision: NativeDecision) => void): Promise<UnlistenFn> {
-  return listen<NativeDecision>(APPROVAL_NATIVE_EVENT, (event) => handler(event.payload));
-}
-
 /// `chat_send` arguments. `grantIds` is the conversation's folder
 /// selection: the core validates its file actions against those grants
 /// only (empty = no folder: the session temp folder is offered instead).
@@ -125,6 +113,7 @@ export type ChatSendArgs = {
   /// the boundary: the core reads the skill from its own store and adds it
   /// to this reply's context. Omitted when no skill is on.
   skillId?: string;
+  projectScope?: { project_id: string; grant_id: string | null };
   /// A "Continue" click on an unfinished turn. The content is a normal
   /// user message; the flag only reaches the core's turn summary.
   continuation?: boolean;
@@ -139,6 +128,9 @@ export type ChatSendArgs = {
   /// this scene"), for the model only: the core validates them and adds a
   /// system note for this reply; they are never stored or shown.
   videoContext?: import("./video/api").VideoAskContext;
+  /// Editing a sent message: the row it replaces and the attachments of it
+  /// that stay. The core removes every later message in the same save.
+  edit?: import("./messageEdit/api").EditPayload;
 };
 
 // ---------------------------------------------------------------------------
@@ -160,9 +152,7 @@ export interface StagedAttachment {
   preview_path: string | null;
 }
 
-/// A file that could not be attached, with the core's reason
-/// (`too_many`, `too_large`, `total_too_large`, `unsupported`,
-/// `unreadable`, `not_allowed`, `protocol`).
+/// A file that could not be attached, with the core's snake_case AttachError code.
 export interface RejectedFile {
   name: string;
   reason: string;
@@ -176,6 +166,8 @@ export interface StageResult {
 export interface AttachmentInput {
   id: string;
   text?: string;
+  truncated?: boolean;
+  pdf_pages?: { count: number; starts: number[] };
 }
 
 /// Files dropped on the window, staged by the core.
@@ -201,8 +193,28 @@ export function discardAttachment(id: string): Promise<void> {
   return invoke("attachment_discard", { id });
 }
 
-export function onAttachmentsDropped(handler: (result: StageResult) => void): Promise<UnlistenFn> {
-  return listen<StageResult>(ATTACHMENTS_DROPPED_EVENT, (event) => handler(event.payload));
+export const setAcceptingAttachments = (accepting: boolean) =>
+  invoke<void>("attachments_set_accepting", { accepting });
+export const setInternalAttachmentDrag = (active: boolean) =>
+  invoke<void>("attachments_internal_drag", { active });
+
+export function onAttachmentDrag(enter: () => void, end: () => void): Promise<UnlistenFn>[] {
+  return [
+    listen<{ paths?: string[] }>("tauri://drag-enter", ({ payload }) => {
+      if (payload?.paths?.length) enter();
+    }),
+    listen("tauri://drag-leave", end),
+    listen("tauri://drag-drop", end),
+  ];
+}
+
+export function onAttachmentDropStarted(handler: (id: string) => void): Promise<UnlistenFn> {
+  return listen<string>("attachments://drop-started", (event) => handler(event.payload));
+}
+
+type DropResult = StageResult & { drop_id: string };
+export function onAttachmentsDropped(handler: (result: DropResult) => void): Promise<UnlistenFn> {
+  return listen<DropResult>(ATTACHMENTS_DROPPED_EVENT, (event) => handler(event.payload));
 }
 
 export function sendChat(args: ChatSendArgs): Promise<void> {
@@ -222,44 +234,8 @@ export function onApprovalResolved(handler: (res: ApprovalResolved) => void): Pr
 }
 
 // ---------------------------------------------------------------------------
-// Per-grant approval mode (S13) - src-tauri/src/tools/mod.rs
+// Browser backend and Chrome extension
 // ---------------------------------------------------------------------------
-
-/// `ApprovalMode` (serde snake_case). `Grant.mode` is part of every grant
-/// in `tools_grant_list`, the whole-computer grant included (R22).
-export type GrantMode = "ask" | "allow";
-
-/// What a stored grant without a known mode means (the core's default):
-/// always the safe `ask`. Also the whole-computer dialog's starting choice.
-export const DEFAULT_GRANT_MODE: GrantMode = "ask";
-
-/// The starting mode for a folder the user is about to add (0.2.16): early
-/// testers found approving every action tiring and prefer to opt in to
-/// asking. The core still confirms `allow` natively after the picker.
-export const NEW_FOLDER_MODE: GrantMode = "allow";
-
-export function normalizeGrantMode(value: unknown): GrantMode {
-  return value === "allow" ? "allow" : "ask";
-}
-
-/// The stored mode of one grant.
-export async function getGrantMode(grantId: string): Promise<GrantMode> {
-  return normalizeGrantMode(await invoke<unknown>("tools_grant_mode_get", { grantId }));
-}
-
-/// Switch a grant's mode. `allow` shows a native confirmation in the core;
-/// when the user declines it the grant comes back UNCHANGED, so callers
-/// must trust the returned grant, not the requested mode.
-export function setGrantMode(grantId: string, mode: GrantMode): Promise<GrantView> {
-  return invoke<GrantView>("tools_grant_set_mode", { grantId, mode });
-}
-
-/// Set the in-app browser permission mode. `allow` shows a native
-/// confirmation in the core and rejects (`declined`) when the user cancels;
-/// `ask` also ends a session allow. Resolves to the stored mode.
-export async function setBrowserMode(mode: GrantMode): Promise<GrantMode> {
-  return normalizeGrantMode(await invoke<unknown>("tools_set_browser_mode", { mode }));
-}
 
 export type { BrowserBackend };
 
@@ -307,16 +283,14 @@ export async function getExtensionStatus(): Promise<ExtensionStatus> {
   return normalizeExtensionStatus(await invoke<unknown>("extension_status"));
 }
 
-/// Let the in-app browser work without asking until the app quits (the
-/// core confirms natively and rejects when the user cancels).
-export function allowBrowserForSession(): Promise<void> {
-  return invoke<void>("tools_browser_allow_for_session");
-}
+// ---------------------------------------------------------------------------
+// Folder grants - src-tauri/src/tools/mod.rs
+// ---------------------------------------------------------------------------
 
-/// Open the native folder picker and grant the chosen folder with `mode`
-/// (the core confirms `allow` natively). Null when the picker was cancelled.
-export function addGrant(profileId: string, mode: GrantMode = DEFAULT_GRANT_MODE): Promise<GrantView | null> {
-  return invoke<GrantView | null>("tools_grant_add", { profileId, mode });
+/// Open the native folder picker and grant the chosen folder. Null when
+/// the picker was cancelled.
+export function addGrant(profileId: string): Promise<GrantView | null> {
+  return invoke<GrantView | null>("tools_grant_add", { profileId });
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +444,7 @@ export function rejectionKind(err: unknown): string | null {
 
 /// True when a native confirmation was cancelled by the user (`declined`):
 /// nothing changed and nothing failed. Commands reject with the plain string
-/// (`tools_set_browser_backend`, `tools_set_browser_mode`) or a typed kind.
+/// (`tools_set_browser_backend`) or a typed kind.
 export function isDeclined(err: unknown): boolean {
   if (err === "declined") return true;
   if (rejectionKind(err) === "declined") return true;
@@ -632,8 +606,8 @@ export function onBrowserState(handler: (view: BrowserView) => void): Promise<Un
   return listen<unknown>(BROWSER_STATE_EVENT, (event) => handler(normalizeBrowserView(event.payload)));
 }
 
-/// Event the core emits when, in allow mode, the assistant starts using a
-/// new site without asking (the chat shows a one-line notice).
+/// Event the core emits when the level lets the assistant use a new site
+/// without asking (the chat shows a one-line notice).
 export const BROWSER_SITE_USED_EVENT = "browser://site-used";
 
 export interface BrowserSiteUsed {

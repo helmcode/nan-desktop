@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { folderName } from "../copy";
 import { useEscape } from "../escapeLayers";
-import { useT, type Strings } from "../i18n";
+import { useI18n, useT, type Strings } from "../i18n";
 import { IconCopy, IconExternal, IconFile, IconShare, IconWarning, IconX } from "../icons";
 import { openExternal } from "../Markdown";
 import { extensionOf } from "../preview/kind";
@@ -40,6 +40,7 @@ import {
   type Availability,
   type Member,
   type Risk,
+  type SharedArtifact,
   type ShareScope,
   type ShareSource,
 } from "./artifacts";
@@ -104,7 +105,40 @@ function useModalEscape(onClose: () => void): void {
   });
 }
 
-type Success = { url: string; scope: ShareScope };
+type Snapshot = { scope: ShareScope; recipients: string[]; expiresDays: number };
+type Success = Snapshot & { url: string; artifact: SharedArtifact | null };
+
+function LinkDetails({ snapshot, artifact }: { snapshot: Snapshot; artifact?: SharedArtifact | null }) {
+  const { t, locale } = useI18n();
+  const a = t.artifacts;
+  const { scope, recipients, expiresDays } = snapshot;
+  const audience = recipients.length ? a.audience(recipients.join(", ")) : a.scopes[scope];
+  // Before upload only the requested duration is known. A server may also
+  // return just the link, so never synthesize timestamps from the client clock.
+  const timestamp = (value?: string | null) => {
+    const time = value ? Date.parse(value) : NaN;
+    if (!Number.isFinite(time)) return null;
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(time);
+  };
+  const draft = artifact === undefined;
+  const created = timestamp(artifact?.createdAt);
+  const expires = timestamp(artifact?.expiresAt);
+  const expiry = draft
+    ? t.shareTool.expires(expiresDays)
+    : expires
+      ? t.shareTool.expiresOn(expires)
+      : a.requestedDuration(expiresDays === NO_EXPIRY ? a.expiresNever : a.expiresDays(expiresDays));
+  const copy = draft
+    ? a.snapshotToday(new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date()))
+    : created ? a.snapshotCreated(created) : null;
+
+  return (
+    <section className="artifact-field" aria-label={a.summary} style={{ overflowWrap: "anywhere" }}>
+      <p className="artifact-label"><strong>{audience}</strong> · {expiry}</p>
+      <p className="skill-hint">{copy && `${copy} `}{a.snapshotBefore}</p>
+    </section>
+  );
+}
 
 export function ShareArtifactDialog({
   profileId,
@@ -189,6 +223,10 @@ export function ShareArtifactDialog({
   const notUsers = emails.filter((email) => rejected.includes(email));
 
   const draft = { title, scope, emails, memberIds, expiresDays, notify };
+  const recipients = scope === "members"
+    ? (members ?? []).filter(member => memberIds.includes(member.userId)).map(member => member.email)
+    : scope === "emails" ? emails : [];
+  const snapshot = { scope, recipients, expiresDays };
   const titleTooLong = [...title.trim()].length > MAX_TITLE_CHARS;
   const ready = canSubmit(draft, risk, acked, busy) && (!secretWarning || secretAck);
 
@@ -254,7 +292,7 @@ export function ShareArtifactDialog({
     const result = await shareArtifact(profileId, source, buildMeta(draft, risk, secretWarning && secretAck));
     setBusy(false);
     if (result.ok) {
-      setSuccess({ url: result.url, scope });
+      setSuccess({ ...snapshot, url: result.url, artifact: result.artifact });
       return;
     }
     switch (result.problem) {
@@ -460,6 +498,8 @@ export function ShareArtifactDialog({
           </select>
         </label>
 
+        <LinkDetails snapshot={snapshot} />
+
         {risk && (
           <div className="artifact-risk" data-testid="artifact-risk">
             <p id="artifact-risk" role="alert">
@@ -556,6 +596,7 @@ function SuccessDialog({
             onFocus={(e) => e.target.select()}
           />
         </label>
+        <LinkDetails snapshot={success} artifact={success.artifact} />
         {success.scope === "public" ? (
           <p className="share-warning">
             <strong>{a.publicReminder}</strong>

@@ -100,6 +100,29 @@ afterEach(() => {
 describe("the in-chat activity line (round 16: one indicator, under the last message)", () => {
   const elapsed = () => indicator()?.querySelector(".turn-elapsed")?.textContent;
 
+  it.each([
+    ["en", "Reading attachment", "Attachment lookup"],
+    ["es", "Leyendo adjunto", "Consulta del adjunto"],
+  ] as const)("identifies attachment reads through the rest of the turn in %s", async (locale, reading, lookup) => {
+    renderApp(locale);
+    fireEvent.click(await screen.findByText("Notes"));
+    await send("Check the report");
+    const read = { conversation_id: 7, activity: "reading_attachment" };
+    await act(async () => emit("chat://activity", { ...read, conversation_id: 8 }));
+    expect(screen.queryByText(reading)).toBeNull();
+    await act(async () => emit("chat://activity", read));
+    expect(indicator()?.textContent).toContain(reading);
+    await act(async () => {
+      emit("chat://activity", { conversation_id: 7, activity: null });
+      emit("chat://delta", { conversation_id: 7, delta: "Here" });
+    });
+    expect(screen.getByText(lookup).closest("article.streaming")).not.toBeNull();
+    expect(screen.getAllByTestId("turn-indicator")).toHaveLength(1);
+    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    await send("Thanks");
+    expect(screen.queryByText(lookup)).toBeNull();
+  });
+
   it("is absent when idle, appears in the chat flow on send, ticks with no chunks, and clears on done", async () => {
     renderApp();
     fireEvent.click(await screen.findByText("Notes"));

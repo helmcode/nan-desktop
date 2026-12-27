@@ -10,6 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow } from "./types";
@@ -54,7 +55,7 @@ function handlers(extra: Record<string, (args: Record<string, unknown> | undefin
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [
-      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: "nan", scope: "folder", mode: "ask" },
+      { id: "g1", canonical_path: "/Users/ana/Proyecto", granted_at: "", profile_id: "nan", scope: "folder" },
     ],
     chat_send: () => undefined,
     image_generate: () => undefined,
@@ -93,6 +94,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("auto-open of produced artifacts (round 4)", () => {
+  it("opens a named fourth write while limiting the reply to three file chips", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("hola");
+    await sendMessage("make a report");
+    const dir = "/Users/ana/Proyecto";
+    store.get(7)?.push(
+      row(2, 7, "assistant", "Here is report.md", {
+        artifacts: ["measure.js", "debug.html", "build.sh", "report.md"].map(
+          (name) => ({ path: `${dir}/${name}`, kind: "file" }),
+        ),
+      }),
+    );
+    await act(async () => emit("chat://done", { conversation_id: 7 }));
+    const pane = await previewPane();
+    await waitFor(() => expect(within(pane).getByTitle(`${dir}/report.md`)).toBeTruthy());
+    const group = await screen.findByRole("group", { name: "Files" });
+    fireEvent.click(within(group).getByRole("button", { name: /Files/ }));
+    expect(within(group).getAllByRole("button", { name: /^Open preview: / })).toHaveLength(3);
+  });
+
   it("round 15 (F5): the requested PDF opens, not the scratch preview-p1.png written after it", async () => {
     resetTauri(handlers());
     renderApp();
@@ -220,7 +242,7 @@ describe("generate_image tool end to end over the event wire (round 4)", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("hola");
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     await sendMessage("a red fox", "Image description");
     await waitFor(() =>
       expect(invokedWith("image_generate")).toEqual([{ conversationId: 7, prompt: "a red fox", size: "1024x1024" }]),
@@ -240,13 +262,13 @@ describe("image mode is per conversation (round 4)", () => {
     resetTauri(handlers());
     renderApp();
     await screen.findByText("hola");
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     expect(await screen.findByRole("textbox", { name: "Image description" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
     await screen.findByText("other chat");
     expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Create image" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Back to messages" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Report" }));
     await screen.findByText("hola");
@@ -257,15 +279,95 @@ describe("image mode is per conversation (round 4)", () => {
     resetTauri(handlers({ conversation_create: () => 9 }));
     renderApp();
     await screen.findByText("hola");
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     fireEvent.click(screen.getByRole("button", { name: /New chat/ }));
     expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    chooseFromAddMenu("Create an image");
     store.set(9, []);
     await sendMessage("a boat", "Image description");
     await waitFor(() => expect(invokedWith("image_generate")[0]?.conversationId).toBe(9));
     // The created row adopted the blank chat's image mode.
     expect(screen.getByRole("textbox", { name: "Image description" })).toBeTruthy();
   });
+});
+
+describe("Keeping the user's place", () => {
+  it("pauses following a streaming reply until the reader returns to the bottom", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("hola");
+    await sendMessage("a long story");
+    const list = document.querySelector<HTMLElement>(".messages")!;
+    Object.defineProperties(list, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } });
+    list.scrollTop = 320;
+    fireEvent.scroll(list);
+    await act(async () => emit("chat://delta", { conversation_id: 7, delta: "Chapter one" }));
+    expect(list.scrollTop).toBe(320);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(list.scrollTop).toBe(1200);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    list.scrollTop = 300;
+    fireEvent.scroll(list);
+    list.scrollTop = 799;
+    fireEvent.scroll(list);
+    await act(async () => emit("chat://delta", { conversation_id: 7, delta: " continued" }));
+    expect(list.scrollTop).toBe(1200);
+  });
+
+  it("lets the user retry a failed image without retyping the description", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("hola");
+    chooseFromAddMenu("Create an image");
+    await sendMessage("a red fox", "Image description");
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "server" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/image service/i);
+    const input = screen.getByRole("textbox", { name: "Image description" }) as HTMLTextAreaElement;
+    expect(input.value).toBe("a red fox");
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create image" }));
+    await waitFor(() => expect(invokedWith("image_generate")).toHaveLength(2));
+    expect(await screen.findByText(/Trying to create the image again/)).toBeTruthy();
+    await act(async () => emit("images://error", { conversation_id: 7, kind: "rate_limited" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("this month's image limit");
+    expect(invokedWith("image_generate")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Report a problem" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(invokedWith("feedback_send")).toHaveLength(0);
+  });
+});
+
+it("keeps a failed background image prompt and error in its own conversation", async () => {
+  resetTauri(handlers());
+  renderApp();
+  await screen.findByText("hola");
+  chooseFromAddMenu("Create an image");
+  await sendMessage("a blue fox", "Image description");
+  fireEvent.click(screen.getByRole("button", { name: "Other" }));
+  await screen.findByText("other chat");
+  await act(async () => emit("images://error", { conversation_id: 7, kind: "timed_out" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Report" }));
+  await screen.findByText("hola");
+  expect(screen.getByRole("alert").textContent).toMatch(/too long/);
+  expect(screen.getByDisplayValue("a blue fox")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Other" }));
+  expect(screen.queryByDisplayValue("a blue fox")).toBeNull();
+});
+
+it("finds a chat by title and exposes file and image actions on a blank chat", async () => {
+  resetTauri(handlers());
+  renderApp();
+  await screen.findByText("hola");
+  const search = screen.getByRole("searchbox", { name: "Find a chat" });
+  fireEvent.change(search, { target: { value: "OTHER" } });
+  expect(screen.queryByRole("button", { name: "Report" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Other" })).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Report" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /New chat/ }));
+  expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Create an image" }));
+  expect(screen.getByRole("textbox", { name: "Image description" })).toBe(document.activeElement);
 });

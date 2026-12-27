@@ -32,8 +32,8 @@ developer surface in the UI — the old T1 spike diagnostics and the tools
 | --- | --- |
 | Welcome | Helmcode mark + two account cards (Comunidad NaN / Helmcode para empresas). Sign-in is confirmed in the browser. |
 | Authorizing | The device code in large Roboto Mono, "Esperando tu confirmación…", Cancel. Denied/expired/error states each explain what happened and offer "Volver a intentarlo". |
-| Chat | Sidebar (mark, "Nueva conversación", history), header (model picker + gear), messages with citation chips, composer with the **workspace chip**, image mode, dictation and send (typing stays possible while a reply runs: messages are queued, see "Composer queue"). |
-| Settings (gear) | **Carpetas de trabajo**, **Memoria**, **Voz**, **Acerca de** (account, version, sign out). Esc or "Volver al chat" returns. |
+| Chat | Sidebar (mark, "Nueva conversación", history), header (model picker + gear), messages with citation chips, composer with the **workspace chip** and the **permission level chip**, image mode, dictation and send (typing stays possible while a reply runs: messages are queued, see "Composer queue"). |
+| Settings (gear) | **Permisos** (the permission level), **Carpetas de trabajo**, **Memoria**, **Voz**, **Acerca de** (account, version, sign out). Esc or "Volver al chat" returns. |
 
 **Workspace chip (composer).** The user never has to wonder where the
 assistant works. The chip always says it: `Carpeta privada: <name>` (folders
@@ -42,7 +42,7 @@ picked with the native picker), `Elegir carpeta de trabajo` when none is set
 responsabilidad`. One click opens a menu to switch, add a folder or manage
 folders. Switching to the whole computer first shows a plain-language
 warning, then the Rust core's own native confirmation (see "Computer-wide
-mode" in the T8 section).
+access" in the T8 section).
 
 **Activity line.** While the assistant searches the web or waits for a file
 permission the reply shows a calm status ("Buscando en internet…",
@@ -60,7 +60,7 @@ Tokens live at the top of `src/App.css`:
   button, the active conversation, the focus ring, one status. Small accent
   text uses `#818CF8` (base indigo is never used as text below ~24px).
 - Severity colors only for severity: `#ff5f56` error, `#ffbd2e` warning
-  (the whole-computer mode), `#27c93f` ok.
+  (whole-computer access), `#27c93f` ok.
 - Typography: Roboto (UI) + Roboto Mono (device codes, model ids, paths,
   code). The CSP allows same-origin fonts only and the font files are not
   bundled yet, so the stack currently falls back to the system sans/mono.
@@ -143,7 +143,7 @@ paste ─ attachments_stage_bytes (images only) ───┘ caps, classify by c
         └─ document → attachments/staged/<id>.bin → attachment_read (raw bytes)
                        → renderer extracts text (pdf.js; mammoth / SheetJS in
                          src/chat/extractWorker.ts, terminated after 30 s)
-chat_send(..., attachments: [{id, text?}])
+chat_send(..., attachments: [{id, text?, truncated?, pdf_pages?}])
    → commit: count/size/text caps → messages.attachments (JSON, device-local)
    → consume (only after the row is stored: a failed send stays re-sendable)
    → route_model: images + text-only selection → vision_fallback
@@ -156,11 +156,19 @@ chat_send(..., attachments: [{id, text?}])
 lazy-loads) pdf.js, mammoth and SheetJS for the preview pane; moving them
 to Rust would add three parsers to the core for the same result. The core
 still owns everything that matters: which file is read (no renderer path),
-the caps, what is stored and what is sent. The stored text is exactly what
-the model saw, so history replays it verbatim.
+the caps, what is stored and what is sent. Both layers count Unicode
+scalars and keep whole graphemes. A cut in either layer sets the
+truncation flag. PDF page offsets refer to the stored text.
 
-**Vision.** `chat-models.json` lists `vision` (models that accept image
-parts) and `vision_fallback`. `turn::history_messages` sends the newest
+**Large documents.** From the first turn, documents above 15,000 estimated
+tokens or PDFs over 10 pages with readable text travel by reference.
+The model can use `read_attachment` directly or pass the id and a focused
+question to `explore`. Page labels in the result leave source offsets intact.
+
+**Vision.** The model catalog (`src-tauri/src/models/`) says which models
+accept image parts: the server's `supports_vision` from `/v1/models`, and
+until it answers, each model's `vision` in `chat-models.json`, which also
+names the `vision_fallback`. `turn::history_messages` sends the newest
 `MAX_IMAGES_PER_REQUEST` (10) images as `image_url` data URLs to a vision
 model and every other image as its stand-in
 (`[Image: <name>. Already viewed earlier in this conversation;
@@ -170,12 +178,14 @@ stand-ins only. A text-only turn whose history has an image whose
 description is still being requested waits for it up to 5 s
 (`attachments::DescribingGuard`, `pending_descriptions`, `wait_until`). `chat::request_body` strips any remaining non-text part
 for non-vision models (tool-trace replay, retries, future tools), so the
-platform's 400 "text-only model" cannot happen. A 400 from a vision model while the
-request carries image parts is retried once with the text stand-ins
-instead (`chat::rebase_messages` keeps the reply's own tool rounds), before
-the usual 400 retries (without traces, then without tools). The images that
-were sent are then flagged `vision_rejected` (device-local), so later
-turns send their stand-in directly. The selected model in the
+platform's 400 "text-only model" cannot happen. If a vision request still
+carries images after the context and usage checks, a 400 triggers one
+retry with text stand-ins before tools are withdrawn. `chat::rebase_messages`
+keeps the reply's own tool rounds. Stand-ins triggered by a confirmed
+overflow apply only to this reply. For other 400s, if the request had no
+browser screenshots and the retry gets past the 400, the app flags the
+sent images `vision_rejected` locally so later turns use their stand-ins.
+The selected model in the
 picker never changes; the reply row stores the model that actually
 answered. No notice is shown: the reply has no model label to annotate
 and the switch is invisible by design.
@@ -187,10 +197,10 @@ description). `NAN_KEY=<member key> node test/vision-check.mjs --real`
 sends the same tiny image to every model in `chat-models.json` on
 `api.nan.builders` and checks each one behaves as the file says.
 
-**Tray per conversation.** Pending files belong to the conversation on
-screen (like the queue): switching chats keeps each one's files apart; the
-blank chat uses `NEW_CHAT_KEY`. Count (10) and total size (50 MB) are
-checked before a send or a queue entry, as the core does.
+**Tray per draft.** Each draft keeps its own files across chat switches
+and its first send. A drop id links a staged result to the draft that
+received the drop, even if another drop finishes first. The tray checks
+count (10) and total size (50 MB) before a send or a queue entry.
 
 **Queue.** Attachments stay usable while a reply runs. Queuing a message
 (`chat/queue.ts`, `enqueue(..., attachments)`) takes the tray's files with
@@ -208,9 +218,57 @@ so a routed image task does not continue blind on the text-only model.
 
 **Sync.** `chat_store::export_messages` uploads `attachments::sync_content`
 (text + `[Attached file: <name>]` / `[Image: <name>]`, never the
-description). `write_remote_conversation` matches a local row
-with attachments by role, timestamp and text prefix, and keeps its local
-text and attachments.
+description). Every row has a persistent UUID, unique within the
+conversation. Local edits replace the SQLite row while retaining the UUID.
+A pull updates matching UUIDs in place so links to local row IDs survive.
+It orders text rows by their position in the snapshot. Local images
+follow the nearest preceding message that survives the pull. A local
+child report survives when its originating prompt and replies through
+the parent reply still match in order, even if the report arrived later.
+NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
+`uuid`. For omitted IDs the desktop reuses local UUIDs along the unchanged
+prefix (role, normalized creation time and projected text) and generates
+fresh IDs for unmatched turns. Explicit UUIDs take priority.
+`write_remote_conversation` restores device-local data only for the same
+UUID, role, normalized creation time and projected text, including
+attachment placeholders. A later edit can replace a same-named file.
+Changing a message revision increments its local `sync_revision`.
+A draft captures that value when opened. The edit transaction checks
+it before removing any rows. Attachment updates reserve the SQLite write
+before reading the attachment list so they cannot restore a removed file.
+
+The desktop limits encoded history responses to 64 MiB for NaN and
+512 MiB for Enterprise. It checks the declared length and each chunk
+before decoding individual conversations. An oversized download leaves
+the local history intact and the migration pending. A mode change that
+merges new data refreshes the sidebar and the open chat.
+
+Uploads and deletions start under the same lock that publishes a mode
+change. Switching to Local cancels prepared writes before dispatch and
+keeps pending deletions for a later sync. In-flight writes can finish.
+Acknowledgements are limited to 4 KiB. Both profiles require
+`accepted` to equal the batch size. NaN also requires `skipped` and
+`evicted`. Enterprise may omit both. Either counter, when present, must
+be zero. A partial acknowledgement keeps the batch pending and the UI
+still receives changes from the pull.
+
+**Older attachments** (`src-tauri/src/compaction/`). Each conversation
+stores a boundary message id (`attachment_trim`). In user messages before
+it, images travel as their stand-in and documents as a reference line
+(`[Document "<name>" (<N> characters), id <id>, attached by the user
+earlier. Call read_attachment to read it.]`), except the 5 newest
+eligible small documents of at most about 5,000 tokens, which stay whole. The boundary
+moves only when the estimated request (`context::usage::Meter`) goes past
+60% of the usable window and attachments remain between it and the tail;
+it then jumps to the third-newest user message, the same tail the overflow
+trim keeps, and never moves back. A stored boundary past the tail (after an
+edit) is lowered to the tail and stored that way. `read_attachment`
+(offered once the conversation has a document) reads up to 8,000
+characters of a document of the same conversation from an offset, or only
+the lines that match a text. A synced copy on another device has no
+document text: the tool says so. An unknown id in a conversation that has
+local document text is a wrong id, and the tool asks for the id on the
+reference line.
 
 ## Telemetry (S8)
 
@@ -219,8 +277,8 @@ contract (events, fields, what is never sent, delivery rules) lives in
 [SECURITY.md](../SECURITY.md#telemetry-what-the-app-sends); this is the
 implementation map (`src-tauri/src/telemetry.rs`):
 
-- **Builders** (`app_start`, `turn_end`, `tool_call`, `error_shown`,
-  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`) are the only way to make an event. Props
+- **Builders** (`app_start`, `context_request`, `context_overflow`, `turn_end`, `tool_call`, `error_shown`,
+  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`, `subagent_run`) are the only way to make an event. Props
   come from enums (`TurnEndReason`, `ToolOutcome`, `Surface`, the
   `ErrorKind` enums via their serde spelling), counters, durations and two
   fixed lists (`TOOL_NAMES`, the `chat-models.json` allowlist). A test
@@ -228,8 +286,9 @@ implementation map (`src-tauri/src/telemetry.rs`):
   (`^[a-z][a-z0-9_]{0,63}$` names/keys, flat props, strings <= 128) and
   another feeds paths, URLs, keys, emails and message text through every
   input and asserts none of it reaches the wire.
-- **Hook points:** `turn::report_turn` (`turn_end`), the tool loop in
-  `chat::run_chat_stream` (`tool_call`, outcome classified from the result
+- **Hook points:** `context::request::Session::send` (request occupancy and
+  overflow counts), `turn::report_turn` (`turn_end`), the shared loop in
+  `agent_loop::run` via `chat::TurnHost::dispatch` (`tool_call`, outcome classified from the result
   JSON shape: `ok:false` + `declined` = `denied`, other `ok:false` =
   `error`, `timed_out:true` = `timeout`), every classified error emitter
   (`chat://error`, `images://error` for generation and edits,
@@ -283,6 +342,42 @@ implementation map (`src-tauri/src/telemetry.rs`):
   cut short never swallows the next append. OS versions come from pure,
   platform-independent parsers (`parse_windows_ver`: first
   `d+.d+.d+(.d+)?` in `ver` output in any language; `parse_os_release`).
+
+## Subagents (the `task` tool)
+
+The parent model can delegate one self-contained task to a child agent with
+the `task` tool (`src-tauri/src/subagents/`). The child runs in the
+background on the shared agent loop (`agent_loop::run`) with its own
+context, so the parent's history gains only the `task` call, its immediate
+`{"ok": true, "run_id": ...}` result and, later, the child's report.
+
+- **Agents** (`agents.rs`): `explore` (read files and attachments, web search), `general`
+  (every file tool and `run_command`), `verifier` (read files, commands, web
+  search). Each gets the parent's catalogue filtered by its allowlist, so the
+  workspace gating is the parent's own; no child gets `task` (depth 1).
+  20 tool rounds plus a tool-free final round, at most 3 running children per
+  conversation. The model is the parent's unless the call names one the
+  model picker offers.
+- **Approvals**: a child's file actions go through the same
+  propose/approve/execute pipeline under the parent conversation, so cards
+  show in the parent chat. A declined action is a soft rejection: the child
+  re-plans. Its commands are tracked under `process::Owner::Run(run_id)`, so
+  a new parent turn does not stop them.
+- **Results** (`mod.rs`, `registry.rs`): a settled child writes a
+  `subagent_result` message row (replayed to the model as a user message,
+  never exported or synced) and queues it in the conversation's in-memory
+  inbox. A running parent turn drains the inbox between rounds. An idle
+  conversation can wake to process the report. Reports do not count as
+  new user turns when trimming history after a context overflow.
+- **Store** (`store.rs`): `subagent_runs` in the realm's `chat.db`, one row
+  per run with counters and a transcript capped at 64 KiB; rows are pruned 30
+  days after their last update and deleted with their conversation.
+- **Stop**: Stop on the conversation (also from the Chrome extension),
+  deleting it and each card's Stop (`subagents_stop`) abort children and mark
+  them `cancelled`; a realm switch marks them `interrupted`. A stopped run
+  delivers nothing.
+- **Events**: `subagents://update` (phase, current tool, counters) and
+  `subagents://done` (status and report) drive the cards in the chat.
 
 ## Send feedback (FEEDBACK.md F3)
 
@@ -361,10 +456,29 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
 
   Cut or truncated rounds never run their tool calls. In the last 3 tool
   rounds the last tool result of the live request carries a note telling
-  the model how many steps are left (`turn::apply_budget_note`; never
-  stored). A 400 is retried per `turn::retry_after_400`: on round 0 with
-  replayed traces, first WITH tools but without the traces, then without
-  tools; on later rounds without tools (live messages kept).
+  the model how many steps are left (`turn::append_note`; never
+  stored). The streaming request uses the routed model's catalog window
+  minus its output limit. Listed routes ask for final usage
+  (`context::usage`). Until a request with that option succeeds in a
+  reply, a non-context 400 or a 422 gets one retry without it. A 2xx
+  on that retry disables the option for the route until restart.
+  The last reported prompt size
+  plus estimated additions applies while the message prefix and schemas
+  match. Otherwise the estimate covers the entire request, with a fixed
+  cost per image. An overflow 400 (anchored codes and phrasings in
+  `context::overflow`) gets one retry per round with tools unchanged. The
+  live projection masks older results and screenshots, omits replay and
+  drops oldest turns to fit 80% of the usable window. Masking ignores the
+  app's step note when checking for refusals. Fixed markers tell the model
+  to avoid retrying declined actions. For a declined image save, the marker
+  distinguishes successful generation from the unsaved copy. Each cut subtracts
+  the estimated savings from the rejected request's measured size.
+  If the window is unknown or the request appeared to fit, a confirmed
+  overflow drops all eligible turns. A projection that cannot
+  change is not resent. System messages, the two preceding turns and the
+  current user message stay. Only a 400 can trigger image stand-ins or
+  `turn::retry_after_400`, which can drop replay on round zero and then
+  withdraw tools for the reply.
 
   The UI (`src/chat/UnfinishedTurn.tsx`) shows, under the latest reply
   ending in `tool_cap`, `stream_cut`, `length` or `interrupted`, "Me he
@@ -377,6 +491,18 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   momento…" with a Cancel button); if that continuation stops the same way,
   only the manual Continuar remains. `tool_cap` and `interrupted` are never
   resumed automatically.
+
+  The live request projects file, command, browser and web results through
+  `context::TurnBudget`. Over 16,000 characters, it shows the first 8,000
+  and a handle for `read_tool_output`. Above 50,000 estimated tokens of
+  older results it hides the oldest in one batch toward 25,000. The latest
+  round keeps its initial previews. If full markers cannot reach 25,000,
+  the oldest become compact `[Hidden: out_…]` markers of at most ten tokens.
+  Full outputs live in reply-local memory, deduplicated and capped at
+  128 MiB per reply. If a large output cannot be kept, its preview shows
+  the first 16,000 characters and explains that the rest is unavailable.
+  Browser fragments are wrapped again between fresh content markers. Reading a
+  page or searching it requires no new access to the source.
 
   Each reply stores its tool exchange (`messages.tool_trace`: the assistant
   `tool_calls` + `tool` result messages). Each result is truncated to 4,000
@@ -398,7 +524,8 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   present).
 
   Every turn is summarized once in `turn::TurnTracker` → `TurnSummary
-  {reason, error_kind, rounds, tool_calls, duration_ms, model, continued}`
+  {reason, error_kind, rounds, tool_calls, truncated_outputs,
+  masked_batches, duration_ms, model, continued}`
   → `turn::report_turn`, which records one `turn_end` telemetry event (see
   [Telemetry](#telemetry-s8)); an aborted stream task
   reports `user_stop` from `Drop`, and its `process::StopCommandsOnDrop`
@@ -413,11 +540,19 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   `conversations(id, title, profile_id, created_at, updated_at, remote_id,
   synced_at)`, `messages(id, conversation_id, role, content, model,
   media_path, created_at, status, sources, artifacts, parent_message_id,
-  end_reason, tool_trace, attachments, shares)` and `memory_tombstones`
+  end_reason, tool_trace, attachments, shares, uuid, uuid_snapshot,
+  sync_position, sync_revision, synced_document, connector_calls)`, `attachment_trim`,
+  `subagent_runs`, `skill_loads` and `memory_tombstones`
   (`status`: `complete` default, `in_progress` while streaming — T4b;
   `sources`: JSON citation list from web search; `remote_id`/`synced_at`/
-  tombstones: memory sync). The
-  user message is stored before streaming starts; the assistant reply is
+  tombstones: memory sync). `uuid` identifies a message within its
+  conversation. Transcript reads and edits use `COALESCE(sync_position, id)`.
+  Each pull assigns consecutive positions, so new local rows append in ID
+  order. `uuid_snapshot` is a temporary, device-local sync watermark
+  for recovering legacy message UUIDs. A matching pull retires the
+  attempted snapshot. A successful upload clears older markers when it
+  advances the sync watermark. The markers never leave the device.
+  The user message is stored before streaming starts; the assistant reply is
   stored as an in-progress row whose content is overwritten per network
   chunk and finalized on done/stop (see T4b below). Commands:
   `conversation_list(profile_id)` (most recent first, last-message
@@ -854,15 +989,16 @@ format and elapsed time (never the session).
 The tools subsystem lets the assistant work inside folders the user has
 explicitly granted — with the security boundary in the **Rust core**, never
 in the web renderer. The flow is: **model REQUESTS (tool call) → Rust core
-validates and stores a proposal → USER approves/denies in a NATIVE dialog →
-Rust core executes ONLY the exact approved action → result goes back to the
-model**.
+validates and stores a proposal → the permission level decides whether the
+USER approves it first (inline card, or a NATIVE dialog under a
+computer-wide grant) → Rust core executes ONLY the exact stored action →
+result goes back to the model**.
 
 ### Flow
 
 1. **Grants.** The user grants one or more folders per profile with the
    native folder picker (`tauri-plugin-dialog`, opened from Rust — there is
-   no typed-path IPC), or enables the computer-wide mode (below). Grants
+   no typed-path IPC), or enables computer-wide access (below). Grants
    are stored canonicalized in `tools.json` under the app data dir.
 2. **Model tool call.** When the profile has a workspace, every chat
    request offers the file tools (`list_files`, `read_file`, `write_file`,
@@ -873,13 +1009,88 @@ model**.
    component-wise under a granted root and outside the app data dir.
    The core stores a proposal (TTL 5 minutes, single-use, uuid id) with a
    summary + unified diff (vendored LCS diff).
-3. **Approve / deny — every action.** The core shows a native dialog in
+3. **Decide, then approve / deny when it asks.** `approve_proposal`
+   (`tools/approvals.rs`) maps the action to its risk class and calls
+   `permissions::decide` with the level, the outside-content guard and
+   "Allow in this chat" (see "Permission level" below). When it runs, no
+   prompt is shown. When it asks, the core shows an inline card in the chat
+   (or, when a computer-wide grant governs either end, a native dialog) in
    plain Spanish naming the exact file/folder/command (writes include a
-   short preview of the change). "Permitir" executes the EXACT stored
-   action — paths are re-canonicalized and re-verified under the grant
+   short preview of the change). "Permitir" (or "Permitir en este chat" on
+   the card) executes the EXACT stored action — paths are re-canonicalized and re-verified under the grant
    right before use, so symlink swaps, grant revocations, or the
-   run_command switch flipping in between all fail closed. "No permitir"
-   consumes the proposal as a deny and tells the model not to retry.
+   run_command switch flipping in between all fail closed. "Denegar" (card)
+   or "No permitir" (dialog), or no answer before the deadline, consumes the proposal as a deny and tells the model not to retry.
+
+### Permission level (`src-tauri/src/permissions/`)
+
+One global setting per account decides when the assistant asks, for files,
+commands, sharing, the browser and connectors. Security description:
+SECURITY.md, "Permission level".
+
+| File | Role |
+|---|---|
+| `level.rs` | `PermissionLevel`: `ask`, `automatic` (default), `full`. Strict `parse` for IPC; an unknown stored value deserializes as `Ask` |
+| `risk.rs` | `Risk`: `Read`, `FileChange`, `MoveOrDelete`, `RunCommand`, `Share`, `BrowserSite`, `BrowserDevtools`, `BrowserSendOrPublish`, `BrowserDelete`, `ConnectorRead`, `ConnectorWrite`, `ConnectorDestructive`, `AlwaysAsk`. `from_kind` maps a `ToolAction` kind (unknown kinds are `AlwaysAsk`); `for_browser` maps a browser step (sign-in, payment, and any step on a local-network or always-ask page, are `AlwaysAsk`); `for_connector` maps a connector tool's annotations (destructive wins over read-only) |
+| `decide.rs` | `decide(level, risk, Context { guard, allowed_in_chat })`: the pure decision table, tested cell by cell; returns `Run(Level / AllowedInChat)` or `Ask(Level / Guard)` and the audit detail |
+| `chat_allow.rs` | `ChatAllows`: "Allow in this chat", keyed by conversation, risk and resource (grant id, page origin in the browser, or connector, server host and tool for a connector tool); offered by the core when it registers a card, committed under one lock only while the epoch (account) and conversation are unchanged; in memory only |
+| `guard.rs` | `BrowsingGuard`: conversations whose current task fed web pages or connector results to the model; in memory only, a poisoned lock reads as "browsed" |
+| `state.rs` | `PermissionsState` (guard + allows) held by `ToolsState`; cleared on a realm switch, per conversation on delete |
+| `store.rs` | `current_level` (an unreadable store reads as `Ask`), `save_level` (audits first), `migrate_level` (the one-shot migration) |
+| `audit.rs` | The audit lines of level changes and "Allow in this chat" |
+| `commands.rs` | `permissions_get_level`, `permissions_set_level`, `permissions_allow_in_chat` |
+
+Decision table (`decide`): reads and public sites run at every level; file
+changes, commands and console/network capture ask at Ask and run at
+Automatic and Full; moves, deletes, shares and sending, publishing or
+deleting on a website ask at Ask and Automatic and run at Full;
+`AlwaysAsk` (sign-in, payment, local network, the always-ask site list,
+unknown kinds) asks at every level. A connector call follows its class:
+`ConnectorRead` like a read, `ConnectorWrite` like a file change,
+`ConnectorDestructive` like a move or delete. "Allow in this chat" lets
+`FileChange`, `RunCommand`, `BrowserSendOrPublish` and `ConnectorWrite`
+run at any level (it is never offered for `MoveOrDelete`,
+`BrowserDelete`, `Share`, `ConnectorDestructive` or `AlwaysAsk`). The
+guard only matters in Automatic, only for `FileChange`, `RunCommand` and
+`ConnectorWrite`, and only when no chat allow covers the action: it turns
+the run into `Ask(Guard)`.
+
+**Guard lifetime.** The browser tool runner marks the conversation
+(`permissions.browsed.mark`) before a browser action runs, so a failed call
+counts too, and a connector call marks it when a result comes back, a
+server error included. `chat_send` clears it once a real user message (not
+a "Continue") has been persisted. A deleted conversation and a realm
+switch clear it as well.
+
+**Storage and migration.** `GrantsStore::permission_level` with the marker
+`permission_level_promoted` in `tools.json`. `grants::parse_store` calls
+`permissions::migrate_level` while the marker is unset: the level becomes
+`automatic` (unless the stored value is one this version does not know,
+which stays `ask`) and the marker is set, so a later explicit choice
+sticks. Legacy fields (`Grant.mode`, `browser_mode`, `browser_mode_promoted`,
+`browser_guard`) are accepted on read and never written.
+
+**IPC.** `permissions_get_level` → the stored level (`ask` on an unreadable
+store). `permissions_set_level(level)` → the level in force afterwards:
+the same level returns at once; `full` first opens the native Full-access
+dialog (`tools::confirm_dialog`; a cancel is audited `ignored` and keeps
+the stored level); lowering never asks; `save_level` writes the
+`settings/permission_level` audit line BEFORE storing and refuses the
+change when it cannot. `permissions_allow_in_chat(approval_id)` answers a
+pending card that carries an offer: the offer is looked up, the answer is
+audited (`approve/allow_in_chat`), then `ApprovalBroker::allow_in_chat`
+releases the waiting action and records the key together, or neither
+(`not_offered`, `stale_approval`, unknown id); an audit failure leaves the
+card pending.
+
+**Renderer** (`src/permissions/`): `api.ts` (the three commands;
+`normalizePermissionLevel` reads anything unknown as `ask`),
+`usePermissionLevel.ts` (load, change, failure state), `LevelOptions.tsx`
+(the three radio cards), `PermissionsSettings.tsx` (Settings > Permisos,
+with the fixed "what no level changes" block), `LevelChip.tsx` (the
+composer chip; same setting) and `answerApproval.ts` (Allow / Deny through
+`tools_approval_respond`, "Allow in this chat" through
+`permissions_allow_in_chat`).
 
 ### share_artifact (share by talking)
 
@@ -890,8 +1101,8 @@ model**.
 is offered: a one-line `PAYWALL_HINT` lets the model explain) (`org` audience on Helmcode only) plus its guidance
 in the system message. The capability is a UX gate, not a security
 boundary: the renderer already parses every `/me` shape for the manual
-Share, the server enforces the flag (404/403), and every share asks the
-user. Flow per call:
+Share, the server enforces the flag (404/403), and every share follows the
+permission level (it asks below Full access). Flow per call:
 
 1. Parse and validate the arguments (`path`, `title`, `audience`,
    `emails`, `expires_days`, `notify`; unknown fields refused, so no
@@ -904,12 +1115,14 @@ user. Flow per call:
    cap, sniff and secret pre-scan. A refusal returns to the model with a
    message; a credential, unsupported type or oversized file sends the user
    to the manual Share.
-3. The risk acknowledgement is taken out of the prepared upload, the user
-   is asked (inline card with the file's full path or its
+3. The risk acknowledgement is taken out of the prepared upload and
+   `permissions::decide(level, Risk::Share, …)` runs: at Full access the
+   share runs without a card; below it the user is asked (inline card with the file's full path or its
    "this conversation" label (`location_of`), the labeled title, audience,
    recipients, expiry and risk copy; the native dialog when a computer-wide grant governs the
-   file; never `Auto`), the decision is audited (scope-free, no path).
-4. Only after "Allow": `risk_ack` goes back in and
+   file; "Allow in this chat" is never offered), the decision is audited
+   with the level and reason (scope-free, no path).
+4. Only after "Allow" (or the run at Full access): `risk_ack` goes back in and
    `artifacts::send_upload` posts the exact bytes read in step 2. The
    link (https only) goes to the model and into the reply's `shares`
    column, which the renderer shows as a card with "Copy link" and "Open".
@@ -974,20 +1187,24 @@ test surface was removed together with the demo panel.
 `run_command` executes a shell command (`sh -c` / `cmd /C`) inside a
 granted cwd. It is **disabled by default** (`tools_allow_run_command: false`
 in `tools.json`); enabling it requires a NATIVE confirmation dialog shown
-from the Rust core (a renderer cannot fake it), per-action approval ALWAYS
-applies as another native dialog, and the flag is re-checked at execute
+from the Rust core (a renderer cannot fake it), whether each command asks
+follows the permission level, and the flag is re-checked at execute
 time. A shell can do anything the user could — the native confirmation is
 the control. Keep it OFF unless you need it.
 
 ### Native confirmations (renderer-proof approvals)
 
-Approvals are NATIVE dialogs rendered by the Rust core via
+These confirmations are NATIVE dialogs rendered by the Rust core via
 `tauri-plugin-dialog`, not web UI a compromised renderer could fake or
-auto-click:
+auto-click (an inline approval card is web UI, but the renderer can only
+answer a request the core created, by id, while it is pending):
 
-- Every model tool action (reads included): "Permitir" / "No permitir"
-  with the target path or command; declining consumes the proposal as a
-  deny (nothing runs).
+- A model tool action the permission level asks for when a computer-wide
+  grant governs it: "Permitir" / "No permitir" with the target path or
+  command; declining consumes the proposal as a deny (nothing runs).
+- `permissions_set_level("full")`: the Full-access warning ("Activar
+  acceso total"); cancel keeps the stored level (audited as
+  `settings/ignored`).
 - `tools_set_run_command_enabled(true)`: warning dialog; cancel keeps the
   flag off (audited as `settings/ignored`).
 - `tools_grant_add`: the ONLY path in is the native folder picker opened
@@ -1015,7 +1232,7 @@ filesystem root; `$HOME` itself; or any folder that CONTAINS the app data
 dir (granting ~ would cover it). Subtrees of `$HOME` outside the app data
 (e.g. `~/Projects`) and unrelated folders are fine.
 
-### Computer-wide mode (P1-5)
+### Computer-wide access (P1-5)
 
 Grants carry a `scope`: `folder` (default; files written before scopes
 existed load as `folder`) or `computer_wide`. A computer-wide grant is
@@ -1024,23 +1241,16 @@ rooted at the canonical `$HOME` and is created ONLY by
 warning (the UI shows a plain-language explanation first). `$HOME` stays
 rejected for normal folder grants.
 
-Since R22 the computer-wide grant carries the same approval `mode` as a
-folder: `ask` (default; every action is approved in a native dialog) or
-`allow` (covered actions run without a prompt). The mode is picked in the
-UI dialog and named in the core's native warning, so `allow` is always
-confirmed natively; Settings can switch it later (native confirmation again
-for `allow`).
+Grants carry no approval setting of their own: whether an action asks is
+decided by the permission level (above). What the computer-wide scope
+changes is HOW it asks: when the decision is to ask and a computer-wide
+grant governs either end of the action (`touches_computer_wide`, route
+`Native`) or the shared file, the question is the core's native
+per-action dialog instead of the inline card, so it offers no "Allow in
+this chat". When the level lets the action run, it runs without a prompt
+under either scope.
 
-**Precedence: the strictest mode wins per path**
-(`GrantsStore::governing_mode`, used by `approval_route`). The candidates
-for a path are the grant the action resolved through plus EVERY folder grant
-of the profile that covers the path, selected in the conversation or not.
-If any asks, the action asks. So a folder in "Preguntar siempre" keeps
-asking even when the whole computer is in "Permitir sin preguntar"
-(Settings lists those folders in a warning), a folder in allow keeps
-allowing, and a nested folder in ask wins over an allowing parent.
-
-Under both modes:
+At every level:
 
 - the app data dir (tool policy, audit log, profiles, chat DB) is off
   limits: `is_protected` is checked at propose time AND again right before
@@ -1138,7 +1348,7 @@ dead.
 |---|---|---|
 | `mod.rs` | `BrowserState` (site approvals per conversation, last read nonce, bar view), window creation (incognito, navigation guard, popups in place, downloads refused, page-load and title hooks), the tool runner, the two UI commands | state, titles, card copy, model errors |
 | `backend.rs` | The `BrowserBackend` trait (one primitive per method: open, current address, read, describe, click, type, scroll, back, wait, screenshot, tabs, console, network) and `InAppWindow`, the in-app window behind it. Every gate stays in `mod.rs`, above the trait (D07) | through the core tests |
-| `mock_backend.rs` | Test only: a scripted backend and scripted gates (permission mode, card answers), and the tests of the core's gates against that mock through the `BrowserBackend` trait | unit |
+| `mock_backend.rs` | Test only: a scripted backend and scripted gates (permission level, chat allows, card answers), and the tests of the core's gates against that mock through the `BrowserBackend` trait | unit |
 | `url_policy.rs` | Which addresses load (agent and navigation guard), site key, local-network detection | pure |
 | `page.rs` | Builds each page-script call as a JSON-parameterized expression, decodes the native callback, formats the untrusted content | pure |
 | `page_scripts.js` | The page scripts themselves (read, describe, click, type, scroll, wait, back, point), shared with the browser extension: stable ids, label check, secret-value redaction | Vitest (`src/browserPageScripts.test.ts`, jsdom) |
@@ -1149,8 +1359,9 @@ dead.
 ### Backends and gates
 
 `run_model_tool` builds a `Caller` from a backend (`InAppWindow` today; the
-browser extension later) and the app's `Gates` (`AppGates`: the browser
-permission mode, the inline approval cards with their audit line, the
+browser extension later) and the app's `Gates` (`AppGates`: the
+permission level, "Allow in this chat" by page origin, the inline approval
+cards with their audit line, the
 "assistant is using this site" notice). The address rules, the site,
 typing and submit gates, the final-address check and the read nonce all
 run in `mod.rs` against the trait, so a backend cannot skip them and the
@@ -1182,10 +1393,13 @@ hidden fields, one-time codes, cards, `-webkit-text-security`) are never
 read back.
 
 Gates per call (`run_call`): parse, then the site gate (approved for the
-conversation? browser permission mode `allow`, re-evaluated every time,
-folder modes ignored? local network?), then for clicks and typing a
+conversation? otherwise `browser_decide` for the site step: a public site
+runs at every level, decided again every time and never remembered; a
+local-network or always-ask site asks at every level and a yes is
+remembered for the conversation), then for clicks and typing a
 `describe` of the target element feeds the typing gate (secret fields are
-refused) and the submit gate (sign-ins and payments ask every time).
+refused) and the submit gate (`confirm_submit`: sign-ins and payments ask
+every time at every level; send, publish or delete follow the level).
 Every page read goes through `read_checked`, which re-runs the site gate
 on the page's FINAL address (after redirects or page-initiated
 navigation) before any content reaches the model. The core keeps, per
@@ -1200,34 +1414,34 @@ script, which refuses when it changed in between.
 `browser_wait` waits a number of milliseconds (capped at 10,000) or polls a
 CSS selector every 250 ms for up to 10 s. Only the newest screenshot is
 kept in the live request (`attach_screenshots`).
-**Post-browsing guard** (`tools::route_after_browsing`): every browser call
-marks its conversation in `ToolsState::mark_browsed`; while marked (until
-`chat_send` of a real user message clears it) and while
-the browser permission does not allow (`tools::browser_allows`:
-`GrantsStore::browser_mode == allow` or `ToolsState::browser_session_allowed`),
-an `Auto` route for a command or a file change becomes `Inline` (`Native`
-under a whole-computer grant), with `after_browsing: true` on the card and
-on the `tools://approval-native` decision.
-**Browser permission mode**: `GrantsStore::browser_mode` (`ask` default,
-`allow`; a legacy `browser_guard: false` migrates to `allow` in
-`grants::parse_store`) plus the in-memory session allow on `ToolsState`
-(cleared by `reset_for_realm_switch` and by choosing `ask`). In allow, the
-site gate skips the card for public sites (`policy::runs_without_site_card`;
-the folder modes are not an input: in ask every new public site asks once
-per conversation);
-local network, sign-in/payment submits and secret fields are unaffected.
-Commands: `tools_set_browser_mode` (`allow` asks natively) and
-`tools_browser_allow_for_session` (asks natively); `tools_settings_get`
-returns `browser_mode` and `browser_session_allow`. The renderer's
-allow-mode suggestion (`chat/allowNudge.ts`, `browser` target) counts
-granted `browser_site` cards and `after_browsing` approvals and offers both.
+**Permission decisions** (`browser_decide`): each step maps to a `Risk`
+through `Ask::risk` and `Risk::for_browser` (the page's `private` and
+`always_ask` flags make site and devtools steps `AlwaysAsk`), then
+`permissions::decide` runs with the stored level and "Allow in this chat"
+looked up by the verified page's origin (`origin_of`: scheme, host and
+port; `guard` is always false here, since browsing is what sets the
+outside-content guard). A public-site step that runs is not a decision and
+writes no `decide` line; every other step writes a `decide` audit line
+(level and reason) BEFORE it runs or its card opens, then `approve` or
+`deny`; an audit failure refuses. Each browser action is also recorded as
+`run` with the level before it runs (`record_action`). Console and network
+capture (`Ask::Capture`) is decided on every capture, never remembered.
+**Outside-content guard**: the tool runner calls
+`ToolsState::permissions.browsed.mark` before every browser action; file
+changes and commands of that conversation then decide with `guard: true`
+in `tools::approve_proposal` (Automatic asks with `after_browsing: true`
+on the card, or `AFTER_BROWSING_NOTE` in the native dialog under a
+computer-wide grant) until `chat_send` of a real user message clears it.
 Approvals reuse the inline approval broker (`tools::AppApprover`), with
 the actions `browser_site`, `browser_local_site`, `browser_login`,
-`browser_payment` and `browser_irreversible` (a send/publish/delete click,
-or typing with `submit` into a form whose submit control reads like one:
-`page::Description::submit_label`, from the default submit button or the
-form's name/id/action; D11: asks in `ask` mode only; sign-in and payment
-ask in both modes).
+`browser_payment`, `browser_devtools` and `browser_irreversible` (a
+send/publish/delete click, or typing with `submit` into a form whose
+submit control reads like one: `page::Description::submit_label`, from the
+default submit button or the form's name/id/action; D11: asks at Ask and
+Automatic, runs at Full; sign-in and payment ask at every level). A card
+whose risk can be allowed in a chat (send or publish) carries a
+`ChatOffer` on the page's origin (`chat_offer_key`); delete, sign-in,
+payment and site cards carry none.
 
 **Browser backend**: `GrantsStore::browser_backend` (`in_app` default,
 `extension`), per account in `tools.json`. Stores written before the
@@ -1242,8 +1456,8 @@ sessions) and rejects with `declined` on a cancel; both directions are
 audited (`settings`, `browser_backend`). `tools_settings_get` returns
 `browser_backend`.
 
-Settings > Browser (`src/Settings.tsx`, F5) holds the backend choice, the
-browser permission (`New websites`) and, with `extension` chosen, the
+Settings > Browser (`src/Settings.tsx`, F5) holds the backend choice and,
+with `extension` chosen, the
 extension's state: the core sends no change event, so the open section
 polls `extension_status` every `EXTENSION_STATUS_POLL_MS` (2 s) and stops
 when it closes or the built-in browser is chosen. It links to the extension's
@@ -1298,8 +1512,8 @@ realm switch sends `cancel_all`.
 
 Chat integration (`chat.rs`): `offered_tool_definitions` adds the browser
 tools to every reply (`browser_screenshot` only when
-`chat_models_config().is_vision(model)`: the single `vision` list of
-`chat-models.json`, the same one attachments use). Browser calls are routed to
+`crate::models::catalog().is_vision(model)`, the same catalog attachments
+use). Browser calls are routed to
 `browser::run_model_tool`; a screenshot comes back as a `data:` URL and is
 sent as a user message with an `image_url` part after the round's tool
 messages (tool messages cannot carry images). Images are never written to

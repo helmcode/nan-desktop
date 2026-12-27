@@ -137,7 +137,7 @@ export function shotBlob(shot: Shot): Blob {
 }
 
 /// The coarse app view the report is about (never a path or an id).
-export function pageFor(view: "chat" | "settings" | "videos", section: string | null): string {
+export function pageFor(view: "chat" | "settings" | "videos" | "projects" | "gallery", section: string | null): string {
   if (view === "settings") return `/settings/${section ?? "account"}`;
   return `/${view}`;
 }

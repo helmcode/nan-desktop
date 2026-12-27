@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../i18n";
+import { ProjectButton } from "../projects/ProjectButton";
 import { releaseSitePreview } from "../core";
 import { IconArrowLeft, IconChevronDown, IconImage, IconSparkles, IconTrash, IconX } from "../icons";
 import {
@@ -26,7 +27,8 @@ import {
 } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ExportPanel } from "./ExportPanel";
-import { lintProject, problemsForAssistant, type LintProblem } from "./lint";
+import { lintProject, type LintProblem } from "./lint";
+import { FixVideoButton, sceneErrors, useLayoutRepairs } from "./repairs";
 import { changeRequest, groupVariables, moveScene, normalizeHex, parseDuration, sceneAt, sceneWindows } from "./logic";
 import { useVideoRevision } from "./useVideoRevision";
 import { VideoPlayer, type PlayerHandle } from "./VideoPlayer";
@@ -276,6 +278,8 @@ export function VideoEditor({
 }) {
   const { t } = useI18n();
   const [project, setProject] = useState<VideoProject | null>(null);
+  const onFix = onSendToAssistant ?? onAskAssistant;
+  const { phrase, extraRepair, ownRepair } = useLayoutRepairs(profileId, projectId, project?.meta.title ?? "", onFix);
   const [loadFailed, setLoadFailed] = useState(false);
   const [preview, setPreview] = useState<VideoPreviewInfo | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -508,6 +512,15 @@ export function VideoEditor({
         <span className={`video-save video-save-${save}`} role="status" aria-live="polite">
           {save === "saving" ? t.video.saving : save === "saved" ? t.video.saved : save === "failed" ? t.video.saveFailed : ""}
         </span>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => onAskAssistant(t.video.askWholeText, { project_id: project.id, title: meta.title })}
+        >
+          <IconSparkles size={14} />
+          {t.video.askWhole}
+        </button>
+        <ProjectButton kind="video" id={project.id} />
       </header>
 
       <div className="video-editor-body">
@@ -556,8 +569,14 @@ export function VideoEditor({
             <ol className="video-scenes">
               {windows.map((w, index) => {
                 const title = sceneTitle(index);
+                const blocking = sceneErrors(errors, w.scene.id);
+                const repairs = [ownRepair, extraRepair].flatMap((repair) => {
+                  const clipped = repair?.clipped(w.scene.id);
+                  return repair && clipped?.length ? [{ ...repair, clippedFormats: phrase(clipped) }] : [];
+                });
+                const needsFix = blocking.length > 0 || repairs.length > 0;
                 return (
-                  <li key={w.scene.id} className={`video-scene${index === current ? " current" : ""}`}>
+                  <li key={w.scene.id} className={`video-scene${index === current ? " current" : ""}${needsFix ? " needs-fix" : ""}`}>
                     <button
                       type="button"
                       className="video-scene-main"
@@ -638,6 +657,21 @@ export function VideoEditor({
                       <IconSparkles size={13} />
                       {t.video.askChange}
                     </button>
+                    {blocking.length > 0 && (
+                      <div className="video-scene-repair">
+                        <span>{t.video.sceneProblem}</span>
+                        <FixVideoButton project={project} problems={blocking} sceneIndex={index} onFix={onFix} />
+                      </div>
+                    )}
+                    {repairs.map((repair) => (
+                      <div key={repair.formats} className="video-scene-repair">
+                        <span>{t.video.sceneClipped(repair.clippedFormats)}</span>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={repair.run}>
+                          <IconSparkles size={13} />
+                          {t.video.sceneAdjust(repair.formats)}
+                        </button>
+                      </div>
+                    ))}
                   </li>
                 );
               })}
@@ -748,23 +782,7 @@ export function VideoEditor({
             ) : errors.length > 0 ? (
               <>
                 <p className="inline-error">{t.video.checkProblems(errors.length)}</p>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    (onSendToAssistant ?? onAskAssistant)(t.video.askFixText, {
-                      project_id: project.id,
-                      title: meta.title,
-                      problems: problemsForAssistant(problems)
-                        .split("\n")
-                        .map((line) => line.replace(/^- /, ""))
-                        .filter(Boolean),
-                    })
-                  }
-                >
-                  <IconSparkles size={13} />
-                  {t.video.askFix}
-                </button>
+                <FixVideoButton project={project} problems={problems} onFix={onFix} />
               </>
             ) : (
               <p className="video-ok">
@@ -779,7 +797,7 @@ export function VideoEditor({
             blocked={problems === null || errors.length > 0}
             onExported={refresh}
             onSignIn={onSignIn}
-            onFixLayout={onSendToAssistant ?? onAskAssistant}
+            onFixLayout={onFix}
           />
         </aside>
       </div>

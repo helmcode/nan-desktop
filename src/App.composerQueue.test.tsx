@@ -13,6 +13,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { openAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import type { ChatMessageRow, ConversationView } from "./types";
@@ -57,6 +58,7 @@ function handlers() {
       return undefined;
     },
     chat_stop: () => undefined,
+    message_edit_check: () => undefined,
     tts_stop: () => undefined,
     browser_state: () => browserView,
     browser_set_language: () => undefined,
@@ -113,6 +115,70 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe("composer drafts", () => {
+  it("resumes an unsent chat from history without filling a new chat", async () => {
+    resetTauri({ ...handlers(), conversation_create: () => 9 });
+    renderApp();
+    await screen.findByText("hola");
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    await type("Mis apuntes 島");
+    fireEvent.click(screen.getByRole("button", { name: "Informe" }));
+    await screen.findByText("hola");
+    expect(composer().value).toBe("");
+    fireEvent.click(newChat);
+    expect(composer().value).toBe("");
+    expect(invokedWith("conversation_create")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Borrador.*Mis apuntes 島/ }));
+    expect(composer().value).toBe("Mis apuntes 島");
+    await pressEnter();
+    expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 9, content: "Mis apuntes 島" });
+    expect(screen.queryByRole("button", { name: /Borrador.*Mis apuntes 島/ })).toBeNull();
+  });
+
+  it("starts each new chat empty and keeps the source conversation's draft", async () => {
+    resetTauri({ ...handlers(), conversation_create: () => 9 });
+    renderApp();
+    await screen.findByText("hola");
+    await type("Borrador 島");
+
+    const newChat = screen.getByRole("button", { name: "Nueva conversación" });
+    fireEvent.click(newChat);
+    expect(screen.queryByText("hola")).toBeNull();
+    expect(composer().value).toBe("");
+    await type("Sin enviar");
+    fireEvent.click(newChat);
+    expect(composer().value).toBe("");
+    await type("Otro mensaje");
+    await pressEnter();
+    expect(sent()).toEqual(["Otro mensaje"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Informe" }));
+    await screen.findByText("hola");
+    expect(composer().value).toBe("Borrador 島");
+  });
+
+  it("restores each draft when switching between existing conversations", async () => {
+    conversations.push({ id: 5, title: "Notas", updated_at: "", last_message: null });
+    otherRows = [row(60, "user", "apuntes", null, 5)];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("hola");
+    await type("Primer borrador");
+    fireEvent.click(screen.getByRole("button", { name: "Notas" }));
+    await screen.findByText("apuntes");
+    expect(composer().value).toBe("");
+    await type("Segundo borrador");
+    fireEvent.click(screen.getByRole("button", { name: "Informe" }));
+    await screen.findByText("hola");
+    expect(composer().value).toBe("Primer borrador");
+    fireEvent.click(screen.getByRole("button", { name: "Notas" }));
+    await screen.findByText("apuntes");
+    expect(composer().value).toBe("Segundo borrador");
+  });
+});
 
 describe("composer queue while a reply runs", () => {
   it("keeps the composer usable and queues instead of sending", async () => {
@@ -185,6 +251,26 @@ describe("composer queue while a reply runs", () => {
       fireEvent.click(within(region).getByRole("button", { name: "Enviar ahora" }));
     });
     await waitFor(() => expect(sent()).toEqual(["primera", "segunda"]));
+  });
+
+  it("an edit sent after Stop releases the held queue, which goes out after the new reply", async () => {
+    await startStreaming();
+    await type("segunda");
+    await pressEnter();
+    rows = [...rows, row(150, "assistant", "Parado.", "user_stop")];
+    await act(async () => emit("chat://stopped", { conversation_id: 8, reason: "user_stop" }));
+    await waitFor(() => expect(within(queueRegion() as HTMLElement).getByText(/Has detenido la respuesta\./)).toBeTruthy());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Editar este mensaje" }));
+    const box = screen.getByRole("group", { name: "Editar mensaje" });
+    fireEvent.change(within(box).getByRole("textbox", { name: "Mensaje editado" }), { target: { value: "hola otra vez" } });
+    fireEvent.click(within(box).getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(sent()).toEqual(["primera", "hola otra vez"]));
+    expect(document.activeElement).toBe(composer());
+
+    rows = [row(160, "user", "hola otra vez")];
+    await endTurn("completed");
+    await waitFor(() => expect(sent()).toEqual(["primera", "hola otra vez", "segunda"]));
   });
 
   it("a new message releases a held queue and keeps the order", async () => {
@@ -433,8 +519,11 @@ describe("composer queue while a reply runs", () => {
 
   it("keeps image mode and skills unavailable while a reply runs", async () => {
     await startStreaming();
-    expect((screen.getByRole("button", { name: "Crear imagen" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Usar skill" }) as HTMLButtonElement).disabled).toBe(true);
+    const menu = openAddMenu("Añadir archivos y más");
+    const createImage = within(menu).getByRole("menuitemcheckbox", { name: "Crear una imagen" }) as HTMLButtonElement;
+    expect(createImage.disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: "Ver skills" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
     // A leading "/" while busy is plain text: no picker opens.
     await type("/resumen");
     expect(screen.queryByRole("listbox")).toBeNull();

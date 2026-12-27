@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Local skills (T14/S1) over the mocked Tauri IPC: the Skills view (empty
-// state, create, edit, delete), the composer's "Use skill" button and "/"
+// state, create, edit, delete), the composer's "Skills" option in the + menu and "/"
 // picker, the "Using: ..." pill (on/off changes the NEXT chat_send), "Save as
 // skill" preloading the chat's first message, and the size cap.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+import { openAddMenu, openSkillPicker } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider, type Locale } from "./i18n";
 import type { Skill, SkillInput } from "./skills/skills";
@@ -40,6 +41,7 @@ function skill(id: string, title: string, description: string, instructions = `$
 function handlers(initial: Skill[], messages: ChatMessageRow[] = [row(1, "user", "Summarize my notes weekly")]) {
   let store = [...initial];
   let next = 0;
+  let input: SkillInput;
   return {
     profiles_load: () => ({
       profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: "sk-…abcd" }],
@@ -53,8 +55,11 @@ function handlers(initial: Skill[], messages: ChatMessageRow[] = [row(1, "user",
     tts_stop: () => undefined,
     chat_send: () => undefined,
     skills_list: () => store,
-    skills_create: (args: Record<string, unknown> | undefined) => {
-      const input = args?.input as SkillInput;
+    skills_prepare_install: (args: Record<string, unknown> | undefined) => {
+      input = (args?.request as { input: SkillInput }).input;
+      return { ...input, draft_id: "draft", name: "weekly", connected: true, files: [] };
+    },
+    skills_confirm_install: () => {
       next += 1;
       const created = skill(`${"c".repeat(31)}${next}`, input.title.trim(), input.description.trim(), input.instructions);
       store = [created, ...store];
@@ -171,23 +176,27 @@ describe("Skills view", () => {
     });
     fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Use bullets." } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
     });
-    expect(invokedWith("skills_create")).toEqual([
-      {
-        input: {
-          title: "Weekly report",
-          description: "Writes the weekly report",
-          instructions: "Use bullets.",
-          references: [],
-        },
+    expect(invokedWith("skills_confirm_install")).toEqual([]);
+    expect(invokedWith("skills_prepare_install")[0]?.request).toEqual({
+      source: "form",
+      input: {
+        title: "Weekly report",
+        description: "Writes the weekly report",
+        instructions: "Use bullets.",
+        references: [],
       },
-    ]);
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Install" })); });
+    expect(invokedWith("skills_confirm_install")).toEqual([{ request: {
+      draft_id: "draft", project: null, rename: null, replace_id: null, connected: true,
+    } }]);
     expect(await screen.findByText("Weekly report")).toBeTruthy();
     expect(screen.getByText("Writes the weekly report")).toBeTruthy();
   });
 
-  it("round 15 (F2): a new skill with a taken name shows the suffixed name it will get", async () => {
+  it("warns about a duplicate global name without assuming a destination", async () => {
     resetTauri(handlers([skill("a".repeat(32), "Weekly report", "Writes it")]));
     renderApp();
     await openSkills();
@@ -198,7 +207,7 @@ describe("Skills view", () => {
     // D8: described to the input, not a live region announced per keystroke.
     expect(hint.getAttribute("role")).toBeNull();
     expect(hint.closest("[role=status],[aria-live]")).toBeNull();
-    expect(hint.textContent).toBe('You already have a skill with this name. It will be saved as "weekly report 2".');
+    expect(hint.textContent).toBe('You already have a skill with this name. Review the destination before installing.');
     expect(name.getAttribute("aria-describedby")).toBe(hint.id);
     fireEvent.change(name, { target: { value: "Monthly report" } });
     expect(screen.queryByText(/already have a skill with this name/)).toBeNull();
@@ -222,7 +231,7 @@ describe("Skills view", () => {
     await openSkills("Ajustes", "Skills");
     fireEvent.click(await screen.findByRole("button", { name: "Nueva skill" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Nombre" }), { target: { value: "Informe" } });
-    expect(screen.getByText("Ya tienes una skill con este nombre. Se guardará como «Informe 2».")).toBeTruthy();
+    expect(screen.getByText("Ya tienes una skill con este nombre. Revisa el destino antes de instalarla.")).toBeTruthy();
   });
 
   it("asks for the missing fields before saving", async () => {
@@ -230,9 +239,9 @@ describe("Skills view", () => {
     renderApp();
     await openSkills();
     fireEvent.click(await screen.findByRole("button", { name: "Create a skill" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Give the skill a name.");
-    expect(invokedWith("skills_create")).toEqual([]);
+    expect(invokedWith("skills_prepare_install")).toEqual([]);
   });
 
   it("rejects 100 KiB of instructions without calling the core", async () => {
@@ -245,16 +254,16 @@ describe("Skills view", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), {
       target: { value: "a".repeat(100 * 1024) },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
     expect((await screen.findByRole("alert")).textContent).toBe("The instructions are too long (64 KB at most).");
-    expect(invokedWith("skills_create")).toEqual([]);
+    expect(invokedWith("skills_prepare_install")).toEqual([]);
   });
 
   it("shows the core's refusal when it rejects the bundle", async () => {
     const table = handlers([]);
     resetTauri({
       ...table,
-      skills_create: () => {
+      skills_prepare_install: () => {
         throw { code: "bundle_too_large" };
       },
     });
@@ -265,7 +274,7 @@ describe("Skills view", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "What it is for" }), { target: { value: "Y" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Z" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
     });
     expect((await screen.findByRole("alert")).textContent).toBe(
       "The skill is too large with its files (256 KB at most).",
@@ -308,11 +317,29 @@ describe("Skills view", () => {
 });
 
 describe("Using a skill in the chat", () => {
-  it("the Use skill button lists the skills; picking one shows the pill and sends its id", async () => {
+  it("View skills in the + menu switches a skill off and on, and Manage skills opens Skills", async () => {
+    resetTauri({ ...handlers([skill(ID_A, "Tone", "Formal tone")]), skills_set_connected: () => null });
+    renderApp();
+    await screen.findByText("Summarize my notes weekly");
+    const entry = within(openAddMenu()).getByRole("menuitem", { name: "View skills" });
+    fireEvent.mouseEnter(entry.parentElement as HTMLElement);
+    const tone = screen.getByRole("menuitemcheckbox", { name: /Tone/ });
+    expect(tone.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      fireEvent.click(tone);
+    });
+    expect(invokedWith("skills_set_connected")).toEqual([{ request: { id: ID_A, connected: false } }]);
+    expect(screen.getByRole("menuitemcheckbox", { name: /Tone/ }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Manage skills" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
+  });
+
+  it("typing / lists the skills; picking one shows the pill and sends its id", async () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone"), skill(ID_B, "Report", "Weekly report")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    openSkillPicker();
     const list = await screen.findByRole("listbox", { name: "Your skills" });
     expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "ToneFormal tone",
@@ -334,7 +361,7 @@ describe("Using a skill in the chat", () => {
     resetTauri(handlers([skill(ID_A, "Tone", "Formal tone")]));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    openSkillPicker();
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("first");
     await waitFor(() => expect(invokedWith("chat_send")[0]?.skillId).toBe(ID_A));
@@ -342,7 +369,7 @@ describe("Using a skill in the chat", () => {
     // enabled again for the second message.
     await act(async () => emit("chat://done", { conversation_id: 7 }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop using Tone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off Tone in this chat" }));
     expect(screen.queryByText("Using: Tone")).toBeNull();
     await sendMessage("second");
     await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(2));
@@ -422,7 +449,7 @@ describe("Using a skill in the chat", () => {
     });
     renderApp();
     await screen.findByText("Summarize my notes weekly");
-    fireEvent.click(screen.getByRole("button", { name: "Use skill" }));
+    openSkillPicker();
     fireEvent.click(within(await screen.findByRole("listbox")).getByText("Tone"));
     await sendMessage("hello");
     expect(
@@ -443,12 +470,13 @@ describe("Save as skill", () => {
 
   async function clickSave(): Promise<void> {
     await screen.findByText("Summarize my notes weekly");
+    openAddMenu("Add files and more");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save as skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Save as skill" }));
     });
   }
 
-  it("round 15 (F4): asks the model to distill the chat and opens the form with its draft when the turn ends", async () => {
+  it("round 15 (F4): keeps distilled drafts in chat and opens the editor only on request", async () => {
     resetTauri(handlers([], chatRows()));
     renderApp();
     const box = await composer();
@@ -460,11 +488,16 @@ describe("Save as skill", () => {
     expect((box as HTMLTextAreaElement).value).toBe("half-typed idea");
     // While the turn runs nothing opens and the button cannot be pressed again.
     expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
-    expect((screen.getByRole("button", { name: "Save as skill" }) as HTMLButtonElement).disabled).toBe(true);
+    const menu = openAddMenu();
+    expect((within(menu).getByRole("menuitem", { name: "Save as skill" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
 
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
     await act(async () => emit("chat://done", { conversation_id: 7 }));
+    await screen.findByRole("button", { name: "Review and install" });
+    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
 
     expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
     expect(
@@ -474,11 +507,11 @@ describe("Save as skill", () => {
     expect((screen.getByRole("textbox", { name: "What it is for" }) as HTMLInputElement).value).toBe(distilled.description);
     expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe(distilled.instructions);
     // Nothing is saved until the user does.
-    expect(invokedWith("skills_create")).toEqual([]);
+    expect(invokedWith("skills_prepare_install")).toEqual([]);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
     });
-    expect(invokedWith("skills_create")[0]).toEqual({ input: { ...distilled, references: [] } });
+    expect(invokedWith("skills_prepare_install")[0]?.request).toEqual({ source: "form", input: { ...distilled, references: [] } });
   });
 
   it("R19-A: a malformed distilled draft cannot crash the window; the template opens instead", async () => {
@@ -513,15 +546,16 @@ describe("Save as skill", () => {
     expect(screen.queryByText("We copied the start of this chat. Review the text before saving.")).toBeNull();
     const instructions = screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement;
     expect(instructions.value).toBe("Summarize my notes weekly");
-    expect(invokedWith("skills_create")).toEqual([]);
+    expect(invokedWith("skills_prepare_install")).toEqual([]);
 
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Weekly" } });
     fireEvent.change(screen.getByRole("textbox", { name: "What it is for" }), { target: { value: "Weekly notes" } });
     fireEvent.change(instructions, { target: { value: "Summarize my notes weekly, in bullets." } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review installation" }));
     });
-    expect(invokedWith("skills_create")[0]).toEqual({
+    expect(invokedWith("skills_prepare_install")[0]?.request).toEqual({
+      source: "form",
       input: {
         title: "Weekly",
         description: "Weekly notes",
@@ -560,7 +594,7 @@ describe("Save as skill", () => {
     expect(screen.queryByText("We copied the start of this chat. Review the text before saving.")).toBeNull();
   });
 
-  it("round 15 (F4): a draft from a request the user typed also opens the form; a plain turn opens nothing", async () => {
+  it("round 15 (F4): a suggested draft stays in chat until the user decides to install it", async () => {
     resetTauri(handlers([], chatRows()));
     renderApp();
     await screen.findByText("Summarize my notes weekly");
@@ -571,14 +605,33 @@ describe("Save as skill", () => {
     await sendMessage("guarda esto como skill");
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
     await act(async () => emit("chat://done", { conversation_id: 7 }));
-    expect(await screen.findByRole("heading", { name: "New skill" })).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe(distilled.title);
-    // D4: nobody pressed Save as skill, so the form says it is a proposal.
+    expect(await screen.findByText(distilled.title)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "New skill" })).toBeNull();
     expect(screen.getByText("The assistant suggests saving this skill. Review it before saving.")).toBeTruthy();
     expect(
       screen.queryByText("The AI summarized this conversation as a skill. Review and adjust the text before saving."),
     ).toBeNull();
-    expect(invokedWith("skills_create")).toEqual([]);
+    expect(invokedWith("skills_prepare_install")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Review and install" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install and use here" }));
+    await waitFor(() => expect(invokedWith("skills_confirm_install")).toHaveLength(1));
+    expect(invokedWith("skills_confirm_install")[0]).toMatchObject({request:{conversation_id:7,connected:false}});
+    expect(invokedWith("chat_send")).toHaveLength(2);
+  });
+
+  it("offers the reviewed manifest when resources were written before the file chip limit", async () => {
+    const paths = ["assets/a.svg","assets/b.svg","assets/c.svg","SKILL.md"].map(name => "/work/demo/" + name);
+    resetTauri({ ...handlers([], [row(1,"user","Create a skill"), {
+      ...row(2,"assistant","Ready"), artifacts: paths.map(path => ({ path, kind: "file" as const })),
+    }]), skills_chat_candidates: () => [{ message_id:2, path:paths[3], resources:paths }] });
+    renderApp();
+    const button = await screen.findByRole("button", { name: "Review and install" });
+    expect(screen.getByText("demo/SKILL.md")).toBeTruthy();
+    expect(screen.queryByText("a.svg")).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(invokedWith("skills_prepare_install")[0]).toEqual({
+      request: {source:"chat",conversation_id:7,message_id:2,path:paths[3]},
+    }));
   });
 
   it("round 15 (D1): Stop cancels Save as skill: no form, no jump to Settings", async () => {
@@ -606,8 +659,9 @@ describe("Save as skill", () => {
     resetTauri(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
+    openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Guardar como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
     });
     await act(async () => emit("chat://done", { conversation_id: 7 }));
     expect(
@@ -630,8 +684,9 @@ describe("Save as skill", () => {
     resetTauri(handlers([], chatRows()));
     renderApp("es");
     await screen.findByText("Summarize my notes weekly");
+    openAddMenu("Añadir archivos y más");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Guardar como skill" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Guardar como skill" }));
     });
     expect(invokedWith("chat_send")[0]).toMatchObject({ content: "Guarda esta conversación como una skill reutilizable." });
     await act(async () => emit("chat://skill_draft", { conversation_id: 7, draft: distilled }));
@@ -646,5 +701,6 @@ describe("Save as skill", () => {
     renderApp();
     await composer();
     expect(screen.queryByRole("button", { name: "Save as skill" })).toBeNull();
+    expect(within(openAddMenu()).queryByRole("menuitem", { name: "Save as skill" })).toBeNull();
   });
 });

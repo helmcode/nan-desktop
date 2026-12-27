@@ -1,37 +1,38 @@
-// S20: bottom-left user chip (avatar initial + account name + chevron) and
-// its menu: account info, working folders, memory, language and sign out.
-// The menu opens the Settings surface (round 14: a whole window whose own
-// sidebar lists the sections), on the section the entry names.
+// S20: bottom-left user chip (account name + chevron) and
+// its menu: account email and theme switch on top, then feedback, settings
+// and sign out. The settings sections (folders, memory, language, shared links)
+// are reached through Settings only.
+// "Settings" opens the Settings surface (round 14: a whole window whose own
+// sidebar lists the sections) on its first section.
 // Round 14/S1: the account section also offers "Update" whenever a newer
 // version exists, so closing the banner never hides the update.
 // F3: "Send feedback" opens the feedback modal (also Cmd/Ctrl+Shift+F).
 
 import { useEffect, useRef, useState } from "react";
-import { accountInitial } from "../copy";
 import { useEscape } from "../escapeLayers";
-import { LOCALES, useI18n } from "../i18n";
-import {
-  IconCheck,
-  IconChevronDown,
-  IconFeedback,
-  IconFolder,
-  IconGear,
-  IconGlobe,
-  IconLogout,
-  IconMemory,
-  IconShare,
-} from "../icons";
+import { useI18n } from "../i18n";
+import { IconChevronDown, IconFeedback, IconGear, IconLogout } from "../icons";
+import { ThemeSwitch } from "../theme/ThemeSwitch";
 import { UpdateAction } from "./UpdateAction";
 
 /** One of the sections the Settings surface shows (its sidebar lists them). */
-export type SettingsPane = "account" | "folders" | "browser" | "memory" | "language" | "skills" | "links";
+export type SettingsPane =
+  | "permissions"
+  | "account"
+  | "folders"
+  | "browser"
+  | "memory"
+  | "language"
+  | "skills"
+  | "connectors"
+  | "links";
 
-/** A section to open: a pane, or null for the first one (Account). */
+/** A section to open: a pane, or null for Account. */
 export type SettingsSection = SettingsPane | null;
 
 /** What an account-menu entry asks for: one of the sections it names, or
- *  null for the first one (Account). */
-export type SettingsTarget = Exclude<SettingsPane, "skills"> | null;
+ *  null for Account. */
+export type SettingsTarget = Exclude<SettingsPane, "skills" | "connectors"> | null;
 
 /** The newer version the updater found: the same check the banner reads. */
 export type UserMenuUpdate = {
@@ -45,20 +46,17 @@ export type UserMenuUpdate = {
 
 export function UserMenu({
   accountName,
-  accountDetail,
+  organization,
   update = null,
   onOpenSettings,
   onSignOut,
   signingOut,
-  sharedLinks = false,
   onFeedback,
   feedbackShortcut,
 }: {
   accountName: string;
-  accountDetail: string;
+  organization?: string;
   update?: UserMenuUpdate | null;
-  /** Shared artifacts are available: offer the "Shared links" entry. */
-  sharedLinks?: boolean;
   onOpenSettings: (section: SettingsTarget) => void;
   onSignOut: () => void;
   signingOut: boolean;
@@ -68,7 +66,7 @@ export function UserMenu({
    *  (aria-keyshortcuts "Meta+Shift+F"). */
   feedbackShortcut?: { label: string; keys: string };
 }) {
-  const { t, locale, setLocale } = useI18n();
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -104,15 +102,9 @@ export function UserMenu({
     <div className="user-menu" ref={rootRef}>
       {open && (
         <div className="user-menu-pop" role="menu" aria-label={t.userMenu.open}>
-          <div className="user-menu-account">
-            <span className="avatar avatar-lg" aria-hidden="true">
-              {accountInitial(accountName)}
-            </span>
-            <span className="user-menu-account-text">
-              <strong>{accountName}</strong>
-              <span>{accountDetail}</span>
-            </span>
-          </div>
+          <p className="user-menu-email">{accountName}</p>
+          {organization && <p className="user-menu-email">{organization}</p>}
+          <ThemeSwitch />
           {update && (
             <div className="user-menu-update">
               {/* Round 14 (C6): the same row the Settings Account section
@@ -122,42 +114,11 @@ export function UserMenu({
                 version={update.version}
                 onUpdate={update.onUpdate}
                 busy={update.busy}
+                onReport={onFeedback && (() => { setOpen(false); onFeedback(); })}
                 menuItem
               />
             </div>
           )}
-          <div className="ws-menu-sep" role="separator" />
-          <button type="button" role="menuitem" className="ws-menu-item" onClick={() => go("folders")}>
-            <IconFolder size={15} />
-            <span className="ws-menu-text">{t.userMenu.workingFolders}</span>
-          </button>
-          <button type="button" role="menuitem" className="ws-menu-item" onClick={() => go("memory")}>
-            <IconMemory size={15} />
-            <span className="ws-menu-text">{t.userMenu.memory}</span>
-          </button>
-          {sharedLinks && (
-            <button type="button" role="menuitem" className="ws-menu-item" onClick={() => go("links")}>
-              <IconShare size={15} />
-              <span className="ws-menu-text">{t.userMenu.sharedLinks}</span>
-            </button>
-          )}
-          <p className="ws-menu-heading">
-            <IconGlobe size={13} /> {t.userMenu.language}
-          </p>
-          {LOCALES.map((id) => (
-            <button
-              key={id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={locale === id}
-              lang={id}
-              className="ws-menu-item"
-              onClick={() => setLocale(id)}
-            >
-              <span className="ws-menu-text">{t.language.names[id]}</span>
-              {locale === id && <IconCheck size={14} />}
-            </button>
-          ))}
           <div className="ws-menu-sep" role="separator" />
           {onFeedback && (
             <button
@@ -179,6 +140,7 @@ export function UserMenu({
             <IconGear size={15} />
             <span className="ws-menu-text">{t.userMenu.settings}</span>
           </button>
+          <p className="user-menu-email">{t.userMenu.switchHint}</p>
           <button
             type="button"
             role="menuitem"
@@ -203,10 +165,9 @@ export function UserMenu({
         aria-label={`${t.userMenu.open}: ${accountName}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="avatar" aria-hidden="true">
-          {accountInitial(accountName)}
+        <span className="user-chip-name">{accountName}
+          {organization && <small title={organization}>{organization}</small>}
         </span>
-        <span className="user-chip-name">{accountName}</span>
         <IconChevronDown size={14} />
       </button>
     </div>

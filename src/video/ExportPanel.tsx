@@ -32,8 +32,9 @@ import {
   type VideoExport,
   type VideoProject,
 } from "./api";
-import { brokenAspects, checkLayout, layoutProblems, type LayoutReport } from "./layoutCheck";
-import { exportFixFor, MAX_EXPORT_FIX_ROUNDS } from "./exportFix";
+import { brokenAspects, checkLayout, type LayoutReport } from "./layoutCheck";
+import { MAX_EXPORT_FIX_ROUNDS } from "./exportFix";
+import { useLayoutRepairs } from "./repairs";
 import { openExternal } from "../Markdown";
 import { exportQueueFor, isSettled, type Quality, type QueueItem } from "./exportQueue";
 import { exportCharge, exportErrorMessage, queueCharge, quotaLine, rememberedAspect, rememberedRender, shortDate } from "./logic";
@@ -122,8 +123,7 @@ export function ExportPanel({
   const key = useMemo(() => layoutKey(project), [project]);
   const verdicts = useRef<{ key: string; report: LayoutReport }>({ key, report: {} });
   // The assistant fixing a cut-off format (outlives the panel).
-  const flow = useMemo(() => exportFixFor(profileId, project.id), [profileId, project.id]);
-  const fix = useSyncExternalStore(flow.subscribe, flow.getSnapshot);
+  const { flow, fix, phrase, extraRepair, ownRepair } = useLayoutRepairs(profileId, project.id, project.meta.title, onFixLayout);
   const fixPanel = useRef<HTMLDivElement | null>(null);
   const ownPanel = useRef<HTMLDivElement | null>(null);
   const section = useRef<HTMLElement | null>(null);
@@ -357,23 +357,10 @@ export function ExportPanel({
     setGate({ kind: "idle" });
   };
 
-  const phrase = (aspects: Aspect[]) => t.video.formatsPhrase(...aspects.map((aspect) => t.video.aspectInline[aspect]));
-
   // Final state of a fix: export as it is, or take it to the chat.
   const exportAnyway = () => {
     refocus.current = { awaitQueue: 5 };
     flow.exportAnyway();
-  };
-  const fixInChat = () => {
-    const status = fix.status;
-    if (status.kind !== "stuck" || !onFixLayout) return;
-    refocus.current = { awaitQueue: 0 };
-    flow.dismiss();
-    onFixLayout(t.video.layoutFixText(phrase(status.aspects), phrase([fix.own])), {
-      project_id: project.id,
-      title: project.meta.title,
-      problems: layoutProblems(status.report, status.aspects),
-    });
   };
   const discardFix = () => {
     refocus.current = { awaitQueue: 0 };
@@ -384,17 +371,6 @@ export function ExportPanel({
     flow.cancel();
   };
   // The own format broke after a fix.
-  const fixOwnInChat = () => {
-    if (!fix.ownBroken || !onFixLayout) return;
-    const report: LayoutReport = { [fix.own]: fix.ownBroken };
-    refocus.current = { awaitQueue: 0 };
-    flow.dismissOwn();
-    onFixLayout(t.video.layoutOwnFixText(phrase([fix.own])), {
-      project_id: project.id,
-      title: project.meta.title,
-      problems: layoutProblems(report, [fix.own]),
-    });
-  };
   const dismissOwn = () => {
     refocus.current = { awaitQueue: 0 };
     flow.dismissOwn();
@@ -673,8 +649,11 @@ export function ExportPanel({
             <button type="button" className="btn btn-secondary btn-sm" onClick={exportAnyway}>
               {t.video.layoutExportAnyway}
             </button>
-            {onFixLayout && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={fixInChat}>
+            {onFixLayout && extraRepair && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                refocus.current = { awaitQueue: 0 };
+                extraRepair.run();
+              }}>
                 <IconSparkles size={13} />
                 {t.video.layoutFixInChat}
               </button>
@@ -702,8 +681,11 @@ export function ExportPanel({
           </p>
           {issueLines([fix.own], { [fix.own]: fix.ownBroken })}
           <div className="video-export-actions">
-            {onFixLayout && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={fixOwnInChat}>
+            {onFixLayout && ownRepair && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                refocus.current = { awaitQueue: 0 };
+                ownRepair.run();
+              }}>
                 <IconSparkles size={13} />
                 {t.video.layoutFixInChat}
               </button>
