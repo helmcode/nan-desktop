@@ -31,6 +31,11 @@ const writeText = vi.fn<(text: string) => Promise<void>>();
 
 beforeEach(() => {
   resetTauri();
+  // A fixed clock: the fixture's expiry must not depend on the real date,
+  // or the card turns "expired" once 2026-12-18 passes. Only Date is faked,
+  // so the copy timer still runs in real time.
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-20T00:00:00Z"));
   writeText.mockReset();
   writeText.mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
