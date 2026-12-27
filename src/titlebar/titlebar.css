@@ -1,14 +1,41 @@
-/* macOS: the page runs up to the window's top edge. The traffic lights sit
-   in the top-left corner with the sidebar toggle fixed beside them, over a
-   52px strip that the chat header matches so both read as one title bar.
-   Collapsing the sidebar hides it entirely; the toggle stays put. */
+/* The page-drawn title bar. On macOS, Windows and Linux the window has no
+   native title: the page runs up to the top edge with a 52px strip that
+   moves the window (a double click zooms it). macOS keeps its traffic
+   lights in the strip's left corner; Windows and Linux draw their own
+   window buttons at its right (WindowControls.tsx). Collapsing the sidebar
+   hides it entirely; the toggle stays put in the strip.
+
+   Two measurements drive the layout:
+   - --titlebar-controls: room the window buttons take at the strip's right
+     (0 on macOS, whose buttons are the native traffic lights at the left).
+   - --titlebar-strip-start: room the strip keeps clear at the main
+     column's left when the sidebar is hidden (the traffic lights plus the
+     toggle on macOS, only the toggle elsewhere). */
+
+.titlebar-overlay {
+  --titlebar-controls: 0px;
+  --titlebar-toggle-left: 78px;
+  --titlebar-strip-start: 124px;
+}
+
+.titlebar-overlay.titlebar-windows {
+  --titlebar-controls: 138px; /* three 46px buttons */
+  --titlebar-toggle-left: 10px;
+  --titlebar-strip-start: 52px;
+}
+
+.titlebar-overlay.titlebar-linux {
+  --titlebar-controls: 102px; /* three 26px buttons, two 6px gaps, 12px padding */
+  --titlebar-toggle-left: 10px;
+  --titlebar-strip-start: 52px;
+}
 
 .titlebar-overlay .sidebar-top {
   padding-top: 0;
 }
 
-/* The header keeps the first 52px for the traffic lights and the toggle;
-   the brand sits under them, above "New chat". */
+/* The header keeps the first 52px for the strip and the toggle; the brand
+   sits under them, above "New chat". */
 .titlebar-overlay .sidebar-head {
   padding: 52px 0.5rem 0;
 }
@@ -16,18 +43,55 @@
 .titlebar-overlay .sidebar-toggle {
   position: fixed;
   top: 10px;
-  left: 78px;
+  left: var(--titlebar-toggle-left);
   z-index: 30;
   visibility: visible;
 }
 
 /* No rule under the chat header: the title bar and the chat are one
-   surface. */
+   surface. The right padding keeps the header's own buttons clear of the
+   window buttons. */
 .titlebar-overlay .chat-header {
   height: 52px;
   min-height: 0;
   padding-block: 0;
+  padding-right: calc(1rem + var(--titlebar-controls));
   border-bottom: 0;
+}
+
+/* With the preview pane open the window buttons sit over the pane, not
+   over the chat header. */
+.titlebar-overlay .chat-area.with-preview .chat-header {
+  padding-right: 1rem;
+}
+
+/* The bars that reach the strip's right edge keep clear of the buttons. */
+.titlebar-overlay .preview-header {
+  padding-right: calc(0.6rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .video-editor-head {
+  padding-right: calc(1rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .surface-header {
+  padding-right: calc(1rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .lightbox-bar {
+  padding-right: calc(0.9rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .gallery header {
+  padding-right: var(--titlebar-controls);
+}
+
+.titlebar-overlay .banner {
+  padding-right: calc(1.25rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .update-banner-host {
+  padding-right: var(--titlebar-controls);
 }
 
 /* ---- collapsed: no rail, only the toggle ------------------------------- */
@@ -42,8 +106,140 @@
   border-right: 0;
 }
 
-/* Room for the traffic lights and the toggle at the main column's left. */
+/* Room for the strip's left controls at the main column's left. */
 .titlebar-overlay .shell.sidebar-collapsed .chat-header,
 .titlebar-overlay .shell.sidebar-collapsed .video-editor-head {
-  padding-left: 124px;
+  padding-left: var(--titlebar-strip-start);
+}
+
+/* Expanded preview hides the sidebar (and with it the toggle): only macOS
+   still keeps room at the left for its traffic lights. */
+.titlebar-overlay.titlebar-windows .preview-expanded .preview-header,
+.titlebar-overlay.titlebar-linux .preview-expanded .preview-header {
+  padding-left: 1rem;
+}
+
+/* ---- window buttons (Windows, Linux) ---------------------------------- */
+
+/* Above every overlay (modals, lightbox, project picker): a window with no
+   native title bar must never lose its only close button. */
+.window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  height: 52px;
+  color: var(--text-2);
+}
+
+.window-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+.window-control:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+/* Windows 11: 46px square targets, a faint hover and a red close. */
+.window-controls-windows .window-control {
+  width: 46px;
+  height: 46px;
+}
+
+.window-controls-windows .window-control:hover {
+  background-color: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .window-controls-windows .window-control:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+.window-controls-windows .window-control:active {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+:root[data-theme="light"] .window-controls-windows .window-control:active {
+  background-color: rgba(0, 0, 0, 0.03);
+}
+
+.window-controls-windows .window-control-close:hover,
+.window-controls-windows .window-control-close:active {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* GNOME/KDE: round buttons on the right. */
+.window-controls-linux {
+  gap: 6px;
+  padding-right: 12px;
+}
+
+.window-controls-linux .window-control {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.window-controls-linux .window-control:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .window-controls-linux .window-control:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+.window-controls-linux .window-control-close:hover,
+.window-controls-linux .window-control-close:active {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* Modals and the image lightbox keep a dark backdrop in both themes: in the
+   light one the buttons turn light so they stay readable over it. */
+:root[data-theme="light"]:has(.modal-backdrop, .notify-backdrop, .lightbox) .window-controls {
+  color: rgba(255, 255, 255, 0.62);
+}
+
+:root[data-theme="light"]:has(.modal-backdrop, .notify-backdrop, .lightbox)
+  .window-controls
+  .window-control:not(.window-control-close):hover {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+/* High contrast: system colours and a focus ring that stays visible. */
+@media (forced-colors: active) {
+  .window-control {
+    color: ButtonText;
+  }
+
+  .window-control:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .window-control:hover,
+  .window-control-close:hover {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
+/* The video player's own fullscreen fills the window: the buttons would sit
+   over the player, so they step aside until it closes (Escape or its back
+   control). */
+html:has(.video-player.fullscreen) .window-controls {
+  display: none;
 }

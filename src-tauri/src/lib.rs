@@ -390,6 +390,12 @@ pub fn run() {
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true)
                 .traffic_light_position(tauri::LogicalPosition::new(18.0, 24.0));
+            // Windows and Linux: no native title either. The page draws the
+            // same 52px strip with minimize, maximize/restore and close at
+            // its right (src/titlebar); tao keeps the resize borders, the
+            // shadow and the system menu working on an undecorated window.
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            let main = main.decorations(false);
             main.build()?;
             Ok(())
         })
