@@ -149,7 +149,8 @@
   outline-offset: -2px;
 }
 
-/* Windows 11: 46px square targets, a faint hover and a red close. */
+/* Windows 11: 46px square targets, a faint hover and a red close. The light
+   theme's hovers leave the close button out: they would outrank its red. */
 .window-controls-windows .window-control {
   width: 46px;
   height: 46px;
@@ -160,7 +161,7 @@
   color: var(--text);
 }
 
-:root[data-theme="light"] .window-controls-windows .window-control:hover {
+:root[data-theme="light"] .window-controls-windows .window-control:not(.window-control-close):hover {
   background-color: rgba(0, 0, 0, 0.06);
 }
 
@@ -168,7 +169,7 @@
   background-color: rgba(255, 255, 255, 0.05);
 }
 
-:root[data-theme="light"] .window-controls-windows .window-control:active {
+:root[data-theme="light"] .window-controls-windows .window-control:not(.window-control-close):active {
   background-color: rgba(0, 0, 0, 0.03);
 }
 
@@ -195,7 +196,7 @@
   color: var(--text);
 }
 
-:root[data-theme="light"] .window-controls-linux .window-control:hover {
+:root[data-theme="light"] .window-controls-linux .window-control:not(.window-control-close):hover {
   background-color: rgba(0, 0, 0, 0.08);
 }
 

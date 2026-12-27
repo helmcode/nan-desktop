@@ -136,7 +136,7 @@ describe("window buttons (Windows, Linux)", () => {
     expect(rule(".window-controls-windows .window-control-close:hover")).toMatch(
       /background-color: #c42b1c;/,
     );
-    expect(rule(":root[data-theme=\"light\"] .window-controls-windows .window-control:hover")).toMatch(
+    expect(rule(":root[data-theme=\"light\"] .window-controls-windows .window-control:not(.window-control-close):hover")).toMatch(
       /background-color: rgba\(0, 0, 0/,
     );
   });
@@ -144,12 +144,19 @@ describe("window buttons (Windows, Linux)", () => {
   it("are round on Linux, in both themes", () => {
     expect(rule(".window-controls-linux .window-control")).toMatch(/border-radius: 50%;/);
     expect(rule(".window-controls-linux .window-control")).toMatch(/width: 26px;/);
-    expect(rule(":root[data-theme=\"light\"] .window-controls-linux .window-control:hover")).toMatch(
+    expect(rule(":root[data-theme=\"light\"] .window-controls-linux .window-control:not(.window-control-close):hover")).toMatch(
       /background-color: rgba\(0, 0, 0/,
     );
     expect(rule(".window-controls-linux .window-control-close:hover")).toMatch(
       /background-color: #c42b1c;/,
     );
+  });
+
+  it("keep the close button red in the light theme", () => {
+    // A light-theme selector outranks the plain red one, so none may match it.
+    const light = [...css.matchAll(/:root\[data-theme="light"\][^{}]*\.window-control[^{}]*:(?:hover|active) \{/g)];
+    expect(light.length).toBeGreaterThan(3);
+    for (const [selector] of light) expect(selector).toContain(":not(.window-control-close)");
   });
 
   it("keep a visible focus ring, also in forced colours", () => {
