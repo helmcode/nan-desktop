@@ -3,7 +3,7 @@
 // pane (sealed player), "Edit video" opens the Videos editor on it, and
 // "Ask for a change in this scene" comes back to the chat with the request
 // in the composer. The sidebar entry opens the Videos surface.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 
@@ -37,6 +37,14 @@ import type { ChatMessageRow } from "./types";
 import { PREVIEW, PROJECT_ID, project } from "./video/fixtures";
 import { resetExportQueues } from "./video/exportQueue";
 import { resetExportFixes } from "./video/exportFix";
+
+// `VideosSurface` is a `lazy()` chunk in the shell. Resolve it once for the
+// whole file so each case is independent (the first render would otherwise
+// race the chunk's import when the case runs alone). Dynamic on purpose: it
+// exercises the lazy boundary.
+beforeAll(async () => {
+  await import("./video/VideosSurface");
+});
 
 function row(id: number, role: string, content: string): ChatMessageRow {
   return { id, conversation_id: 7, role, content, model: null, created_at: "", partial: false, media_path: null, sources: [] };

@@ -285,10 +285,12 @@ Delivery) until the server answers
 never sent again); any other answer (401/403/404, 405, 422, a redirect, which
 is never followed...)
 waits for the next launch. The install id it was sent for is then saved in
-`telemetry/install_reported`, so it is sent once per install id. Until then,
-telemetry for the NaN community stays queued on the device. After you
-sign in to the NaN community, the telemetry batches carry the same
-`install_id`, which lets the platform link this install to your account.
+`telemetry/install_reported`, so it is sent once per install id. The report
+never holds your telemetry: each flush attempts it at most once, after the
+telemetry batches. The platform
+links an install to an account from the `install_id` every signed-in batch
+carries, and an install reported after the first batch is linked by the
+next one.
 
 **Every telemetry batch** carries: `install_id` (random uuid generated once per
 install, stored in the app data dir), `app_version`, `os`
@@ -297,14 +299,16 @@ install, stored in the app data dir), `app_version`, `os`
 event** carries: a random event `id`, its `name`, a client timestamp `ts`
 and a `session_id` (random uuid per app launch).
 
-No per-reply event exists any more (issue #92, 2026-12-02): `turn_end`,
-`tool_call`, `attachment_added` and `vision_routed` were most of the volume
-and are gone, together with the per-reply `tool_call` cap. What is left is
-counted per install, per streaming attempt (the two context-pressure
-events), per settled subagent run, per error shown, per crash and per
-update. Records of the removed kinds already in the on-disk queue are
-dropped at the next launch, and the core refuses any event name the
-catalogue below does not list, so nothing can queue one again.
+The four per-reply events were removed (issue #92, 2026-12-02: they were
+most of the volume): `turn_end`, `tool_call`, `attachment_added` and
+`vision_routed`, together with the per-reply `tool_call` cap. What is left
+is counted per install, per model request (`context_request`, recorded once
+per request, carrying only the occupancy band and never a token count), per
+context overflow, per settled subagent run (`subagent_run`, which includes
+the run's model id), per error shown, per crash and per update. Records of
+the removed kinds already in the on-disk queue are dropped at the next
+launch, and the core refuses any event name the catalogue below does not
+list, so nothing can queue one again.
 
 **The complete event list** (props are built only from enums, counters,
 durations and fixed lists; tests pin every builder):
@@ -321,10 +325,10 @@ durations and fixed lists; tests pin every builder):
 | `subagent_run` | `agent` (`explore`, `general`, `verifier`, else `unknown`), `status` (`completed`, `error`, `cancelled`, `interrupted`, else `unknown`), `model` (only ids from the app's built-in model list, else `other`), `rounds`, `tool_calls`, `duration_ms`: one settled subagent run, never its task, prompt or result |
 | `crash` | `source` (`rust_panic`, `renderer`), `location` (Rust: `file:line` where the panic happened, the app's or a library's source file, build-machine path prefixes removed; renderer: the error name, only standard error classes such as `TypeError` or the `typeof` of a non-Error rejection, anything else is sent as `Error`) |
 
-**Never sent:** message text, prompts, replies, file names or contents,
-paths, URLs, command lines, search queries, emails, error or panic
-messages, stack traces. Tool names, arguments and results are never sent
-either.
+**Never sent:** your message text, prompts, replies, file names or
+contents, paths, URLs, command lines, search queries, emails, error or
+panic messages, stack traces. Tool names, arguments and results are never
+sent either.
 
 **Delivery.** A bounded queue on disk (`telemetry/queue.jsonl`, at most
 1000 events, oldest dropped, events older than 30 days pruned) is flushed

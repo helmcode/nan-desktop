@@ -1038,8 +1038,11 @@ pub(crate) fn session_token_from(
 ///
 /// `continuation` marks a "Continuar" click on an unfinished turn: the
 /// content is still a normal user message (the UI sends a fixed "continue
-/// where you left off" text, stored and shown like any message); the flag
-/// only travels to the turn summary.
+/// where you left off" text, stored and shown like any message). The flag
+/// picks the model ([`crate::attachments::route_continuation`]: a reply the
+/// vision fallback answered continues on the fallback) and marks the send
+/// as not a new message ([`send_starts_new_task`]: the browser guards are
+/// kept).
 ///
 /// `edit` replaces a sent user message and removes every later message
 /// ([`crate::message_edit`]); it is refused while a reply or an image
@@ -1511,7 +1514,7 @@ fn report_error(window: &Window, profile_id: &str, conversation_id: i64, kind: E
 /// after the history read, so interrupted leftovers stay part of the
 /// request history while this row is not), tools run with the browser,
 /// shares and artifacts of this reply, and the end is persisted, reported
-/// and summarized once in the [`TurnTracker`].
+/// and summarized once in [`TurnHost::finish_reply`].
 struct TurnHost {
     has_documents: bool,
     app: AppHandle,

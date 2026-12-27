@@ -10,13 +10,21 @@
 //! messages. Every builder below is pinned by tests against the backend's
 //! validation rules and against content canaries.
 //!
-//! Volume: nothing per reply is recorded (owner decision 2026-12-02, issue
-//! #92: per-reply events were most of the volume and are not needed for
-//! now). `turn_end`, `tool_call`, `attachment_added` and `vision_routed`
-//! are gone from the catalogue, and [`record`] refuses any name the
-//! catalogue does not list, so a stale call site cannot queue one either.
-//! Records of those kinds already on disk are dropped at the next launch
-//! ([`Queue::open`] keeps only well-formed, catalogued records).
+//! Volume: the four per-reply events (`turn_end`, `tool_call`,
+//! `attachment_added`, `vision_routed`) were removed (owner decision
+//! 2026-12-02, issue #92: they were most of the volume and are not needed
+//! for now). `context_request` remains, but it is recorded once per model
+//! request and carries only `bucket`: the estimated input as one of six
+//! occupancy bands (`lt50`, `50_65`, `65_80`, `80_100`, `gt100`, `unknown`),
+//! never a token count. `subagent_run` carries the run's model id (from the
+//! built-in catalogue) among its counters. No event carries prompts,
+//! replies, message or tool content, or any user file name, path, URL,
+//! command line, search query or email; the only path-like value is the
+//! `crash` `location`, a `file:line` in the app's or a library's own source.
+//! [`record`] refuses any name the catalogue does not list, so a stale call
+//! site cannot queue a removed kind; records of those kinds already on disk
+//! are dropped at the next launch ([`Queue::open`] keeps only well-formed,
+//! catalogued records).
 //!
 //! Where it goes ("locked endpoints", S8): usage events go ONLY to the
 //! signed-in profile's compiled-in platform base + [`API_PATH`] (the same
@@ -54,11 +62,10 @@
 //! records the install id it was sent for (once per install id, across launches).
 //! 408/429/5xx/network back off like a profile; any other status waits for the
 //! next launch. Linking the install to a member is server-side, from the
-//! `install_id` every authenticated batch already carries; the server only
-//! links an install whose row exists, so the NaN profile's batches stay
-//! queued until the report is done ([`waits_for_install`]). Other profiles
-//! flush first ([`install_last`]): a slow install endpoint never delays
-//! them.
+//! `install_id` every authenticated batch already carries, and an install
+//! reported after the first batch is linked by the next one. The report
+//! therefore never holds telemetry: each flush attempts it at most once,
+//! after every profile's batches.
 //!
 //! Crashes: a Rust panic hook appends a `crash` event with ONLY the panic
 //! location (`file:line`, build paths shortened) to `telemetry/crash.jsonl`
@@ -1007,33 +1014,6 @@ pub async fn report_install(
     Some(attempt)
 }
 
-/// Whether the install report is done after this flush's attempt.
-///
-/// Done = delivered (2xx) or refused for good (400/413), now or on an
-/// earlier flush/launch (`None` = no request was made this flush).
-pub fn install_done_after(dir: &Path, install_id: &str, attempt: Option<Attempt>) -> bool {
-    matches!(
-        attempt.map(|a| a.disposition),
-        Some(Disposition::Sent | Disposition::Drop)
-    ) || install_reported(dir, install_id)
-}
-
-/// Whether `profile_id`'s batches wait for the install report. Only the NaN
-/// profile's: the server links an install to a member only once its row
-/// exists, and a batch that got there first would be consumed without
-/// linking. Other platforms never link against it.
-pub fn waits_for_install(profile_id: &str) -> bool {
-    profile_id == profile::NAN_ID
-}
-
-/// The flush order: profiles that do not wait for the install report first
-/// (stable otherwise), so a slow or unreachable install endpoint never eats
-/// their share of the exit-time flush ([`EXIT_FLUSH_TIMEOUT`]).
-pub fn install_last(mut profiles: Vec<profile::Profile>) -> Vec<profile::Profile> {
-    profiles.sort_by_key(|p| waits_for_install(&p.id));
-    profiles
-}
-
 /// The per-day volume guard ([`DAILY_EVENT_CAP`]), persisted so a restart
 /// does not reset it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1284,7 +1264,9 @@ fn persist_crash(runtime: &Runtime, spec: EventSpec) {
 /// The install report while it is not done: to `base` (the NaN platform,
 /// host of the install endpoint; `None` = none configured), whatever
 /// profile is active or signed in, with its own back-off and block slot
-/// ([`INSTALL_KEY`]). Returns whether it is done ([`install_done_after`]).
+/// ([`INSTALL_KEY`]). [`report_install`] records the install id when it is
+/// delivered or refused for good, so the outcome only decides whether a
+/// later flush retries it: it never gates a batch.
 async fn report_install_due(
     dir: &Path,
     blocked: &Mutex<HashSet<String>>,
@@ -1292,9 +1274,9 @@ async fn report_install_due(
     client: &reqwest::Client,
     meta: &Meta,
     base: Option<&str>,
-) -> bool {
+) {
     if install_reported(dir, &meta.install_id) {
-        return true;
+        return;
     }
     let is_blocked = blocked
         .lock()
@@ -1305,7 +1287,7 @@ async fn report_install_due(
         .map(|b| b.ready(INSTALL_KEY, Instant::now()))
         .unwrap_or(false);
     let Some(base) = base.filter(|_| !is_blocked && ready) else {
-        return false;
+        return;
     };
     let attempt = report_install(dir, meta, client, base).await;
     match attempt.map(|attempt| (attempt.disposition, attempt.retry_after)) {
@@ -1326,7 +1308,6 @@ async fn report_install_due(
         }
         None => {}
     }
-    install_done_after(dir, &meta.install_id, attempt)
 }
 
 /// Flush every signed-in profile once (serialized with other flushes).
@@ -1390,8 +1371,8 @@ struct FlushContext<'a> {
     token: &'a (dyn Fn(&str) -> Option<String> + Sync),
 }
 
-/// Flush every signed-in profile once: the install report, then each
-/// profile's batches (see [`install_last`], [`waits_for_install`]).
+/// Flush every signed-in profile once, then the install report while it is
+/// due. The report never gates or delays a batch; see [`report_install_due`].
 async fn flush_profiles(ctx: &FlushContext<'_>) {
     let FlushContext {
         dir,
@@ -1403,24 +1384,8 @@ async fn flush_profiles(ctx: &FlushContext<'_>) {
         active,
         ..
     } = ctx;
-    for profile in install_last(profile::canonical_profiles()) {
+    for profile in profile::canonical_profiles() {
         let id = profile.id;
-        // NaN batches stay queued until the install report is done: the
-        // server links an install to a member only once its row exists (an
-        // unknown install id never creates one).
-        if waits_for_install(&id)
-            && !report_install_due(
-                dir,
-                blocked_set,
-                backoff_slots,
-                client,
-                meta,
-                ctx.install_base.as_deref(),
-            )
-            .await
-        {
-            continue;
-        }
         let blocked = blocked_set
             .lock()
             .map(|set| set.contains(&id))
@@ -1476,6 +1441,17 @@ async fn flush_profiles(ctx: &FlushContext<'_>) {
             None => {}
         }
     }
+    // Last, so a slow or unreachable install endpoint never takes the
+    // batches' share of the exit-time flush ([`EXIT_FLUSH_TIMEOUT`]).
+    report_install_due(
+        dir,
+        blocked_set,
+        backoff_slots,
+        client,
+        meta,
+        ctx.install_base.as_deref(),
+    )
+    .await;
 }
 
 /// The background flusher: first flush shortly after launch, then every
@@ -2776,8 +2752,8 @@ mod tests {
         (Mutex::new(HashSet::new()), Mutex::new(Backoff::default()))
     }
 
-    /// One flush's install step (what `flush_all` runs before the NaN
-    /// profile's batches).
+    /// One flush's install step (what `flush_profiles` runs after the
+    /// batches), returning whether the report is now done.
     fn install_due(
         dir: &Path,
         slots: &(Mutex<HashSet<String>>, Mutex<Backoff>),
@@ -2791,7 +2767,8 @@ mod tests {
             &client(),
             meta,
             base,
-        ))
+        ));
+        install_reported(dir, &meta.install_id)
     }
 
     #[test]
@@ -2809,44 +2786,7 @@ mod tests {
     }
 
     #[test]
-    fn only_nan_batches_wait_and_they_flush_last() {
-        assert!(waits_for_install(crate::profile::NAN_ID));
-        assert!(!waits_for_install(crate::profile::HELMCODE_ID));
-        let order: Vec<String> = install_last(crate::profile::canonical_profiles())
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
-        assert_eq!(order.len(), crate::profile::canonical_profiles().len());
-        assert_eq!(order[0], crate::profile::HELMCODE_ID, "never starved");
-        assert_eq!(order.last().unwrap(), crate::profile::NAN_ID);
-    }
-
-    #[test]
-    fn the_install_is_done_once_delivered_or_refused_for_good() {
-        let tmp = TempDir::new().unwrap();
-        let refused = Some(Attempt {
-            disposition: Disposition::Drop,
-            retry_after: None,
-        });
-        assert!(
-            install_done_after(tmp.path(), "id", refused),
-            "400/413 is terminal"
-        );
-        let retry = Some(Attempt {
-            disposition: Disposition::Retry,
-            retry_after: None,
-        });
-        assert!(!install_done_after(tmp.path(), "id", retry));
-        assert!(!install_done_after(tmp.path(), "id", None));
-        mark_install_reported(tmp.path(), "id");
-        assert!(
-            install_done_after(tmp.path(), "id", None),
-            "done on an earlier launch"
-        );
-    }
-
-    #[test]
-    fn a_throttled_install_report_backs_off_and_keeps_nan_waiting() {
+    fn a_throttled_install_report_backs_off() {
         let tmp = TempDir::new().unwrap();
         let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
         let slots = install_slots();
@@ -2890,7 +2830,7 @@ mod tests {
     }
 
     #[test]
-    fn a_delivered_install_report_releases_nan_batches_for_good() {
+    fn a_delivered_install_report_is_done_for_good() {
         let tmp = TempDir::new().unwrap();
         let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
         let slots = install_slots();
@@ -2910,27 +2850,25 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_flush_sends_helmcode_regardless_and_nan_only_after_the_install() {
-        let tmp = TempDir::new().unwrap();
-        let mut queue = Queue::open(tmp.path(), unix_now());
-        for _ in 0..2 {
-            queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
-        }
-        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
-        let queue = Mutex::new(queue);
-        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
-        let slots = install_slots();
-        // Flush 1: Helmcode batch, install 429 (NaN waits). Flush 2: install
-        // 204, then the NaN batch.
-        let (base, server) = mock_server(vec![202, 429, 204, 202]);
-        let realm = |id: &str| match id {
-            "nan" => Some("realm-a".to_string()),
-            "helmcode" => Some("realm-h".to_string()),
-            _ => None,
-        };
-        let platform = |_: &str| Some(base.clone());
-        let token = |id: &str| Some(format!("jwt-{id}"));
-        let flush = || {
+    fn a_blocked_install_report_never_holds_the_nan_batch() {
+        // The server links an install from the `install_id` every batch
+        // carries, so a batch that arrives before the report is linked by
+        // the next one (cloud-api `internal/telemetry/store.go`). No install
+        // outcome may hold the NaN events: an install endpoint answering 403
+        // or 500 for ever must not stall telemetry.
+        for status in [403, 500] {
+            let tmp = TempDir::new().unwrap();
+            let mut queue = Queue::open(tmp.path(), unix_now());
+            for _ in 0..2 {
+                queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
+            }
+            let queue = Mutex::new(queue);
+            let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+            let slots = install_slots();
+            let (base, server) = mock_server(vec![202, status]);
+            let realm = |id: &str| (id == "nan").then(|| "realm-a".to_string());
+            let platform = |_: &str| Some(base.clone());
+            let token = |id: &str| Some(format!("jwt-{id}"));
             tauri::async_runtime::block_on(flush_profiles(&FlushContext {
                 dir: tmp.path(),
                 queue: &queue,
@@ -2943,13 +2881,96 @@ mod tests {
                 realm: &realm,
                 platform: &platform,
                 token: &token,
-            }))
+            }));
+            assert_eq!(
+                queue.lock().unwrap().len(),
+                0,
+                "{status}: the NaN batch is sent anyway"
+            );
+            assert!(!install_reported(tmp.path(), &meta.install_id));
+            if status == 500 {
+                assert!(
+                    slots.1.lock().unwrap().until.contains_key(INSTALL_KEY),
+                    "{status}: backs off to a later flush"
+                );
+            } else {
+                assert!(
+                    slots.0.lock().unwrap().contains(INSTALL_KEY),
+                    "{status}: waits for the next launch"
+                );
+            }
+            let requests = server.join().unwrap();
+            let paths: Vec<&str> = requests
+                .iter()
+                .map(|r| r.split(' ').nth(1).unwrap())
+                .collect();
+            assert_eq!(
+                paths,
+                ["/api/desktop/telemetry", "/api/desktop/install"],
+                "{status}: batch first, report last"
+            );
+            assert!(requests[0].contains("jwt-nan"));
+            // A later start retries the report (fresh block set and
+            // back-off, as a new process has).
+            let later = install_slots();
+            let (later_base, later_server) = mock_server(vec![204]);
+            let later_platform = |_: &str| Some(later_base.clone());
+            tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+                dir: tmp.path(),
+                queue: &queue,
+                blocked: &later.0,
+                backoff: &later.1,
+                client: &client(),
+                meta: &meta,
+                active: Some("nan"),
+                install_base: Some(later_base.clone()),
+                realm: &realm,
+                platform: &later_platform,
+                token: &token,
+            }));
+            assert!(
+                install_reported(tmp.path(), &meta.install_id),
+                "{status}: retried on the next start"
+            );
+            assert_eq!(later_server.join().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_whole_flush_sends_every_profile_then_reports_the_install() {
+        let tmp = TempDir::new().unwrap();
+        let mut queue = Queue::open(tmp.path(), unix_now());
+        for _ in 0..2 {
+            queue.push(queued(Some("nan"), Some("realm-a"), unix_now()));
+        }
+        queue.push(queued(Some("helmcode"), Some("realm-h"), unix_now()));
+        let queue = Mutex::new(queue);
+        let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.24", "");
+        let slots = install_slots();
+        // One flush with the install still due: the NaN batch, Helmcode's,
+        // then the install report.
+        let (base, server) = mock_server(vec![202, 202, 204]);
+        let realm = |id: &str| match id {
+            "nan" => Some("realm-a".to_string()),
+            "helmcode" => Some("realm-h".to_string()),
+            _ => None,
         };
-        flush();
-        assert_eq!(queue.lock().unwrap().len(), 2, "NaN kept, Helmcode sent");
-        slots.1.lock().unwrap().reset(INSTALL_KEY);
-        flush();
-        assert_eq!(queue.lock().unwrap().len(), 0);
+        let platform = |_: &str| Some(base.clone());
+        let token = |id: &str| Some(format!("jwt-{id}"));
+        tauri::async_runtime::block_on(flush_profiles(&FlushContext {
+            dir: tmp.path(),
+            queue: &queue,
+            blocked: &slots.0,
+            backoff: &slots.1,
+            client: &client(),
+            meta: &meta,
+            active: Some("nan"),
+            install_base: Some(base.clone()),
+            realm: &realm,
+            platform: &platform,
+            token: &token,
+        }));
+        assert_eq!(queue.lock().unwrap().len(), 0, "both profiles sent");
         let requests = server.join().unwrap();
         let paths: Vec<&str> = requests
             .iter()
@@ -2959,16 +2980,15 @@ mod tests {
             paths,
             [
                 "/api/desktop/telemetry",
-                "/api/desktop/install",
-                "/api/desktop/install",
                 "/api/desktop/telemetry",
-            ]
+                "/api/desktop/install",
+            ],
+            "a slow install endpoint cannot starve a batch"
         );
-        assert!(requests[0].contains("jwt-helmcode"), "Helmcode first");
-        assert!(requests[3].contains("jwt-nan"), "NaN only after the 204");
-        let batch = &requests[3];
-        let body: Value =
-            serde_json::from_str(&batch[batch.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert!(requests[0].contains("jwt-nan"));
+        assert!(requests[1].contains("jwt-helmcode"));
+        let nan = &requests[0];
+        let body: Value = serde_json::from_str(&nan[nan.find("\r\n\r\n").unwrap() + 4..]).unwrap();
         assert_eq!(
             body["install_id"],
             meta.install_id.as_str(),
@@ -2980,7 +3000,7 @@ mod tests {
 
     #[test]
     fn the_install_report_backs_off_until_delivered_then_clears_it() {
-        // Only the install step (the batch that follows it is covered by
+        // Only the install step (the batches before it are covered by
         // `a_whole_flush_...`): 429 and 500 back off, a 204 is done and
         // clears the slot. One mock server answers in arrival order.
         let tmp = TempDir::new().unwrap();
