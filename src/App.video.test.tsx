@@ -3,7 +3,7 @@
 // pane (sealed player), "Edit video" opens the Videos editor on it, and
 // "Ask for a change in this scene" comes back to the chat with the request
 // in the composer. The sidebar entry opens the Videos surface.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit, invokedWith, resetTauri } from "./test/tauriMock";
 
@@ -37,6 +37,14 @@ import type { ChatMessageRow } from "./types";
 import { PREVIEW, PROJECT_ID, project } from "./video/fixtures";
 import { resetExportQueues } from "./video/exportQueue";
 import { resetExportFixes } from "./video/exportFix";
+
+// `VideosSurface` is a `lazy()` chunk in the shell. Resolve it once for the
+// whole file so each case is independent (the first render would otherwise
+// race the chunk's import when the case runs alone). Dynamic on purpose: it
+// exercises the lazy boundary.
+beforeAll(async () => {
+  await import("./video/VideosSurface");
+});
 
 function row(id: number, role: string, content: string): ChatMessageRow {
   return { id, conversation_id: 7, role, content, model: null, created_at: "", partial: false, media_path: null, sources: [] };
@@ -422,11 +430,13 @@ describe("R-V1: videos in the shell", () => {
     expect(invokedWith("chat_send")).toHaveLength(1);
     fireEvent.change(box, { target: { value: "Mi borrador" } });
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
-    const pane = await screen.findByLabelText("Vista previa");
+    await screen.findByLabelText("Vista previa");
     await act(async () => {
-      fireEvent.click(await within(pane).findByText("Editar vídeo"));
+      fireEvent.click(screen.getByText("Editar vídeo"));
     });
-    fireEvent.click(await screen.findByText("Pedir al asistente que lo arregle"));
+    // The editor's check runs right after it mounts: one flush, not a poll.
+    await act(async () => {});
+    fireEvent.click(screen.getByText("Pedir al asistente que lo arregle"));
     const queue = await screen.findByLabelText("Mensajes en cola");
     expect(within(queue).getByText("Arregla los problemas que ha encontrado la revisión automática de este vídeo.")).toBeTruthy();
     expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("Mi borrador");
@@ -521,6 +531,20 @@ describe("R-V1: videos in the shell", () => {
     expect(screen.queryByRole("region", { name: "Mensajes en cola" })).toBeNull();
   });
 
+  /// Tick the vertical format and wait until the app shows it selected. The
+  /// click goes to the node found in this very iteration, so a panel that
+  /// re-rendered in between cannot swallow it (a detached node takes its
+  /// handler with it), and the wait is on this state: the Export button's
+  /// name follows from it, and waiting for that name is what timed out on
+  /// slow runners.
+  async function selectVertical(scope: () => HTMLElement) {
+    await waitFor(() => {
+      const vertical = within(scope()).getByRole("checkbox", { name: "Vertical 9:16" }) as HTMLInputElement;
+      if (!vertical.checked) fireEvent.click(vertical);
+      expect(vertical.checked).toBe(true);
+    });
+  }
+
   it("exporting a cut-off extra format: the own one starts, the assistant fixes the other in the background, then it exports by itself", async () => {
     resetTauri({ ...HANDLERS, video_export_start: () => new Promise(() => {}) });
     const cut = { scene: "intro", time: 1, kind: "clipped", element: '#intro-title "Hola"' };
@@ -536,8 +560,8 @@ describe("R-V1: videos in the shell", () => {
     fireEvent.click(await within(pane).findByRole("button", { name: "Editar vídeo" }));
     // The initial format selection runs before the quota arrives.
     await screen.findByText(/Te quedan 120 min de exportación/);
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Exportar 2 MP4" }));
+    await selectVertical(() => document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Exportar 2 MP4" }));
     // The own format goes at once; only the other one is checked.
     await waitFor(() => expect(invokedWith("video_export_start").map((a) => a!.aspect)).toEqual(["16:9"]));
     expect(layout.calls).toEqual([["nan", PROJECT_ID, ["9:16"], expect.anything()]]);
@@ -570,21 +594,27 @@ describe("R-V1: videos in the shell", () => {
 
   /// Open the side pane's export for the video made in conversation 7
   /// (last changed in `lastChangedIn`), pick the vertical format too and
-  /// export (the 9:16 format is cut off).
+  /// export (the 9:16 format is cut off). Every step looks the pane up
+  /// again: a re-render may replace it, and a node captured before an
+  /// `await` would then be detached (a click on it does nothing).
   async function exportWithCutVertical(lastChangedIn = 7) {
     const cut = { scene: "intro", time: 1, kind: "clipped", element: '#intro-title "Hola"' };
     layout.report = { "16:9": [], "9:16": [cut] };
+    const pane = () => screen.getByRole("complementary", { name: "Vista previa" });
     await act(async () => emit("video://changed", { conversation_id: 7, project_id: PROJECT_ID, title: "Promo" }));
-    const pane = await screen.findByRole("complementary", { name: "Vista previa" });
-    fireEvent.click(await within(pane).findByRole("button", { name: "Exportar" }));
+    await screen.findByRole("complementary", { name: "Vista previa" });
+    await act(async () => {
+      const toggle = within(pane()).getByRole("button", { name: "Exportar" });
+      if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+    });
     if (lastChangedIn !== 7)
       await act(async () => emit("video://changed", { conversation_id: lastChangedIn, project_id: PROJECT_ID, title: "Promo" }));
     // The initial format selection runs before the quota arrives.
-    await within(pane).findByText(/Te quedan 120 min de exportación/);
-    fireEvent.click(await within(pane).findByRole("checkbox", { name: "Vertical 9:16" }));
-    fireEvent.click(await within(pane).findByRole("button", { name: "Exportar 2 MP4" }));
-    await within(pane).findByText(/El formato vertical \(9:16\) necesita ajustes/);
-    return pane;
+    await within(pane()).findByText(/Te quedan 120 min de exportación/);
+    await selectVertical(pane);
+    fireEvent.click(within(pane()).getByRole("button", { name: "Exportar 2 MP4" }));
+    await within(pane()).findByText(/El formato vertical \(9:16\) necesita ajustes/);
+    return pane();
   }
 
   /// The composer once conversation 7 is the open one. The textbox shows

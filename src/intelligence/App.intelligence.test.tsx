@@ -57,6 +57,21 @@ function setup(extra: Record<string, () => unknown> = {}) {
   );
 }
 
+/**
+ * Opens the slider and waits for the ranked models. Until they load it holds
+ * only the headliner, which also reads "Medium", and End has nowhere to go.
+ */
+async function openLoadedSlider(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
+  const slider = screen.getByRole("slider", { name: "Intelligence level" });
+  await waitFor(() => {
+    expect(slider.getAttribute("aria-valuemax")).toBe("2");
+    // The headliner stays the default: Medium, in the middle.
+    expect(slider.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash");
+  });
+  return slider;
+}
+
 afterEach(() => cleanup());
 
 describe("intelligence level in the chat", () => {
@@ -69,10 +84,7 @@ describe("intelligence level in the chat", () => {
 
   it("sends with the model the slider picks", async () => {
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
-    const slider = screen.getByRole("slider", { name: "Intelligence level" });
-    // The headliner stays the default: Medium, in the middle.
-    await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash"));
+    const slider = await openLoadedSlider();
     fireEvent.keyDown(slider, { key: "End" });
     fireEvent.keyDown(slider, { key: "Escape" });
     const box = screen.getByRole("textbox", { name: "Message" });
@@ -85,8 +97,7 @@ describe("intelligence level in the chat", () => {
 
   it("orders the slider by the catalog's intelligence", async () => {
     setup({ models_catalog: () => [rank("glm5.3", 1), rank("deepseek-v4-flash", 2), rank("glm5.3-flash", 3)] });
-    fireEvent.click(await screen.findByRole("button", { name: /Intelligence level/ }));
-    const slider = screen.getByRole("slider", { name: "Intelligence level" });
+    const slider = await openLoadedSlider();
     fireEvent.keyDown(slider, { key: "End" });
     await waitFor(() => expect(slider.getAttribute("aria-valuetext")).toBe("High, glm5.3-flash"));
     fireEvent.keyDown(slider, { key: "Home" });

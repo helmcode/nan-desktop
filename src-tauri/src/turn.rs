@@ -1,7 +1,6 @@
 //! Turn continuity for the streaming chat (`chat.rs`): why a turn ended,
-//! the step budget the model is told about near the tool-round cap, the
-//! device-local tool trace replayed to the next turns, and the single place
-//! where a finished turn is summarized ([`TurnTracker`] → [`report_turn`]).
+//! the step budget the model is told about near the tool-round cap, and the
+//! device-local tool trace replayed to the next turns.
 //!
 //! Background (real user feedback): long tasks stopped without finishing
 //! and the user had to type "sigue" again and again. Four causes, all
@@ -22,7 +21,6 @@
 //!   with their own reason ([`round_end`]) and keep the received text.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use serde::Serialize;
 
@@ -55,9 +53,6 @@ pub enum TurnEndReason {
     /// because all indices exceeded the limit. The user can continue with
     /// the received text and any completed tool rounds.
     Interrupted,
-    /// A classified failure (`chat://error`) before any tool work; the reply
-    /// is not kept.
-    Error,
 }
 
 impl TurnEndReason {
@@ -70,7 +65,6 @@ impl TurnEndReason {
             Self::Length => "length",
             Self::UserStop => "user_stop",
             Self::Interrupted => "interrupted",
-            Self::Error => "error",
         }
     }
 }
@@ -546,125 +540,9 @@ pub fn history_messages(
     messages
 }
 
-// ---------------------------------------------------------------------------
-// Turn summary (reported to telemetry)
-// ---------------------------------------------------------------------------
-
-/// What one finished turn looked like. Built in exactly one place
-/// ([`TurnTracker::finish`], or its `Drop` for an aborted task) and handed
-/// to [`report_turn`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnSummary {
-    /// The profile the turn ran under (telemetry goes to its platform only).
-    pub profile_id: String,
-    pub reason: TurnEndReason,
-    /// The classified failure when `reason` is [`TurnEndReason::Error`].
-    pub error_kind: Option<ErrorKind>,
-    /// Model requests made (rounds streamed).
-    pub rounds: usize,
-    /// Tool calls run.
-    pub tool_calls: usize,
-    pub truncated_outputs: usize,
-    pub masked_batches: usize,
-    pub duration_ms: u64,
-    pub model: String,
-    /// The turn was a "Continuar" continuation of an unfinished one.
-    pub continued: bool,
-}
-
-/// Counts a running turn. Dropped without [`TurnTracker::finish`] (the
-/// stream task was aborted by Stop, a new send or a realm switch) it
-/// reports [`TurnEndReason::UserStop`].
-#[derive(Debug)]
-pub struct TurnTracker {
-    started: Instant,
-    profile_id: String,
-    model: String,
-    continued: bool,
-    pub rounds: usize,
-    pub tool_calls: usize,
-    pub truncated_outputs: usize,
-    pub masked_batches: usize,
-    report_on_drop: bool,
-}
-
-impl TurnTracker {
-    pub fn start(profile_id: &str, model: &str, continued: bool) -> Self {
-        Self {
-            started: Instant::now(),
-            profile_id: profile_id.to_string(),
-            model: model.to_string(),
-            continued,
-            rounds: 0,
-            tool_calls: 0,
-            truncated_outputs: 0,
-            masked_batches: 0,
-            report_on_drop: true,
-        }
-    }
-
-    /// A child has its own tool budget but reports through its run, not turn telemetry.
-    pub(crate) fn for_subagent(model: &str) -> Self {
-        let mut tracker = Self::start("", model, false);
-        tracker.report_on_drop = false;
-        tracker
-    }
-
-    fn summary(&self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
-        TurnSummary {
-            profile_id: self.profile_id.clone(),
-            reason,
-            error_kind,
-            rounds: self.rounds,
-            tool_calls: self.tool_calls,
-            truncated_outputs: self.truncated_outputs,
-            masked_batches: self.masked_batches,
-            duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            model: self.model.clone(),
-            continued: self.continued,
-        }
-    }
-
-    /// The turn ended: build its summary and report it.
-    pub fn finish(mut self, reason: TurnEndReason, error_kind: Option<ErrorKind>) -> TurnSummary {
-        self.report_on_drop = false;
-        let summary = self.summary(reason, error_kind);
-        report_turn(&summary);
-        summary
-    }
-}
-
-impl Drop for TurnTracker {
-    fn drop(&mut self) {
-        if self.report_on_drop {
-            report_turn(&self.summary(TurnEndReason::UserStop, None));
-        }
-    }
-}
-
-/// Turn telemetry: every finished turn passes through here exactly once and
-/// becomes one `turn_end` event (metadata only, see `telemetry::turn_end`).
-pub fn report_turn(summary: &TurnSummary) {
-    #[cfg(test)]
-    tests::REPORTED.with(|reported| reported.borrow_mut().push(summary.clone()));
-    crate::telemetry::record(
-        Some(&summary.profile_id),
-        crate::telemetry::turn_end(summary),
-    );
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::RefCell;
-
-    thread_local! {
-        pub(crate) static REPORTED: RefCell<Vec<TurnSummary>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn take_reported() -> Vec<TurnSummary> {
-        REPORTED.with(|reported| std::mem::take(&mut *reported.borrow_mut()))
-    }
 
     // ---- end reasons -------------------------------------------------------
 
@@ -677,7 +555,6 @@ pub(crate) mod tests {
             TurnEndReason::Length,
             TurnEndReason::UserStop,
             TurnEndReason::Interrupted,
-            TurnEndReason::Error,
         ] {
             assert_eq!(
                 serde_json::to_value(reason).expect("serialize"),
@@ -1301,52 +1178,5 @@ pub(crate) mod tests {
         assert_eq!(history.len(), 4);
         assert!(!history.iter().any(|m| m["content"] == "override"));
         assert!(!history[1]["content"].as_str().unwrap().contains("DSML"));
-    }
-
-    // ---- summary -----------------------------------------------------------
-
-    #[test]
-    fn a_finished_turn_is_reported_once_with_its_counts() {
-        take_reported();
-        let mut tracker = TurnTracker::start("nan", "deepseek-v4-flash", true);
-        tracker.rounds = 3;
-        tracker.tool_calls = 5;
-        assert_eq!((tracker.truncated_outputs, tracker.masked_batches), (0, 0));
-        tracker.truncated_outputs = 4;
-        tracker.masked_batches = 2;
-        let summary = tracker.finish(TurnEndReason::ToolCap, None);
-        assert_eq!(summary.reason, TurnEndReason::ToolCap);
-        assert_eq!(summary.rounds, 3);
-        assert_eq!(summary.tool_calls, 5);
-        assert_eq!((summary.truncated_outputs, summary.masked_batches), (4, 2));
-        assert_eq!(summary.model, "deepseek-v4-flash");
-        assert!(summary.continued);
-        assert_eq!(take_reported(), vec![summary], "reported exactly once");
-    }
-
-    #[test]
-    fn an_aborted_turn_reports_a_user_stop() {
-        take_reported();
-        let mut tracker = TurnTracker::start("nan", "m", false);
-        tracker.rounds = 1;
-        tracker.truncated_outputs = 3;
-        tracker.masked_batches = 1;
-        drop(tracker);
-        let reported = take_reported();
-        assert_eq!(reported.len(), 1);
-        assert_eq!(reported[0].reason, TurnEndReason::UserStop);
-        assert_eq!(reported[0].rounds, 1);
-        assert_eq!(reported[0].truncated_outputs, 3);
-        assert_eq!(reported[0].masked_batches, 1);
-        assert_eq!(reported[0].error_kind, None);
-    }
-
-    #[test]
-    fn an_error_turn_carries_its_kind() {
-        take_reported();
-        let summary = TurnTracker::start("nan", "m", false)
-            .finish(TurnEndReason::Error, Some(ErrorKind::RateLimited));
-        assert_eq!(summary.error_kind, Some(ErrorKind::RateLimited));
-        assert_eq!(take_reported().len(), 1);
     }
 }

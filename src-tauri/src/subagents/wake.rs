@@ -242,7 +242,6 @@ impl WakeIo for AppWake<'_> {
                     conversation_id,
                 ),
                 generation,
-                false,
                 inputs.share_offer,
                 None,
             )

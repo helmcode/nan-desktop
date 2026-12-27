@@ -76,19 +76,14 @@ impl Session {
 
     /// Only live results count toward the budget. A retry can move the
     /// boundary between history and this reply before new results arrive.
-    pub fn begin_round(&mut self, tracker: &mut turn::TurnTracker) {
+    pub fn begin_round(&mut self) {
         self.budget
-            .begin_round(&mut self.messages[self.prefix_len..], tracker);
+            .begin_round(&mut self.messages[self.prefix_len..]);
     }
 
-    pub fn push_result(
-        &mut self,
-        call: &chat::ToolCall,
-        content: String,
-        tracker: &mut turn::TurnTracker,
-    ) -> String {
+    pub fn push_result(&mut self, call: &chat::ToolCall, content: String) -> String {
         self.budget
-            .push(&mut self.messages, self.prefix_len, call, content, tracker)
+            .push(&mut self.messages, self.prefix_len, call, content)
     }
 
     fn replace_prefix(&mut self, prefix: Vec<Value>) {
