@@ -1,13 +1,13 @@
-//! Centralized notifications ("notify", phase 1): the member's in-app
-//! notifications on the NaN platform, channel `app`.
+//! Centralized notifications ("notify", phase 1): the signed-in user's
+//! in-app notifications, channel `app`, from the platform of their profile:
+//! NaN or Helmcode. Both serve the same routes and shapes.
 //!
-//! Contract: nan-cloud-api `openspec/changes/notify/api-contract.md`. The
-//! server decides the channel from the credential: the desktop session JWT
-//! (sent here as a bearer) is the `app` channel; any other credential answers
-//! 403 `channel_unavailable`.
+//! The server decides the channel from the credential: the desktop session
+//! JWT (sent here as a bearer) is the `app` channel; any other credential
+//! answers 403 `channel_unavailable`.
 //!
-//! Five commands, NaN profile only (any other profile is refused before any
-//! network call, so Helmcode never reaches these routes):
+//! Five commands; an unknown profile, and any profile that is not the ACTIVE
+//! one (or a signed-out app), is refused before any network call:
 //!
 //! - [`notify_unseen`]  `GET  /api/notifications/unseen`
 //! - [`notify_history`] `GET  /api/notifications?cursor=&limit=`
@@ -25,15 +25,19 @@
 //! A 404 on one notification (`get`, `seen`, `clicks`) is
 //! [`NotifyError::NotFound`] (that notification is gone).
 //!
+//! **Active profile only.** As every other per-realm command, the notify
+//! commands pin the profile to the active, bound one
+//! (`realm::dir_for_in`): with two profiles linked, a renderer naming the
+//! other one reads and marks nothing of that account.
+//!
 //! **Images (fail closed).** The app CSP only allows `asset:` images, so an
 //! item image is downloaded by the core and served through the asset
 //! protocol (scope `$APPDATA/images/**`, unchanged). A URL is fetched only
 //! when [`allowed_image_url`] accepts it: https, host exactly
-//! [`NOTIFY_ASSETS_HOST`] (the notify bucket's public custom domain, i.e. the
-//! host of the API's `NOTIFY_ASSETS_PUBLIC_BASE_URL`), default port, no
-//! userinfo, query or fragment, and the exact path the API produces
-//! (`/notify/<sha256>.webp`). The download sends no credentials, follows no
-//! redirect, is capped at [`MAX_IMAGE_BYTES`], and needs a `png`/`jpeg`/`webp`
+//! the profile's [`assets_host`] (the public domain of that platform's notify
+//! images, never the other profile's), default port, no userinfo, query or
+//! fragment, and the exact path the API produces (`/notify/<sha256>.webp`).
+//! The download sends no credentials, follows no redirect, is capped at [`MAX_IMAGE_BYTES`], and needs a `png`/`jpeg`/`webp`
 //! `Content-Type` that the magic bytes confirm. The file is stored as
 //! `<app data>/images/notify/<sha256(url)>.<ext>` (the name never comes from
 //! the URL path, so no traversal) and `image.url` is rewritten to that local
@@ -50,14 +54,24 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
-/// The only profile with notify (NaN community). Helmcode never calls it.
-pub const NOTIFY_PROFILE: &str = "nan";
+use crate::profile::{HELMCODE_ID, NAN_ID};
 
-/// The notify bucket's public custom domain: the host of the API's
-/// `NOTIFY_ASSETS_PUBLIC_BASE_URL` (deploy-notes.md: "The desktop app
-/// downloads images only from that domain"). The single place to change it
-/// if the bucket moves; every other host fails closed (no image).
-pub const NOTIFY_ASSETS_HOST: &str = "assets.nan.builders";
+/// The public domain of each platform's notify images. The single place to
+/// change if one moves; every other host fails closed (no image). Each host
+/// is a deploy precondition of its platform (DNS record, bucket and
+/// `NOTIFY_ASSETS_PUBLIC_BASE_URL`, see `docs/NOTIFY.md`).
+const NAN_ASSETS_HOST: &str = "assets.nan.builders";
+const HELMCODE_ASSETS_HOST: &str = "assets.helmcode.com";
+
+/// The only host `profile_id` downloads notify images from. `None`: the
+/// profile has no notifications.
+pub fn assets_host(profile_id: &str) -> Option<&'static str> {
+    match profile_id {
+        NAN_ID => Some(NAN_ASSETS_HOST),
+        HELMCODE_ID => Some(HELMCODE_ASSETS_HOST),
+        _ => None,
+    }
+}
 
 /// The path prefix of every notify asset the API accepts on an item
 /// (`<base>/notify/<sha256>.webp`, spec REQ-4).
@@ -93,8 +107,8 @@ const IMAGE_TIMEOUT: Duration = Duration::from_secs(20);
 /// `{ "code": "..." }`; never a token, URL or body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotifyError {
-    /// Module off (404 on a collection), 403 `channel_unavailable`, or not
-    /// the NaN profile: nothing to show, no noise.
+    /// Module off (404 on a collection), 403 `channel_unavailable`, or a
+    /// profile without notifications: nothing to show, no noise.
     Unavailable,
     /// 404 on one notification: it is gone (archived, expired, not visible).
     NotFound,
@@ -297,9 +311,9 @@ pub fn history_path(cursor: Option<&str>, limit: Option<u32>) -> Result<String, 
 
 // ---------------------------------------------------------------- images --
 
-/// Parse `raw` and accept it only as a notify bucket asset (see the module
-/// docs). Returns the parsed URL to fetch.
-pub fn allowed_image_url(raw: &str) -> Option<reqwest::Url> {
+/// Parse `raw` and accept it only as a notify image on `host` (see the
+/// module docs). Returns the parsed URL to fetch.
+pub fn allowed_image_url(host: &str, raw: &str) -> Option<reqwest::Url> {
     // Control characters or whitespace anywhere: refuse (the parser would
     // silently strip some of them).
     if raw.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
@@ -312,7 +326,7 @@ pub fn allowed_image_url(raw: &str) -> Option<reqwest::Url> {
         || url.port().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || url.host_str() != Some(NOTIFY_ASSETS_HOST)
+        || url.host_str() != Some(host)
     {
         return None;
     }
@@ -433,7 +447,8 @@ async fn download_image(
 }
 
 /// Replace every item image with a local copy, or null (fail closed).
-/// `allow` is [`allowed_image_url`] in the app (tests pass a loopback rule).
+/// `allow` is [`allowed_image_url`] on the profile's host (tests pass a
+/// loopback rule).
 pub async fn localize_images(
     notification: &mut Notification,
     dir: &Path,
@@ -640,20 +655,37 @@ pub async fn post_click(base: &str, token: &str, id: &str, item: u8) -> Result<(
 
 // -------------------------------------------------------------- commands --
 
-/// Platform base and session JWT of the NaN profile. Any other profile is
-/// `Unavailable` (Helmcode has no notify) before anything is read.
-fn session(profile_id: &str) -> Result<(String, String), NotifyError> {
-    if profile_id != NOTIFY_PROFILE {
-        return Err(NotifyError::Unavailable);
-    }
+/// The profile's image host, or `Unavailable` for one without notifications.
+fn images_from(profile_id: &str) -> Result<&'static str, NotifyError> {
+    assets_host(profile_id).ok_or(NotifyError::Unavailable)
+}
+
+/// The gate every notify command passes with the active, bound profile only,
+/// as the other per-realm commands do (`realm::dir_for_in`): a stale or
+/// forged `profileId` reads and marks nothing of another account. Signed
+/// out, the other profile or an unreadable store: `Unavailable`, the code
+/// that makes the renderer stay quiet.
+fn active_realm(root: &Path, profile_id: &str) -> Result<(), NotifyError> {
+    crate::realm::dir_for_in(root, profile_id)
+        .map(|_| ())
+        .map_err(|_| NotifyError::Unavailable)
+}
+
+/// Platform base and session JWT of the profile. One without notifications,
+/// or one that is not the active profile, is `Unavailable` before the vault
+/// or the network is touched.
+fn session(root: &Path, profile_id: &str) -> Result<(String, String), NotifyError> {
+    images_from(profile_id)?;
+    active_realm(root, profile_id)?;
     let base = crate::device_flow::platform_base(profile_id).ok_or(NotifyError::Unavailable)?;
     let token = crate::chat::read_session_token(profile_id).ok_or(NotifyError::NoSession)?;
     Ok((base, token))
 }
 
-fn images_dir_of(app: &AppHandle) -> Result<PathBuf, NotifyError> {
-    let app_data = app.path().app_data_dir().map_err(|_| NotifyError::Server)?;
-    Ok(notify_images_dir(&app_data))
+/// The app data ROOT: realms hang off it and notify images live in its
+/// shared `images` folder.
+fn app_data(app: &AppHandle) -> Result<PathBuf, NotifyError> {
+    app.path().app_data_dir().map_err(|_| NotifyError::Server)
 }
 
 #[tauri::command]
@@ -661,18 +693,21 @@ pub async fn notify_unseen(
     app: AppHandle,
     profile_id: String,
 ) -> Result<UnseenResponse, NotifyError> {
-    let (base, token) = session(&profile_id)?;
-    let dir = images_dir_of(&app)?;
-    fetch_unseen(&base, &token, &dir, &allowed_image_url).await
+    let root = app_data(&app)?;
+    let (base, token) = session(&root, &profile_id)?;
+    let dir = notify_images_dir(&root);
+    let host = images_from(&profile_id)?;
+    fetch_unseen(&base, &token, &dir, &|raw| allowed_image_url(host, raw)).await
 }
 
 #[tauri::command]
 pub async fn notify_history(
+    app: AppHandle,
     profile_id: String,
     cursor: Option<String>,
     limit: Option<u32>,
 ) -> Result<HistoryPage, NotifyError> {
-    let (base, token) = session(&profile_id)?;
+    let (base, token) = session(&app_data(&app)?, &profile_id)?;
     fetch_history(&base, &token, cursor.as_deref(), limit).await
 }
 
@@ -682,20 +717,34 @@ pub async fn notify_get(
     profile_id: String,
     id: String,
 ) -> Result<Notification, NotifyError> {
-    let (base, token) = session(&profile_id)?;
-    let dir = images_dir_of(&app)?;
-    fetch_one(&base, &token, &id, &dir, &allowed_image_url).await
+    let root = app_data(&app)?;
+    let (base, token) = session(&root, &profile_id)?;
+    let dir = notify_images_dir(&root);
+    let host = images_from(&profile_id)?;
+    fetch_one(&base, &token, &id, &dir, &|raw| {
+        allowed_image_url(host, raw)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn notify_seen(profile_id: String, id: String) -> Result<(), NotifyError> {
-    let (base, token) = session(&profile_id)?;
+pub async fn notify_seen(
+    app: AppHandle,
+    profile_id: String,
+    id: String,
+) -> Result<(), NotifyError> {
+    let (base, token) = session(&app_data(&app)?, &profile_id)?;
     post_seen(&base, &token, &id).await
 }
 
 #[tauri::command]
-pub async fn notify_click(profile_id: String, id: String, item: u8) -> Result<(), NotifyError> {
-    let (base, token) = session(&profile_id)?;
+pub async fn notify_click(
+    app: AppHandle,
+    profile_id: String,
+    id: String,
+    item: u8,
+) -> Result<(), NotifyError> {
+    let (base, token) = session(&app_data(&app)?, &profile_id)?;
     post_click(&base, &token, &id, item).await
 }
 
@@ -714,8 +763,12 @@ mod tests {
     const WEBP: &[u8] = b"RIFF\x10\0\0\0WEBPVP8 \0\0\0\0";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
+    fn nan_image(raw: &str) -> Option<reqwest::Url> {
+        allowed_image_url(NAN_ASSETS_HOST, raw)
+    }
+
     fn asset(path: &str) -> String {
-        format!("https://{NOTIFY_ASSETS_HOST}{path}")
+        format!("https://{NAN_ASSETS_HOST}{path}")
     }
 
     // ---- host allowlist ----------------------------------------------
@@ -723,58 +776,64 @@ mod tests {
     #[test]
     fn allowlist_accepts_only_the_exact_bucket_asset_shape() {
         let good = asset(&format!("/notify/{SHA}.webp"));
-        assert!(allowed_image_url(&good).is_some());
+        assert!(nan_image(&good).is_some());
         // Host is compared after the parser lowercases it.
-        assert!(
-            allowed_image_url(&format!("https://ASSETS.nan.builders/notify/{SHA}.webp")).is_some()
-        );
+        assert!(nan_image(&format!("https://ASSETS.nan.builders/notify/{SHA}.webp")).is_some());
         // An explicit default port normalizes away.
-        assert!(
-            allowed_image_url(&format!(
-                "https://{NOTIFY_ASSETS_HOST}:443/notify/{SHA}.webp"
-            ))
-            .is_some()
-        );
+        assert!(nan_image(&format!("https://{NAN_ASSETS_HOST}:443/notify/{SHA}.webp")).is_some());
     }
 
     #[test]
     fn allowlist_rejects_lookalikes_userinfo_http_ports_and_subdomains() {
         let path = format!("/notify/{SHA}.webp");
         for bad in [
-            format!("http://{NOTIFY_ASSETS_HOST}{path}"),
-            format!("https://{NOTIFY_ASSETS_HOST}.evil.example{path}"),
-            format!("https://{NOTIFY_ASSETS_HOST}@evil.example{path}"),
-            format!("https://user:pw@{NOTIFY_ASSETS_HOST}{path}"),
-            format!("https://evil.example@{NOTIFY_ASSETS_HOST}{path}"),
-            format!("https://{NOTIFY_ASSETS_HOST}:8443{path}"),
-            format!("https://cdn.{NOTIFY_ASSETS_HOST}{path}"),
-            format!("https://x{NOTIFY_ASSETS_HOST}{path}"),
+            format!("http://{NAN_ASSETS_HOST}{path}"),
+            format!("https://{NAN_ASSETS_HOST}.evil.example{path}"),
+            format!("https://{NAN_ASSETS_HOST}@evil.example{path}"),
+            format!("https://user:pw@{NAN_ASSETS_HOST}{path}"),
+            format!("https://evil.example@{NAN_ASSETS_HOST}{path}"),
+            format!("https://{NAN_ASSETS_HOST}:8443{path}"),
+            format!("https://cdn.{NAN_ASSETS_HOST}{path}"),
+            format!("https://x{NAN_ASSETS_HOST}{path}"),
             format!("https://nan.builders{path}"),
             format!("https://evilassets.nan.builders{path}"),
-            format!("https://{NOTIFY_ASSETS_HOST}{path}?x=1"),
-            format!("https://{NOTIFY_ASSETS_HOST}{path}#f"),
-            format!("https://{NOTIFY_ASSETS_HOST}/notify/../{SHA}.webp"),
-            format!("https://{NOTIFY_ASSETS_HOST}/notify/%2e%2e/{SHA}.webp"),
-            format!("https://{NOTIFY_ASSETS_HOST}/other/{SHA}.webp"),
-            format!("https://{NOTIFY_ASSETS_HOST}/notify/{SHA}.png"),
+            format!("https://{NAN_ASSETS_HOST}{path}?x=1"),
+            format!("https://{NAN_ASSETS_HOST}{path}#f"),
+            format!("https://{NAN_ASSETS_HOST}/notify/../{SHA}.webp"),
+            format!("https://{NAN_ASSETS_HOST}/notify/%2e%2e/{SHA}.webp"),
+            format!("https://{NAN_ASSETS_HOST}/other/{SHA}.webp"),
+            format!("https://{NAN_ASSETS_HOST}/notify/{SHA}.png"),
             format!(
-                "https://{NOTIFY_ASSETS_HOST}/notify/{}.webp",
+                "https://{NAN_ASSETS_HOST}/notify/{}.webp",
                 SHA.to_uppercase()
             ),
-            format!("https://{NOTIFY_ASSETS_HOST}/notify/abc.webp"),
-            format!("https://{NOTIFY_ASSETS_HOST}/notify/x/{SHA}.webp"),
-            format!(" https://{NOTIFY_ASSETS_HOST}{path}"),
-            format!("https://{NOTIFY_ASSETS_HOST}{path}\n"),
-            format!("https:\\\\{NOTIFY_ASSETS_HOST}{path}"),
-            format!("//{NOTIFY_ASSETS_HOST}{path}"),
-            format!("javascript:alert(1)//{NOTIFY_ASSETS_HOST}{path}"),
+            format!("https://{NAN_ASSETS_HOST}/notify/abc.webp"),
+            format!("https://{NAN_ASSETS_HOST}/notify/x/{SHA}.webp"),
+            format!(" https://{NAN_ASSETS_HOST}{path}"),
+            format!("https://{NAN_ASSETS_HOST}{path}\n"),
+            format!("https:\\\\{NAN_ASSETS_HOST}{path}"),
+            format!("//{NAN_ASSETS_HOST}{path}"),
+            format!("javascript:alert(1)//{NAN_ASSETS_HOST}{path}"),
             format!("data:image/webp;base64,{SHA}"),
             format!("file:///notify/{SHA}.webp"),
             "https://127.0.0.1/notify/x.webp".to_string(),
             String::new(),
         ] {
-            assert!(allowed_image_url(&bad).is_none(), "accepted {bad:?}");
+            assert!(nan_image(&bad).is_none(), "accepted {bad:?}");
         }
+    }
+
+    #[test]
+    fn each_profile_downloads_only_from_its_own_host() {
+        let from = |profile: &str, host: &str| {
+            let host_allowed = assets_host(profile)?;
+            allowed_image_url(host_allowed, &format!("https://{host}/notify/{SHA}.webp"))
+        };
+        assert!(from("nan", "assets.nan.builders").is_some());
+        assert!(from("helmcode", "assets.helmcode.com").is_some());
+        assert!(from("nan", "assets.helmcode.com").is_none());
+        assert!(from("helmcode", "assets.nan.builders").is_none());
+        assert!(from("helmcode", "cloud.helmcode.com").is_none());
     }
 
     // ---- file names, types, sizes ------------------------------------
@@ -900,10 +959,56 @@ mod tests {
         );
     }
 
+    /// A root with `profile` bound to a user and active, as a finished
+    /// login leaves it. No vault is installed in the test process, so
+    /// [`session`] stops at the missing token.
+    fn bound_root(profile: &str) -> TempDir {
+        let root = TempDir::new().unwrap();
+        let identity = crate::realm::Identity {
+            id: "user-a".into(),
+            email: Some("ana@example.com".into()),
+        };
+        let (store, _) =
+            crate::realm::bind_login_in(root.path(), profile, &identity).expect("bind");
+        crate::profile::save(root.path(), &store).expect("save");
+        root
+    }
+
     #[test]
-    fn helmcode_is_refused_before_any_lookup() {
-        assert_eq!(session("helmcode"), Err(NotifyError::Unavailable));
-        assert_eq!(session(""), Err(NotifyError::Unavailable));
+    fn an_unknown_profile_is_refused_before_any_lookup() {
+        let root = TempDir::new().unwrap();
+        for profile in ["", "other", "NAN", "helmcode "] {
+            assert_eq!(session(root.path(), profile), Err(NotifyError::Unavailable));
+        }
+    }
+
+    #[test]
+    fn helmcode_passes_the_gate_up_to_the_session() {
+        // Bound, active and without a vault session: the gate lets the
+        // profile through and only the token is missing. A host or match
+        // edit must not silently turn Helmcode off.
+        let root = bound_root("helmcode");
+        assert_eq!(
+            session(root.path(), "helmcode"),
+            Err(NotifyError::NoSession)
+        );
+    }
+
+    #[test]
+    fn only_the_active_profile_is_served() {
+        let root = bound_root("nan");
+        assert_eq!(session(root.path(), "nan"), Err(NotifyError::NoSession));
+        // The other linked profile has notifications, but it is not active:
+        // nothing of that account is read.
+        assert_eq!(
+            session(root.path(), "helmcode"),
+            Err(NotifyError::Unavailable)
+        );
+        // Signed out: not even the bound profile is served.
+        let mut store = crate::profile::load_or_seed(root.path()).expect("load");
+        store.clear_active_profile();
+        crate::profile::save(root.path(), &store).expect("save");
+        assert_eq!(session(root.path(), "nan"), Err(NotifyError::Unavailable));
     }
 
     #[test]
@@ -1158,12 +1263,8 @@ mod tests {
         let body = format!(r#"{{"notification":null,"pending":0,"pad":"{padding}"}}"#);
         let (base, server) = mock_server(vec![without_length(json(200, &body))]);
         let dir = TempDir::new().unwrap();
-        let reply = tauri::async_runtime::block_on(fetch_unseen(
-            &base,
-            TOKEN,
-            dir.path(),
-            &allowed_image_url,
-        ));
+        let reply =
+            tauri::async_runtime::block_on(fetch_unseen(&base, TOKEN, dir.path(), &nan_image));
         assert_eq!(reply.unwrap_err(), NotifyError::Offline);
         server.join().unwrap();
     }
@@ -1191,7 +1292,7 @@ mod tests {
             &mut n,
             dir.path(),
             &test_client(),
-            &allowed_image_url,
+            &nan_image,
         ));
         assert!(n.items[0].image.is_none());
     }
@@ -1217,12 +1318,12 @@ mod tests {
         let (reply, page, seen, click, gone, channel, off) =
             tauri::async_runtime::block_on(async {
                 (
-                    fetch_unseen(&base, TOKEN, dir.path(), &allowed_image_url).await,
+                    fetch_unseen(&base, TOKEN, dir.path(), &nan_image).await,
                     fetch_history(&base, TOKEN, Some("Yw=="), Some(20)).await,
                     post_seen(&base, TOKEN, ID).await,
                     post_click(&base, TOKEN, ID, 0).await,
-                    fetch_one(&base, TOKEN, ID, dir.path(), &allowed_image_url).await,
-                    fetch_unseen(&base, TOKEN, dir.path(), &allowed_image_url).await,
+                    fetch_one(&base, TOKEN, ID, dir.path(), &nan_image).await,
+                    fetch_unseen(&base, TOKEN, dir.path(), &nan_image).await,
                     fetch_history(&base, TOKEN, None, None).await,
                 )
             });
@@ -1278,10 +1379,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let (garbage, unseen_bad_id, one_bad_id, ok) = tauri::async_runtime::block_on(async {
             (
-                fetch_unseen(&base, TOKEN, dir.path(), &allowed_image_url).await,
-                fetch_unseen(&base, TOKEN, dir.path(), &allowed_image_url).await,
-                fetch_one(&base, TOKEN, ID, dir.path(), &allowed_image_url).await,
-                fetch_one(&base, TOKEN, ID, dir.path(), &allowed_image_url).await,
+                fetch_unseen(&base, TOKEN, dir.path(), &nan_image).await,
+                fetch_unseen(&base, TOKEN, dir.path(), &nan_image).await,
+                fetch_one(&base, TOKEN, ID, dir.path(), &nan_image).await,
+                fetch_one(&base, TOKEN, ID, dir.path(), &nan_image).await,
             )
         });
         assert_eq!(garbage.unwrap_err(), NotifyError::Server);
@@ -1310,7 +1411,7 @@ mod tests {
                 fetch_history(unreachable, TOKEN, None, Some(0))
                     .await
                     .map(|_| ()),
-                fetch_one(unreachable, TOKEN, "nope", dir.path(), &allowed_image_url)
+                fetch_one(unreachable, TOKEN, "nope", dir.path(), &nan_image)
                     .await
                     .map(|_| ()),
             ]
