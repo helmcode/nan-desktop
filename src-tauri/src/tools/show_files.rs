@@ -1223,10 +1223,6 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("rel.md"), "{message}");
-        assert_eq!(
-            crate::telemetry::tool_outcome_from_result(&content),
-            crate::telemetry::ToolOutcome::Error
-        );
     }
 
     #[test]
@@ -1287,6 +1283,5 @@ mod tests {
         );
         let bare = bare[0]["content"].as_str().unwrap_or_default();
         assert!(!bare.contains(TOOL_NAME), "{bare}");
-        assert_eq!(crate::telemetry::tool_name(TOOL_NAME), TOOL_NAME);
     }
 }

@@ -1068,24 +1068,6 @@ mod tests {
     }
 
     #[test]
-    fn results_map_onto_the_telemetry_outcomes() {
-        use crate::telemetry::{ToolOutcome, tool_outcome_from_result};
-        assert_eq!(
-            tool_outcome_from_result(&ok_page("ok", None)),
-            ToolOutcome::Ok
-        );
-        assert_eq!(tool_outcome_from_result(&declined()), ToolOutcome::Denied);
-        assert_eq!(
-            tool_outcome_from_result(&error("timeout", "slow")),
-            ToolOutcome::Timeout
-        );
-        assert_eq!(
-            tool_outcome_from_result(&error("stale", "read again")),
-            ToolOutcome::Error
-        );
-    }
-
-    #[test]
     fn the_guidance_tells_the_model_the_rules_that_matter() {
         assert!(GUIDANCE.contains("SEES"));
         assert!(GUIDANCE.contains("Never type passwords"));

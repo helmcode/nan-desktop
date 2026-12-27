@@ -15,7 +15,7 @@ use crate::chat::{ErrorKind, ToolCall};
 use crate::compaction::read_attachment;
 use crate::context::{TurnBudget, request::Session, usage::Meter};
 use crate::tools::{Rejection, ToolAction, ToolOutcome};
-use crate::turn::{TurnEndReason, TurnTracker};
+use crate::turn::TurnEndReason;
 
 /// Character cap for each file or command output field and the child report.
 pub const MAX_RESULT_CHARS: usize = 60_000;
@@ -217,7 +217,9 @@ pub fn first_messages(system: &str, prompt: &str) -> Vec<Value> {
 /// A child run as a host of the agent loop.
 pub struct ChildHost<Io: ChildIo> {
     io: Io,
-    tracker: Option<TurnTracker>,
+    /// Whether its tool results go through the reply's budget (a child
+    /// offered the attachment reader can page through long outputs).
+    budgets_output: bool,
     run_id: i64,
     prompt: String,
     messages: Vec<Value>,
@@ -244,10 +246,9 @@ impl<Io: ChildIo> ChildHost<Io> {
             .collect();
         ChildHost {
             io,
-            tracker: allowed
+            budgets_output: allowed
                 .iter()
-                .any(|name| name == read_attachment::TOOL_NAME)
-                .then(|| TurnTracker::for_subagent(&config.session.meter.model)),
+                .any(|name| name == read_attachment::TOOL_NAME),
             run_id,
             prompt: prompt.to_string(),
             messages: config.session.messages.clone(),
@@ -313,8 +314,8 @@ impl<Io: ChildIo> ChildHost<Io> {
 impl<Io: ChildIo> Host for ChildHost<Io> {
     type Output = Settlement;
 
-    fn tracker(&mut self) -> Option<&mut TurnTracker> {
-        self.tracker.as_mut()
+    fn budgets_tool_output(&self) -> bool {
+        self.budgets_output
     }
 
     fn before_round(&mut self, _session: &mut Session) {

@@ -277,24 +277,25 @@ contract (events, fields, what is never sent, delivery rules) lives in
 [SECURITY.md](../SECURITY.md#telemetry-what-the-app-sends); this is the
 implementation map (`src-tauri/src/telemetry.rs`):
 
-- **Builders** (`app_start`, `context_request`, `context_overflow`, `turn_end`, `tool_call`, `error_shown`,
-  `crash_rust`, `crash_renderer`, `attachment_added`, `vision_routed`, `update_install`, `update_applied`, `update_not_applied`, `subagent_run`) are the only way to make an event. Props
-  come from enums (`TurnEndReason`, `ToolOutcome`, `Surface`, the
-  `ErrorKind` enums via their serde spelling), counters, durations and two
-  fixed lists (`TOOL_NAMES`, the `chat-models.json` allowlist). A test
-  enumerates every builder against the backend validation rules
-  (`^[a-z][a-z0-9_]{0,63}$` names/keys, flat props, strings <= 128) and
-  another feeds paths, URLs, keys, emails and message text through every
-  input and asserts none of it reaches the wire.
+- **Builders** (`app_start`, `context_request`, `context_overflow`,
+  `error_shown`, `crash_rust`, `crash_renderer`, `subagent_run`,
+  `update_install`, `update_applied`, `update_not_applied`) are the only way
+  to make an event. Props come from enums (`Surface`, the `ErrorKind` enums
+  via their serde spelling), counters, durations and one fixed list (the
+  `chat-models.json` allowlist). A test enumerates every builder against the
+  backend validation rules (`^[a-z][a-z0-9_]{0,63}$` names/keys, flat props,
+  strings <= 128) and another feeds paths, URLs, keys, emails and message
+  text through every input and asserts none of it reaches the wire.
+  The per-reply events are gone (issue #92): `admissible` lets `record`
+  queue only catalogued names with the props they list, so a removed kind
+  can never be recorded again, and `Queue::open` drops the ones an older
+  launch left on disk.
 - **Hook points:** `context::request::Session::send` (request occupancy and
-  overflow counts), `turn::report_turn` (`turn_end`), the shared loop in
-  `agent_loop::run` via `chat::TurnHost::dispatch` (`tool_call`, outcome classified from the result
-  JSON shape: `ok:false` + `declined` = `denied`, other `ok:false` =
-  `error`, `timed_out:true` = `timeout`), every classified error emitter
-  (`chat://error`, `images://error` for generation and edits,
-  `device://error`) and the memory sync's silent fallback (`error_shown`),
-  the panic hook and `telemetry_renderer_crash` (`crash`), `setup`
-  (`app_start`).
+  overflow counts), every classified error emitter (`chat://error`,
+  `images://error` for generation and edits, `device://error`) and the
+  memory sync's silent fallback (`error_shown`), a settled subagent run
+  (`subagent_run`), the panic hook and `telemetry_renderer_crash` (`crash`),
+  `setup` (`app_start`).
 - **Tagging:** each event stores the profile id and the bound user's realm
   hash it was produced under; `Queued::belongs_to` only lets a profile's
   flush pick its own events (install-level untagged events: active profile
@@ -306,10 +307,9 @@ implementation map (`src-tauri/src/telemetry.rs`):
   `classify_status` maps 2xx = sent, 400/413 and
   other 4xx = drop, 401/403/404 = stop for the session, 408/429/5xx/network
   = retry with exponential back-off (any 2xx, including the per-account
-  cap's `202 {"dropped": n}`, is delivered). Volume guards: `DailyCap`
+  cap's `202 {"dropped": n}`, is delivered). Volume guard: `DailyCap`
   (5000 events per UTC day, counted in memory and saved to
-  `telemetry/daily.json` at each flush and on exit) and
-  `TOOL_CALL_EVENTS_PER_TURN` (20, `should_report_tool_call`). A 429/5xx
+  `telemetry/daily.json` at each flush and on exit). A 429/5xx
   `Retry-After` (seconds) lengthens the back-off, bounded to 15 min. A
   profile with nothing queued is skipped before its session is read from
   the vault. A background task flushes 15 s after
@@ -337,7 +337,8 @@ implementation map (`src-tauri/src/telemetry.rs`):
   error classes + `typeof` fallbacks, else `Error`) and caps it at 20 per
   launch with a saturating counter (`take_bounded`).
 - **Disk robustness:** `Queue::open` re-validates every record
-  (`catalogue_keys`, `valid_ts`, no control characters) and rewrites the
+  (`admissible_event`: catalogued name and props, `valid_ts`, no control
+  characters; a record of a removed kind is dropped here) and rewrites the
   file when a line was dropped or the last line has no newline, so a write
   cut short never swallows the next append. OS versions come from pure,
   platform-independent parsers (`parse_windows_ver`: first
@@ -451,8 +452,10 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
     kept instead of deleted (`turn::keeps_reply_on_error`). An expired
     session or a missing key still deletes the reply and reports the error;
   - `user_stop`: Stop, or a new send that superseded a running turn (its
-    row is finalized the same way);
-  - `error` exists for the turn summary only (an errored reply is not kept).
+    row is finalized the same way).
+
+  A failure before any tool work is not a turn reason: it deletes the reply
+  and arrives as `chat://error`.
 
   Cut or truncated rounds never run their tool calls. In the last 3 tool
   rounds the last tool result of the live request carries a note telling
@@ -523,13 +526,8 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   sync never exports it (a remote overwrite keeps it on replies still
   present).
 
-  Every turn is summarized once in `turn::TurnTracker` → `TurnSummary
-  {reason, error_kind, rounds, tool_calls, truncated_outputs,
-  masked_batches, duration_ms, model, continued}`
-  → `turn::report_turn`, which records one `turn_end` telemetry event (see
-  [Telemetry](#telemetry-s8)); an aborted stream task
-  reports `user_stop` from `Drop`, and its `process::StopCommandsOnDrop`
-  ends the command its tool call was running.
+  A stopped stream task ends the command its tool call was running
+  (`process::StopCommandsOnDrop`).
 - **Error kinds** (`chat://error`): `missing_key`, `unauthorized` (401 → the
   UI shows the "Tu sesión ha caducado" banner with a "Volver a entrar"
   action), `rate_limited` (429), `server` (other non-2xx), `network`

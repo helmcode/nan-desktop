@@ -128,7 +128,7 @@ through the same private channel; we route them to the right team.
   folders, THIS conversation's temp folder (never another conversation's)
   and images this app generated (shareable as in the manual flow). The created link is stored on
   the reply in the local database (device-local, never synced to the
-  account) and is never logged or sent in telemetry (only the tool name).
+  account) and is never logged or sent in telemetry.
   Implementation: `src-tauri/src/tools/share_artifact.rs`.
 - **The assistant's browser is isolated and supervised.** Remote pages run
   in their own window with no access to any app or plugin command, a
@@ -297,6 +297,15 @@ install, stored in the app data dir), `app_version`, `os`
 event** carries: a random event `id`, its `name`, a client timestamp `ts`
 and a `session_id` (random uuid per app launch).
 
+No per-reply event exists any more (issue #92, 2026-12-02): `turn_end`,
+`tool_call`, `attachment_added` and `vision_routed` were most of the volume
+and are gone, together with the per-reply `tool_call` cap. What is left is
+counted per install, per streaming attempt (the two context-pressure
+events), per settled subagent run, per error shown, per crash and per
+update. Records of the removed kinds already in the on-disk queue are
+dropped at the next launch, and the core refuses any event name the
+catalogue below does not list, so nothing can queue one again.
+
 **The complete event list** (props are built only from enums, counters,
 durations and fixed lists; tests pin every builder):
 
@@ -305,27 +314,17 @@ durations and fixed lists; tests pin every builder):
 | `app_start` | none |
 | `context_request` | `bucket` (estimated input as a percentage of the usable window per streaming attempt, including retries, grouped as `lt50`, `50_65`, `65_80`, `80_100`, `gt100` or `unknown`) |
 | `context_overflow` | `stage` (`received` for each context overflow HTTP 400, `recovered` when the immediate trimmed retry receives a 2xx) |
-| `turn_end` | `reason` (`completed`, `tool_cap`, `stream_cut`, `length`, `interrupted`, `user_stop`, `error`), `error_kind` (the classified kind for `error` and `interrupted`, else null), `rounds`, `tool_calls`, `truncated_outputs`, `masked_batches`, `duration_ms`, `model` (only ids from the app's built-in model list, else `other`), `continued` (bool) |
-| `tool_call` | `tool` (only names from the app's fixed tool list, else `unknown`), `outcome` (`ok`, `error`, `timeout`, `denied`), `duration_ms` |
 | `error_shown` | `surface` (`chat`, `images`, `sign_in`, `memory`), `kind` (the classified error kind, e.g. `rate_limited`, `network`) |
-| `attachment_added` | `kind` (`image`, `pdf`, `docx`, `sheet`, `text`, `other`), `count` (how many files of that kind one sent message carried; one event per kind) |
-| `vision_routed` | `from_model`, `to_model` (only ids from the app's built-in model list, else `other`): a reply with images went to the model that can see them because the selected one cannot |
 | `update_install` | `from`, `to` (app versions): the user clicked Update, before the download |
 | `update_applied` | `from`, `to`, `seconds`: the next launch runs the new version; seconds from the click to that launch |
 | `update_not_applied` | `from`, `to`, `running`: the next launch runs a different version than the one installed (the install did not take) |
 | `subagent_run` | `agent` (`explore`, `general`, `verifier`, else `unknown`), `status` (`completed`, `error`, `cancelled`, `interrupted`, else `unknown`), `model` (only ids from the app's built-in model list, else `other`), `rounds`, `tool_calls`, `duration_ms`: one settled subagent run, never its task, prompt or result |
 | `crash` | `source` (`rust_panic`, `renderer`), `location` (Rust: `file:line` where the panic happened, the app's or a library's source file, build-machine path prefixes removed; renderer: the error name, only standard error classes such as `TypeError` or the `typeof` of a non-Error rejection, anything else is sent as `Error`) |
 
-The `tool` list includes the in-app browser tools (`browser_open`,
-`browser_read`, `browser_click`, `browser_type`, `browser_scroll`,
-`browser_back`, `browser_screenshot`, `browser_wait`): only the name,
-outcome and duration are sent, never the address, the site, the page or
-what was typed.
-
 **Never sent:** message text, prompts, replies, file names or contents,
 paths, URLs, command lines, search queries, emails, error or panic
-messages, stack traces. Tool arguments and results are inspected only to
-classify the outcome and are then discarded.
+messages, stack traces. Tool names, arguments and results are never sent
+either.
 
 **Delivery.** A bounded queue on disk (`telemetry/queue.jsonl`, at most
 1000 events, oldest dropped, events older than 30 days pruned) is flushed
@@ -345,12 +344,9 @@ and props only, timestamp shape, no control characters) and a damaged file
 is repaired on launch.
 
 **Volume guards.** At most 5000 events are recorded per UTC day on an
-install (counted in memory, saved at each flush and on exit), and at most
-20 `tool_call` events per reply (longer replies are counted in
-`turn_end.tool_calls`). The backends also cap each account at 20,000 events
-per 24 h and answer `202` with `dropped`; the app treats any `202` as
-delivered and never retries it. Automatic and "Continue" turns both
-report `continued: true`.
+install (counted in memory, saved at each flush and on exit). The backends
+also cap each account at 20,000 events per 24 h and answer `202` with
+`dropped`; the app treats any `202` as delivered and never retries it.
 
 ## Feedback (what "Send feedback" sends)
 

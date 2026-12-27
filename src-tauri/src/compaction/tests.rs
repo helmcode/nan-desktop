@@ -1036,20 +1036,15 @@ fn attachment_delegation_survives_a_budget_preview() {
         arguments: json!({"id":"escaped"}).to_string(),
     };
     let mut messages = Vec::new();
-    let mut tracker = crate::turn::TurnTracker::for_subagent("m");
     crate::context::TurnBudget::default().push(
         &mut messages,
         0,
         &call,
         read_attachment::run(&conn, conv, &call.arguments),
-        &mut tracker,
     );
-    assert_eq!(tracker.truncated_outputs, 1);
-    assert!(
-        messages[0]["content"]
-            .as_str()
-            .is_some_and(|text| text.contains("explore"))
-    );
+    let shown = messages[0]["content"].as_str().unwrap_or_default();
+    assert!(shown.contains("[Output truncated:"), "{shown}");
+    assert!(shown.contains("explore"));
 }
 
 #[test]
@@ -1273,14 +1268,6 @@ fn read_attachment_is_offered_only_with_documents() {
     assert_eq!(
         definition["function"]["parameters"]["required"],
         serde_json::json!(["id"])
-    );
-}
-
-#[test]
-fn read_attachment_is_a_known_tool_for_telemetry() {
-    assert_eq!(
-        crate::telemetry::tool_name(read_attachment::TOOL_NAME),
-        read_attachment::TOOL_NAME
     );
 }
 

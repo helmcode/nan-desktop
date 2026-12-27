@@ -18,9 +18,11 @@ You need an account on one of them to use the app. Built with Tauri v2
 third parties**: the app only talks to the two platforms' own APIs.
 
 **Telemetry (always on, technical only).** To fix bugs and understand how
-the app is used, it sends technical usage and error data (app start, how a
-reply ended, which built-in tool ran and whether it worked, which kind of
-error was shown, where a crash happened) to the signed-in platform's own API.
+the app is used, it sends a few technical events (app start, context
+pressure, a settled background subagent run, which kind of error was shown,
+where a crash happened, update installs) to the signed-in platform's own
+API. It does not report anything per reply: no event says how a turn ended,
+which tools ran, what was attached or which model was used.
 On first run, whether or not you sign in, it also sends one install report (a random
 install id, the app version, the OS and the CPU architecture, nothing else)
 to the NaN platform's API (always the NaN platform, with the same install id
