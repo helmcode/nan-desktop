@@ -838,6 +838,37 @@ fn an_edit_that_fails_and_cannot_be_undone_never_loses_the_original() {
 }
 
 #[test]
+fn each_account_reviews_the_shared_folder_after_the_other_edits_it() {
+    let f = Fixture::new();
+    let (other, place) = (f.other(), f.place());
+    let inspect = || project::inspect(&other, &place, "docs", 1).unwrap();
+    let active = || project::approved(&other, &place, 1).unwrap().0;
+    let made = create(&f, "Docs", sample()).unwrap();
+    let first = inspect();
+    assert_eq!(first.status, Status::New);
+    assert!(active().is_empty());
+    assert_eq!(f.approved().len(), 1);
+    let accepted = project::approve(&other, &place, "docs", &first.sha256, 1).unwrap();
+    assert_ne!(id_of(&accepted), id_of(&f.find("docs").record.unwrap()));
+    assert_eq!(active().len(), 1);
+
+    let edited = rename(&f, &place, "docs", &made.contents.hash).unwrap();
+    let changed = inspect();
+    assert_eq!(changed.status, Status::Changed);
+    assert_eq!(f.status("docs"), Status::Approved);
+    assert!(active().is_empty());
+    assert!(matches!(
+        project::approve(&other, &place, "docs", &first.sha256, 1),
+        Err(PluginError::Stale)
+    ));
+    assert!(active().is_empty());
+    let renewed = project::approve(&other, &place, "docs", &changed.sha256, 1).unwrap();
+    assert_eq!(id_of(&renewed), id_of(&accepted));
+    assert_eq!(inspect().status, Status::Approved);
+    assert_eq!(active()[0].1.contents, edited.contents);
+}
+
+#[test]
 fn another_account_waits_for_an_edit_to_end() {
     let f = Fixture::new();
     f.add("docs", sample());

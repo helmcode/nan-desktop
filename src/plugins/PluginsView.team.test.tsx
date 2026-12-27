@@ -394,6 +394,36 @@ describe("the detail of a plugin of the team", () => {
     expect(invokedWith("skills_team_link")).toHaveLength(1);
   });
 
+  it("copies the loaded title when the team listing was renamed separately", async () => {
+    const row = teamRow({ mine: true });
+    show({
+      view: teamView([row]),
+      handlers: {
+        skills_team_cache_get: () => ({ ...row, title: "Release checklist", instructions: "Tag it.", references: [] }),
+      },
+    });
+    await openTab();
+    await click("Releases");
+    await click("Editar");
+    await screen.findByRole("button", { name: "Eliminar plugin" });
+    expect(invokedWith("plugins_skill_save")).toMatchObject([{ request: { skill: { title: "Release checklist" } } }]);
+    expect(invokedWith("plugins_draft_commit")).toMatchObject([{ request: { name: "Release checklist" } }]);
+    expect(invokedWith("skills_team_link")).toMatchObject([{ link: { remote_id: row.id, remote_name: row.name } }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps an unrelated local skill with the same title separate when editing a team skill", async () => {
+    const other = plugin({ skills: [skill({ id: "other", title: "Releases" })], connectors: [] });
+    const core = show({ core: { plugins: [other] }, view: teamView([teamRow({ mine: true })]) });
+    await openTab();
+    await click("Releases");
+    await click("Editar");
+    await screen.findByRole("button", { name: "Eliminar plugin" });
+    expect(core.plugins).toHaveLength(2);
+    expect(core.plugins[0]).toEqual(other);
+    expect(invokedWith("skills_team_link")).toMatchObject([{ localId: core.plugins[1].skills[0].id, link: { remote_id: "t1" } }]);
+  });
+
   it("stays on the screen until the copy is made", async () => {
     const save = pending();
     show({ core: { draft: plugin({ id: "copy", name: "Releases" }) }, handlers: { plugins_draft_open: () => save.answer.then(() => ({ id: "d1" })) } });
