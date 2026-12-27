@@ -188,7 +188,7 @@ import {
   type Queues,
 } from "./chat/queue";
 import { QueuedMessages } from "./chat/QueuedMessages";
-import { NOTIFY_PROFILE } from "./notify/api";
+import { notifyProfile } from "./notify/api";
 import { clearNotifyCycle } from "./notify/cycle";
 import { NotifyBell } from "./notify/NotifyBell";
 import { DeleteConversationDialog } from "./sidebar/DeleteConversationDialog";
@@ -2437,10 +2437,9 @@ function ChatShell({
   const mcpApps = useMcpApps(connectorCalls.state.cards, activeConvId, setComposer, closePreview);
   const appsShown = mcpApps.shown && !preview?.open;
 
-  // Centralized notifications: NaN only. In Helmcode nothing below mounts
-  // and no notify command is ever called.
-  const notifyOn = overview.active_profile === NOTIFY_PROFILE;
-  const notifyUnseen = useNotifyUnseen(notifyOn);
+  // Centralized notifications, from the active profile's platform.
+  const notifyFrom = notifyProfile(overview.active_profile);
+  const notifyUnseen = useNotifyUnseen(notifyFrom);
   const [notifyHistoryOpen, setNotifyHistoryOpen] = useState(false);
   const openNotifyView = useCallback(
     (target: NotifyView): void => {
@@ -3309,7 +3308,7 @@ function ChatShell({
             onFeedback={openFeedback}
             feedbackShortcut={feedbackShortcut}
           />
-          {notifyOn && notifyUnseen.available && (
+          {notifyUnseen.available && (
             <NotifyBell unseen={notifyUnseen.unseen} onOpen={() => setNotifyHistoryOpen(true)} />
           )}
         </div>
@@ -4023,15 +4022,17 @@ function ChatShell({
           onDisabled={() => setArtifactsAccess(prev => ({ ...prev, availability: "off", admin: false }))}
         />
       )}
-      {notifyOn && (
+      {notifyFrom && (
         <NotifyHost
-          userKey={overview.active_user?.realm ?? NOTIFY_PROFILE}
+          profile={notifyFrom}
+          userKey={overview.active_user?.realm ?? notifyFrom}
           onOpenView={openNotifyView}
           onShowAll={() => setNotifyHistoryOpen(true)}
         />
       )}
-      {notifyOn && notifyHistoryOpen && (
+      {notifyFrom && notifyHistoryOpen && (
         <NotifyHistory
+          profile={notifyFrom}
           onClose={closeNotifyHistory}
           onUnavailable={notifyHistoryUnavailable}
           onOpenView={openNotifyView}
