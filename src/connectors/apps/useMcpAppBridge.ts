@@ -11,7 +11,7 @@
 // the composer or ask to open a link; one link waits for confirmation at
 // a time and at most MAX_PENDING_CALLS tool calls run at once.
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Theme } from "../../theme/theme";
 import { callAppTool, openAppLink } from "./api";
 import {
@@ -85,7 +85,7 @@ export function useMcpAppBridge(options: BridgeOptions): Bridge {
   const latest = useRef(options);
   const themeRef = useRef(theme);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = options;
     themeRef.current = theme;
   });
@@ -198,7 +198,9 @@ export function useMcpAppBridge(options: BridgeOptions): Bridge {
     [post, stop],
   );
 
-  useEffect(() => {
+  // The frame can send its only initialize message before passive effects
+  // run. Listen as part of the same commit that attaches the frame.
+  useLayoutEffect(() => {
     const onWindowMessage = (event: MessageEvent): void => {
       const source = frame.current?.contentWindow;
       if (!source || event.source !== source || stopped.current) return;
@@ -216,7 +218,7 @@ export function useMcpAppBridge(options: BridgeOptions): Bridge {
     return () => window.clearTimeout(timer);
   }, [loaded]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (started.current) post(notification("ui/notifications/host-context-changed", { displayMode, theme, locale }));
   }, [displayMode, theme, locale, post]);
 
