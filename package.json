@@ -15,7 +15,7 @@
     "@hyperframes/player": "0.9.86",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.4",
-    "mammoth": "^1.9.0",
+    "mammoth": "^1.13.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
