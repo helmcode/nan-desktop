@@ -13,9 +13,9 @@
 //! Volume: the four per-reply events (`turn_end`, `tool_call`,
 //! `attachment_added`, `vision_routed`) were removed (owner decision
 //! 2026-12-02, issue #92: they were most of the volume and are not needed
-//! for now). `context_request` remains, but it is recorded once per model
-//! request and carries only `bucket`: the estimated input as one of six
-//! occupancy bands (`lt50`, `50_65`, `65_80`, `80_100`, `gt100`, `unknown`),
+//! for now). `context_request` remains, but it is recorded once per chat
+//! or subagent request attempt, including retries, and carries only
+//! `bucket`: the estimated input as one of six occupancy bands (`lt50`, `50_65`, `65_80`, `80_100`, `gt100`, `unknown`),
 //! never a token count. `subagent_run` carries the run's model id (from the
 //! built-in catalogue) among its counters. No event carries prompts,
 //! replies, message or tool content, or any user file name, path, URL,
@@ -61,10 +61,10 @@
 //! an explicit 400/413 (never acceptable); then `telemetry/install_reported`
 //! records the install id it was sent for (once per install id, across launches).
 //! 408/429/5xx/network back off like a profile; any other status waits for the
-//! next launch. Linking the install to a member is server-side, from the
-//! `install_id` every authenticated batch already carries, and an install
-//! reported after the first batch is linked by the next one. The report
-//! therefore never holds telemetry: each flush attempts it at most once,
+//! next launch. Linking the install to a member is server-side and only the
+//! NaN platform does it, from the `install_id` in batches signed in to NaN;
+//! an install reported after the first of those is linked by the next one.
+//! The report therefore never holds telemetry: each flush attempts it at most once,
 //! after every profile's batches.
 //!
 //! Crashes: a Rust panic hook appends a `crash` event with ONLY the panic

@@ -1513,8 +1513,8 @@ fn report_error(window: &Window, profile_id: &str, conversation_id: i64, kind: E
 /// FIRST 2xx, so a rejected request persists nothing assistant-side, and
 /// after the history read, so interrupted leftovers stay part of the
 /// request history while this row is not), tools run with the browser,
-/// shares and artifacts of this reply, and the end is persisted, reported
-/// and summarized once in [`TurnHost::finish_reply`].
+/// shares and artifacts of this reply, and the end is persisted and
+/// reported once in [`TurnHost::finish_reply`].
 struct TurnHost {
     has_documents: bool,
     app: AppHandle,

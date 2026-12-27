@@ -316,8 +316,8 @@ implementation map (`src-tauri/src/telemetry.rs`):
   launch, then every 60 s or when 50 events are queued; `RunEvent::Exit`
   runs a 3 s best-effort flush.
 - **Install report:** `flush_all` sends every profile's batches first; then
-  `report_install_due` (at most once per flush, last so a slow or
-  unreachable NaN host never eats the batches' share of the 3 s exit flush)
+  `report_install_due` (at most once per flush, last so the
+  install report never takes the batches' share of the 3 s exit flush)
   calls `report_install`, which POSTs `install_body` (`install_id`,
   `app_version`, `os`, `arch` from `Meta`) without any credential to
   `device_flow::platform_base("nan")` + `/api/desktop/install`, whatever
@@ -325,9 +325,9 @@ implementation map (`src-tauri/src/telemetry.rs`):
   400/413 write the install id to `telemetry/install_reported` (done; a different id is
   reported again); 408/429/5xx/network use the shared `Backoff` under the
   `install` slot; every other status (401/403/404, 405, 422, any 3xx...) blocks it until the next launch without marking it done. The
-  outcome never holds a batch. The server links an install to a member
-  from the `install_id` every authenticated batch carries, and an install
-  reported after the first batch is linked by the next one.
+  outcome never holds a batch. Only the NaN platform links an install to a
+  member, from the `install_id` in batches signed in to NaN; an install
+  reported after the first of those batches is linked by the next one.
 - **Crash capture:** the panic hook reads only `PanicHookInfo::location()`
   (never the payload) and appends to `telemetry/crash.jsonl` without taking
   a lock (release builds abort right after); `Queue::open` merges it on the

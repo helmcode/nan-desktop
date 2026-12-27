@@ -287,10 +287,9 @@ is never followed...)
 waits for the next launch. The install id it was sent for is then saved in
 `telemetry/install_reported`, so it is sent once per install id. The report
 never holds your telemetry: each flush attempts it at most once, after the
-telemetry batches. The platform
-links an install to an account from the `install_id` every signed-in batch
-carries, and an install reported after the first batch is linked by the
-next one.
+telemetry batches. Only the NaN platform links an install to an account,
+from the `install_id` in batches signed in to NaN; an install reported
+after the first of those batches is linked by the next one.
 
 **Every telemetry batch** carries: `install_id` (random uuid generated once per
 install, stored in the app data dir), `app_version`, `os`
@@ -303,7 +302,8 @@ The four per-reply events were removed (issue #92, 2026-12-02: they were
 most of the volume): `turn_end`, `tool_call`, `attachment_added` and
 `vision_routed`, together with the per-reply `tool_call` cap. What is left
 is counted per install, per model request (`context_request`, recorded once
-per request, carrying only the occupancy band and never a token count), per
+per chat or subagent request attempt, including retries, carrying only the
+occupancy band and never a token count), per
 context overflow, per settled subagent run (`subagent_run`, which includes
 the run's model id), per error shown, per crash and per update. Records of
 the removed kinds already in the on-disk queue are dropped at the next
