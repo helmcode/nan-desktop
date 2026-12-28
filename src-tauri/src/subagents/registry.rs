@@ -79,7 +79,7 @@ pub struct Ticket {
 struct Registry {
     runs: HashMap<i64, Run>,
     inbox: HashMap<i64, Vec<InboxItem>>,
-    scopes: HashMap<i64, crate::skills::scope::Scope>,
+    scopes: HashMap<i64, (crate::skills::scope::Scope, Option<String>)>,
     /// Runs taken out whose final row is not written yet: their realm
     /// folder and the realm epoch they were taken in.
     ending: HashMap<i64, (PathBuf, u64)>,
@@ -310,10 +310,15 @@ impl SubagentState {
     }
 
     /// Wake-ups reuse the latest user-selected scope, never a child's skills.
-    pub fn set_scope(&self, id: i64, scope: Option<crate::skills::scope::Scope>) {
+    pub fn set_scope(
+        &self,
+        id: i64,
+        scope: Option<crate::skills::scope::Scope>,
+        instructions: Option<String>,
+    ) {
         self.with((), |registry| {
             if let Some(scope) = scope {
-                registry.scopes.insert(id, scope);
+                registry.scopes.insert(id, (scope, instructions));
             } else {
                 registry.scopes.remove(&id);
             }
@@ -321,7 +326,15 @@ impl SubagentState {
     }
 
     pub fn scope(&self, id: i64) -> Option<crate::skills::scope::Scope> {
-        self.with(None, |registry| registry.scopes.get(&id).cloned())
+        self.with(None, |registry| {
+            registry.scopes.get(&id).map(|pair| pair.0.clone())
+        })
+    }
+
+    pub fn project_instructions(&self, id: i64) -> Option<String> {
+        self.with(None, |registry| {
+            registry.scopes.get(&id).and_then(|pair| pair.1.clone())
+        })
     }
 
     /// The user sent a message in the conversation: the wake-ups count

@@ -113,6 +113,7 @@ export type ChatSendArgs = {
   /// the boundary: the core reads the skill from its own store and adds it
   /// to this reply's context. Omitted when no skill is on.
   skillId?: string;
+  projectInstructions?: string;
   projectScope?: { project_id: string; grant_id: string | null };
   /// A "Continue" click on an unfinished turn. The content is a normal
   /// user message; the flag picks the continuation model and marks the

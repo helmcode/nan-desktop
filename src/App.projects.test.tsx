@@ -92,10 +92,16 @@ it("creates one chat on submit, with the project scope and without sharing draft
   expect(box().value).toBe("");
   await click("Work A");
   expect(box().value).toBe("Hello");
+  const rail = within(screen.getByLabelText("Recursos del proyecto"));
+  fireEvent.click(rail.getByRole("button", { name: "Instrucciones" }));
+  fireEvent.change(within(screen.getByRole("dialog")).getByRole("textbox"), { target: { value: "Use Spanish" } });
+  await click("Guardar");
+  expect(screen.queryByText("Use Spanish")).toBeNull();
+  expect(readProjects("nan", "ana")?.find(p => p.id === "B")?.instructions).toBeUndefined();
   fireEvent.keyDown(box(), { key: "Enter" });
   fireEvent.keyDown(box(), { key: "Enter" });
   await waitFor(() => expect(invokedWith("chat_send")[0]).toMatchObject({
-    conversationId: 10, content: "Hello", projectScope: { project_id: "A", grant_id: "g1" },
+    conversationId: 10, content: "Hello", projectInstructions: "Use Spanish", projectScope: { project_id: "A", grant_id: "g1" },
   }));
   expect(invokedWith("conversation_create")).toHaveLength(1);
   expect(readProjects("nan", "ana")?.[0].conversationIds).toEqual([10]);

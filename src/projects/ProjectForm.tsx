@@ -7,11 +7,12 @@ import { useHomeStrings } from "./homeStrings";
 
 export function ProjectForm({ project, projects, profile, busy, error, close, submit }: {
   project?: Project; projects: Project[]; profile: string; busy: boolean; error: string;
-  close: () => void; submit: (title: string, token?: string) => void;
+  close: () => void; submit: (title: string, instructions: string, token?: string) => void;
 }) {
   const s = useProjectStrings();
   const h = useHomeStrings();
   const [name, setName] = useState(project?.title ?? "");
+  const [instructions, setInstructions] = useState("");
   const [picked, setPicked] = useState<Pick>();
   const [choosing, choose] = useState(false);
   const [failed, fail] = useState(false);
@@ -31,12 +32,15 @@ export function ProjectForm({ project, projects, profile, busy, error, close, su
   return <ProjectDialog title={project ? h.rename : s.add} busy={busy || choosing} close={close}>
     <form className="project-form" onSubmit={e => {
       e.preventDefault();
-      if (!disabled) submit(title, picked?.token);
+      if (!disabled) submit(title, instructions, picked?.token);
     }}>
       <label>{s.name}
         <input autoFocus required maxLength={100} value={name} onChange={e => setName(e.target.value)} />
       </label>
       {duplicate && <p role="alert">{s.duplicate}</p>}
+      {!project && <label>{h.instructions}
+        <textarea rows={4} value={instructions} onChange={e => setInstructions(e.target.value)} />
+      </label>}
       {!project && <details>
         <summary>{s.advanced}</summary>
         <p>{picked?.path ?? "~/Helmcode/Proyectos/" + (preview || s.name)}</p>

@@ -241,6 +241,8 @@ impl WakeIo for AppWake<'_> {
                     &app.state::<crate::tools::ToolsState>(),
                     conversation_id,
                 ),
+                app.state::<SubagentState>()
+                    .project_instructions(conversation_id),
                 generation,
                 inputs.share_offer,
                 None,

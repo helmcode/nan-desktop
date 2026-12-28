@@ -2784,15 +2784,17 @@ fn wake_uses_the_latest_scope_and_drops_it_when_the_conversation_or_realm_closes
             grant_id: Some("selected".into()),
         })
     };
-    state.set_scope(1, scope());
+    state.set_scope(1, scope(), Some("Spanish".into()));
     assert_eq!(state.scope(1), scope());
     assert!(state.scope(2).is_none());
-    state.set_scope(1, None);
+    assert_eq!(state.project_instructions(1).as_deref(), Some("Spanish"));
+    state.set_scope(1, None, None);
+    assert!(state.project_instructions(1).is_none());
     assert!(state.scope(1).is_none());
-    state.set_scope(1, scope());
+    state.set_scope(1, scope(), Some("Spanish".into()));
     state.take_conversation(1);
     assert!(state.scope(1).is_none());
-    state.set_scope(1, scope());
+    state.set_scope(1, scope(), Some("Spanish".into()));
     state.take_all();
     assert!(state.scope(1).is_none());
 }

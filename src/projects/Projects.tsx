@@ -11,6 +11,7 @@ import type { PluginRoute, UseInChat } from "../plugins/PluginScreen";
 import { ProjectPlugins, ProjectPluginScreen } from "../plugins/ProjectPlugins";
 import type { PluginView } from "../plugins/types";
 import type { ConversationView, GrantView } from "../types";
+import { ProjectDialog } from "./ProjectDialog";
 import { ProjectForm } from "./ProjectForm";
 import { prepareFolder } from "./api";
 import { useExistingFolder } from "./useExistingFolder";
@@ -150,7 +151,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
         </header>
       </>}
       {action === "name" && <ProjectForm project={project} projects={projects} profile={profileId} busy={saving}
-        error={saveError} close={cancel} submit={async (title, token) => {
+        error={saveError} close={cancel} submit={async (title, instructions, token) => {
           if (project) return update({ ...project, title });
           if (binding.current) return;
           binding.current = true;
@@ -160,7 +161,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
               ? prepared.current.folder : await prepareFolder(profileId, title, token);
             prepared.current = { token, title, folder };
             binding.current = false;
-            const created = { id: crypto.randomUUID(), title, folderGrantId: folder.id, lastUsed: Date.now(), conversationIds: [] };
+            const created = { id: crypto.randomUUID(), title, instructions, folderGrantId: folder.id, lastUsed: Date.now(), conversationIds: [] };
             await persist([created, ...projects], created.id);
           } catch { setSaveError(s.folderError); }
           finally { binding.current = false; setSaving(false); }
@@ -192,6 +193,20 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
           remove={() => setAction("delete")}>
           <History chats={conversations} open={id => onChat(id, project)} refresh={refresh} />
         </ProjectHome>
+        {action === "instructions" && <ProjectDialog title={h.instructions} busy={saving} close={cancel}>
+          <form className="project-form" onSubmit={e => {
+            e.preventDefault();
+            const value = String(new FormData(e.currentTarget).get("instructions")).trim();
+            void update({ ...project, instructions: value });
+          }}>
+            <textarea name="instructions" autoFocus aria-label={h.instructions} rows={8} defaultValue={project.instructions} />
+            {saveError && <p role="alert">{saveError}</p>}
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={cancel}>{s.cancel}</button>
+              <button className="btn btn-primary">{s.save}</button>
+            </div>
+          </form>
+        </ProjectDialog>}
         {action === "plugins" && <Dialog title={h.projectPlugins} busy={false} onClose={cancel}>
           <ProjectPlugins project={project} projects={projects} created={createdPlugin}
             onRoute={setPlugin} onOpenAll={onOpenPlugins} />
