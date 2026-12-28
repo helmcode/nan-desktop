@@ -50,9 +50,11 @@
   z-index: 40;
 }
 
-/* Below the macOS title bar strip, which stays on top of the window. */
+/* Below the title bar strip, which stays on top of the window: the header has
+   no window buttons beside it. */
 .titlebar-overlay .mcp-app-fullscreen {
   top: 52px;
+  --titlebar-controls: 0px;
 }
 
 .mcp-app-partial {

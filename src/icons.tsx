@@ -213,6 +213,20 @@ export const IconX = (p: IconProps) => (
   </Icon>
 );
 
+/** Page-drawn title bar: maximize draws one square, restore two. */
+export const IconWindowMaximize = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="5" y="5" width="14" height="14" />
+  </Icon>
+);
+
+export const IconWindowRestore = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="8" y="8" width="11" height="11" />
+    <path d="M16 5H5v11" />
+  </Icon>
+);
+
 /** Updates (notify): a bell. */
 export const IconBell = (p: IconProps) => (
   <Icon {...p}>

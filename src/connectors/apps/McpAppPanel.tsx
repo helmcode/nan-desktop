@@ -24,63 +24,72 @@ export function McpAppPanel({ apps }: { apps: McpApps }) {
   });
   return (
     <aside className={`preview-pane mcp-app-panel${fullscreen ? " mcp-app-fullscreen" : ""}`} aria-label={s.region}>
-      <header className="preview-header">
-        <div className="preview-title mcp-app-tabs" role="tablist" aria-label={s.tabs}>
-          {apps.tabs.map((tab) => (
-            <span key={tab.card.callId} className="mcp-app-tab">
+      <div className="preview-head">
+        <header className="preview-header">
+          {/* On Windows and Linux a narrow pane puts these groups on two rows:
+              the tabs beside the window buttons, every action below, so the
+              panel close is never out of sight. */}
+          <div className="preview-head-main">
+            <div className="preview-title mcp-app-tabs" role="tablist" aria-label={s.tabs}>
+              {apps.tabs.map((tab) => (
+                <span key={tab.card.callId} className="mcp-app-tab">
+                  <button
+                    type="button"
+                    role="tab"
+                    className="mcp-app-tab-name"
+                    aria-selected={tab.card.callId === active?.card.callId}
+                    onClick={() => apps.select(tab.card.callId)}
+                  >
+                    {tab.title}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={s.close(tab.title)}
+                    title={s.close(tab.title)}
+                    onClick={() => apps.close(tab.card.callId)}
+                  >
+                    <IconX size={14} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+          {active && (
+            <div className="preview-head-tools">
               <button
                 type="button"
-                role="tab"
-                className="mcp-app-tab-name"
-                aria-selected={tab.card.callId === active?.card.callId}
-                onClick={() => apps.select(tab.card.callId)}
+                className="icon-btn"
+                aria-label={s.reloadView(active.title)}
+                title={s.reloadView(active.title)}
+                onClick={() => apps.reload(active.card.callId)}
               >
-                {tab.title}
+                <IconReload size={16} />
               </button>
               <button
                 type="button"
                 className="icon-btn"
-                aria-label={s.close(tab.title)}
-                title={s.close(tab.title)}
-                onClick={() => apps.close(tab.card.callId)}
+                aria-label={fullscreen ? s.exitFullscreen : s.fullscreen}
+                title={fullscreen ? s.exitFullscreen : s.fullscreen}
+                onClick={() => apps.setDisplayMode(active.card.callId, fullscreen ? "inline" : "fullscreen")}
               >
-                <IconX size={14} />
+                {fullscreen ? <IconMinus size={16} /> : <IconExpand size={16} />}
               </button>
-            </span>
-          ))}
-        </div>
-        {active && (
-          <>
+            </div>
+          )}
+          <div className="preview-end-actions">
             <button
               type="button"
               className="icon-btn"
-              aria-label={s.reloadView(active.title)}
-              title={s.reloadView(active.title)}
-              onClick={() => apps.reload(active.card.callId)}
+              aria-label={s.closePanel}
+              title={s.closePanel}
+              onClick={apps.closeAll}
             >
-              <IconReload size={16} />
+              <IconX size={16} />
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={fullscreen ? s.exitFullscreen : s.fullscreen}
-              title={fullscreen ? s.exitFullscreen : s.fullscreen}
-              onClick={() => apps.setDisplayMode(active.card.callId, fullscreen ? "inline" : "fullscreen")}
-            >
-              {fullscreen ? <IconMinus size={16} /> : <IconExpand size={16} />}
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={s.closePanel}
-          title={s.closePanel}
-          onClick={apps.closeAll}
-        >
-          <IconX size={16} />
-        </button>
-      </header>
+          </div>
+        </header>
+      </div>
       {active?.partial && <p className="preview-note mcp-app-partial">{s.partial}</p>}
       <div className="mcp-app-body">
         {apps.tabs.map((tab) => (

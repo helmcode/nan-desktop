@@ -113,6 +113,13 @@ export const es: Strings = {
     scope: "Esa carpeta no se puede usar: es demasiado amplia o contiene datos de la aplicación. Elige una más concreta, por ejemplo dentro de Documentos.",
     generic: "No se ha podido completar. Vuelve a intentarlo.",
   },
+  titlebar: {
+    controls: "Controles de la ventana",
+    minimize: "Minimizar",
+    maximize: "Maximizar",
+    restore: "Restaurar",
+    close: "Cerrar ventana",
+  },
   sidebar: {
     find: "Buscar conversación",
     noMatches: "No hay coincidencias.",
