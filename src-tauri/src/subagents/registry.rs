@@ -381,6 +381,17 @@ impl SubagentState {
         })
     }
 
+    /// Whether a conversation runs a child now. A child never takes the
+    /// conversation's stream slot, so this is how a deletion knows to wait.
+    pub fn has_runs(&self, conversation_id: i64) -> bool {
+        self.with(false, |registry| {
+            registry
+                .runs
+                .values()
+                .any(|run| run.conversation_id == conversation_id)
+        })
+    }
+
     /// How many children a conversation runs now.
     #[cfg(test)]
     pub fn running(&self, conversation_id: i64) -> usize {

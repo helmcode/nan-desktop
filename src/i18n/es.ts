@@ -304,6 +304,14 @@ export const es: Strings = {
     deletedElsewhere: "Esta conversación se borró en otro dispositivo.",
     deletedElsewhereMoved:
       "Esta conversación se borró en otro dispositivo. Tu texto sin enviar está en un chat nuevo.",
+    deletedElsewhereTitle: (title: string) =>
+      `La conversación «${title}» se borró en otro dispositivo.`,
+    deletedElsewhereTitleMoved: (title: string) =>
+      `La conversación «${title}» se borró en otro dispositivo. Tu texto sin enviar está en un chat nuevo.`,
+    deletedManyElsewhere: (count: number) =>
+      `Se han borrado ${count} conversaciones en otro dispositivo.`,
+    deletedManyElsewhereMoved: (count: number) =>
+      `Se han borrado ${count} conversaciones en otro dispositivo. Tu texto sin enviar está en chats nuevos.`,
     imageSizeLabel: "Formato de la imagen",
     imageModeOn: "Crear imagen",
     imageModeOff: "Volver a los mensajes",

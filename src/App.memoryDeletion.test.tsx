@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-// #121 + round 3: a conversation deleted on another device disappears here
+// #121 + rounds 3-4: a conversation deleted on another device disappears here
 // too, also when it is the one on screen, and the composer never writes into
-// an id that is gone. The core reports the deleted ids (memory://deleted)
-// instead of the renderer comparing lists: another reply can refresh the list
-// during the same sync. What was never sent (text, queued messages, files)
-// moves to a new unsent chat with a notice; a conversation still replying is
-// removed when the reply ends.
+// an id that is gone. The core reports the deleted ids of a whole sync
+// (memory://deleted), with the profile they belong to: another reply can
+// refresh the list during the same sync, so the renderer never compares
+// lists. What was never sent (text, queued messages, files) moves to a new
+// unsent chat with a notice; a conversation still replying is removed when
+// the reply ends.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit, invokedWith, resetTauri } from "./test/tauriMock";
@@ -21,7 +22,8 @@ import type { ChatMessageRow } from "./types";
 const IMAGE_PATH = "/Users/ana/Library/Application Support/app/images/attachments/aaaa.jpg";
 const MOVED =
   "Esta conversación se borró en otro dispositivo. Tu texto sin enviar está en un chat nuevo.";
-const DELETED = "Esta conversación se borró en otro dispositivo.";
+const NOTAS_MOVED =
+  "La conversación «Notas» se borró en otro dispositivo. Tu texto sin enviar está en un chat nuevo.";
 
 const SIGNED_IN = {
   profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: "sk-…abcd" }],
@@ -80,6 +82,14 @@ function renderApp() {
   );
 }
 
+/// The core's one event per sync: local ids and titles of the profile.
+function deleted(entries: Array<{ id: number; title: string }>, profileId = "nan"): void {
+  emit("memory://deleted", {
+    profile_id: profileId,
+    conversations: entries.map((entry) => ({ conversation_id: entry.id, title: entry.title })),
+  });
+}
+
 const composer = () => screen.getByRole("textbox", { name: "Mensaje" }) as HTMLTextAreaElement;
 
 beforeEach(() => {
@@ -108,7 +118,7 @@ describe("a conversation deleted on another device (#121)", () => {
     });
     expect(invokedWith("conversation_list").length).toBeGreaterThan(1);
     await act(async () => {
-      emit("memory://deleted", { conversation_id: 7 });
+      deleted([{ id: 7, title: "Informe" }]);
     });
     await waitFor(() => expect(screen.queryByText("Hola")).toBeNull());
 
@@ -121,7 +131,7 @@ describe("a conversation deleted on another device (#121)", () => {
     expect(invokedWith("chat_send").some((args) => args?.conversationId === 7)).toBe(false);
   });
 
-  it("moves the text of a closed conversation to an unsaved draft and says so", async () => {
+  it("names a closed conversation and moves its text to an unsaved draft", async () => {
     chats = [...chats, { id: 9, title: "Notas", updated_at: "", last_message: null }];
     resetTauri(handlers());
     renderApp();
@@ -133,10 +143,10 @@ describe("a conversation deleted on another device (#121)", () => {
     const informe = screen.getByRole("button", { name: "Informe" });
     informe.focus();
     await act(async () => {
-      emit("memory://deleted", { conversation_id: 9 });
+      deleted([{ id: 9, title: "Notas" }]);
     });
 
-    const notice = await screen.findByText(MOVED);
+    const notice = await screen.findByText(NOTAS_MOVED);
     expect(notice.closest('[role="status"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Notas" })).toBeNull();
     // Never steals the focus from where the user was.
@@ -147,16 +157,63 @@ describe("a conversation deleted on another device (#121)", () => {
     expect(await screen.findByText(/Borrador · borrador mío/)).toBeTruthy();
   });
 
+  it("cuts a long title in the notice", async () => {
+    const long = "Una conversación con un título larguísimo que no cabe entero en el aviso";
+    chats = [...chats, { id: 9, title: long, updated_at: "", last_message: null }];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Hola");
+    await act(async () => {
+      deleted([{ id: 9, title: long }]);
+    });
+    const cut = Array.from(long).slice(0, 48).join("").trimEnd();
+    const notice = await screen.findByText(
+      `La conversación «${cut}…» se borró en otro dispositivo.`,
+    );
+    expect(notice.closest('[role="status"]')).toBeTruthy();
+    expect(screen.queryByText(long)).toBeNull();
+  });
+
   it("creates no draft when the deleted conversation had nothing unsent", async () => {
     chats = [...chats, { id: 9, title: "Notas", updated_at: "", last_message: null }];
     resetTauri(handlers());
     renderApp();
     await screen.findByText("Hola");
     await act(async () => {
-      emit("memory://deleted", { conversation_id: 9 });
+      deleted([{ id: 9, title: "Notas" }]);
     });
-    expect(await screen.findByText(DELETED)).toBeTruthy();
+    expect(
+      await screen.findByText("La conversación «Notas» se borró en otro dispositivo."),
+    ).toBeTruthy();
     expect(screen.queryByText(/Borrador ·/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Notas" })).toBeNull();
+  });
+
+  it("says several deletions once and says the text moved", async () => {
+    chats = [
+      ...chats,
+      { id: 8, title: "Cuentas", updated_at: "", last_message: null },
+      { id: 9, title: "Notas", updated_at: "", last_message: null },
+    ];
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Hola");
+    fireEvent.click(await screen.findByRole("button", { name: "Notas" }));
+    fireEvent.change(composer(), { target: { value: "borrador mío" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Informe" }));
+
+    await act(async () => {
+      deleted([
+        { id: 8, title: "Cuentas" },
+        { id: 9, title: "Notas" },
+      ]);
+    });
+    const text =
+      "Se han borrado 2 conversaciones en otro dispositivo. Tu texto sin enviar está en chats nuevos.";
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.getByText(text).closest('[role="status"]')).toBeTruthy();
+    expect(screen.queryByText(NOTAS_MOVED)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cuentas" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Notas" })).toBeNull();
   });
 
@@ -182,12 +239,14 @@ describe("a conversation deleted on another device (#121)", () => {
     // Still writing: it does not go before the reply ends.
     fireEvent.change(composer(), { target: { value: "no enviado" } });
     await act(async () => {
-      emit("memory://deleted", { conversation_id: 7 });
+      deleted([{ id: 7, title: "Informe" }]);
     });
     expect(screen.getByText("Hola")).toBeTruthy();
 
+    // The core emits chat://stopped when a deletion aborts a turn; a turn
+    // that ends on its own says done. Either way the parked deletion goes.
     await act(async () => {
-      emit("chat://done", { conversation_id: 7, reason: "user_stop", error_kind: null });
+      emit("chat://stopped", { conversation_id: 7, reason: "user_stop", error_kind: null });
     });
     await waitFor(() => expect(screen.queryByText("Hola")).toBeNull());
     expect(await screen.findByText(MOVED)).toBeTruthy();
@@ -200,4 +259,96 @@ describe("a conversation deleted on another device (#121)", () => {
     expect(within(screen.getByRole("navigation", { name: "Historial" })).queryByText("Informe")).toBeNull();
   });
 
+  it("keeps the files past the tray limit in another draft, in order", async () => {
+    let call = 0;
+    const batch = () => {
+      const from = call * 6;
+      call += 1;
+      return {
+        staged: Array.from({ length: 6 }, (_, i) => ({
+          id: `f${from + i}`,
+          kind: "image",
+          name: `f${from + i}.png`,
+          size: 10,
+          preview_path: `/data/images/f${from + i}.png`,
+        })),
+        rejected: [],
+      };
+    };
+    resetTauri(handlers({ attachments_pick: batch }));
+    renderApp();
+    await screen.findByText("Hola");
+    fireEvent.change(composer(), { target: { value: "primera" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await screen.findByRole("button", { name: "Detener" });
+
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await screen.findByText("f0.png");
+    fireEvent.change(composer(), { target: { value: "uno" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar cuando termine" }));
+    chooseFromAddMenu("Subir imagen o archivo", "Añadir archivos y más");
+    await screen.findByText("f6.png");
+    fireEvent.change(composer(), { target: { value: "dos" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar cuando termine" }));
+
+    await act(async () => {
+      deleted([{ id: 7, title: "Informe" }]);
+      emit("chat://stopped", { conversation_id: 7, reason: "user_stop", error_kind: null });
+    });
+
+    // Ten in the kept draft on screen, the next two in another one.
+    for (let i = 0; i < 10; i += 1) expect(screen.getByText(`f${i}.png`)).toBeTruthy();
+    expect(screen.queryByText("f10.png")).toBeNull();
+    expect(await screen.findByText(/Borrador · f10\.png/)).toBeTruthy();
+  });
+
+  it("keeps a typed send whose conversation is gone, with the moved notice", async () => {
+    resetTauri(
+      handlers({
+        chat_send: () => Promise.reject("conversation_gone"),
+      }),
+    );
+    renderApp();
+    await screen.findByText("Hola");
+    chats = [];
+    fireEvent.change(composer(), { target: { value: "no se pierde" } });
+    await act(async () => {
+      fireEvent.keyDown(composer(), { key: "Enter" });
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Informe" })).toBeNull());
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    expect(composer().value).toBe("no se pierde");
+    expect(invokedWith("chat_send")).toHaveLength(1);
+  });
+
+  it("keeps an image request whose conversation is gone as an unsent draft", async () => {
+    resetTauri(
+      handlers({
+        image_generate: () => Promise.reject("conversation_gone"),
+      }),
+    );
+    renderApp();
+    await screen.findByText("Hola");
+    chats = [];
+    chooseFromAddMenu("Crear una imagen", "Añadir archivos y más");
+    const prompt = screen.getByRole("textbox", { name: "Descripción de la imagen" });
+    fireEvent.change(prompt, { target: { value: "un gato" } });
+    await act(async () => {
+      fireEvent.keyDown(prompt, { key: "Enter" });
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Informe" })).toBeNull());
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    expect(composer().value).toBe("un gato");
+  });
+
+  it("ignores a deletion reported for another profile", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Hola");
+    await act(async () => {
+      deleted([{ id: 7, title: "Informe" }], "helmcode");
+    });
+    expect(screen.getByText("Hola")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Informe" })).toBeTruthy();
+  });
 });

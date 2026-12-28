@@ -75,8 +75,9 @@ export interface ComposerAttachments {
   /// the extra ones are discarded with the "too many" notice.
   append: (items: readonly PendingAttachment[]) => void;
   /// Same, on an explicit draft (a deleted chat's queued files moving to a
-  /// new unsaved chat).
-  appendTo: (items: readonly PendingAttachment[], key: string) => void;
+  /// new unsaved chat). Returns the files that did not fit (the caller puts
+  /// them in another draft, in order); it never discards one.
+  appendTo: (items: readonly PendingAttachment[], key: string) => PendingAttachment[];
   /// Discard every pending file of a conversation (it was deleted).
   discardFor: (draftKey: string) => void;
   dismissProblem: () => void;
@@ -303,19 +304,21 @@ export function useComposerAttachments({
     return true;
   }, []);
 
-  const appendTo = useCallback((more: readonly PendingAttachment[], key: string) => {
-    if (more.length === 0) return;
+  const appendTo = useCallback((more: readonly PendingAttachment[], key: string): PendingAttachment[] => {
+    if (more.length === 0) return [];
     const tray = traysRef.current.get(key) ?? [];
     const room = Math.max(MAX_ATTACHMENTS - tray.length, 0);
     const kept = more.slice(0, room);
-    const extra = more.slice(room);
-    for (const file of extra) void discardAttachment(file.id).catch(() => {});
-    if (extra.length > 0) setProblem({ reason: "too_many", name: extra[0].name }, key);
-    commit(withTray(key, [...tray, ...kept]));
+    if (kept.length > 0) commit(withTray(key, [...tray, ...kept]));
+    // Never discarded here: the caller moves the overflow to another draft,
+    // in order, when it has one.
+    return more.slice(room);
   }, []);
 
   const append = useCallback((more: readonly PendingAttachment[]) => {
-    appendTo(more, keyRef.current);
+    const extra = appendTo(more, keyRef.current);
+    for (const file of extra) void discardAttachment(file.id).catch(() => {});
+    if (extra.length > 0) setProblem({ reason: "too_many", name: extra[0].name });
   }, [appendTo]);
 
   const takeAll = useCallback((): PendingAttachment[] => {

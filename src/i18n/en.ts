@@ -304,6 +304,14 @@ export const en = {
     deletedElsewhere: "This conversation was deleted on another device.",
     deletedElsewhereMoved:
       "This conversation was deleted on another device. Your unsent text is in a new chat.",
+    deletedElsewhereTitle: (title: string) =>
+      `The conversation “${title}” was deleted on another device.`,
+    deletedElsewhereTitleMoved: (title: string) =>
+      `The conversation “${title}” was deleted on another device. Your unsent text is in a new chat.`,
+    deletedManyElsewhere: (count: number) =>
+      `${count} conversations were deleted on another device.`,
+    deletedManyElsewhereMoved: (count: number) =>
+      `${count} conversations were deleted on another device. Your unsent text is in new chats.`,
     imageSizeLabel: "Image format",
     imageModeOn: "Create image",
     imageModeOff: "Back to messages",

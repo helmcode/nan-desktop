@@ -373,8 +373,10 @@ pub fn run() {
             // The in-app browser's own WebView2 folder (Windows): start
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
-            // The signed-in realm opens: subagent housekeeping (background).
+            // The signed-in realm opens: subagent housekeeping (background),
+            // and any reply a quit left half-written closes like a Stop.
             subagents::open_realm(app.handle());
+            memory::finalize_stale_replies(app.handle());
             let main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // S18: window/about name is "Helmcode Desktop".
                 .title("Helmcode Desktop")

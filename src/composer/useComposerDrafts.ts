@@ -101,6 +101,14 @@ export function useComposerDrafts() {
     return item.videoAsk ? item.videoText || item.videoAsk.title || "" : item.composerText;
   }, []);
 
+  /// A fresh blank unsaved draft (a deleted chat's files past the tray
+  /// limit). It shows in Recents once something names it.
+  const newUnsavedDraft = useCallback((): string => {
+    const key = `draft-${++sequence.current}`;
+    setState(prev => ({ ...prev, drafts: [...prev.drafts, { ...INITIAL, key }] }));
+    return key;
+  }, []);
+
   /// Add text to a draft that is not on screen (a deleted chat's queue).
   const appendToDraft = useCallback((key: string, text: string) => {
     if (!text.trim()) return;
@@ -170,7 +178,7 @@ export function useComposerDrafts() {
   const setComposer = draft.videoAsk ? setVideoText : setPlainComposer;
   return {
     activeConvId: draft.conversationId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, adoptDraft, discardDraft, isCurrentDraft,
-    releaseDraft, draftKeyFor, draftText, appendToDraft,
+    releaseDraft, draftKeyFor, draftText, appendToDraft, newUnsavedDraft,
     composerText: draft.composerText, videoText: draft.videoText, videoAsk: draft.videoAsk,
     setPlainComposer, setComposer, clearVideoDraft, insertVideo, appendDictation,
   };

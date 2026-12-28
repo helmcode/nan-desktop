@@ -413,7 +413,7 @@ fn upload_without_matching_pull_retires_markers_on_reopen() -> Test {
         "CREATE TEMP TRIGGER fail_cleanup BEFORE UPDATE OF uuid_snapshot ON messages
          BEGIN SELECT RAISE(ABORT, 'cleanup'); END;",
     )?;
-    assert!(store::mark_synced(&conn, 1, LATER).is_err());
+    assert!(store::mark_synced(&conn, 1, LATER, &[]).is_err());
     conn.execute_batch("DROP TRIGGER fail_cleanup")?;
     let before = store::list_sync_conversations(&conn, "nan")?.remove(0);
     assert_eq!(before.synced_at.as_deref(), Some(T));
@@ -428,11 +428,13 @@ fn upload_without_matching_pull_retires_markers_on_reopen() -> Test {
     let local = memory::LocalMemory {
         dir: dir.path().to_path_buf(),
         device_id: "desktop".into(),
+        replying: std::sync::Arc::new(|_| false),
     };
     let remote_dir = tempdir()?;
     let remote = memory::LocalMemory {
         dir: remote_dir.path().to_path_buf(),
         device_id: "other".into(),
+        replying: std::sync::Arc::new(|_| false),
     };
     tauri::async_runtime::block_on(memory::sync_remote("nan", &local, &remote))
         .map_err(|e| format!("{e:?}"))?;
@@ -454,6 +456,123 @@ fn upload_without_matching_pull_retires_markers_on_reopen() -> Test {
         ids
     );
     assert!(markers(&reopened)?.is_empty());
+    Ok(())
+}
+
+/// A conversation that was uploaded once and is older than `updated_at`.
+fn synced_conv(conn: &Connection, _updated_at: &str, remote_id: &str) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO conversations
+             (title, profile_id, created_at, updated_at, remote_id, synced_at)
+         VALUES ('chat', 'nan', ?1, ?1, ?2, ?1)",
+        rusqlite::params![T, remote_id],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// The uploaded mark of every row, oldest first.
+fn upload_marks(conn: &Connection) -> rusqlite::Result<Vec<bool>> {
+    conn.prepare("SELECT uploaded FROM messages ORDER BY id")?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
+#[test]
+fn an_uploaded_prompt_drops_its_image_even_when_the_other_clock_is_ahead() -> Test {
+    // The mark says the prompt left this device, so a revision from another
+    // device wins even though its `created_at` (the other clock) is ahead of
+    // the local upload watermark. Two clocks never decide this.
+    let conn = db()?;
+    let conv = synced_conv(&conn, T, CHAT)?;
+    let prompt = store::insert_user_message(&conn, conv, "mine", &[])?;
+    conn.execute(
+        "UPDATE messages SET created_at = '2099-01-01T00:00:00.000Z', uploaded = 1 WHERE id = ?1",
+        [prompt],
+    )?;
+    let image = store::insert_image_message(&conn, conv, "img", "m", "/img/x.png")?;
+    let uuid = identity(&conn, prompt)?;
+    assert!(pull(
+        &conn,
+        json!([{"uuid":uuid, "role":"user", "content":"theirs",
+                "created_at":"2099-01-01T00:00:00.000Z"}]),
+        "2099-02-01T00:00:00Z"
+    )?);
+    let rows = store::list_messages(&conn, conv)?;
+    assert_eq!(rows.len(), 1, "the revised prompt replaces the turn");
+    assert_eq!(rows[0].content, "theirs");
+    assert!(!rows.iter().any(|row| row.id == image));
+    assert_eq!(upload_marks(&conn)?, [true], "the pull's rows are uploaded");
+    Ok(())
+}
+
+#[test]
+fn an_unsent_prompt_keeps_its_image_even_when_the_other_clock_is_behind() -> Test {
+    // The prompt never left this device (its `created_at` is far behind the
+    // watermark, from a clock that runs slow). Its image exists nowhere
+    // else, so it stays when the account's copy does not have the turn.
+    let conn = db()?;
+    let conv = synced_conv(&conn, T, CHAT)?;
+    let uploaded = store::insert_user_message(&conn, conv, "hi", &[])?;
+    conn.execute(
+        "UPDATE messages SET uuid = ?1, created_at = ?2, uploaded = 1 WHERE id = ?3",
+        rusqlite::params![A, T, uploaded],
+    )?;
+    let mine = store::insert_user_message(&conn, conv, "mine", &[])?;
+    conn.execute(
+        "UPDATE messages SET created_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1",
+        [mine],
+    )?;
+    let image = store::insert_image_message(&conn, conv, "img", "m", "/img/x.png")?;
+    assert!(pull(
+        &conn,
+        json!([{"uuid":A, "role":"user", "content":"hi", "created_at":T}]),
+        "2099-02-01T00:00:00Z"
+    )?);
+    let rows = store::list_messages(&conn, conv)?;
+    assert!(
+        rows.iter().any(|row| row.id == image),
+        "the image anchored to the unsent turn stays"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.content == "mine" && row.media_path.is_none()),
+        "the account's copy wins for the portable turn"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_prompt_revised_here_keeps_the_image_it_anchored_when_the_other_device_wins() -> Test {
+    // Device B edited the prompt offline (same uuid, a new row that never
+    // left this device) and generated an image. Device A's newer copy still
+    // has the old text and wins: B's image exists only here and stays.
+    let conn = db()?;
+    let conv = synced_conv(&conn, T, CHAT)?;
+    let prompt = store::insert_user_message(&conn, conv, "one", &[])?;
+    conn.execute(
+        "UPDATE messages SET uuid = ?1, created_at = ?2, uploaded = 1 WHERE id = ?3",
+        rusqlite::params![A, T, prompt],
+    )?;
+    let edited = message_edit::replace_from(&conn, conv, prompt, 0, "mine", &[])?;
+    // Older than the account's copy, so the pull may replace it.
+    conn.execute(
+        "UPDATE conversations SET updated_at = ?1, synced_at = ?1 WHERE id = ?2",
+        rusqlite::params![T, conv],
+    )?;
+    let image = store::insert_image_message(&conn, conv, "img", "m", "/img/x.png")?;
+    assert!(pull(
+        &conn,
+        json!([{"uuid":A, "role":"user", "content":"one", "created_at":T}]),
+        "2099-02-01T00:00:00Z"
+    )?);
+    let rows = store::list_messages(&conn, conv)?;
+    assert_eq!(rows[0].id, edited);
+    assert_eq!(rows[0].content, "one");
+    assert!(
+        rows.iter().any(|row| row.id == image),
+        "the image of the never uploaded revision stays"
+    );
     Ok(())
 }
 

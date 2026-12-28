@@ -34,15 +34,16 @@ sees none of it; signing out keeps it for when you sign back in.
   it is the chat open on screen: the account never brings a deleted
   conversation back, whatever its timestamp. Uploads say they understand
   deletions, so a conversation deleted on any device is never stored back,
-  and a deletion goes out even while an upload is failing. What was never
-  sent is lost with it: text typed and not sent, messages still waiting to
-  be sent, attached files, and images that existed only on the other
-  devices (images are never uploaded). On the device where you are typing,
-  that unsent text and those files move to a new chat instead of being
-  thrown away, and a notice says so. A conversation with a reply still
-  being written is deleted when that reply ends, not in the middle of it.
-  A conversation that was never uploaded, or one of another account, is
-  never deleted this way. The 200-conversation limit removes the oldest
+  and a deletion goes out even while an upload is failing. On your other
+  devices, the only things lost are what existed only there: messages they
+  sent that had not been uploaded yet, and images that existed only there
+  (images are never uploaded). What you never sent is not lost: text typed
+  and not sent, messages still waiting to be sent and their files move to a
+  new chat, and a notice says so. A conversation with a reply or an image
+  still being written is deleted when that work ends, not in the middle of
+  it, and a reply cut off by closing the app is closed when you open it
+  again. A conversation that was never uploaded, or one of another account,
+  is never deleted this way. The 200-conversation limit removes the oldest
   conversations from the account: that is not a deletion, and nothing is
   deleted here because a conversation is missing from a listing. The
   account keeps at most 2000 deletion records per user (the oldest are

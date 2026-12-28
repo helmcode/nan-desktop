@@ -90,6 +90,7 @@ fn write_remote(
         "2026-01-01T00:00:00.000Z",
         remote_updated_at,
         records,
+        &|_| false,
     )
     .expect("remote write");
 }
@@ -264,7 +265,18 @@ fn a_sync_does_not_overwrite_a_conversation_with_a_reply_running() {
     chat_store::insert_in_progress_assistant(&conn, conv, Some("model")).expect("running");
     let before = updated_at(&conn, conv);
 
-    write_remote(&conn, conv, &before, "2099-01-01T00:00:00.000Z", &[]);
+    chat_store::write_remote_conversation(
+        &conn,
+        Some((conv, &before)),
+        "nan",
+        "remote-1",
+        "title",
+        "2026-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+        &[],
+        &|id| id == conv,
+    )
+    .expect("remote write");
 
     assert_eq!(
         chat_store::list_messages(&conn, conv).expect("list").len(),
@@ -366,6 +378,7 @@ fn sync_title_only_allows_an_open_edit() -> Result<(), Box<dyn std::error::Error
         "2026-01-01",
         "2099-01-01",
         &remote,
+        &|_| false,
     )?;
     assert_eq!(
         chat_store::list_conversations(&conn, "nan")?[0].title,

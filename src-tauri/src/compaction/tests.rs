@@ -390,6 +390,7 @@ fn sync_preserves_the_trim_boundary_for_an_unchanged_message() -> rusqlite::Resu
         &seen.created_at,
         "2099-01-01T00:00:00Z",
         &snapshot,
+        &|_| false,
     )?;
     turn(&conn, conv, &[]);
     let refreshed = rows(&conn, conv);
@@ -671,6 +672,7 @@ fn synced_documents_offer_a_device_explanation_without_the_original_id()
         "2026-01-01T00:00:00Z",
         "2026-01-01T00:01:00Z",
         &exported,
+        &|_| false,
     )?
     .ok_or("written")?;
     chat_store::insert_user_message(&conn, conv, "Summarize the report", &[])?;
@@ -735,6 +737,7 @@ fn remote_edits_reclassify_file_markers_on_the_same_row() -> rusqlite::Result<()
             &seen.created_at,
             &format!("2099-01-0{revision}T00:00:00Z"),
             &snapshot,
+            &|_| false,
         )?;
         let refreshed = rows(&conn, conv);
         assert_eq!(refreshed[0].id, id);
@@ -773,6 +776,7 @@ fn pasted_file_markers_stay_plain_text() -> rusqlite::Result<()> {
         &seen,
         "2099-01-01T00:00:00Z",
         &exported,
+        &|_| false,
     )?;
     let refreshed = rows(&conn, conv);
     assert!(!read_attachment::offered(&refreshed));
@@ -805,6 +809,7 @@ fn only_user_file_placeholders_offer_synced_documents() -> rusqlite::Result<()> 
         "2026-01-01T00:00:00Z",
         "2026-01-01T00:01:00Z",
         &exported,
+        &|_| false,
     )?
     .expect("written");
     let stored = rows(&conn, imported);

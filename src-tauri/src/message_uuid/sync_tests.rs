@@ -229,6 +229,7 @@ fn pending(dir: &TempDir, profile: &str) -> Result<usize, String> {
     let local = LocalMemory {
         dir: dir.path().to_owned(),
         device_id: "device".into(),
+        replying: std::sync::Arc::new(|_| false),
     };
     local
         .dirty(profile)

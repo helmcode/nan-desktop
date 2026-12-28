@@ -286,8 +286,21 @@ const NEW_CHAT_KEY = -1;
 // deleted; the renderer never compares lists, because another reply can
 // refresh the list during the same sync.
 const MEMORY_DELETED_EVENT = "memory://deleted";
-interface MemoryDeleted {
+interface MemoryDeletedEntry {
   conversation_id: number;
+  title: string;
+}
+interface MemoryDeleted {
+  profile_id: string;
+  conversations: MemoryDeletedEntry[];
+}
+
+/// Longest conversation title the deletion notice quotes; the rest is cut.
+const NOTICE_TITLE_MAX = 48;
+function cutNoticeTitle(title: string): string {
+  const chars = Array.from(title);
+  if (chars.length <= NOTICE_TITLE_MAX) return title;
+  return `${chars.slice(0, NOTICE_TITLE_MAX).join("").trimEnd()}…`;
 }
 
 // Longest conversation title the rename field accepts; mirrors the core's
@@ -874,7 +887,7 @@ function ChatShell({
   const [activities, setActivities] = useState<Map<number, TurnActivity>>(() => new Map());
   const {
     activeConvId, activeConvRef, activeKey, listUnsavedDrafts, selectDraft, discardDraft, adoptDraft, isCurrentDraft,
-    releaseDraft, draftKeyFor, draftText, appendToDraft,
+    releaseDraft, draftKeyFor, draftText, appendToDraft, newUnsavedDraft,
     composerText, videoText, videoAsk, setComposer, setPlainComposer, clearVideoDraft, insertVideo, appendDictation,
   } = useComposerDrafts();
   const [chatSearch, setChatSearch] = useState("");
@@ -1134,10 +1147,10 @@ function ChatShell({
   const [sttHint, setSttHint] = useState("");
   const recorderRef = useRef<MediaRecorder | null>(null);
 
+  // Mirrored during render (not in an effect): an event handler that runs
+  // before the next paint must never act on the previous profile.
   const activeProfileRef = useRef<string | null>(overview.active_profile);
-  useEffect(() => {
-    activeProfileRef.current = overview.active_profile;
-  }, [overview.active_profile]);
+  activeProfileRef.current = overview.active_profile;
   // Round 25: videos whose turn ended while their conversation was off
   // screen are checked again (as they are now) when it comes back.
   useEffect(() => {
@@ -1148,9 +1161,7 @@ function ChatShell({
     messageCountRef.current = messages.length;
   }, [messages]);
   const streamingIdsRef = useRef(streamingIds);
-  useEffect(() => {
-    streamingIdsRef.current = streamingIds;
-  }, [streamingIds]);
+  streamingIdsRef.current = streamingIds;
 
   const imagePrompts = useRef(new Map<number, string>());
   const restoreImagePrompt = useCallback((id: number, kind: string) => {
@@ -1200,6 +1211,12 @@ function ChatShell({
   attachAppendToRef.current = attach.appendTo;
   const attachFirstFileNameRef = useRef(attach.firstFileName);
   attachFirstFileNameRef.current = attach.firstFileName;
+  // The unsaved draft that took what a deleted conversation never sent, so
+  // a send that fails for the same conversation joins it instead of opening
+  // a second one.
+  const movedDraftKeyRef = useRef<Map<number, string>>(new Map());
+  const newUnsavedDraftRef = useRef(newUnsavedDraft);
+  newUnsavedDraftRef.current = newUnsavedDraft;
 
   // `null` = the list could not be read (the sidebar stays as-is); an empty
   // array is a real answer.
@@ -1273,20 +1290,44 @@ function ChatShell({
     setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
   }, []);
 
+  // Moves files into `key` and whatever does not fit into fresh unsaved
+  // drafts, in order: the tray never discards a queued file.
+  const moveFilesToDraft = useCallback((files: readonly PendingAttachment[], key: string): void => {
+    let rest = files;
+    let target = key;
+    while (rest.length > 0) {
+      const overflow = attachAppendToRef.current(rest, target);
+      if (overflow.length === 0) return;
+      target = newUnsavedDraftRef.current();
+      rest = overflow;
+    }
+  }, []);
+
   // A conversation the account deleted elsewhere. What was never sent is not
   // thrown away with it: the composer text, the queued messages and their
   // files move to a new unsent chat (the draft keeps its key, so its files
-  // stay), and a notice says so. Everything else tied to the id goes. A
-  // queued message never goes out by itself from the new chat. Only ids the
-  // core reports reach this (never a conversation created here just now: the
-  // core only deletes uploaded ones, and ids are not reused).
-  const forgetRemoteConversation = useCallback((conversationId: number): void => {
+  // stay), and a notice says so. `extra` is a send or an image request that
+  // failed because the conversation was gone: its text and files join the
+  // same moved draft. Everything else tied to the id goes. A queued message
+  // never goes out by itself from the new chat. Only ids the core reports
+  // reach this (never a conversation created here just now: the core only
+  // deletes uploaded ones, and ids are not reused).
+  const forgetRemoteConversation = useCallback((
+    conversationId: number,
+    extra?: { text?: string; files?: readonly PendingAttachment[]; notice?: boolean },
+  ): boolean => {
     const open = activeConvRef.current === conversationId;
     const queued = queueOf(queuesRef.current, conversationId).items;
     const queuedFiles = queued.flatMap((item) => item.attachments ?? []);
+    const extraText = extra?.text ?? "";
+    const extraFiles = extra?.files ?? [];
     const key = draftKeyFor(conversationId);
     const hasFiles = key !== null && attachFirstFileNameRef.current(key) !== undefined;
-    const unsent = draftText(conversationId).trim().length > 0 || queued.length > 0 || hasFiles;
+    const unsent = draftText(conversationId).trim().length > 0
+      || queued.length > 0
+      || hasFiles
+      || extraText.trim().length > 0
+      || extraFiles.length > 0;
     const keptKey = unsent
       ? releaseDraft(conversationId, true)
       : releaseDraft(conversationId, false);
@@ -1295,7 +1336,9 @@ function ChatShell({
         appendToDraft(keptKey, item.text);
         if (item.exportFix) exportFixDropped(item.exportFix, "deleted");
       }
-      attachAppendToRef.current(queuedFiles, keptKey);
+      if (extraText.trim().length > 0) appendToDraft(keptKey, extraText);
+      moveFilesToDraft([...queuedFiles, ...extraFiles], keptKey);
+      movedDraftKeyRef.current.set(conversationId, keptKey);
     }
     dispatchApproval({ type: "clearConversation", conversationId });
     // A send in flight for it never brings its queue (or a send) back.
@@ -1320,40 +1363,118 @@ function ChatShell({
       setMessages([]);
       composerRef.current?.focus();
     }
-    setNotice({
-      id: Date.now(),
-      kind: "info",
-      text: unsent ? t.chat.deletedElsewhereMoved : t.chat.deletedElsewhere,
-    });
-  }, [draftKeyFor, draftText, releaseDraft, appendToDraft, t]);
+    if (extra?.notice !== false) {
+      setNotice({
+        id: Date.now(),
+        kind: "info",
+        text: unsent ? t.chat.deletedElsewhereMoved : t.chat.deletedElsewhere,
+      });
+    }
+    return unsent;
+  }, [draftKeyFor, draftText, releaseDraft, appendToDraft, moveFilesToDraft, t]);
+
+  // A send or an image request that failed because the conversation is gone:
+  // its text and files join the draft the deletion already opened (or a new
+  // one), never lost and never sent by itself.
+  const appendToDeletedDraft = useCallback((
+    conversationId: number,
+    text: string,
+    files: readonly PendingAttachment[],
+  ): void => {
+    // Prefer the conversation's own draft while it still exists: the
+    // deletion that is about to apply moves it with the "moved" wording.
+    // When it is already gone, the blank new chat on screen (the draft the
+    // deletion left) takes the text, so the user sees it in the composer.
+    let key = draftKeyFor(conversationId) ?? movedDraftKeyRef.current.get(conversationId);
+    if (!key && activeConvRef.current === null) key = activeKey;
+    if (!key) key = newUnsavedDraftRef.current();
+    movedDraftKeyRef.current.set(conversationId, key);
+    appendToDraft(key, text);
+    moveFilesToDraft(files, key);
+    if (text.trim().length > 0 || files.length > 0) {
+      setNotice({ id: Date.now(), kind: "info", text: t.chat.deletedElsewhereMoved });
+    }
+  }, [activeKey, draftKeyFor, appendToDraft, moveFilesToDraft, t]);
+  const appendToDeletedDraftRef = useRef(appendToDeletedDraft);
+  appendToDeletedDraftRef.current = appendToDeletedDraft;
 
   // Deletions the account reported while a turn was still writing: they go
-  // when it ends (the core never removes a conversation mid-reply).
-  const pendingRemoteDeletionsRef = useRef<Set<number>>(new Set());
+  // when it ends (the core never removes a conversation mid-reply). The
+  // title travels so the notice can name the conversation.
+  const pendingRemoteDeletionsRef = useRef<Map<number, string>>(new Map());
   // Reported at least once: a repeat is not a second deletion.
   const remoteDeletedRef = useRef<Set<number>>(new Set());
   const forgetRemoteRef = useRef(forgetRemoteConversation);
   forgetRemoteRef.current = forgetRemoteConversation;
 
-  // The core reports every conversation it deleted because the account no
-  // longer has it. Never derived from the list: another reply can refresh
-  // that list during the same sync.
+  // One notice per sync: the event carries every id the sync removed, so
+  // several deletions whose unsent text moved say so once, in the plural.
+  const reportDeleted = useCallback((entries: readonly MemoryDeletedEntry[]): void => {
+    if (entries.length === 0) return;
+    const openId = activeConvRef.current;
+    let moved = false;
+    for (const entry of entries) {
+      if (forgetRemoteRef.current(entry.conversation_id, { notice: false })) moved = true;
+    }
+    let text: string;
+    if (entries.length === 1) {
+      const only = entries[0];
+      if (only.conversation_id === openId) {
+        text = moved ? t.chat.deletedElsewhereMoved : t.chat.deletedElsewhere;
+      } else {
+        const title = cutNoticeTitle(only.title.trim() || t.sidebar.newChat);
+        text = moved
+          ? t.chat.deletedElsewhereTitleMoved(title)
+          : t.chat.deletedElsewhereTitle(title);
+      }
+    } else {
+      text = moved
+        ? t.chat.deletedManyElsewhereMoved(entries.length)
+        : t.chat.deletedManyElsewhere(entries.length);
+    }
+    setNotice({ id: Date.now(), kind: "info", text });
+  }, [t]);
+  const reportDeletedRef = useRef(reportDeleted);
+  reportDeletedRef.current = reportDeleted;
+
+  const applyRemoteDeletions = useCallback((entries: readonly MemoryDeletedEntry[]): void => {
+    const fresh: MemoryDeletedEntry[] = [];
+    for (const entry of entries) {
+      const id = entry.conversation_id;
+      // A repeated report is not a second deletion. One already handled here
+      // by a failing send is not reported again either (the notice said so).
+      if (remoteDeletedRef.current.has(id)) continue;
+      remoteDeletedRef.current.add(id);
+      if (deletedConvsRef.current.has(id)) continue;
+      fresh.push(entry);
+    }
+    const ready: MemoryDeletedEntry[] = [];
+    for (const entry of fresh) {
+      const id = entry.conversation_id;
+      if (streamingIdsRef.current.has(id) || imageGeneratingIdsRef.current.has(id)) {
+        // Nothing is moved in the middle of a reply: it ends and then the
+        // deletion applies.
+        deletedConvsRef.current.add(id);
+        pendingRemoteDeletionsRef.current.set(id, entry.title);
+      } else {
+        ready.push(entry);
+      }
+    }
+    reportDeleted(ready);
+  }, [reportDeleted]);
+  const applyRemoteDeletionsRef = useRef(applyRemoteDeletions);
+  applyRemoteDeletionsRef.current = applyRemoteDeletions;
+
+  // The core reports the conversations it deleted because the account no
+  // longer has them. Never derived from the list: another reply can refresh
+  // that list during the same sync. The event carries the profile: a window
+  // showing another account (a switch while the sync was in flight) ignores
+  // ids that belong to its own database.
   useEffect(
     () => {
       const unlisten = listen<MemoryDeleted>(MEMORY_DELETED_EVENT, (event) => {
-        const id = event.payload.conversation_id;
-        // A repeated report is not a second deletion (its draft and files
-        // are already elsewhere).
-        if (remoteDeletedRef.current.has(id)) return;
-        remoteDeletedRef.current.add(id);
-        if (streamingIdsRef.current.has(id) || imageGeneratingIdsRef.current.has(id)) {
-          // Nothing is moved in the middle of a reply: it ends (the core
-          // stopped it) and then the deletion applies.
-          deletedConvsRef.current.add(id);
-          pendingRemoteDeletionsRef.current.add(id);
-          return;
-        }
-        forgetRemoteRef.current(id);
+        if (event.payload.profile_id !== activeProfileRef.current) return;
+        applyRemoteDeletionsRef.current(event.payload.conversations ?? []);
       });
       return () => {
         void unlisten.then((fn) => fn());
@@ -1365,11 +1486,13 @@ function ChatShell({
   // A deferred remote deletion goes as soon as the turn is over.
   useEffect(() => {
     if (pendingRemoteDeletionsRef.current.size === 0) return;
-    for (const id of [...pendingRemoteDeletionsRef.current]) {
-      if (streamingIds.has(id) || imageGeneratingIds.has(id)) continue;
-      pendingRemoteDeletionsRef.current.delete(id);
-      forgetRemoteRef.current(id);
+    const ready: MemoryDeletedEntry[] = [];
+    for (const [conversation_id, title] of [...pendingRemoteDeletionsRef.current]) {
+      if (streamingIds.has(conversation_id) || imageGeneratingIds.has(conversation_id)) continue;
+      pendingRemoteDeletionsRef.current.delete(conversation_id);
+      ready.push({ conversation_id, title });
     }
+    if (ready.length > 0) reportDeletedRef.current(ready);
   }, [streamingIds, imageGeneratingIds]);
 
   // A wake-up turn (the core resumed the chat for a subagent's result)
@@ -1678,6 +1801,8 @@ function ChatShell({
         // Stopped on purpose: queued messages wait for the user.
         setQueues((prev) => hold(prev, id, "stopped"));
         finish(id);
+        // A deletion the account reported mid-turn goes now.
+        void syncMemory();
       }),
       listen<ChatError>("chat://error", (event) => {
         const { conversation_id, kind } = event.payload;
@@ -1697,6 +1822,8 @@ function ChatShell({
           setInlineError(kind);
         }
         void refreshConversations();
+        // A deletion the account reported mid-turn goes now.
+        void syncMemory();
       }),
     ];
     return () => {
@@ -1801,10 +1928,14 @@ function ChatShell({
           setInlineError(`${prefix}:${kind}`);
         }
         void refreshConversations();
+        // The image is over: a deletion it held back goes now.
+        void syncMemory();
       }),
       listen<ChatIdPayload>("images://stopped", (event) => {
         imagePrompts.current.delete(event.payload.conversation_id);
         markGenerating(event.payload.conversation_id, false);
+        // The image is over: a deletion it held back goes now.
+        void syncMemory();
       }),
     ];
     return () => {
@@ -2422,6 +2553,24 @@ function ChatShell({
         }
         if (activeConvRef.current === id) void loadMessages(id);
       };
+      // The conversation was deleted on another device while this send was
+      // starting: nothing was stored. The text and files move to the unsent
+      // draft the deletion opened (or a new one), with the notice that says
+      // so; never lost, never sent by itself.
+      if (String(err) === "conversation_gone" && conversationId !== null) {
+        const id = conversationId;
+        dropTurn(true);
+        const movedText = queuedFiles !== undefined || override === undefined ? text : "";
+        const movedFiles = queuedFiles ?? takenAttachments;
+        if (deletedConvsRef.current.has(id)) {
+          appendToDeletedDraftRef.current(id, movedText, movedFiles);
+        } else {
+          forgetRemoteRef.current(id, { text: movedText, files: movedFiles });
+        }
+        if (edit) edit.onError(err);
+        void refreshConversations();
+        return false;
+      }
       // An edit the core refused before saving goes back to the edit box
       // alone. A removed skill and any other failure also take the paths
       // below (skill recovery, normal send error).
@@ -2524,14 +2673,25 @@ function ChatShell({
     } catch (err) {
       if (conversationId !== null) {
         const id = conversationId;
-        setImageGeneratingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
+        setImageGeneratingIds((prev) => withoutKey(prev, id));
       }
       if (conversationId !== null) {
         const failedId = conversationId;
+        // Deleted on another device while the request was starting: nothing
+        // was generated. The prompt moves to the unsent draft the deletion
+        // opened (or a new one), with the notice that says so.
+        if (String(err) === "conversation_gone") {
+          imagePrompts.current.delete(failedId);
+          setRetryingImages(prev => withoutKey(prev, failedId));
+          clearImageFailure(failedId);
+          if (deletedConvsRef.current.has(failedId)) {
+            appendToDeletedDraftRef.current(failedId, prompt, []);
+          } else {
+            forgetRemoteRef.current(failedId, { text: prompt, files: [] });
+          }
+          void refreshConversations();
+          return;
+        }
         setRetryingImages(prev => withoutKey(prev, failedId));
         restoreImagePrompt(failedId, String(err));
       }
@@ -2963,10 +3123,9 @@ function ChatShell({
       )
       .then((sent) => {
         if (sent) return;
-        // Deleted while this send was in flight: no queue comes back, and
-        // its files go.
+        // Deleted while this send was in flight: no queue comes back. Its
+        // text and files already moved to the unsent draft with the notice.
         if (deletedConvsRef.current.has(id)) {
-          for (const file of message.attachments ?? []) void discardAttachment(file.id).catch(() => {});
           if (message.exportFix) exportFixDropped(message.exportFix, "removed");
           return;
         }

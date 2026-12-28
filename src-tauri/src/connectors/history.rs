@@ -198,11 +198,11 @@ mod tests {
         let mut remote = chat_store::export_messages(&tx, conversation)?;
         remote.reverse();
         expected.reverse();
-        crate::message_uuid::reconcile(&tx, conversation, &remote, None)?;
+        crate::message_uuid::reconcile(&tx, conversation, &remote)?;
         assert_eq!(load(&tx, conversation)?, expected);
 
         remote[0].content = "Edited".into();
-        crate::message_uuid::reconcile(&tx, conversation, &remote, None)?;
+        crate::message_uuid::reconcile(&tx, conversation, &remote)?;
         assert_eq!(load(&tx, conversation)?, expected[1..]);
         Ok(())
     }
@@ -235,6 +235,7 @@ mod tests {
             "2026-10-01T00:00:00.000Z",
             "2099-01-01T00:00:00.000Z",
             &remote,
+            &|_| false,
         )
         .unwrap();
         let loaded = load(&conn, conversation).unwrap();

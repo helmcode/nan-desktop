@@ -85,15 +85,25 @@ const MAX_CURSOR_LEN: usize = 512;
 const MAX_BATCH_BYTES: usize = 1_900_000;
 /// Conversations per PUT (an account holds at most 200).
 const MAX_BATCH_CONVERSATIONS: usize = 200;
-/// Event: a conversation the account deleted went from this device too. The
-/// payload is [`DeletedConversation`]; the renderer moves whatever was never
-/// sent to a new chat before forgetting it.
+/// Event: conversations the account deleted went from this device too. One
+/// event carries every conversation a sync removed (the renderer moves what
+/// was never sent to a new chat before forgetting them), with the profile it
+/// belongs to: a window showing another account ignores it.
 pub const DELETED_EVENT: &str = "memory://deleted";
 
-/// Payload of [`DELETED_EVENT`] (local conversation id).
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+/// One conversation a sync removed: its local id and the title the notice
+/// shows.
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct DeletedConversation {
     pub conversation_id: i64,
+    pub title: String,
+}
+
+/// Payload of [`DELETED_EVENT`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DeletedConversations {
+    pub profile_id: String,
+    pub conversations: Vec<DeletedConversation>,
 }
 
 // ---------------------------------------------------------------------------
@@ -301,10 +311,21 @@ pub fn is_valid_remote_id(id: &str) -> bool {
 
 // ---- local ------------------------------------------------------------------
 
+/// Whether a conversation is running a turn now (a reply, an image
+/// generation or children), from the app's in-memory registries.
+pub type ReplyingCheck = std::sync::Arc<dyn Fn(i64) -> bool + Send + Sync>;
+
+/// The cleanup a sync runs on the conversations it removed: one call per
+/// sync with every local id and title.
+pub type DeletionCleanup<'a> = dyn Fn(&[(i64, String)]) + Sync + 'a;
+
 /// The on-device SQLite store.
 pub struct LocalMemory {
     pub dir: PathBuf,
     pub device_id: String,
+    /// A turn owns the conversation now: the pull and the deletion leave it
+    /// for the next sync.
+    pub replying: ReplyingCheck,
 }
 
 impl LocalMemory {
@@ -320,14 +341,26 @@ impl LocalMemory {
     }
 
     /// Record one uploaded batch as synced. `ids` and `records` line up.
+    /// `skip` holds the conversations a turn kept from being deleted after
+    /// the account refused them: they stay dirty, so both the upload and the
+    /// deletion are retried when the turn ends.
     pub fn mark_synced(
         &self,
         ids: &[i64],
         records: &[ConversationRecord],
+        skip: &HashSet<i64>,
     ) -> Result<(), MemoryError> {
         let conn = self.open()?;
         for (id, record) in ids.iter().zip(records) {
-            chat_store::mark_synced(&conn, *id, &record.updated_at)?;
+            if skip.contains(id) {
+                continue;
+            }
+            let uuids: Vec<String> = record
+                .messages
+                .iter()
+                .map(|message| message.uuid.to_string())
+                .collect();
+            chat_store::mark_synced(&conn, *id, &record.updated_at, &uuids)?;
         }
         Ok(())
     }
@@ -358,7 +391,7 @@ impl LocalMemory {
         records: &[ConversationRecord],
     ) -> Result<MergeOutcome, MemoryError> {
         let conn = self.open()?;
-        merge_page(&conn, profile_id, records)
+        merge_page(&conn, profile_id, records, &*self.replying)
     }
 
     /// Where the last complete pull stopped, if anywhere.
@@ -376,31 +409,6 @@ impl LocalMemory {
 
     pub fn clear_cursor(&self, profile_id: &str) -> Result<(), MemoryError> {
         Ok(chat_store::clear_pull_cursor(&self.open()?, profile_id)?)
-    }
-
-    /// Apply the account's tombstones: conversations of this profile that
-    /// were uploaded once and are not streaming are deleted here. Returns
-    /// whether the store changed and the local ids that went.
-    pub fn remove_remote(
-        &self,
-        profile_id: &str,
-        remote_ids: &[String],
-    ) -> Result<(bool, Vec<i64>), MemoryError> {
-        if remote_ids.is_empty() {
-            return Ok((false, Vec::new()));
-        }
-        let conn = self.open()?;
-        let mut removed = Vec::new();
-        for remote_id in remote_ids {
-            if !is_valid_remote_id(remote_id) {
-                continue;
-            }
-            if let Some(id) = chat_store::delete_remote_conversation(&conn, profile_id, remote_id)?
-            {
-                removed.push(id);
-            }
-        }
-        Ok((!removed.is_empty(), removed))
     }
 }
 
@@ -513,7 +521,7 @@ pub fn merge_records(
     profile_id: &str,
     records: &[ConversationRecord],
 ) -> Result<bool, MemoryError> {
-    Ok(merge_page(conn, profile_id, records)?.changed)
+    Ok(merge_page(conn, profile_id, records, &|_| false)?.changed)
 }
 
 /// Merge a page of remote records; unlike `merge_records` it also gets the
@@ -523,6 +531,7 @@ pub fn merge_page(
     conn: &rusqlite::Connection,
     profile_id: &str,
     records: &[ConversationRecord],
+    replying: &dyn Fn(i64) -> bool,
 ) -> Result<MergeOutcome, MemoryError> {
     let locals: HashMap<String, chat_store::SyncConversation> =
         chat_store::list_sync_conversations(conn, profile_id)?
@@ -552,7 +561,11 @@ pub fn merge_page(
         };
         let local_id = match locals.get(&record.id) {
             Some(local) => {
-                if local.has_in_progress {
+                // A turn running now (a reply, an image, children) keeps its
+                // conversation. A leftover `in_progress` row with nobody
+                // behind it (a reply cut by quitting) does not: the account's
+                // copy wins, as it would after Stop finalized it.
+                if replying(local.id) {
                     deferred.push(record.id.clone());
                     continue;
                 }
@@ -603,6 +616,7 @@ pub fn merge_page(
             &created_at,
             &updated_at,
             &messages,
+            replying,
         )?
         .is_none()
         {
@@ -885,7 +899,7 @@ async fn sync_for_test<R: MemoryBackend>(
         mode,
         &sync_tests::test_gate(),
         &mut changed,
-        &|_| {},
+        &|_: &[(i64, String)]| {},
     )
     .await?;
     Ok(changed)
@@ -896,21 +910,55 @@ fn pulls_tombstones(mode: MemoryMode) -> bool {
     mode == MemoryMode::Remote
 }
 
+/// What one pass over the account's deletion list changed.
+#[derive(Default)]
+struct Removal {
+    /// The conversations that went: local id and title (for the notice).
+    removed: Vec<(i64, String)>,
+    /// Conversations a turn kept: left for the next sync.
+    deferred: Vec<i64>,
+}
+
 /// Delete the conversations the account no longer has, through the same
-/// cleanup a user deletion runs (minus the tombstone).
+/// cleanup a user deletion runs (minus the tombstone). A conversation with a
+/// turn running now is deferred, never removed under the turn.
 fn remove_local(
     profile_id: &str,
     local: &LocalMemory,
     remote_ids: &[String],
     changed: &mut bool,
-    cleanup: &(dyn Fn(i64) + Sync),
-) -> Result<(), MemoryError> {
-    let (gone, removed) = local.remove_remote(profile_id, remote_ids)?;
-    *changed |= gone;
-    for id in removed {
-        cleanup(id);
+) -> Result<Removal, MemoryError> {
+    let mut out = Removal::default();
+    if remote_ids.is_empty() {
+        return Ok(out);
     }
-    Ok(())
+    let conn = local.open()?;
+    // The turn gate is the lock a send holds from before it stores the user
+    // message until its stream is registered (and the one an image request
+    // holds from before it reserves its generation). Taking it here makes
+    // "is a turn running?" and the delete one step against a send or an
+    // image that is starting: either it registered and this defers, or this
+    // deletes and the send finds the conversation gone. No path takes this
+    // gate while holding the chat, images or subagent registry lock, so it
+    // cannot invert them.
+    let _turn = crate::chat::lock_turn_gate();
+    for remote_id in remote_ids {
+        if !is_valid_remote_id(remote_id) {
+            continue;
+        }
+        let Some((id, title)) = chat_store::find_synced_remote(&conn, profile_id, remote_id)?
+        else {
+            continue;
+        };
+        if (local.replying)(id) {
+            out.deferred.push(id);
+            continue;
+        }
+        chat_store::delete_synced_conversation(&conn, id)?;
+        out.removed.push((id, title));
+    }
+    *changed |= !out.removed.is_empty();
+    Ok(out)
 }
 
 /// Send the local tombstones. On `Throttled` (rate limit, or a `503` with
@@ -941,7 +989,31 @@ async fn sync_locked<R: MemoryBackend>(
     mode: MemoryMode,
     gate: &SyncGate<'_, impl Fn() -> bool>,
     changed: &mut bool,
-    cleanup: &(dyn Fn(i64) + Sync),
+    cleanup: &DeletionCleanup<'_>,
+) -> Result<(), MemoryError> {
+    let mut removed = Vec::new();
+    let outcome = sync_cycle(profile_id, local, remote, mode, gate, changed, &mut removed).await;
+    // The rows are gone even if the rest of the cycle failed, so the
+    // renderer still has to move what was never sent. Only while this
+    // profile is the active one: the ids are local to its database and the
+    // next account's window must not act on them.
+    if !removed.is_empty() && gate.enter().is_ok() {
+        cleanup(&removed);
+    }
+    outcome
+}
+
+/// One cycle: pull, flush deletions, upload, flush deletions again. The
+/// deletions it applied are appended to `removed` for [`sync_locked`].
+#[allow(clippy::too_many_arguments)]
+async fn sync_cycle<R: MemoryBackend>(
+    profile_id: &str,
+    local: &LocalMemory,
+    remote: &R,
+    mode: MemoryMode,
+    gate: &SyncGate<'_, impl Fn() -> bool>,
+    changed: &mut bool,
+    removed: &mut Vec<(i64, String)>,
 ) -> Result<(), MemoryError> {
     let mut cursor = local.cursor(profile_id)?;
     let mut seen: HashSet<String> = cursor.iter().cloned().collect();
@@ -977,17 +1049,22 @@ async fn sync_locked<R: MemoryBackend>(
         drop(gate.enter()?);
         let outcome = local.merge_page(profile_id, &page.records)?;
         *changed |= outcome.changed;
-        if pulls_tombstones(mode) {
-            remove_local(profile_id, local, &page.deleted, changed, cleanup)?;
-        }
+        let removal = if pulls_tombstones(mode) {
+            remove_local(profile_id, local, &page.deleted, changed)?
+        } else {
+            Removal::default()
+        };
         let next = page.next_cursor.filter(|c| c.len() <= MAX_CURSOR_LEN);
         drop(page.records);
-        // A conversation a streaming reply kept out of this page must stay
-        // behind the boundary: the account pull stops here and retries it
-        // next time. A one-time download keeps reading (it stores no
+        // A conversation a streaming reply (or an image, or children) is
+        // working on must stay behind the boundary: the account pull stops
+        // here and retries it next time, and so does a deletion deferred for
+        // the same reason. A one-time download keeps reading (it stores no
         // boundary) but cannot be called complete.
-        deferred_any |= !outcome.deferred.is_empty();
-        if !outcome.deferred.is_empty() && pulls_tombstones(mode) {
+        let deferred = !outcome.deferred.is_empty() || !removal.deferred.is_empty();
+        removed.extend(removal.removed);
+        deferred_any |= deferred;
+        if deferred && pulls_tombstones(mode) {
             break;
         }
         let Some(next) = next else { break };
@@ -1048,8 +1125,29 @@ async fn sync_locked<R: MemoryBackend>(
                     outcome = Err(MemoryError::Incomplete);
                     break;
                 }
-                remove_local(profile_id, local, &deleted, changed, cleanup)?;
-                local.mark_synced(&batch.ids, &batch.records)?;
+                // The answer may have arrived after a mode or account switch
+                // (the gate was free while the request was in flight): the
+                // rows did reach the account (the upload happened), so they
+                // are marked, but nothing is deleted or emitted while another
+                // mode or account is in charge.
+                let alive = gate.enter();
+                if alive.is_err() {
+                    local.mark_synced(&batch.ids, &batch.records, &HashSet::new())?;
+                    return alive.map(|_| ());
+                }
+                drop(alive);
+                let removal = remove_local(profile_id, local, &deleted, changed)?;
+                removed.extend(removal.removed);
+                // A conversation a turn kept (the account refused it as
+                // deleted, but its reply is running) is not marked: the
+                // upload and the deletion wait for the next sync, after the
+                // turn ends.
+                let skip: HashSet<i64> = removal.deferred.iter().copied().collect();
+                local.mark_synced(&batch.ids, &batch.records, &skip)?;
+                if !skip.is_empty() {
+                    outcome = Err(MemoryError::Incomplete);
+                    break;
+                }
             }
             // The server measured the body differently: halve it until a
             // single conversation, which is then skipped.
@@ -1180,6 +1278,7 @@ async fn run_sync_in<R: MemoryBackend>(
     resolve: impl Fn() -> Result<PathBuf, String>,
     connect: impl FnOnce(&Path, String) -> Result<R, MemoryError>,
 ) -> Result<bool, String> {
+    let replying: ReplyingCheck = std::sync::Arc::new(|_| false);
     run_sync_with_settings(
         state,
         profile_id,
@@ -1188,7 +1287,33 @@ async fn run_sync_in<R: MemoryBackend>(
         connect,
         load_settings,
         save_settings,
-        &|_| {},
+        &replying,
+        &|_: &[(i64, String)]| {},
+    )
+    .await
+}
+
+/// [`run_sync_in`] with a turn registry: the pull and the deletion leave a
+/// conversation alone while `replying` says a turn is running for it.
+#[cfg(test)]
+async fn run_sync_in_with<R: MemoryBackend>(
+    state: &MemoryState,
+    profile_id: &str,
+    requested: Option<MemoryMode>,
+    resolve: impl Fn() -> Result<PathBuf, String>,
+    connect: impl FnOnce(&Path, String) -> Result<R, MemoryError>,
+    replying: &ReplyingCheck,
+) -> Result<bool, String> {
+    run_sync_with_settings(
+        state,
+        profile_id,
+        requested,
+        resolve,
+        connect,
+        load_settings,
+        save_settings,
+        replying,
+        &|_: &[(i64, String)]| {},
     )
     .await
 }
@@ -1209,7 +1334,8 @@ async fn run_sync_with_settings<R: MemoryBackend>(
     connect: impl FnOnce(&Path, String) -> Result<R, MemoryError>,
     reload: impl FnOnce(&Path) -> Result<MemorySettings, String>,
     save_migration: impl FnOnce(&Path, &MemorySettings) -> Result<(), String>,
-    cleanup: &(dyn Fn(i64) + Sync),
+    replying: &ReplyingCheck,
+    cleanup: &DeletionCleanup<'_>,
 ) -> Result<bool, String> {
     let dir = resolve()?;
     if !profile::is_known_profile_id(profile_id) {
@@ -1263,6 +1389,7 @@ async fn run_sync_with_settings<R: MemoryBackend>(
     let local = LocalMemory {
         dir: dir.clone(),
         device_id: settings.device_id.clone(),
+        replying: replying.clone(),
     };
     let mut changed = false;
     let outcome = match connect(&dir, settings.device_id.clone()) {
@@ -1330,24 +1457,43 @@ async fn run_sync(
 ) -> Result<bool, String> {
     // A conversation another device deleted is cleaned exactly like a user
     // deletion: its running reply and children stop and "allow in this chat"
-    // ends with it. The renderer is told which id went (it moves what was
-    // never sent to a new chat before forgetting the conversation), so it
-    // never has to guess from the list: another reply can refresh that list
-    // during the same sync.
-    let cleanup = |id: i64| {
+    // ends with it. The renderer is told, in one event per sync, which
+    // conversations went (it moves what was never sent to a new chat before
+    // forgetting them), so it never has to guess from the list: another
+    // reply can refresh that list during the same sync.
+    let cleanup = |removed: &[(i64, String)]| {
         use tauri::Emitter;
         use tauri::Manager;
-        let _ = crate::subagents::wake::stop_turn(app, id);
-        app.state::<crate::tools::ToolsState>()
-            .permissions
-            .forget_conversation(id);
+        for (id, _) in removed {
+            // A turn aborted by the deletion (a race the turn gate did not
+            // close) ends like Stop: its end event is emitted, so the
+            // renderer never waits for one that will not come.
+            let aborted = crate::subagents::wake::stop_turn(app, *id).unwrap_or(false);
+            if aborted {
+                let _ = crate::chat::finish_stopped_reply(app, *id);
+            }
+            app.state::<crate::tools::ToolsState>()
+                .permissions
+                .forget_conversation(*id);
+        }
         let _ = app.emit_to(
             "main",
             DELETED_EVENT,
-            DeletedConversation {
-                conversation_id: id,
+            DeletedConversations {
+                profile_id: profile_id.to_string(),
+                conversations: removed
+                    .iter()
+                    .map(|(id, title)| DeletedConversation {
+                        conversation_id: *id,
+                        title: title.clone(),
+                    })
+                    .collect(),
             },
         );
+    };
+    let replying: ReplyingCheck = {
+        let app = app.clone();
+        std::sync::Arc::new(move |id| reply_active(&app, id))
     };
     run_sync_with_settings(
         state,
@@ -1357,9 +1503,61 @@ async fn run_sync(
         |dir, device| RemoteMemory::for_profile(profile_id, dir, device),
         load_settings,
         save_settings,
+        &replying,
         &cleanup,
     )
     .await
+}
+
+/// Whether a turn owns the conversation now: a reply, an image generation or
+/// children. A `status='in_progress'` row with no turn behind it (a reply
+/// cut by quitting) is not a turn.
+pub(crate) fn reply_active(app: &AppHandle, conversation_id: i64) -> bool {
+    use tauri::Manager;
+    crate::chat::has_active_stream(&app.state::<crate::chat::ChatState>(), conversation_id)
+        || crate::images::has_active_image(
+            &app.state::<crate::images::ImagesState>(),
+            conversation_id,
+        )
+        || app
+            .state::<crate::subagents::SubagentState>()
+            .has_runs(conversation_id)
+}
+
+/// Close every reply left `in_progress` by a quit or a sign-out, exactly as
+/// Stop closes one, when an account's database opens. A turn running now (a
+/// second window, an account switch and back) keeps its rows.
+pub(crate) fn finalize_stale_replies(app: &AppHandle) {
+    let Ok(dir) = crate::realm::active_dir(app) else {
+        return;
+    };
+    finalize_stale_in(&dir, &|id| reply_active(app, id));
+}
+
+fn finalize_stale_in(dir: &Path, running: &dyn Fn(i64) -> bool) {
+    let Ok(conn) = chat_store::open_db(dir) else {
+        return;
+    };
+    let Ok(conversations) = stale_replies(&conn) else {
+        return;
+    };
+    for id in conversations {
+        if running(id) {
+            continue;
+        }
+        let _ = chat_store::finalize_in_progress(&conn, id, "user_stop");
+        let _ = chat_store::prune_tool_traces(&conn, Some(id));
+        // The reply happened: the finished text is a change of this
+        // conversation, uploaded on the next sync like a Stop.
+        let _ = chat_store::touch_conversation(&conn, id);
+    }
+}
+
+/// Conversations holding an `in_progress` reply.
+fn stale_replies(conn: &rusqlite::Connection) -> Result<Vec<i64>, rusqlite::Error> {
+    conn.prepare("SELECT DISTINCT conversation_id FROM messages WHERE status = ?1")?
+        .query_map([chat_store::STATUS_IN_PROGRESS], |row| row.get(0))?
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,6 +1653,7 @@ mod tests {
         LocalMemory {
             dir: dir.path().to_path_buf(),
             device_id: "this-device".into(),
+            replying: std::sync::Arc::new(|_| false),
         }
     }
 
@@ -1771,7 +1970,8 @@ mod tests {
             .expect("find")
             .expect("exists")
             .0;
-        chat_store::insert_in_progress_assistant(&conn, id, Some("m")).expect("stream");
+        let chat = crate::chat::ChatState::default();
+        let generation = crate::chat::reserve_stream(&chat, id).expect("stream");
 
         let newer = record(
             "r1",
@@ -1779,10 +1979,68 @@ mod tests {
             "2999-01-01T00:00:00Z",
             vec![message("user", "x")],
         );
-        assert!(!merge_records(&conn, "nan", &[newer]).expect("merge"));
-        let messages = chat_store::list_messages(&conn, id).expect("list");
-        assert_eq!(messages.len(), 2, "the streaming row is untouched");
-        assert!(messages[1].partial);
+        let outcome = merge_page(&conn, "nan", std::slice::from_ref(&newer), &|id| {
+            crate::chat::has_active_stream(&chat, id)
+        })
+        .expect("merge");
+        assert!(!outcome.changed);
+        assert_eq!(outcome.deferred, ["r1"], "the pull must not pass it");
+        assert_eq!(
+            chat_store::conversation_get(&conn, id)
+                .expect("get")
+                .expect("row")
+                .title,
+            "v1"
+        );
+
+        // The turn ends: the same copy is merged next time.
+        crate::chat::release_stream(&chat, id, generation);
+        let outcome = merge_page(&conn, "nan", &[newer], &|id| {
+            crate::chat::has_active_stream(&chat, id)
+        })
+        .expect("merge");
+        assert!(outcome.changed);
+        assert!(outcome.deferred.is_empty());
+        assert_eq!(
+            chat_store::conversation_get(&conn, id)
+                .expect("get")
+                .expect("row")
+                .title,
+            "v2"
+        );
+    }
+
+    #[test]
+    fn a_leftover_in_progress_row_does_not_hold_the_pull() {
+        // A reply cut by quitting leaves the row behind with no turn: the
+        // account's newer copy is merged instead of stopped forever.
+        let dir = TempDir::new().expect("dir");
+        let conn = conn(&dir);
+        merge_records(
+            &conn,
+            "nan",
+            &[record(
+                "r1",
+                "v1",
+                "2026-10-02T00:00:00Z",
+                vec![message("user", "q")],
+            )],
+        )
+        .expect("seed");
+        let id = chat_store::find_by_remote_id(&conn, "r1")
+            .expect("find")
+            .expect("exists")
+            .0;
+        chat_store::insert_in_progress_assistant(&conn, id, Some("m")).expect("stream");
+        let newer = record(
+            "r1",
+            "v2",
+            "2999-01-01T00:00:00Z",
+            vec![message("user", "x")],
+        );
+        let outcome = merge_page(&conn, "nan", &[newer], &|_| false).expect("merge");
+        assert!(outcome.changed);
+        assert!(outcome.deferred.is_empty());
     }
 
     #[test]
@@ -1862,7 +2120,7 @@ mod tests {
         assert_eq!(dirty[0].1.messages.len(), 1, "image row excluded");
         assert_eq!(dirty[0].1.device_id.as_deref(), Some("dev"));
 
-        chat_store::mark_synced(&conn, conv, &dirty[0].1.updated_at).expect("mark");
+        chat_store::mark_synced(&conn, conv, &dirty[0].1.updated_at, &[]).expect("mark");
         assert!(
             export_records(&conn, "nan", "dev", true)
                 .expect("export")
@@ -1906,7 +2164,8 @@ mod tests {
                 Err("reload failed".into())
             },
             save_settings,
-            &|_| {},
+            &(std::sync::Arc::new(|_: i64| false) as ReplyingCheck),
+            &|_: &[(i64, String)]| {},
         ))?;
         assert!(attempted.get());
         assert!(!changed);
@@ -1939,7 +2198,8 @@ mod tests {
                 attempted.set(true);
                 Err("migration write failed".into())
             },
-            &|_| {},
+            &(std::sync::Arc::new(|_: i64| false) as ReplyingCheck),
+            &|_: &[(i64, String)]| {},
         ))?;
         assert!(attempted.get());
         let restarted = load_settings(dir.path())?;
@@ -2515,6 +2775,31 @@ mod tests {
         tauri::async_runtime::block_on(sync_remote(profile, &local, &remote_at(base)))
     }
 
+    /// [`pull_at`] with a turn registry.
+    fn pull_at_with(
+        base: &str,
+        dir: &TempDir,
+        profile: &str,
+        replying: &ReplyingCheck,
+    ) -> Result<bool, MemoryError> {
+        let local = LocalMemory {
+            dir: dir.path().to_path_buf(),
+            device_id: "this-device".into(),
+            replying: replying.clone(),
+        };
+        let mut changed = false;
+        tauri::async_runtime::block_on(sync_locked(
+            profile,
+            &local,
+            &remote_at(base),
+            MemoryMode::Remote,
+            &sync_tests::test_gate(),
+            &mut changed,
+            &|_| {},
+        ))?;
+        Ok(changed)
+    }
+
     fn cursor_of(dir: &TempDir, profile: &str) -> Option<String> {
         chat_store::pull_cursor(&conn(dir), profile).expect("cursor")
     }
@@ -2539,7 +2824,8 @@ mod tests {
         let id = chat_store::insert_conversation(conn, profile, title).expect("conv");
         chat_store::insert_message(conn, id, "user", "hi", None).expect("msg");
         conn.execute(
-            "UPDATE messages SET created_at = '2026-10-01T00:00:00.000Z' WHERE conversation_id = ?1",
+            "UPDATE messages SET created_at = '2026-10-01T00:00:00.000Z', uploaded = 1
+             WHERE conversation_id = ?1",
             [id],
         )
         .expect("message stamp");
@@ -2579,7 +2865,28 @@ mod tests {
         remote: &FakeRemote,
         cleanup: &Mutex<Vec<i64>>,
     ) -> Result<bool, String> {
-        let local = local(dir);
+        sync_recorded_with(
+            profile,
+            dir,
+            remote,
+            cleanup,
+            &(std::sync::Arc::new(|_: i64| false) as ReplyingCheck),
+        )
+    }
+
+    /// [`sync_recorded`] with a turn registry.
+    fn sync_recorded_with(
+        profile: &str,
+        dir: &TempDir,
+        remote: &FakeRemote,
+        cleanup: &Mutex<Vec<i64>>,
+        replying: &ReplyingCheck,
+    ) -> Result<bool, String> {
+        let local = LocalMemory {
+            dir: dir.path().to_path_buf(),
+            device_id: "this-device".into(),
+            replying: replying.clone(),
+        };
         let mut changed = false;
         tauri::async_runtime::block_on(sync_locked(
             profile,
@@ -2588,7 +2895,10 @@ mod tests {
             MemoryMode::Remote,
             &sync_tests::test_gate(),
             &mut changed,
-            &|id| cleanup.lock().expect("cleanup").push(id),
+            &|removed: &[(i64, String)]| {
+                let mut gone = cleanup.lock().expect("cleanup");
+                gone.extend(removed.iter().map(|(id, _)| *id));
+            },
         ))
         .map_err(memory_error)?;
         Ok(changed)
@@ -2776,23 +3086,30 @@ mod tests {
     #[test]
     fn a_streaming_reply_keeps_the_boundary_behind_it() -> SyncTest {
         let dir = TempDir::new()?;
-        {
+        let id = {
             let db = conn(&dir);
             let id = chat_store::insert_conversation(&db, "nan", "chat")?;
             chat_store::insert_message(&db, id, "user", "hi", None)?;
-            chat_store::insert_in_progress_assistant(&db, id, Some("m"))?;
             db.execute(
                 "UPDATE conversations SET remote_id = 'x', updated_at = '2026-10-01T00:00:00.000Z',
                      synced_at = '2026-10-01T00:00:00.000Z' WHERE id = ?1",
                 [id],
             )?;
-        }
+            id
+        };
+        let chat = std::sync::Arc::new(crate::chat::ChatState::default());
+        let generation = crate::chat::reserve_stream(&chat, id)?;
+        let replying: ReplyingCheck = {
+            let chat = chat.clone();
+            std::sync::Arc::new(move |id| crate::chat::has_active_stream(&chat, id))
+        };
         chat_store::set_pull_cursor(&conn(&dir), "nan", "c1")?;
         let (base, server) = mock_server(vec![(
             200,
             r#"{"conversations":[{"id":"x","title":"new","updated_at":"2026-10-02T00:00:00Z","messages":[{"uuid":"16a89a40-fc07-4519-a679-3b288571c772","role":"user","content":"new"}]}],"next_cursor":"c2","has_more":true}"#,
         )]);
-        pull_at(&base, &dir, "nan").map_err(memory_error)?;
+        pull_at_with(&base, &dir, "nan", &replying).map_err(memory_error)?;
+        crate::chat::release_stream(&chat, id, generation);
         let requests = server.join().expect("server");
         assert_eq!(requests.len(), 1, "the pull stops at the skipped record");
         assert_eq!(
@@ -2815,8 +3132,13 @@ mod tests {
             [never],
         )?;
         synced_chat(&db, "helmcode", "theirs", "theirs");
+        let streaming_chat = std::sync::Arc::new(crate::chat::ChatState::default());
         let streaming = synced_chat(&db, "nan", "streaming", "streaming");
-        chat_store::insert_in_progress_assistant(&db, streaming, Some("m"))?;
+        let generation = crate::chat::reserve_stream(&streaming_chat, streaming)?;
+        let replying: ReplyingCheck = {
+            let chat = streaming_chat.clone();
+            std::sync::Arc::new(move |id| crate::chat::has_active_stream(&chat, id))
+        };
         let remote = FakeRemote {
             tombstones: Arc::new(Mutex::new(
                 ["gone", "never", "theirs", "streaming", "bad/id"]
@@ -2826,8 +3148,11 @@ mod tests {
             ..FakeRemote::default()
         };
         let cleanup = Mutex::new(Vec::new());
-        assert!(sync_recorded("nan", &dir, &remote, &cleanup)?);
+        assert!(sync_recorded_with(
+            "nan", &dir, &remote, &cleanup, &replying
+        )?);
         assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
+        crate::chat::release_stream(&streaming_chat, streaming, generation);
         for id in ["never", "theirs", "streaming"] {
             assert!(
                 chat_store::find_by_remote_id(&db, id)?.is_some(),
@@ -3335,7 +3660,8 @@ mod tests {
         chat_store::insert_image_message(&db, conv, "of the prompt", "m", path(&kept)?)?;
         let reply = chat_store::insert_message(&db, conv, "assistant", "reply", Some("m"))?;
         db.execute(
-            "UPDATE messages SET created_at = '2026-10-01T00:00:00.000Z' WHERE id = ?1",
+            "UPDATE messages SET created_at = '2026-10-01T00:00:00.000Z', uploaded = 1
+             WHERE id = ?1",
             [reply],
         )?;
         let dropped = crate::images::save_image(&images, b"two").map_err(|e| format!("{e:?}"))?;
@@ -3457,7 +3783,12 @@ mod tests {
         let dir = TempDir::new()?;
         let db = conn(&dir);
         let id = synced_chat(&db, "nan", "current", "chat");
-        chat_store::insert_in_progress_assistant(&db, id, Some("m"))?;
+        let chat = std::sync::Arc::new(crate::chat::ChatState::default());
+        let generation = crate::chat::reserve_stream(&chat, id)?;
+        let replying: ReplyingCheck = {
+            let chat = chat.clone();
+            std::sync::Arc::new(move |id| crate::chat::has_active_stream(&chat, id))
+        };
         let remote = FakeRemote {
             pages: Arc::new(Mutex::new(VecDeque::from(vec![
                 RemotePage {
@@ -3484,17 +3815,19 @@ mod tests {
             ..FakeRemote::default()
         };
         let state = MemoryState::default();
-        tauri::async_runtime::block_on(run_sync_in(
+        tauri::async_runtime::block_on(run_sync_in_with(
             &state,
             "nan",
             Some(MemoryMode::Local),
             || Ok(dir.path().to_path_buf()),
             |_, _| Ok(remote.clone()),
+            &replying,
         ))?;
         assert!(
             chat_store::find_by_remote_id(&conn(&dir), "later")?.is_some(),
             "the download kept reading after the skipped conversation"
         );
+        crate::chat::release_stream(&chat, id, generation);
         assert_eq!(
             cursor_of(&dir, "nan"),
             None,
@@ -3606,29 +3939,197 @@ mod tests {
         Ok(())
     }
 
+    /// A turn registry with one stream registered for `id`.
+    fn streaming(id: i64) -> (std::sync::Arc<crate::chat::ChatState>, u64, ReplyingCheck) {
+        let chat = std::sync::Arc::new(crate::chat::ChatState::default());
+        let generation = crate::chat::reserve_stream(&chat, id).expect("reserve");
+        let replying: ReplyingCheck = {
+            let chat = chat.clone();
+            std::sync::Arc::new(move |id| crate::chat::has_active_stream(&chat, id))
+        };
+        (chat, generation, replying)
+    }
+
     #[test]
-    fn a_conversation_deleted_while_it_replies_goes_when_the_reply_ends() -> SyncTest {
+    fn a_registered_stream_keeps_its_conversation_from_a_deletion() -> SyncTest {
+        // A send registers its stream before the first 2xx (seconds before
+        // the in_progress row exists). A deletion that arrives in that gap
+        // waits for the turn, and the pull holds its boundary.
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let id = synced_chat(&db, "nan", "gone", "gone");
+        let (chat, generation, replying) = streaming(id);
+        let remote = FakeRemote {
+            tombstones: Arc::new(Mutex::new(vec!["gone".to_string()])),
+            ..FakeRemote::default()
+        };
+        let cleanup = Mutex::new(Vec::new());
+        sync_recorded_with("nan", &dir, &remote, &cleanup, &replying)?;
+        assert!(
+            chat_store::find_by_remote_id(&db, "gone")?.is_some(),
+            "a registered turn is never removed under itself"
+        );
+        assert!(cleanup.lock().map_err(|_| "cleanup")?.is_empty());
+        assert_eq!(
+            cursor_of(&dir, "nan"),
+            None,
+            "the pull does not move past a deferred deletion"
+        );
+
+        crate::chat::release_stream(&chat, id, generation);
+        sync_recorded_with("nan", &dir, &remote, &cleanup, &replying)?;
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
+        assert_eq!(*cleanup.lock().map_err(|_| "cleanup")?, [id]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_being_generated_keeps_its_conversation_from_a_deletion() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let id = synced_chat(&db, "nan", "gone", "gone");
+        let images = std::sync::Arc::new(crate::images::ImagesState::default());
+        let generation = crate::images::reserve_image(&images, id)?;
+        let replying: ReplyingCheck = {
+            let images = images.clone();
+            std::sync::Arc::new(move |id| crate::images::has_active_image(&images, id))
+        };
+        let remote = FakeRemote {
+            tombstones: Arc::new(Mutex::new(vec!["gone".to_string()])),
+            ..FakeRemote::default()
+        };
+        let cleanup = Mutex::new(Vec::new());
+        sync_recorded_with("nan", &dir, &remote, &cleanup, &replying)?;
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_some());
+        assert!(cleanup.lock().map_err(|_| "cleanup")?.is_empty());
+
+        crate::images::release_image(&images, id, generation);
+        sync_recorded_with("nan", &dir, &remote, &cleanup, &replying)?;
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
+        assert_eq!(*cleanup.lock().map_err(|_| "cleanup")?, [id]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_send_that_starts_while_a_deletion_runs_is_seen_and_defers() -> SyncTest {
+        // A send takes the turn gate before it stores anything and registers
+        // its stream before releasing it. A deletion already running cannot
+        // pass that gate until the send is visible.
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let id = synced_chat(&db, "nan", "gone", "gone");
+        let (chat, generation, replying) = streaming(id);
+        let _turn = crate::chat::lock_turn_gate();
+        let remote = FakeRemote {
+            tombstones: Arc::new(Mutex::new(vec!["gone".to_string()])),
+            ..FakeRemote::default()
+        };
+        let path = dir.path().to_path_buf();
+        let remote_for_thread = remote.clone();
+        let replying_for_thread = replying.clone();
+        let deletion = std::thread::spawn(move || {
+            let local = LocalMemory {
+                dir: path,
+                device_id: "this-device".into(),
+                replying: replying_for_thread,
+            };
+            let mut changed = false;
+            let cleanup = Mutex::new(Vec::new());
+            tauri::async_runtime::block_on(sync_locked(
+                "nan",
+                &local,
+                &remote_for_thread,
+                MemoryMode::Remote,
+                &sync_tests::test_gate(),
+                &mut changed,
+                &|removed: &[(i64, String)]| {
+                    let mut gone = cleanup.lock().expect("cleanup");
+                    gone.extend(removed.iter().map(|(id, _)| *id));
+                },
+            ))
+            .map_err(memory_error)?;
+            let gone = cleanup.into_inner().map_err(|_| "cleanup")?;
+            Ok::<_, String>(gone)
+        });
+        drop(_turn);
+        assert!(
+            deletion.join().expect("deletion thread")?.is_empty(),
+            "the deletion waited and deferred the running send"
+        );
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_some());
+        crate::chat::release_stream(&chat, id, generation);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_upload_of_a_replying_conversation_is_not_marked() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let id = synced_chat(&db, "nan", "gone", "gone");
+        db.execute(
+            "UPDATE conversations SET updated_at = '2099-01-01T00:00:00.000Z' WHERE id = ?1",
+            [id],
+        )?;
+        let (chat, generation, replying) = streaming(id);
+        // The account answers that its copy is tombstoned.
+        let remote = FakeRemote {
+            tombstones: Arc::new(Mutex::new(vec!["gone".to_string()])),
+            ..FakeRemote::default()
+        };
+        let cleanup = Mutex::new(Vec::new());
+        assert!(
+            sync_recorded_with("nan", &dir, &remote, &cleanup, &replying).is_err(),
+            "the cycle ends incomplete and retries after the turn"
+        );
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_some());
+        assert!(cleanup.lock().map_err(|_| "cleanup")?.is_empty());
+        assert!(
+            chat_store::list_sync_conversations(&db, "nan")?[0].is_dirty(),
+            "a deferred refusal is not marked as uploaded"
+        );
+
+        crate::chat::release_stream(&chat, id, generation);
+        sync_recorded_with("nan", &dir, &remote, &cleanup, &replying)?;
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
+        assert_eq!(*cleanup.lock().map_err(|_| "cleanup")?, [id]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_leftover_in_progress_row_does_not_block_a_deletion() -> SyncTest {
+        // A reply cut by quitting leaves the row behind with no turn. It must
+        // not keep the conversation (or the pull's boundary) forever.
         let dir = TempDir::new()?;
         let db = conn(&dir);
         let id = synced_chat(&db, "nan", "gone", "gone");
         chat_store::insert_in_progress_assistant(&db, id, Some("m"))?;
-        let tombstone = Arc::new(Mutex::new(vec!["gone".to_string()]));
         let remote = FakeRemote {
-            tombstones: tombstone,
+            tombstones: Arc::new(Mutex::new(vec!["gone".to_string()])),
             ..FakeRemote::default()
         };
         let cleanup = Mutex::new(Vec::new());
         sync_recorded("nan", &dir, &remote, &cleanup)?;
-        assert!(
-            chat_store::find_by_remote_id(&db, "gone")?.is_some(),
-            "a reply still being written is never removed"
-        );
-        assert!(cleanup.lock().map_err(|_| "cleanup")?.is_empty());
-
-        chat_store::finalize_in_progress(&db, id, "completed")?;
-        sync_recorded("nan", &dir, &remote, &cleanup)?;
         assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
         assert_eq!(*cleanup.lock().map_err(|_| "cleanup")?, [id]);
+        Ok(())
+    }
+
+    #[test]
+    fn opening_an_account_finalizes_leftover_replies_but_not_running_ones() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let stale = synced_chat(&db, "nan", "stale", "stale");
+        let running = synced_chat(&db, "nan", "running", "running");
+        chat_store::insert_in_progress_assistant(&db, stale, Some("m"))?;
+        chat_store::insert_in_progress_assistant(&db, running, Some("m"))?;
+        finalize_stale_in(dir.path(), &|id| id == running);
+        let finalized = chat_store::list_messages(&db, stale)?;
+        assert!(!finalized[1].partial);
+        assert_eq!(finalized[1].end_reason.as_deref(), Some("user_stop"));
+        assert!(
+            chat_store::list_messages(&db, running)?[1].partial,
+            "a turn running now keeps its row"
+        );
         Ok(())
     }
 

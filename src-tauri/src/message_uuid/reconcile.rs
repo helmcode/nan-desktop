@@ -16,14 +16,15 @@ fn same_revision(row: &Row<'_>, message: &MessageRecord) -> rusqlite::Result<boo
         ) == message.content)
 }
 
-/// `uploaded_at` is the conversation's upload watermark before this copy
-/// replaces it (`synced_at`): a local row created after it never left this
-/// device.
+/// A device-local row belongs to the message in front of it: when that
+/// message is gone from the remote copy (an edit dropped the tail) or its
+/// text was revised (the image belonged to the old one), so is the row.
+/// Unless that message never left this device (the `uploaded` mark is 0):
+/// the file exists nowhere else, so the row is a conflict and stays.
 pub(crate) fn reconcile(
     tx: &Transaction<'_>,
     conversation: i64,
     messages: &[MessageRecord],
-    uploaded_at: Option<&str>,
 ) -> rusqlite::Result<()> {
     let incoming: HashMap<_, _> = messages
         .iter()
@@ -37,14 +38,6 @@ pub(crate) fn reconcile(
     // Gap zero holds local rows preceding the first such message.
     let mut gaps: HashMap<usize, Vec<i64>> = HashMap::new();
     let mut gap = 0;
-    // A device-local row belongs to the message in front of it: when that
-    // message is gone from the remote copy (an edit dropped the tail), or its
-    // text was revised (the image belonged to the old one), so is the row.
-    // Unless that message never left this device: the file exists nowhere
-    // else, so the row is a conflict and stays.
-    let never_uploaded = |created_at: &str| {
-        uploaded_at.is_none_or(|stamp| normalize_timestamp(created_at) > normalize_timestamp(stamp))
-    };
     let mut cut = false;
     let mut cut_never_uploaded = false;
     // A report can arrive several turns after the reply that launched it.
@@ -56,6 +49,7 @@ pub(crate) fn reconcile(
     {
         let mut stmt = tx.prepare(
             "SELECT id, uuid, role, content, created_at, attachments, media_path,
+                    COALESCE(uploaded, 0) AS uploaded,
                     media_path IS NOT NULL OR role NOT IN ('user', 'assistant') AS local_only
              FROM messages WHERE conversation_id = ?1 ORDER BY COALESCE(sync_position, id)",
         )?;
@@ -101,8 +95,10 @@ pub(crate) fn reconcile(
                 let prompt = messages[index].role == "user";
                 // A revised prompt is a new turn: the local rows after it
                 // belonged to the old text. A revised reply keeps its image.
+                // The local text never left this device when the row was not
+                // uploaded (an edit made here, offline): its image stays.
                 cut = prompt && !unchanged;
-                cut_never_uploaded = false;
+                cut_never_uploaded = cut && !row.get::<_, bool>("uploaded")?;
                 intact_turn = unchanged && (prompt || (intact_turn && gap == index));
                 matched[index] = Some((id, unchanged));
                 gap = index + 1;
@@ -120,7 +116,7 @@ pub(crate) fn reconcile(
                 intact_turn = false;
                 keep_untracked_report = false;
                 cut = true;
-                cut_never_uploaded = never_uploaded(&row.get::<_, String>("created_at")?);
+                cut_never_uploaded = !row.get::<_, bool>("uploaded")?;
                 removed.push(id);
             }
         }
@@ -155,7 +151,7 @@ pub(crate) fn reconcile(
     let mut place = tx.prepare("UPDATE messages SET sync_position = ?1 WHERE id = ?2")?;
     let mut update = tx.prepare(
         "UPDATE messages SET sync_position = ?1, role = ?2, model = ?3, created_at = ?4,
-             status = ?5, sources = ?6, uuid_snapshot = NULL,
+             status = ?5, sources = ?6, uuid_snapshot = NULL, uploaded = 1,
              sync_revision = CASE WHEN ?7 THEN sync_revision ELSE sync_revision + 1 END,
              content = CASE WHEN ?7 THEN content ELSE ?8 END,
              artifacts = CASE WHEN ?7 THEN artifacts END,
@@ -169,8 +165,8 @@ pub(crate) fn reconcile(
     )?;
     let mut insert = tx.prepare(
         "INSERT INTO messages (conversation_id, uuid, sync_position, role, content, model,
-                               created_at, status, sources, synced_document)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                               created_at, status, sources, synced_document, uploaded)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)",
     )?;
     let mut place_local = |gap: usize, position: &mut i64| -> rusqlite::Result<()> {
         if let Some(local) = gaps.get(&gap) {

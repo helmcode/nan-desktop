@@ -103,8 +103,11 @@ switch to **Solo en este dispositivo**.
   after you delete a conversation. Sync downloads conversations from your
   other devices, uploads the ones that changed here, and removes the ones you
   deleted. When the same conversation changed in two places, the most recent
-  version wins. A conversation is never changed while a reply is still being
-  written.
+  version wins. A conversation is never changed or deleted while it is
+  working: a reply, an image generation or its subagents keep it for the
+  next sync, and a send that is starting is ordered against a deletion by
+  one lock (the send registers its turn before releasing it), so a deletion
+  never falls between a stored message and the turn that answers it.
 - **Only on this device.** Conversations stay in the local database
   (`chat.db` in the app data folder) and nothing is sent anywhere.
 - **Switching** moves your history once, in the right direction: to the
@@ -134,7 +137,8 @@ user (the oldest are evicted there, never here) and they disappear with the
 account. The pull follows `next_cursor` page by page and keeps the last
 boundary that merged completely in `chat.db` (`memory_pull_cursors`), so a
 deleted or replaced database starts over; a boundary is never advanced past
-a conversation a streaming reply kept out of the merge. The push splits the
+a conversation a running turn kept out of the merge, or a deletion deferred
+because one is running. The push splits the
 dirty set into bodies under 2 MiB and marks each batch synced as it
 succeeds. Each device has a random device id stored in `memory.json` in the
 app data folder, together with the chosen mode. Commands:
@@ -246,10 +250,14 @@ here: every removed row's `media_path` and `artifacts` go to
 `message_edit_kept_media` in the same transaction, before the delete,
 reusing the function a local edit uses, so `sweep_orphan_images` cannot
 delete them. The exception is a conflict: an image whose message in front
-was never uploaded from this device (it was created after the
-conversation's upload watermark, `conversations.synced_at`, which is read
-before the pull replaces the copy) is kept where it is, because the
-account's newer copy did not drop that turn, it never had it. A local
+was never uploaded from this device is kept where it is, because the
+account's newer copy did not drop that turn, it never had it. Whether a row
+left this device is a mark the database keeps (`messages.uploaded`), not a
+clock comparison: `mark_synced` sets it for the rows an accepted upload
+carried, a pull sets it for the rows it writes, and rows older than the
+column count as not uploaded (the safe direction: a file that might exist
+only here is never destroyed). `created_at` comes from another device's
+clock, so it never decides this. A local
 child report survives when its originating prompt and replies through
 the parent reply still match in order, even if the report arrived later.
 NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
@@ -264,20 +272,34 @@ A draft captures that value when opened. The edit transaction checks
 it before removing any rows. Attachment updates reserve the SQLite write
 before reading the attachment list so they cannot restore a removed file.
 
-A deletion reported by the account is not a local deletion. The core
-deletes the rows, cleans up as a user deletion does (a running turn stops,
-"allow in this chat" ends) and emits `memory://deleted` with the local id
-(`memory::DELETED_EVENT`). The renderer never infers a deletion from the
+A deletion reported by the account is not a local deletion. One sync
+deletes the rows of every conversation that went, cleans up as a user
+deletion does (a running turn or image stops, "allow in this chat" ends)
+and emits one `memory://deleted` per sync (`memory::DELETED_EVENT`) with
+every local id, its title and the profile they belong to. The renderer
+ignores an event for another profile, and never infers a deletion from the
 conversation list (another reply can refresh that list during the same
 sync): it acts on those events only, after the turn writing in that
 conversation ends. It keeps what was never sent: the draft's text and
 files keep their key with no conversation, and queued messages (with their
 files) are appended to it, so they show under Recents as an unsaved chat
-and are never sent by themselves. A notice with `role="status"` says so.
-Focus returns to the composer only when the deleted conversation was open.
-`write_remote_conversation` returns `None` when it wrote nothing (a reply
-started after the caller read the copy): that conversation is `deferred`
-and the pull position does not move past it.
+and are never sent by themselves. Files past the tray limit of 10 open
+another unsaved draft, in order, instead of being discarded. A notice with
+`role="status"` says so, once per sync: one open chat keeps today's
+wording, one closed conversation is named by its title (cut when long), and
+several say how many; the "your unsent text is in a new chat" sentence
+turns plural and wins over the plain one. Focus returns to the composer
+only when the deleted conversation was open. A send or an image request
+that fails because the conversation is gone (the command answers
+`conversation_gone`) moves its text and files into that same unsaved draft.
+`write_remote_conversation` returns `None` when it wrote nothing (a reply,
+an image or a child is running now for that local conversation): that
+conversation is `deferred` and the pull position does not move past it. A
+refused upload of a conversation a turn kept is not marked synced either:
+the upload and the deletion retry after the turn ends. A reply left
+`in_progress` by quitting or signing out is closed like Stop does when the
+account's database opens next (never one a turn is running for), so it
+neither blocks the pull nor the deletion.
 
 The desktop limits encoded history responses to 64 MiB for NaN and
 512 MiB for Enterprise. It checks the declared length and each chunk
