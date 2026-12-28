@@ -30,6 +30,7 @@ beforeEach(() => {
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [{ id: "g1", profile_id: "nan", scope: "folder", canonical_path: "/work" }],
+    permissions_get_level: () => "automatic",
     tts_stop: () => undefined,
     video_list: () => [],
   });
@@ -46,6 +47,8 @@ it("opens a migrated project conversation without manual linking controls", asyn
     fireEvent.click(await screen.findByRole("button", { name: "Lanzamiento" }));
     const page = within(screen.getByRole("region", { name: "Proyectos" }));
     expect(page.queryByRole("button", { name: /Vincular/ })).toBeNull();
+    expect(page.getByRole("button", { name: /inteligencia/i }).textContent).toContain("Inteligencia");
+    expect(await page.findByRole("button", { name: /Automático/ })).toBeTruthy();
     fireEvent.click(await page.findByRole("button", { name: "Marketing" }));
     const back = await screen.findByRole("button", { name: "Proyecto · Lanzamiento" });
     expect(screen.queryByRole("button", { name: "Añadir a proyecto" })).toBeNull();

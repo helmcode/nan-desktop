@@ -155,6 +155,7 @@ import {
   type Skill,
   type DistilledDraft,
 } from "./skills/skills";
+import { useHomeStrings } from "./projects/homeStrings";
 import { useResourceFocus } from "./projects/useResourceFocus";
 import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
@@ -868,6 +869,7 @@ function ChatShell({
   const [projectPage, setProjectPage] = useState<string>();
   const [view, showView] = useState<AppView>("chat");
   const returnFocus = useResourceFocus(view);
+  const homeStrings = useHomeStrings();
   const pluginsGuard = useContext(LeaveGuardContext);
   /** Show `next` and run `then`, once the user agrees to leave what is on screen. */
   const setView = useCallback(
@@ -3749,7 +3751,7 @@ function ChatShell({
           }}
           onBindFolder={projectSpace.bind}
           onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
-          home={{ ...projectHome, options: <><IntelligencePicker models={models} value={model} onChange={setModel} />
+          home={{ ...projectHome, options: <><IntelligencePicker prefix={homeStrings.intelligence} models={models} value={model} onChange={setModel} />
             <LevelChip permission={permission} /></> }} refresh={refreshConversations}
           onOpenPlugins={() => openPlugins()} onUseSkill={startChatWith}
           onClose={() => setView("chat")}
