@@ -466,9 +466,15 @@ export default function PreviewPane({
             {target.kind === "file" && <FileProjectButton path={target.ref} />}
             {isVideo && <ProjectButton kind="video" id={target.ref} iconOnly />}
             {isVideo && onOpenVideo && (
-              <button type="button" className="btn btn-secondary btn-sm preview-edit" onClick={() => onOpenVideo(target.ref)}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm preview-edit"
+                aria-label={t.video.edit}
+                title={t.video.edit}
+                onClick={() => onOpenVideo(target.ref)}
+              >
                 <IconPencil size={14} />
-                {t.video.edit}
+                <span className="preview-edit-video-label">{t.video.edit}</span>
               </button>
             )}
             {editable && (

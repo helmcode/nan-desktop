@@ -18,6 +18,7 @@
 .titlebar-overlay {
   --titlebar-controls: 0px;
   --titlebar-toggle-left: 78px;
+  --titlebar-toggle-bottom: 42px; /* top: 10px plus the 32px button */
   --titlebar-strip-start: 124px;
   --titlebar-scroll-strip: 0px;
 }
@@ -122,17 +123,48 @@
   border-right: 0;
 }
 
-/* Room for the strip's left controls at the main column's left, in every top
-   bar of the main column (a new view must add its bar here and in
-   titlebar.test.ts). */
+/* Room for the strip's left controls at the main column's left, in the bars
+   that start at the window's top edge on every overlay platform. A new view
+   must add its bar here and in titlebar.test.ts. */
 .titlebar-overlay .shell.sidebar-collapsed .chat-header,
-.titlebar-overlay .shell.sidebar-collapsed .surface-header,
-.titlebar-overlay .shell.sidebar-collapsed .video-editor-head,
-.titlebar-overlay .shell.sidebar-collapsed .gallery > header,
-.titlebar-overlay .shell.sidebar-collapsed .projects > button,
-.titlebar-overlay .shell.sidebar-collapsed .projects .projects-body,
-.titlebar-overlay .shell.sidebar-collapsed .settings-header {
+.titlebar-overlay .shell.sidebar-collapsed .video-editor-head {
   padding-left: var(--titlebar-strip-start);
+}
+
+/* Windows and Linux: the other bars of views that start at the top edge and
+   are not behind the 52px band. Gallery, Projects and Settings start below
+   it, so they need no room here. */
+.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .surface-header,
+.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .surface-header,
+.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .banner,
+.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .banner,
+.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .surface-fallback,
+.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .surface-fallback,
+.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .chat-fallback,
+.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .chat-fallback {
+  padding-left: var(--titlebar-strip-start);
+}
+
+/* macOS: Gallery, Projects and Settings have no band, so at narrow widths
+   their own padding puts the content under the toggle. These rules add only
+   the missing room, derived from the layout itself, so wide windows keep
+   their normal position. Gallery's padding grows with the window; below the
+   toggle's bottom edge the max() clears it. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .gallery {
+  padding-top: max(clamp(20px, 4vw, 56px), var(--titlebar-toggle-bottom));
+}
+
+/* Settings' header and body share the same left padding, so the whole column
+   moves together and stays in line. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-header,
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-body {
+  padding-left: max(1.5rem, calc(var(--titlebar-strip-start) - max(0px, (100% - 44rem) / 2)));
+}
+
+/* Projects' body holds its header row and its content: one padding moves
+   both together. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .projects-body {
+  padding-left: max(0px, calc(var(--titlebar-strip-start) - clamp(20px, 4vw, 56px) - max(0px, (100% - 900px) / 2)));
 }
 
 /* Expanded preview hides the sidebar (and with it the toggle): only macOS
@@ -328,6 +360,13 @@ html:has(.video-player.fullscreen) .window-controls {
   .titlebar-windows .preview-title,
   .titlebar-linux .preview-title {
     min-width: 0;
+  }
+
+  /* A video's "Edit video" keeps only its icon (its accessible name and
+     title stay), so the action row does not grow a third row. */
+  .titlebar-windows .preview-edit-video-label,
+  .titlebar-linux .preview-edit-video-label {
+    display: none;
   }
 
   .titlebar-windows .preview-head-tools,

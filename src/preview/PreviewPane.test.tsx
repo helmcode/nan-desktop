@@ -236,6 +236,24 @@ describe("PreviewPane: generated image actions", () => {
   });
 });
 
+it("keeps the video editor's name and title when a narrow pane hides its label", () => {
+  resetTauri({ video_preview: () => new Promise(() => {}) });
+  render(
+    <I18nProvider initial="en">
+      <ProjectProvider profileId="nan" realm="ana">
+        <PreviewPane target={{ kind: "video", ref: "ab".repeat(16) }} profileId="nan"
+          onClose={() => {}} onOpenLink={() => {}} onOpenVideo={() => {}} />
+      </ProjectProvider>
+    </I18nProvider>,
+  );
+  const edit = screen.getByRole("button", { name: "Edit video" });
+  // The narrow pane hides only the visible label (titlebar.css); the button
+  // keeps its name for assistive technology and its tooltip.
+  expect(edit.getAttribute("title")).toBe("Edit video");
+  expect(edit.querySelector(".preview-edit-video-label")?.textContent).toBe("Edit video");
+  expect(edit.querySelector("svg")).toBeTruthy();
+});
+
 it("offers Add to project for a valid video directly from the preview", () => {
   resetTauri({ video_preview: () => new Promise(() => {}) });
   render(

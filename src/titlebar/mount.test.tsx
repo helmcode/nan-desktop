@@ -6,6 +6,7 @@
 // the window still has no native title, so its only close button must stay.
 // They speak the language stored before the app mounts and follow a change.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { startApp } from "../ErrorBoundary";
@@ -150,6 +151,18 @@ describe("window controls outside the app tree", () => {
     mount();
     expect(controls().closest("#root")).toBeNull();
     expect(document.querySelectorAll(".window-controls")).toHaveLength(1);
+  });
+
+  it("is installed before the app starts, never inside startApp", () => {
+    const main = readFileSync("src/main.tsx", "utf8").replaceAll("\r\n", "\n");
+    const call = /^mountWindowControls\(\);\s*$/m.exec(main);
+    expect(call).toBeTruthy();
+    const start = main.indexOf("startApp(");
+    expect(start).toBeGreaterThan(-1);
+    // Removed, indented inside a callback, or moved after startApp: the only
+    // close button of a window with no native title would go with it.
+    expect(call?.index ?? Infinity).toBeLessThan(start);
+    expect(main.slice(start)).not.toContain("mountWindowControls");
   });
 
   it("draws nothing on macOS", () => {

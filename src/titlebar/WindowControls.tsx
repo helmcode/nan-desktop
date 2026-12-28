@@ -71,6 +71,7 @@ export function WindowControls({
         className="window-control"
         aria-label={t.titlebar.minimize}
         title={t.titlebar.minimize}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => void commands.minimize()}
       >
         <IconMinus size={GLYPH} />
@@ -80,6 +81,7 @@ export function WindowControls({
         className="window-control window-control-maximize"
         aria-label={maximizeLabel}
         title={maximizeLabel}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => void commands.toggleMaximize()}
       >
         {maximized ? <IconWindowRestore size={GLYPH} /> : <IconWindowMaximize size={GLYPH} />}
@@ -89,6 +91,7 @@ export function WindowControls({
         className="window-control window-control-close"
         aria-label={t.titlebar.close}
         title={t.titlebar.close}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => void commands.close()}
       >
         <IconX size={GLYPH} />

@@ -3,7 +3,7 @@
 // the maximize button following the window's state (also when it changes
 // from outside), and close going through the window's close path.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { I18nProvider, type Locale } from "../i18n";
 import { WindowControls } from "./WindowControls";
@@ -60,6 +60,23 @@ describe("window controls", () => {
       expect(button.getAttribute("type")).toBe("button");
       expect(button.hasAttribute("aria-label")).toBe(true);
     }
+  });
+
+  it("keeps the focus where it was when a button is pressed", async () => {
+    const { commands } = fakeCommands();
+    mount("windows", commands);
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+
+    for (const button of await screen.findAllByRole("button")) {
+      // The press must not take the focus: typing keeps going to the field,
+      // and the space bar cannot press the button a second time.
+      expect(fireEvent.mouseDown(button), button.getAttribute("aria-label") ?? "").toBe(false);
+      expect(document.activeElement).toBe(field);
+    }
+    // Tab still reaches them: they stay ordinary buttons.
+    for (const button of screen.getAllByRole("button")) expect(button.hasAttribute("tabindex")).toBe(false);
   });
 
   it("minimizes, toggles maximize and closes through the window commands", async () => {

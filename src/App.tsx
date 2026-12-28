@@ -3456,7 +3456,7 @@ function ChatShell({
           resetKey={previewKey}
           fallback={
             <div className="chat-area">
-              <section className="chat-main">
+              <section className="chat-main chat-fallback">
                 <p className="inline-error" role="alert">
                   {t.preview.shellCrashed}
                 </p>

@@ -187,21 +187,55 @@ describe("window buttons (Windows, Linux)", () => {
     );
   });
 
-  it("keeps every top bar of the main column clear of the collapsed-sidebar toggle", () => {
-    // A new view of the main column must add its top bar here (and to the
-    // rule in titlebar.css), or the toggle covers its first control.
-    const bars = [
-      ".chat-header",
-      ".surface-header",
-      ".video-editor-head",
-      ".gallery > header",
-      ".projects > button",
-      ".projects .projects-body",
-      ".settings-header",
-    ];
-    const align = rules.find((r) => r.body.includes("padding-left: var(--titlebar-strip-start);"));
-    expect(align).toBeTruthy();
-    for (const bar of bars) expect(align?.selector, bar).toContain(bar);
+  it("keeps only the bars that reach the strip clear of its left controls", () => {
+    // A new top bar of the main column must be added here (and to the rule
+    // in titlebar.css), or the toggle covers its first control. Gallery,
+    // Projects and Settings start below the 52px band on Windows and Linux;
+    // on macOS only the part that reaches the toggle gets room.
+    const aligned = "padding-left: var(--titlebar-strip-start);";
+    const shared = rules.find(
+      (r) => r.body.includes(aligned) && !/titlebar-(windows|linux|macos)/.test(r.selector),
+    );
+    expect(shared).toBeTruthy();
+    for (const bar of [".chat-header", ".video-editor-head"]) {
+      expect(shared?.selector, bar).toContain(bar);
+    }
+
+    const windows = rules.find((r) => r.body.includes(aligned) && r.selector.includes(".titlebar-windows"));
+    const linux = rules.find((r) => r.body.includes(aligned) && r.selector.includes(".titlebar-linux"));
+    expect(windows).toBeTruthy();
+    expect(linux).toBeTruthy();
+    for (const bar of [".surface-header", ".banner", ".surface-fallback", ".chat-fallback"]) {
+      expect(windows?.selector, bar).toContain(bar);
+      expect(linux?.selector, bar).toContain(bar);
+    }
+    // None of these views reaches the strip: they start below the band.
+    for (const bar of [".gallery", ".projects", ".settings", ".projects > button"]) {
+      expect(shared?.selector, bar).not.toContain(bar);
+      expect(windows?.selector, bar).not.toContain(bar);
+      expect(linux?.selector, bar).not.toContain(bar);
+    }
+  });
+
+  it("moves only the macOS views that reach the toggle, from the layout itself", () => {
+    // Gallery's padding grows with the window: below the toggle's bottom edge
+    // the max() adds the missing room and never shifts it at wide widths.
+    expect(rule(".titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .gallery")).toMatch(
+      /padding-top: max\(clamp\(20px, 4vw, 56px\), var\(--titlebar-toggle-bottom\)\);/,
+    );
+    // Settings' header and body share the same left padding, so the whole
+    // column moves together.
+    for (const part of [".settings-header", ".settings-body"]) {
+      expect(rule(`.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed ${part}`)).toMatch(
+        /padding-left: max\(1\.5rem, calc\(var\(--titlebar-strip-start\) - max\(0px, \(100% - 44rem\) \/ 2\)\)\);/,
+      );
+    }
+    // Projects' body holds the header row and the content: one padding moves
+    // them together.
+    expect(rule(".titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .projects-body")).toMatch(
+      /padding-left: max\(0px, calc\(var\(--titlebar-strip-start\) - clamp\(20px, 4vw, 56px\) - max\(0px, \(100% - 900px\) \/ 2\)\)\);/,
+    );
+    expect(rule(".titlebar-overlay")).toMatch(/--titlebar-toggle-bottom: 42px;/);
   });
 
   it("reserves an opaque band above the views that scroll from the top edge, never on macOS", () => {
@@ -254,6 +288,12 @@ describe("window buttons (Windows, Linux)", () => {
     expect(placement(".preview-end-actions")).toMatch(/grid-row: 2;/);
     expect(placement(".preview-head-tools")).toMatch(/grid-row: 2;/);
     expect(inner.find((r) => r.selector.includes(".preview-header"))?.body).toMatch(/display: grid;[^]*padding-right: 0\.6rem;/);
+    // A video's "Edit video" keeps only its icon, so the action row is the
+    // second and last one; its name and title stay on the button.
+    const label = inner.find((r) => r.selector.includes(".preview-edit-video-label"));
+    expect(label?.selector).toContain(".titlebar-windows");
+    expect(label?.selector).toContain(".titlebar-linux");
+    expect(label?.body).toContain("display: none;");
   });
 
   it("are round on Linux, in both themes", () => {
