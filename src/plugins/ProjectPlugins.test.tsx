@@ -30,9 +30,7 @@ function show(core: Partial<FakeCore>, project = "web") {
         realm="ana"
         profileId="nan"
         chats={[]}
-        activeChat={null}
         initialProjectId={project}
-        onVideo={vi.fn()}
         onChat={vi.fn()}
         onClose={vi.fn()}
         onOpenPlugins={onOpenPlugins}
@@ -40,6 +38,7 @@ function show(core: Partial<FakeCore>, project = "web") {
       />
     </I18nProvider>,
   );
+  click("Plugins del proyecto");
   return { fake, onOpenPlugins };
 }
 

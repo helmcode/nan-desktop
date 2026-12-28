@@ -2,7 +2,9 @@ import { useRef, useState } from "react";
 import { ProjectProvider, useProjectLibrary } from "./ProjectProvider";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { Dialog } from "../plugins/Dialog";
+import { useOnScreen } from "../plugins/useOnScreen";
+import { usePlugins } from "../plugins/usePlugins";
+import { works } from "../plugins/types";
 import { History } from "./History";
 import { ProjectHome, type Home, type Resource } from "./ProjectHome";
 import { useHomeStrings } from "./homeStrings";
@@ -70,6 +72,9 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   const { projects, save, key } = useProjectLibrary()!;
   const [id, setId] = useState<string | null>(initialProjectId ?? null);
   const project = projects?.find(p => p.id === id);
+  useOnScreen(project ?? null);
+  const library = usePlugins(project ? [project] : []);
+  const count = library.value?.projects.find(p => p.project === id)?.plugins.filter(works).length ?? 0;
   const [action, setAction] = useState<"name" | "delete" | Resource | null>(initialProjectId === "" ? "name" : null);
   const available = folders.filter(folder => folder.profile_id === profileId && folder.scope === "folder");
   const workingFolder = available.find(folder => folder.id === project?.folderGrantId);
@@ -204,7 +209,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
         {existing.missing && <div role="alert">{s.unavailableFolder}
           <button className="btn btn-ghost" onClick={existing.retry}>{t.app.tryAgain}</button>
         </div>}
-        <ProjectHome project={project} home={home} path={existing.missing ? undefined : workingFolder?.canonical_path}
+        <ProjectHome pluginCount={count} project={project} home={home} path={existing.missing ? undefined : workingFolder?.canonical_path}
           open={key => { if (key === "files") selection.reset(); setAction(key === "folder" ? "name" : key); }}
           rename={() => setAction("name")} create={() => { show(""); setAction("name"); }}
           remove={() => setAction("delete")}>
@@ -235,10 +240,8 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
             </div>
           </form>
         </ProjectDialog>}
-        {action === "plugins" && <Dialog title={h.projectPlugins} busy={false} onClose={cancel}>
-          <ProjectPlugins project={project} projects={projects} created={createdPlugin}
-            onRoute={setPlugin} onOpenAll={onOpenPlugins} />
-        </Dialog>}
+        {action === "plugins" && <ProjectPlugins library={library} close={cancel} project={project} projects={projects} created={createdPlugin}
+            onRoute={setPlugin} onOpenAll={onOpenPlugins} />}
       </>}
     </div>
   </section>;

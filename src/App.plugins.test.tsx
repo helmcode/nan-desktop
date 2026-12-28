@@ -145,3 +145,26 @@ it("tells the core what the servers of the catalog are for, and that no project 
   });
   await waitFor(() => expect(invokedWith("plugins_show_projects")).toEqual([{ request: { projects: [] } }]));
 });
+
+it("stages only project switches and keeps pending plugins blocked", async () => {
+  writeProjects("nan", "ana", PROJECTS);
+  fakeCore({ plugins: [projectPlugin(), projectPlugin({ dir: "review", name: "Review me", approval: "changed" })] },
+    { ...app, projects_resolve_folder: () => "g1" });
+  show();
+  await openProject("Web");
+  const rail = within(screen.getByLabelText("Recursos del proyecto"));
+  expect(await rail.findByText("1 plugin")).toBeTruthy();
+  const open = () => fireEvent.click(rail.getByRole("button", { name: "Plugins del proyecto" }));
+  open();
+  fireEvent.click(await screen.findByRole("switch", { name: /Issues/ }));
+  expect(screen.queryByRole("switch", { name: /Review me/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Revisar.*Review me/ })).toBeTruthy();
+  click("Cancelar");
+  expect(invokedWith("plugins_set_enabled")).toEqual([]);
+  open();
+  fireEvent.click(await screen.findByRole("switch", { name: /Issues/ }));
+  click("Guardar");
+  await waitFor(() => expect(invokedWith("plugins_set_enabled")).toEqual([
+    { request: { owner: { scope: "project", project: "web", dir: "issues" }, enabled: false } },
+  ]));
+});
