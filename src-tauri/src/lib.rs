@@ -520,6 +520,7 @@ pub fn run() {
             projects::projects_bind_folder,
             projects::folders::projects_pick_folder,
             projects::folders::projects_prepare_folder,
+            projects::folders::projects_release_folder,
             projects::projects_resolve_folder,
             tools::tools_grant_revoke,
             tools::tools_approval_respond,

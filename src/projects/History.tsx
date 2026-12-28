@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ConversationView } from "../types";
+import { useEscape } from "../escapeLayers";
 import { useI18n } from "../i18n";
 import { IconPencil } from "../icons";
 import { renameChat } from "./api";
@@ -22,6 +23,7 @@ export function History({ chats, open, refresh }: {
   const [query, search] = useState("");
   const [edit, setEdit] = useState<number>();
   const [failed, fail] = useState(false);
+  useEscape(edit !== undefined, e => { e.preventDefault(); setEdit(undefined); });
   if (!chats.length) return <div className="home-empty">
     <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
       <path d="M5 17a9 9 0 1 1 7 4H3z" />

@@ -1,4 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { GrantView } from "../types";
+import { listen } from "@tauri-apps/api/event";
+import type { Project } from "./store";
 
 export function createChat(profileId: string) {
   return invoke<number>("conversation_create", { profileId });
@@ -16,7 +19,6 @@ export function renameChat(conversationId: number, title: string) {
   return invoke<string>("conversation_rename", { conversationId, title });
 }
 
-import type { GrantView } from "../types";
 export type Pick = { token: string; path: string };
 
 export function pickFolder(profileId: string) {
@@ -26,8 +28,6 @@ export function prepareFolder(profileId: string, title: string, token?: string) 
   return invoke<GrantView>("projects_prepare_folder", { profileId, title, token });
 }
 
-import { listen } from "@tauri-apps/api/event";
-import type { Project } from "./store";
 export type ProjectFile = { name: string; size: number; token?: string };
 
 export const pickFiles = (profileId: string) => invoke<ProjectFile[]>("projects_pick_files", { profileId });
@@ -45,4 +45,10 @@ export function targetDrops(target: { id: string; profile: string; composer?: nu
 
 export function listenFiles(handle: (id: string, files: ProjectFile[] | null) => void) {
   return listen<[string, ProjectFile[] | null]>("projects://files", event => handle(...event.payload));
+}
+
+export async function releaseFolder(profileId: string, grantId: string | null) {
+  if (grantId?.startsWith("project-folder-")) {
+    await invoke("projects_release_folder", { profileId, grantId });
+  }
 }

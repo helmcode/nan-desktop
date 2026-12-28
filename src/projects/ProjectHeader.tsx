@@ -1,3 +1,7 @@
+import { useExistingFolder } from "./useExistingFolder";
+import { useProjectLibrary } from "./ProjectProvider";
+import { releaseFolder } from "./api";
+import type { Resource } from "./ProjectHome";
 import { IconArrowLeft, IconPanel } from "../icons";
 import type { ConversationView } from "../types";
 import { Dialog } from "../plugins/Dialog";
@@ -5,12 +9,25 @@ import { useProjectStrings } from "./strings";
 import { useHomeStrings } from "./homeStrings";
 import type { useProjectWorkspace } from "./useProjectWorkspace";
 
-export function ProjectHeader({ space, chat, back }: {
-  space: ReturnType<typeof useProjectWorkspace>; chat?: ConversationView; back: (id: string) => void;
+export function ProjectHeader({ refresh, open, space, chat, back }: {
+  refresh: () => Promise<void>;
+  open: (key: Resource) => void; space: ReturnType<typeof useProjectWorkspace>; chat?: ConversationView; back: (id: string) => void;
 }) {
   const s = useProjectStrings();
   const h = useHomeStrings();
   const project = space.project;
+  const library = useProjectLibrary();
+  const legacy = useExistingFolder(space.profile, project?.folderGrantId ? undefined : project, async grant => {
+    if (!project || !library?.projects) return;
+    try {
+      await space.bind(project.id, grant);
+      if (!library.save(library.projects.map(row => row.id === project.id ? { ...row, folderGrantId: grant } : row))) {
+        await space.bind(project.id, null);
+        throw Error("save failed");
+      }
+      await refresh();
+    } finally { await releaseFolder(space.profile, grant); }
+  }, library?.key ?? "");
   if (!project) return space.ambiguous.length && chat ? <Dialog title={h.choose} busy={false}
     onClose={() => back(space.ambiguous[0].id)}>
     {space.ambiguous.map(row => <button className="btn" key={row.id}
@@ -21,6 +38,13 @@ export function ProjectHeader({ space, chat, back }: {
       <IconArrowLeft size={15} />{project.title}
     </button>
     <strong>{chat?.title}</strong>
-    <button className="icon-btn" aria-label={h.resources} onClick={() => back(project.id)}><IconPanel size={16} /></button>
+    {(legacy.missing || space.unavailable) && <button className="btn btn-ghost" onClick={() => open("folder")}>
+      {s.unavailableFolder}
+    </button>}
+    <details className="home-menu">
+      <summary aria-label={h.resources}><IconPanel size={16} /></summary>
+      <div>{(["instructions", "files", "plugins", "folder"] as const).map(key =>
+        <button key={key} onClick={() => open(key)}>{h[key]}</button>)}</div>
+    </details>
   </div>;
 }

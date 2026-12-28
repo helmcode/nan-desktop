@@ -59,6 +59,21 @@ export function readProjects(profileId: string, realm: string): Project[] | null
   }
 }
 
+// Check quota before a native copy without exposing unfinished metadata on restart.
+// Only reserve the growth. A retry replaces a reservation interrupted by a crash.
+export function reserveGrowth(profileId: string, realm: string, projects: Project[]) {
+  try {
+    if (!projects.every(validProject)) return null;
+    const target = key(profileId, realm, 2);
+    const reservation = target + ":copy";
+    const growth = JSON.stringify(projects).length - (localStorage.getItem(target)?.length ?? 0);
+    const padding = " ".repeat(Math.max(1, growth));
+    localStorage.setItem(reservation, padding);
+    if (localStorage.getItem(reservation) !== padding) return null;
+    return () => localStorage.removeItem(reservation);
+  } catch { return null; }
+}
+
 export function writeProjects(profileId: string, realm: string, projects: Project[]): boolean {
   try {
     if (!projects.every(validProject)) return false;
@@ -69,4 +84,31 @@ export function writeProjects(profileId: string, realm: string, projects: Projec
   } catch {
     return false;
   }
+}
+
+// Apply only the fields this editor changed. A chat may have been created
+// or a different project edited while the native picker was open.
+export function mergeChanges(base: Project[], next: Project[], current: Project[]): Project[] | null {
+  const result = current.slice();
+  for (const before of base) {
+    const after = next.find(row => row.id === before.id);
+    if (after === before) continue;
+    const i = result.findIndex(row => row.id === before.id);
+    if (i < 0) return null;
+    if (!after) { result.splice(i, 1); continue; }
+    const updated = { ...result[i] };
+    for (const field of Object.keys({ ...before, ...after }) as (keyof Project)[]) {
+      if (JSON.stringify(before[field]) === JSON.stringify(after[field])) continue;
+      if (JSON.stringify(before[field]) !== JSON.stringify(result[i][field])) return null;
+      Object.assign(updated, { [field]: after[field] });
+    }
+    if (hasProjectTitle(result, updated.title, updated.id)) return null;
+    result[i] = updated;
+  }
+  for (const row of next) {
+    if (base.some(b => b.id === row.id)) continue;
+    if (result.some(r => r.id === row.id) || hasProjectTitle(result, row.title)) return null;
+    result.unshift(row);
+  }
+  return result;
 }

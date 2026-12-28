@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import App from "./App";
 import { I18nProvider } from "./i18n";
 import { readProjects, writeProjects } from "./projects/store";
@@ -9,14 +9,20 @@ import { resetTauri, invokedWith } from "./test/tauriMock";
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).eventModule());
 
+const create = vi.fn<() => Promise<number>>();
+let pick = 0;
 beforeEach(() => {
+  pick = 0;
+  create.mockReset().mockResolvedValue(10);
   localStorage.clear();
   resetTauri({
     profiles_load: () => ({
       profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: null }],
       active_profile: "nan", active_user: { email: "ana@example.com", realm: "ana" },
     }),
-    conversation_create: () => 10,
+    conversation_create: create,
+    attachments_pick: () => ({ staged: [{ id: "img-" + ++pick, kind: "image", name: pick + ".png",
+      size: 12, preview_path: "/image" + pick + ".png" }], rejected: [] }),
     chat_send: () => undefined,
     conversation_list: () => [{ id: 8, title: "Marketing", last_message: null, updated_at: "" }],
     projects_resolve_folder: () => "g1",
@@ -105,4 +111,51 @@ it("creates one chat on submit, with the project scope and without sharing draft
   }));
   expect(invokedWith("conversation_create")).toHaveLength(1);
   expect(readProjects("nan", "ana")?.[0].conversationIds).toEqual([10]);
+  const plus = document.querySelector(".composer-box .composer-add-btn");
+  expect(plus).toBeTruthy();
+  fireEvent.click(plus!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Archivos del proyecto" }));
+  expect(await screen.findByRole("dialog", { name: "Archivos del proyecto" })).toBeTruthy();
+  await click("Cancelar");
+  expect(await screen.findByRole("button", { name: "Proyecto · Work A" })).toBeTruthy();
+  expect(document.activeElement).toBe(document.querySelector(".composer-box .composer-add-btn"));
+});
+
+it("can cancel creation and immediately open it again", async () => {
+  render(<I18nProvider initial="es"><App /></I18nProvider>);
+  for (let n = 0; n < 2; n++) {
+    fireEvent.click(await screen.findByRole("button", { name: "Nuevo proyecto" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+});
+
+it("never takes a different project's message attachments during slow chat creation", async () => {
+  let resume = (_id: number) => {};
+  create.mockReturnValueOnce(new Promise<number>(resolve => { resume = resolve; }));
+  writeProjects("nan", "ana", ["A","B"].map(id => ({
+    id, title: "Work " + id, conversationIds: [], folderGrantId: "g1",
+  })));
+  render(<I18nProvider initial="es"><App /></I18nProvider>);
+  const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  const attach = async (n: number) => {
+    fireEvent.click(screen.getByLabelText("Adjuntar o usar un plugin"));
+    await click("Adjuntar a este mensaje");
+    await waitFor(() => expect(invokedWith("attachments_pick")).toHaveLength(n));
+  };
+  await click("Work A");
+  await attach(1);
+  fireEvent.keyDown(screen.getByPlaceholderText("¿En qué podemos trabajar?"), { key: "Enter" });
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  await click("Work B");
+  await attach(2);
+  await act(async () => resume(10));
+  expect(invokedWith("chat_send")).toHaveLength(0);
+  await click("Work A");
+  fireEvent.keyDown(screen.getByPlaceholderText("¿En qué podemos trabajar?"), { key: "Enter" });
+  await waitFor(() => expect(invokedWith("chat_send")[0]).toMatchObject({
+    attachments: [{ id: "img-1" }], projectScope: { project_id: "A" },
+  }));
+  expect(create).toHaveBeenCalledOnce();
 });

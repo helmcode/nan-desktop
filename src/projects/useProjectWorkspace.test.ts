@@ -123,3 +123,27 @@ it.each([null, "other"])("ignores an unconfirmed stored binding when the backend
   expect(result.current.manual(["g1"])).toEqual(["g1"]);
   expect(result.current.folders(["manual"])).toEqual(["manual"]);
 });
+
+it("preserves the original draft and reuses the created chat when navigation interrupts creation", async () => {
+  const { result } = community();
+  const finish = delayCreation();
+  const pending = result.current.start(project, select, () => false);
+  finish();
+  await act(() => pending);
+  expect(select).not.toHaveBeenCalled();
+  await act(() => result.current.start(project, select));
+  expect(api.createChat).toHaveBeenCalledTimes(1);
+  expect(select).toHaveBeenCalledWith(9);
+});
+
+it("keeps the most recent project of a shared chat when an older save finishes", async () => {
+  const second = { ...project, id: "q", title: "Other" };
+  const rows = [project, second];
+  writeProjects("nan", "test", rows);
+  const {result} = community();
+  act(() => result.current.open(8, project));
+  const finished = result.current.changed;
+  act(() => result.current.open(8, second));
+  act(() => finished(rows, rows));
+  await waitFor(() => expect(result.current.project?.id).toBe("q"));
+});

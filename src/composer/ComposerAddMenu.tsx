@@ -7,7 +7,8 @@
 import { useCallback, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconBolt, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
+import { useHomeStrings } from "../projects/homeStrings";
+import { IconFile, IconPlug, IconBolt, IconImage, IconPaperclip, IconPlus, IconX } from "../icons";
 import { useOutsideClose } from "../intelligence/useOutsideClose";
 import { PluginsSubmenu, type PluginsMenu } from "../plugins/PluginsSubmenu";
 import { usePluginStrings } from "../plugins/strings";
@@ -19,6 +20,7 @@ export function ComposerAddMenu({
   disabled,
   uploadOnly,
   onUpload,
+  projectResource,
   onSavePlugin,
   onToggleImage,
 }: {
@@ -30,12 +32,14 @@ export function ComposerAddMenu({
   /** A reply is streaming: files can still join the next message, nothing else. */
   uploadOnly: boolean;
   onUpload: () => void;
+  projectResource?: (key: "plugins" | "files") => void;
   /** Saves the chat as a plugin; absent while the chat has nothing to save. */
   onSavePlugin?: () => void;
   onToggleImage: () => void;
 }) {
   const t = useT();
   const s = t.composerAdd;
+  const h = useHomeStrings();
   const savePlugin = usePluginStrings().chat.save;
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -105,8 +109,16 @@ export function ComposerAddMenu({
             disabled={imageMode}
           >
             <IconPaperclip size={18} />
-            <span>{s.upload}</span>
+            <span>{projectResource ? h.attach : s.upload}</span>
           </button>
+          {projectResource && <>
+            <button type="button" className="composer-add-item" role="menuitem" onClick={choose(() => projectResource("files"))}>
+              <IconFile size={18} />{h.projectFiles}
+            </button>
+            <button type="button" className="composer-add-item" role="menuitem" onClick={choose(() => projectResource("plugins"))}>
+              <IconPlug size={18} />{h.projectPlugins}
+            </button>
+          </>}
           <PluginsSubmenu
             {...plugins}
             disabled={imageMode || uploadOnly}

@@ -516,9 +516,14 @@ pub fn effective_store(
     let (Some(conversation_id), Some(selected)) =
         (conversation_id, state.conversation_scope(conversation_id))
     else {
-        return Ok(store.clone());
+        let mut legacy = store.clone();
+        legacy
+            .grants
+            .retain(|grant| !grant.id.starts_with("project-folder-"));
+        return Ok(legacy);
     };
     let mut scoped = store.scoped_to(profile_id, &selected);
+    scoped.grants.retain(crate::projects::org::selected);
     if scoped.grants_for(profile_id).is_empty()
         || state
             .archive_chats
@@ -1439,7 +1444,7 @@ fn execute_proposal_with(
     let grant = store
         .grants
         .iter()
-        .find(|grant| grant.id == grant_id)
+        .find(|grant| grant.id == grant_id && crate::projects::org::visible(dir, grant))
         .ok_or_else(|| {
             Rejection::new(
                 "no_grant",
@@ -2469,13 +2474,23 @@ pub async fn tools_grant_computer_wide(
 pub fn tools_grant_list(app: AppHandle) -> Result<Vec<grants::Grant>, String> {
     let dir = data_dir(&app)?;
     let store = grants::load_or_seed(&dir)?;
-    Ok(store.grants)
+    Ok(store
+        .grants
+        .into_iter()
+        .filter(|g| crate::projects::org::visible(&dir, g))
+        .collect())
 }
 
 #[tauri::command]
 pub fn tools_grant_revoke(app: AppHandle, grant_id: String) -> Result<bool, String> {
     let dir = data_dir(&app)?;
     let mut store = grants::load_or_seed(&dir)?;
+    if store
+        .grant_by_id(&grant_id)
+        .is_some_and(|g| !crate::projects::org::visible(&dir, g))
+    {
+        return Ok(false);
+    }
     let removed = store.revoke(&grant_id);
     if removed {
         grants::save(&dir, &store)?;

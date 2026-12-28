@@ -1,14 +1,13 @@
 .projects { container-type:inline-size; }
-.projects-body { max-width:1392px; }
 .project-home header, .home-actions, .home-options, .home-chat, .home-options > button, .projects-heading, .home-resources button, .chat-project {
   display:flex; align-items:center; gap:10px;
 }
 .project-home header, .home-actions { justify-content:space-between; }
-.project-home h1 { font:600 clamp(28px,3.2vw,40px)/1.2 Georgia,serif; }
+.project-home h1 { font:400 clamp(29px,2.7cqw,38px)/1.2 Georgia,serif; letter-spacing:-.65px; margin:0; }
 .project-home > header { margin-bottom:32px; }
 .home-columns {
   display:grid; grid-template-columns:minmax(0,2.24fr) minmax(255px,1fr);
-  column-gap:clamp(36px,6cqw,90px); row-gap:32px;
+  column-gap:clamp(34px,5.15cqw,80px); row-gap:32px;
 }
 .home-resources { grid-column:2; grid-row:1/3; min-width:0; }
 .home-resources button, .home-options > button, .home-chat-link, .home-menu button, .home-menu summary {
@@ -29,7 +28,7 @@
 .home-send:disabled { opacity:.55; cursor:default; }
 .home-options { margin:10px; flex-wrap:wrap; font-size:.88rem; }
 .home-options > button:first-child { margin-right:auto; max-width:45%; }
-.home-empty { text-align:center; margin:60px auto; max-width:340px; line-height:1.45; }
+.home-empty { text-align:center; margin:clamp(42px,8cqw,128px) auto 0; max-width:355px; line-height:1.45; }
 .home-empty svg { color:var(--text-3); }
 .home-history header { flex-wrap:wrap; margin-bottom:12px; }
 .home-history h2 { font-size:1.05rem; }
@@ -68,3 +67,14 @@
 .project-files li { display:flex; align-items:center; gap:10px; min-height:36px; border-bottom:1px solid var(--border); }
 .project-files span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .project-files small { color:var(--text-2); }
+.folder-warning { border-left:3px solid #d59a2c; padding:12px; margin:12px 0; background:var(--surface-2); }
+
+.projects .home-empty p { color:var(--text); }
+
+.chat-project .home-menu { margin-left:auto; }
+.chat-project .home-menu button { max-width:none; }
+.chat-project .home-menu > div { max-width:76vw; }
+.chat-main:has(.chat-project) .composer-bar { display:grid; grid-template-columns:1fr auto; }
+.chat-main:has(.chat-project) .composer-input { grid-column:1/-1; width:100%; }
+.chat-main:has(.chat-project) .composer-tools { grid-column:2; justify-self:end; }
+.chat-main:has(.chat-project) .composer-add { justify-self:start; }

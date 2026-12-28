@@ -155,6 +155,7 @@ import {
   type Skill,
   type DistilledDraft,
 } from "./skills/skills";
+import { useResourceFocus } from "./projects/useResourceFocus";
 import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
@@ -187,6 +188,7 @@ import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { ProjectsSection } from "./projects/ProjectsSection";
+import type { Resource } from "./projects/ProjectHome";
 import { ProjectHeader } from "./projects/ProjectHeader";
 import { useProjectHome } from "./projects/useProjectHome";
 import { Projects } from "./projects/Projects";
@@ -858,18 +860,20 @@ function ChatShell({
   // Privacy fix: per-conversation renderer storage is scoped to the realm.
   const realm = overview.active_user?.realm ?? "";
   const activeProfile: ProfileView | undefined = overview.profiles.find((p) => p.id === overview.active_profile);
-  const workspace = useWorkspace(overview.active_profile);
 
   const gallery = useGalleryStrings();
   const projectStrings = useProjectStrings();
   const plugins = usePluginStrings();
+  const [panel, setPanel] = useState<Resource>();
   const [projectPage, setProjectPage] = useState<string>();
   const [view, showView] = useState<AppView>("chat");
+  const returnFocus = useResourceFocus(view);
   const pluginsGuard = useContext(LeaveGuardContext);
   /** Show `next` and run `then`, once the user agrees to leave what is on screen. */
   const setView = useCallback(
     (next: AppView, then?: () => void): void =>
       pluginsGuard.leave(() => {
+        setPanel(undefined);
         showView(next);
         then?.();
       }),
@@ -1036,6 +1040,9 @@ function ChatShell({
   // The open conversation's folder selection (only folders that exist).
   const projectSpace = useProjectWorkspace(overview.active_profile, realm,
     accessLoading ? undefined : artifactsAccess.orgId, activeConvId, () => setInlineError(projectStrings.saveError));
+  const granted = useWorkspace(overview.active_profile, projectSpace.scope);
+  const workspace = { ...granted, folders: granted.folders.filter(folder =>
+    !folder.id.startsWith("project-folder-") || projectSpace.rows.some(p => p.folderGrantId === folder.id)) };
   const selectedFolders = pruneSelection(projectSpace.folders(selectionFor(selections, activeConvId ?? NEW_CHAT_KEY)), workspace.folders);
   const projectId = projectSpace.project?.id ?? null;
   const grant = projectSpace.project?.folderGrantId;
@@ -2452,7 +2459,7 @@ function ChatShell({
       (item) => item.kind !== "image" || item.status !== "ready" || !item.previewPath || editRoom <= 0,
     );
   useEffect(() => {
-    if (editRoom <= 0 || trayAtEditOpenRef.current.key !== activeKey) return;
+    if (view !== "chat" || editRoom <= 0 || trayAtEditOpenRef.current.key !== activeKey) return;
     const taken = takeTrayImages(editRoom);
     if (taken.length === 0) return;
     for (const item of taken) {
@@ -2463,7 +2470,7 @@ function ChatShell({
     addEditImages(
       taken.map((item) => ({ path: item.previewPath ?? "", label: item.name, messageId: null })),
     );
-  }, [editRoom, activeKey, attach.items, takeTrayImages, addEditImages]);
+  }, [view, editRoom, activeKey, attach.items, takeTrayImages, addEditImages]);
   const startEdit = useCallback(
     (messageId: number | null, path: string, label: string): void => {
       setImageModes((prev) => withoutKey(prev, activeConvRef.current ?? NEW_CHAT_KEY));
@@ -2513,7 +2520,8 @@ function ChatShell({
     const fromTray = queuedFiles === undefined && override === undefined && attach.items.length > 0;
     const files = queuedFiles ?? (fromTray ? attach.items : []);
     const withFiles = files.length > 0;
-    if ((!text && !withFiles) || streamingActive) return false;
+    if ((!text && !withFiles) || streamingActive || projectSpace.ambiguous.length) return false;
+    if (grant && !projectSpace.resolved) return false;
     if (fromTray && (attach.reading || !attach.validate())) return false;
     queueRefusalRef.current = null;
     const attachments = attachmentPayload(files);
@@ -2680,24 +2688,12 @@ function ChatShell({
         void refreshConversations();
         return false;
       }
-      if (conversationId !== null) {
-        const id = conversationId;
-        setStreamingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        setDrafts((prev) => {
-          const next = new Map(prev);
-          next.delete(id);
-          return next;
-        });
-      }
+      dropTurn(true);
       if (isCurrentDraft()) setInlineError("send");
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, projectSpace.project, projectSpace.touch, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, inChat.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
+  }, [composer, streamingActive, projectSpace, grant, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, inChat.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
 
   const messageEdit = useMessageEdit({
     conversationId: activeConvId,
@@ -3126,7 +3122,7 @@ function ChatShell({
 
   // The automatic continuation: after a short pause, once, only for the
   // conversation still on screen and only while nothing else runs there.
-  const projectHome = useProjectHome(projectSpace, projectPage, attach, id => {
+  const projectHome = useProjectHome(projectSpace, homeKey, attach, id => {
     setView("chat", () => { selectDraft(id); setMessages([]); setInlineError(""); });
   }, activeConvId, grantId, send, (text, files) => {
     appendToDraft(activeKey, text);
@@ -3445,6 +3441,29 @@ function ChatShell({
     );
   };
 
+  const openResource = (key: Resource, fromHeader = false) => {
+    if (projectId) setView("projects", () => {
+      returnFocus.current = fromHeader ? ".chat-project summary" : ".composer-box .composer-add-btn";
+      setProjectPage(projectId);
+      setPanel(key);
+    });
+  };
+  const addMenu = !editingImage && (
+    <ComposerAddMenu
+      projectResource={projectId ? openResource : undefined}
+      imageMode={imageMode}
+      plugins={{ plugins: inChat, createIn: grantId ? projectId : null, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setTeamEnabled }}
+      disabled={imageGeneratingActive}
+      uploadOnly={streamingActive || !!videoAsk}
+      onUpload={() => void attach.pick()}
+      onSavePlugin={
+        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
+          ? () => void saveChatAsSkill()
+          : undefined
+      }
+      onToggleImage={toggleImageMode}
+    />
+  );
   return (
     <ProjectProvider profileId={overview.active_profile} realm={realm} orgId={artifactsAccess.orgId}
       workspaceRevision={projectSpace.revision} onProjectsChanged={projectSpace.changed}
@@ -3721,7 +3740,7 @@ function ChatShell({
           orgId={artifactsAccess.orgId}
           chats={conversations}
           folders={workspace.folders} refreshFolders={workspace.refresh}
-          key={projectPage} initialProjectId={projectPage} navigate={id => { projectSpace.touch(id); setProjectPage(id); }}
+          initialPanel={panel} key={projectPage} initialProjectId={projectPage} navigate={id => { projectSpace.touch(id); setProjectPage(id); }}
           onForgetProject={async id => {
             await forgetProject(id);
             if (!teamProfile) return;
@@ -3800,7 +3819,7 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
-              <ProjectHeader space={projectSpace} chat={conversations.find(c => c.id === activeConvId)}
+              <ProjectHeader refresh={workspace.refresh} open={key => openResource(key, true)} space={projectSpace} chat={conversations.find(c => c.id === activeConvId)}
                 back={id => { projectSpace.touch(id); setProjectPage(id); setView("projects"); }} />
               {preview && (
                 <button
@@ -4121,6 +4140,7 @@ function ChatShell({
                     rows={1}
                     disabled={imageGeneratingActive}
                   />
+                  {projectId && addMenu}
                   <div className="composer-tools">
                     {imageGeneratingActive ? (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void cancelImage()}>
@@ -4172,21 +4192,7 @@ function ChatShell({
               </div>
               <div className="composer-under">
                 <div className="composer-under-start">
-                  {!editingImage && (
-                    <ComposerAddMenu
-                      imageMode={imageMode}
-                      plugins={{ plugins: inChat, createIn: grantId ? projectId : null, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setTeamEnabled }}
-                      disabled={imageGeneratingActive}
-                      uploadOnly={streamingActive || !!videoAsk}
-                      onUpload={() => void attach.pick()}
-                      onSavePlugin={
-                        messages.some((m) => (m.role === "user" || m.role === "system") && m.content.trim().length > 0)
-                          ? () => void saveChatAsSkill()
-                          : undefined
-                      }
-                      onToggleImage={toggleImageMode}
-                    />
-                  )}
+                  {!projectId && addMenu}
                   <FolderPicker
                     onAttach={imageMode || editingImage || imageGeneratingActive ? undefined : () => void attach.pick()}
                     workspace={workspace}

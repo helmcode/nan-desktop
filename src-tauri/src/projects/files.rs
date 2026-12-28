@@ -15,6 +15,8 @@ pub(crate) struct Item {
     #[serde(skip)]
     realm: PathBuf,
     #[serde(skip)]
+    org: Option<uuid::Uuid>,
+    #[serde(skip)]
     path: PathBuf,
     #[serde(skip)]
     modified: Option<std::time::SystemTime>,
@@ -42,6 +44,7 @@ pub(super) fn stage(realm: &Path, paths: Vec<PathBuf>) -> Result<Vec<Item>, Stri
     if paths.len() > 512 {
         return Err("too_many".into());
     }
+    let org = super::org::current(realm);
     let mut batch = Vec::new();
     for path in paths {
         if path.is_symlink() {
@@ -58,6 +61,7 @@ pub(super) fn stage(realm: &Path, paths: Vec<PathBuf>) -> Result<Vec<Item>, Stri
                 .to_owned(),
             size: meta.len(),
             realm: realm.into(),
+            org,
             path,
             modified: meta.modified().ok(),
         });
@@ -69,10 +73,29 @@ pub(super) fn stage(realm: &Path, paths: Vec<PathBuf>) -> Result<Vec<Item>, Stri
     Ok(batch)
 }
 
+// An interrupted batch can leave complete files on disk before metadata is
+// committed. A retry may adopt an identical copy, never a different file.
+fn identical(source: &mut fs::File, target: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut existing = open_no_follow(target)?;
+    let mut left = [0; 16384];
+    let mut right = [0; 16384];
+    loop {
+        let n = source.read(&mut left)?;
+        if n == 0 {
+            return Ok(existing.read(&mut right)? == 0);
+        }
+        existing.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 pub(super) fn copy_batch(realm: &Path, work: &Path, files: &[Item]) -> Result<(), String> {
     let mut created = Vec::new();
     let result = files.iter().try_for_each(|file| -> Result<(), String> {
-        if file.realm != realm {
+        if file.realm != realm || file.org != super::org::current(realm) {
             return Err("unavailable".into());
         }
         let meta = inspect(realm, &file.path)?;
@@ -89,20 +112,38 @@ pub(super) fn copy_batch(realm: &Path, work: &Path, files: &[Item]) -> Result<()
             return Ok(());
         }
         let mut reader = open_no_follow(&file.path).map_err(|_| "unavailable")?;
-        let mut writer = fs::File::create_new(&target).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => "exists",
-            _ => "copy_failed",
-        })?;
-        created.push(target);
+        if target.try_exists().map_err(|_| "unavailable")? {
+            if inspect(realm, &target).is_ok_and(|m| m.len() == file.size)
+                && identical(&mut reader, &target).unwrap_or(false)
+            {
+                return Ok(());
+            }
+            return Err("exists".into());
+        }
+        let mut writer = tempfile::NamedTempFile::new_in(work).map_err(|_| "copy_failed")?;
         if std::io::copy(&mut reader, &mut writer).map_err(|_| "copy_failed")? != file.size {
             return Err("changed".into());
         }
-        writer.sync_all().map_err(|_| "copy_failed")?;
+        writer.as_file().sync_all().map_err(|_| "copy_failed")?;
+        grants::verify_stable(work, work).map_err(|_| "folder_unavailable")?;
+        let copy = writer
+            .persist_noclobber(&target)
+            .map_err(|e| match e.error.kind() {
+                std::io::ErrorKind::AlreadyExists => "exists",
+                _ => "copy_failed",
+            })?;
+        let modified = copy.metadata().ok().and_then(|m| m.modified().ok());
+        let identity = same_file::Handle::from_file(copy).map_err(|_| "copy_failed")?;
+        created.push((target, identity, modified));
         Ok(())
     });
     if result.is_err() {
-        for path in created {
-            if grants::verify_stable(work, &path).is_ok() {
+        for (path, identity, modified) in created {
+            if grants::verify_stable(work, &path).is_ok()
+                && modified.is_some()
+                && fs::metadata(&path).ok().and_then(|m| m.modified().ok()) == modified
+                && same_file::Handle::from_path(&path).is_ok_and(|now| now == identity)
+            {
                 let _ = fs::remove_file(path);
             }
         }
@@ -116,6 +157,7 @@ pub(crate) async fn projects_pick_files(
     profile_id: String,
 ) -> Result<Vec<Item>, String> {
     let realm = crate::realm::dir_for(&app, &profile_id)?;
+    let org = super::org::current(&realm);
     tauri::async_runtime::spawn_blocking(move || {
         let paths = app
             .dialog()
@@ -125,6 +167,9 @@ pub(crate) async fn projects_pick_files(
             .into_iter()
             .map(|p| p.into_path().map_err(|_| "unavailable"))
             .collect::<Result<Vec<_>, _>>()?;
+        if org != super::org::current(&realm) {
+            return Err("unavailable".into());
+        }
         stage(&realm, paths)
     })
     .await

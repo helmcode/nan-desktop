@@ -762,6 +762,7 @@ pub async fn send_upload(
 
 #[tauri::command]
 pub async fn artifacts_request(
+    app: AppHandle,
     profile_id: String,
     method: String,
     path: String,
@@ -773,7 +774,21 @@ pub async fn artifacts_request(
     }
     let base = crate::device_flow::platform_base(&profile_id).ok_or(ArtifactError::Unavailable)?;
     let token = crate::chat::read_session_token(&profile_id).ok_or(ArtifactError::NoSession)?;
-    send(&base, &token, &profile_id, &method, &path).await
+    let realm = (profile_id == crate::profile::HELMCODE_ID && path == API_ME)
+        .then(|| crate::realm::dir_for(&app, &profile_id).ok())
+        .flatten();
+    let result = send(&base, &token, &profile_id, &method, &path).await;
+    if let Some(dir) = realm
+        && crate::realm::dir_for(&app, &profile_id).as_ref() == Ok(&dir)
+    {
+        let org = result
+            .as_ref()
+            .ok()
+            .filter(|response| response.status == 200)
+            .and_then(|response| response.body.get("orgId")?.as_str()?.parse().ok());
+        crate::projects::org::update(org.map(|org| (dir, org)));
+    }
+    result
 }
 
 #[tauri::command]

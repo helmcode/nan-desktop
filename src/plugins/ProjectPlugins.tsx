@@ -1,7 +1,7 @@
 // The plugins in the page of a project, and the screens of one of them,
 // which take the place of the page.
 
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { IconPlus } from "../icons";
 import type { Project } from "../projects/store";
 import { AddPlugin } from "./AddPlugin";
@@ -51,6 +51,8 @@ export function ProjectPlugins({
   created,
   close,
   library,
+  pending,
+  set,
   onRoute,
   onOpenAll,
 }: {
@@ -58,6 +60,8 @@ export function ProjectPlugins({
   projects: readonly Project[];
   /** The plugin that was just created from here. */
   created: PluginView | null;
+  pending: Record<string, boolean>;
+  set: Dispatch<SetStateAction<Record<string, boolean>>>;
   library: ReturnType<typeof usePlugins>;
   close: () => void;
   onRoute: (route: PluginRoute) => void;
@@ -69,7 +73,6 @@ export function ProjectPlugins({
   const strings = useProjectStrings();
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState(false);
-  const [pending, set] = useState<Record<string, boolean>>({});
   const [adding, setAdding] = useState(false);
   const { value: installed, failed, refresh } = library;
   const listed = installed?.projects.find((one) => one.project === project.id);

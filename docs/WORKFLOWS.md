@@ -3,7 +3,7 @@
 ## What users can do now
 
 - Start a chat, attach a file or describe an image from the opening screen. The plus menu still offers skills and attachments during a conversation. Search recent chats by title. Scroll up during a reply to pause following it. Jump to latest resumes following.
-- Open Projects in the sidebar. Create a project and start a chat inside it. Projects are local to the account and device, and to the active organization on Helmcode. Verifying the organization requires a connection.
+- Expand Projects above Recents or click its plus sign to create one. The five most recently used projects appear first. Choose Show More for the rest. Send a message from the project home to start a conversation. Projects are local to the account and device, and to the active organization on Helmcode. Verifying the organization requires a connection.
 - Attach a ZIP to a message by picking it or dropping it on the window. The assistant gets a directory listing and a temporary copy it can work with using local tools. Attach it again after restarting or switching accounts. Limits are 20 MiB per archive, 1,024 entries and 200 MiB declared expanded size. Encrypted archives and unsafe paths are refused. Direct sharing of a standalone ZIP is outside this flow.
 - Open HTML beside the conversation. Expand the page on demand and return to the chat without reloading the site. PDFs, spreadsheets and other documents retain their viewers. The web page must contain its styles and assets. It can offer downloads and play inline media, including on shared links after the corresponding server update. In Desktop, select Save and choose a new file name in the system dialog. Embedded downloads are limited to 20 MiB. Only open downloaded files you trust.
 - If image creation fails, review the description in the original conversation before sending again. A timeout does not prove that the server discarded the original request. The app does not automatically resubmit it.
@@ -11,6 +11,9 @@
 
 ## Finding and reusing results
 
+- Enter project instructions when creating the project or edit them from its home page. Changes apply to the next message in each project conversation.
+- Advanced options lets you choose a working folder. Otherwise the app creates a new directory under `~/Helmcode/Proyectos`. The Files panel copies selected or dropped files into that folder. Attach a file inside the message box to use it only in that message. The assistant uses folder tools to read project documents on demand.
+- Removing an attachment from the list keeps its copy on disk. Changing folders clears the list after confirmation, keeps the old folder intact and refreshes the available project plugins. Review new or changed plugins before enabling them.
 - Open a conversation from its project. Select the project name in the chat to return to its conversations. Deleting a project keeps the conversations and original files.
 - Gallery combines the current profile’s generated file and image references with the device’s video library. Search by result or conversation name or filter by type. Files reopen with their original chat and use the same permission checks as the preview. Videos open in the editor.
 - Choose whether a video change applies to the whole project or a specific scene. Complete the request in chat. Queued requests retain the target. Use the export check to repair layout problems.

@@ -28,3 +28,29 @@ fn copies_from_native_selection_without_overwriting_or_moving_sources() -> Resul
     assert!(stage(&realm, vec![work]).is_err());
     Ok(())
 }
+
+#[test]
+fn retries_an_interrupted_batch_without_replacing_existing_files() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let work = root.join("destination");
+    fs::create_dir(&work)?;
+    let realm = root.join("realm");
+    let source = root.join("a.txt");
+    let other = root.join("b.txt");
+    fs::write(&source, vec![1u8; 17000])?;
+    fs::write(&other, "different")?;
+    let batch = stage(&realm, vec![source, other])?;
+    copy_batch(&realm, &work, &batch[..1])?;
+    let first = work.join("a.txt");
+    let identity = same_file::Handle::from_path(&first)?;
+    let second = work.join("b.txt");
+    fs::write(&second, "unrelated")?;
+    assert_eq!(copy_batch(&realm, &work, &batch), Err("exists".into()));
+    assert_eq!(fs::read_to_string(&second)?, "unrelated");
+    fs::remove_file(&second)?;
+    copy_batch(&realm, &work, &batch)?;
+    assert_eq!(same_file::Handle::from_path(&first)?, identity);
+    assert_eq!(fs::read_to_string(second)?, "different");
+    Ok(())
+}

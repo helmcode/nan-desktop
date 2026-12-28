@@ -4,6 +4,7 @@
 mod file_tests;
 pub(crate) mod files;
 pub(crate) mod folders;
+pub(crate) mod org;
 use std::path::Path;
 
 use crate::tools::{
@@ -70,6 +71,7 @@ pub(crate) fn resolve_folder(
         .filter(|grant| {
             let path = &grant.canonical_path;
             grant.profile_id == profile_id
+                && org::visible(dir, grant)
                 && grant.scope == GrantScope::Folder
                 && !id.is_empty()
                 && !id.starts_with(SCRATCH_GRANT_PREFIX)

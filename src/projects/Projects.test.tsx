@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { resetTauri, invokedWith } from "../test/tauriMock";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { emit, resetTauri, invokedWith } from "../test/tauriMock";
 import { pageFor } from "../feedback/feedback";
 import { I18nProvider } from "../i18n";
 import App from "../App";
 import { Projects } from "./Projects";
-import { readProjects } from "./store";
+import { readProjects, writeProjects } from "./store";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
@@ -254,4 +254,83 @@ it("copies native selections only when confirmed and keeps removal local to the 
   click("Remove notes.txt");
   click("Save");
   await vi.waitFor(() => expect(readProjects("helmcode","ana:org1")?.[0].files).toEqual([]));
+});
+
+it.each([0,1,14])("changes folders only after confirmation for %i attachments", async n => {
+  const bind = vi.fn().mockResolvedValue(undefined);
+  const old = { id: "p", title: "Work", instructions: "English", folderGrantId: grant.id, conversationIds: [8],
+    files: Array.from({length: n}, (_,i) => ({ name: i + ".txt", size: 12 })) };
+  writeProjects("nan", "ana", [old]);
+  resetTauri({
+    projects_resolve_folder: () => grant.id,
+    projects_pick_folder: () => ({ path: "/other", token: "native" }),
+    projects_prepare_folder: () => ({ ...grant, id: "g2", canonical_path: "/other" }),
+  });
+  render(<I18nProvider initial="en"><Projects realm="ana" profileId="nan" initialProjectId="p"
+    folders={[grant]} chats={chats} onBindFolder={bind} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} /></I18nProvider>);
+  for (const confirm of [false, true]) {
+    fireEvent.click(within(screen.getByLabelText("Project resources")).getByRole("button", { name: "Folder" }));
+    click("Choose folder…");
+    await screen.findByText("/other");
+    expect(!!screen.queryByText(/will stay in the previous folder/)).toBe(n > 0);
+    if (n) expect(screen.getByText(/will stay in the previous folder/).textContent).toContain(n === 1 ? "1 file " : "14 files ");
+    click(confirm ? "Change folder" : "Cancel");
+    if (!confirm) {
+      expect(bind).not.toHaveBeenCalled();
+      expect(invokedWith("projects_prepare_folder")).toEqual([]);
+      expect(readProjects("nan", "ana")).toEqual([old]);
+    }
+  }
+  await vi.waitFor(() => expect(readProjects("nan","ana")).toEqual([{ ...old, folderGrantId: "g2", files: [] }]));
+  expect(bind).toHaveBeenCalledWith("p", "g2");
+});
+
+it("opens files for native drops and leaves both disk and project alone on cancel", async () => {
+  let id = "";
+  resetTauri({
+    projects_resolve_folder: () => grant.id,
+    projects_drop_target: args => { id = (args?.target as { id: string } | null)?.id ?? ""; },
+  });
+  const old = { id: "p", title: "Work", folderGrantId: grant.id, conversationIds: [8] };
+  writeProjects("nan", "ana", [old]);
+  render(<I18nProvider initial="en"><Projects realm="ana" profileId="nan" initialProjectId="p"
+    folders={[grant]} chats={chats} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} /></I18nProvider>);
+  expect(id).toBeTruthy();
+  act(() => emit("projects://files", [id, [{ token:"dropped", name:"report.txt", size:11 }]]));
+  expect(await screen.findByText("report.txt")).toBeTruthy();
+  fireEvent.keyDown(window, {key:"Escape"});
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(invokedWith("projects_files")).toEqual([]);
+  expect(readProjects("nan","ana")).toEqual([old]);
+});
+
+it("does not copy until metadata fits and retries a rejected copy with a clean library", async () => {
+  const snapshots: unknown[] = [];
+  const files = vi.fn().mockImplementationOnce(async () => {
+    snapshots.push(readProjects("helmcode", "ana:org1"));
+    throw "copy_failed";
+  }).mockResolvedValue([]);
+  resetTauri({
+    projects_prepare_folder: () => grant,
+    projects_resolve_folder: () => grant.id,
+    projects_pick_files: () => [{token: "local", name: "work.txt", size: 12}],
+    projects_files: files,
+  });
+  setup();
+  click("New project");
+  nameProject("Work");
+  click("Choose files");
+  await screen.findByText("work.txt");
+  vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => { throw Error("full"); });
+  click("Create project");
+  await screen.findByRole("alert");
+  expect(files).not.toHaveBeenCalled();
+  click("Create project");
+  await screen.findByText(/Could not copy/);
+  expect(snapshots).toEqual([[]]);
+  expect(readProjects("helmcode", "ana:org1")).toEqual([]);
+  click("Create project");
+  await screen.findByLabelText("Project options");
+  expect(readProjects("helmcode", "ana:org1")).toHaveLength(1);
+  expect(files).toHaveBeenCalledTimes(2);
 });
