@@ -189,32 +189,13 @@ describe("window buttons (Windows, Linux)", () => {
 
   it("keeps only the bars that reach the strip clear of its left controls", () => {
     // A new top bar of the main column must be added here (and to the rule
-    // in titlebar.css), or the toggle covers its first control. Gallery,
-    // Projects and Settings start below the 52px band on Windows and Linux;
-    // on macOS only the part that reaches the toggle gets room.
-    const aligned = "padding-left: var(--titlebar-strip-start);";
-    const shared = rules.find(
-      (r) => r.body.includes(aligned) && !/titlebar-(windows|linux|macos)/.test(r.selector),
+    // in titlebar.css), or the toggle covers its first control.
+    const left = rules.filter((r) => r.body.includes("padding-left: var(--titlebar-strip-start);"));
+    expect(left).toHaveLength(1);
+    const bars = [".chat-header", ".surface-header", ".video-editor-head", ".banner", ".surface-fallback", ".chat-fallback"];
+    expect(left[0]!.selector.replace(/^\/\*[^]*?\*\/\s*/, "").split(",\n")).toEqual(
+      bars.map((bar) => `.titlebar-overlay .shell.sidebar-collapsed ${bar}`),
     );
-    expect(shared).toBeTruthy();
-    for (const bar of [".chat-header", ".video-editor-head"]) {
-      expect(shared?.selector, bar).toContain(bar);
-    }
-
-    const windows = rules.find((r) => r.body.includes(aligned) && r.selector.includes(".titlebar-windows"));
-    const linux = rules.find((r) => r.body.includes(aligned) && r.selector.includes(".titlebar-linux"));
-    expect(windows).toBeTruthy();
-    expect(linux).toBeTruthy();
-    for (const bar of [".surface-header", ".banner", ".surface-fallback", ".chat-fallback"]) {
-      expect(windows?.selector, bar).toContain(bar);
-      expect(linux?.selector, bar).toContain(bar);
-    }
-    // None of these views reaches the strip: they start below the band.
-    for (const bar of [".gallery", ".projects", ".settings", ".projects > button"]) {
-      expect(shared?.selector, bar).not.toContain(bar);
-      expect(windows?.selector, bar).not.toContain(bar);
-      expect(linux?.selector, bar).not.toContain(bar);
-    }
   });
 
   it("moves only the macOS views that reach the toggle, from the layout itself", () => {

@@ -123,25 +123,17 @@
   border-right: 0;
 }
 
-/* Room for the strip's left controls at the main column's left, in the bars
-   that start at the window's top edge on every overlay platform. A new view
-   must add its bar here and in titlebar.test.ts. */
+/* Room for the strip's left controls at the main column's left, in everything
+   that can start at the window's top edge: the bars of the views, the
+   expired-session notice and the failure notes. A new view must add its bar
+   here and in titlebar.test.ts. On Windows and Linux, Gallery, Projects and
+   Settings start below the 52px band and need none; macOS follows. */
 .titlebar-overlay .shell.sidebar-collapsed .chat-header,
-.titlebar-overlay .shell.sidebar-collapsed .video-editor-head {
-  padding-left: var(--titlebar-strip-start);
-}
-
-/* Windows and Linux: the other bars of views that start at the top edge and
-   are not behind the 52px band. Gallery, Projects and Settings start below
-   it, so they need no room here. */
-.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .surface-header,
-.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .surface-header,
-.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .banner,
-.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .banner,
-.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .surface-fallback,
-.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .surface-fallback,
-.titlebar-overlay.titlebar-windows .shell.sidebar-collapsed .chat-fallback,
-.titlebar-overlay.titlebar-linux .shell.sidebar-collapsed .chat-fallback {
+.titlebar-overlay .shell.sidebar-collapsed .surface-header,
+.titlebar-overlay .shell.sidebar-collapsed .video-editor-head,
+.titlebar-overlay .shell.sidebar-collapsed .banner,
+.titlebar-overlay .shell.sidebar-collapsed .surface-fallback,
+.titlebar-overlay .shell.sidebar-collapsed .chat-fallback {
   padding-left: var(--titlebar-strip-start);
 }
 
