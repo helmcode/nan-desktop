@@ -1,14 +1,48 @@
-/* macOS: the page runs up to the window's top edge. The traffic lights sit
-   in the top-left corner with the sidebar toggle fixed beside them, over a
-   52px strip that the chat header matches so both read as one title bar.
-   Collapsing the sidebar hides it entirely; the toggle stays put. */
+/* The page-drawn title bar. On macOS, Windows and Linux the window has no
+   native title: the page runs up to the top edge with a 52px strip that
+   moves the window (a double click zooms it). macOS keeps its traffic
+   lights in the strip's left corner; Windows and Linux draw their own
+   window buttons at its right (WindowControls.tsx). Collapsing the sidebar
+   hides it entirely; the toggle stays put in the strip.
+
+   Two measurements drive the layout:
+   - --titlebar-controls: room the window buttons take at the strip's right
+     (0 on macOS, whose buttons are the native traffic lights at the left).
+   - --titlebar-strip-start: room the strip keeps clear at the main
+     column's left when the sidebar is hidden (the traffic lights plus the
+     toggle on macOS, only the toggle elsewhere).
+   - --titlebar-scroll-strip: opaque band above the views that are their own
+     scroll container and reach y=0 (Gallery, Projects, Settings), so their
+     content never scrolls under the window buttons. Nothing on macOS. */
+
+.titlebar-overlay {
+  --titlebar-controls: 0px;
+  --titlebar-toggle-left: 78px;
+  --titlebar-toggle-bottom: 42px; /* top: 10px plus the 32px button */
+  --titlebar-strip-start: 124px;
+  --titlebar-scroll-strip: 0px;
+}
+
+.titlebar-overlay.titlebar-windows {
+  --titlebar-controls: 138px; /* three 46px buttons */
+  --titlebar-toggle-left: 10px;
+  --titlebar-strip-start: 52px;
+  --titlebar-scroll-strip: 52px;
+}
+
+.titlebar-overlay.titlebar-linux {
+  --titlebar-controls: 102px; /* three 26px buttons, two 6px gaps, 12px padding */
+  --titlebar-toggle-left: 10px;
+  --titlebar-strip-start: 52px;
+  --titlebar-scroll-strip: 52px;
+}
 
 .titlebar-overlay .sidebar-top {
   padding-top: 0;
 }
 
-/* The header keeps the first 52px for the traffic lights and the toggle;
-   the brand sits under them, above "New chat". */
+/* The header keeps the first 52px for the strip and the toggle; the brand
+   sits under them, above "New chat". */
 .titlebar-overlay .sidebar-head {
   padding: 52px 0.5rem 0;
 }
@@ -16,18 +50,71 @@
 .titlebar-overlay .sidebar-toggle {
   position: fixed;
   top: 10px;
-  left: 78px;
+  left: var(--titlebar-toggle-left);
   z-index: 30;
   visibility: visible;
 }
 
 /* No rule under the chat header: the title bar and the chat are one
-   surface. */
+   surface. The right padding keeps the header's own buttons clear of the
+   window buttons. */
 .titlebar-overlay .chat-header {
   height: 52px;
   min-height: 0;
   padding-block: 0;
+  padding-right: calc(1rem + var(--titlebar-controls));
   border-bottom: 0;
+}
+
+/* With the preview pane open the window buttons sit over the pane, not
+   over the chat header. */
+.titlebar-overlay .chat-area.with-preview .chat-header {
+  padding-right: 1rem;
+}
+
+.titlebar-overlay .chat-area.with-preview .banner {
+  padding-right: 1.25rem;
+}
+
+/* Gallery, Projects and Settings are their own scroll container and start at
+   the window's top edge. A margin the height of the strip keeps their content
+   below it (the page background paints the band, and a press there is a plain
+   part of the window, so it drags). 0 on macOS. */
+.titlebar-overlay .gallery,
+.titlebar-overlay .projects,
+.titlebar-overlay .settings {
+  margin-top: var(--titlebar-scroll-strip);
+}
+
+/* The bars that reach the strip's right edge keep clear of the buttons. */
+.titlebar-overlay .preview-header {
+  padding-right: calc(0.6rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .video-editor-head {
+  padding-right: calc(1rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .surface-header {
+  padding-right: calc(1rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .lightbox-bar {
+  padding-right: calc(0.9rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .gallery header,
+.titlebar-overlay .surface-fallback,
+.titlebar-overlay .chat-fallback {
+  padding-right: var(--titlebar-controls);
+}
+
+.titlebar-overlay .banner {
+  padding-right: calc(1.25rem + var(--titlebar-controls));
+}
+
+.titlebar-overlay .update-banner-host {
+  padding-right: var(--titlebar-controls);
 }
 
 /* ---- collapsed: no rail, only the toggle ------------------------------- */
@@ -42,8 +129,259 @@
   border-right: 0;
 }
 
-/* Room for the traffic lights and the toggle at the main column's left. */
+/* Room for the strip's left controls at the main column's left, in everything
+   that can start at the window's top edge: the bars of the views, the
+   expired-session notice and the failure notes. A new view must add its bar
+   here and in titlebar.test.ts. On Windows and Linux, Gallery, Projects and
+   Settings start below the 52px band and need none; macOS follows. */
 .titlebar-overlay .shell.sidebar-collapsed .chat-header,
-.titlebar-overlay .shell.sidebar-collapsed .video-editor-head {
-  padding-left: 124px;
+.titlebar-overlay .shell.sidebar-collapsed .surface-header,
+.titlebar-overlay .shell.sidebar-collapsed .video-editor-head,
+.titlebar-overlay .shell.sidebar-collapsed .banner,
+.titlebar-overlay .shell.sidebar-collapsed .surface-fallback,
+.titlebar-overlay .shell.sidebar-collapsed .chat-fallback {
+  padding-left: var(--titlebar-strip-start);
+}
+
+/* macOS: Gallery, Projects and Settings have no band, so at narrow widths
+   their own padding puts the content under the toggle. These rules add only
+   the missing room, derived from the layout itself, so wide windows keep
+   their normal position. The padding of Gallery and Projects grows with the
+   window; the max() keeps it below the toggle's bottom edge. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .gallery,
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .projects {
+  padding-top: max(clamp(20px, 4vw, 56px), var(--titlebar-toggle-bottom));
+}
+
+/* The note shown when one of those views fails has no padding of its own. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-fallback {
+  padding-top: var(--titlebar-toggle-bottom);
+}
+
+/* Settings' header and body share the same left padding, so the whole column
+   moves together and stays in line. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-header,
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-body {
+  padding-left: max(1.5rem, calc(var(--titlebar-strip-start) - max(0px, (100% - 44rem) / 2)));
+}
+
+/* Expanded preview hides the sidebar (and with it the toggle): only macOS
+   still keeps room at the left for its traffic lights. */
+.titlebar-overlay.titlebar-windows .preview-expanded .preview-header,
+.titlebar-overlay.titlebar-linux .preview-expanded .preview-header {
+  padding-left: 1rem;
+}
+
+/* ---- window buttons (Windows, Linux) ---------------------------------- */
+
+/* Above every overlay (modals, lightbox, project picker): a window with no
+   native title bar must never lose its only close button. */
+.window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  height: 52px;
+  color: var(--text-2);
+}
+
+.window-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+.window-control:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+/* Windows 11: 46px square targets, a faint hover and a red close. The light
+   theme's hovers leave the close button out: they would outrank its red. */
+.window-controls-windows .window-control {
+  position: relative;
+  width: 46px;
+  height: 46px;
+}
+
+/* The 46px square is centred in the 52px strip. When the window is maximised
+   the corner must still hit the button: the hit area reaches the window's top
+   edge and its right edge (the close button already ends at it). */
+.window-controls-windows .window-control::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+
+.window-controls-windows .window-control:hover {
+  background-color: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .window-controls-windows .window-control:not(.window-control-close):hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+.window-controls-windows .window-control:active {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+:root[data-theme="light"] .window-controls-windows .window-control:not(.window-control-close):active {
+  background-color: rgba(0, 0, 0, 0.03);
+}
+
+.window-controls-windows .window-control-close:hover,
+.window-controls-windows .window-control-close:active {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* GNOME/KDE: round buttons on the right. */
+.window-controls-linux {
+  gap: 6px;
+  padding-right: 12px;
+}
+
+.window-controls-linux .window-control {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.window-controls-linux .window-control:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .window-controls-linux .window-control:not(.window-control-close):hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+.window-controls-linux .window-control-close:hover,
+.window-controls-linux .window-control-close:active {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* Modals and the image lightbox keep a dark backdrop in both themes: in the
+   light one the buttons turn light so they stay readable over it. */
+:root[data-theme="light"]:has(.modal-backdrop, .notify-backdrop, .lightbox) .window-controls {
+  color: rgba(255, 255, 255, 0.62);
+}
+
+:root[data-theme="light"]:has(.modal-backdrop, .notify-backdrop, .lightbox)
+  .window-controls
+  .window-control:not(.window-control-close):hover {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+/* High contrast: system colours and a focus ring that stays visible. The
+   selectors match the specificity of the platform and theme hovers they have
+   to outrank (that is why :root[data-theme] is there), and the last one ties
+   the light theme's overlay hover for the buttons it does not cover. */
+@media (forced-colors: active) {
+  :root[data-theme] .window-controls .window-control {
+    color: ButtonText;
+  }
+
+  :root[data-theme] .window-controls .window-control:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  :root[data-theme] .window-controls .window-control:hover,
+  :root[data-theme] .window-controls .window-control-close:hover,
+  :root[data-theme] .window-controls .window-control:not(.window-control-close):not(:disabled):hover {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
+/* The video player's own fullscreen fills the window: the buttons would sit
+   over the player, so they step aside until it closes (Escape or its back
+   control). */
+html:has(.video-player.fullscreen) .window-controls {
+  display: none;
+}
+
+/* ---- preview header: two rows in a narrow pane -------------------------- */
+
+/* Both wrappers only group the header's children; display: contents keeps
+   today's single flex row at wide sizes. */
+.preview-head-main,
+.preview-head-tools {
+  display: contents;
+}
+
+/* Windows and Linux: in a narrow pane the window buttons take most of the
+   strip, so the header becomes two rows instead of growing to four: the title
+   beside the window buttons, and every action below them at full width.
+   The container wraps the header only: in older engines (WebKitGTK) a
+   container also holds its position: fixed descendants, and the pane has one,
+   the full screen video player. */
+.titlebar-windows .preview-head,
+.titlebar-linux .preview-head {
+  container-type: inline-size;
+}
+
+@container (max-width: 760px) {
+  .titlebar-windows .preview-header,
+  .titlebar-linux .preview-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.25rem;
+    padding-right: 0.6rem;
+  }
+
+  .titlebar-windows .preview-head-main,
+  .titlebar-linux .preview-head-main {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    grid-column: 1 / -1;
+    grid-row: 1;
+    min-width: 0;
+    min-height: 40px; /* the second row starts below the 52px strip */
+    margin-right: var(--titlebar-controls);
+  }
+
+  /* The title ends in an ellipsis instead of pushing anything out. */
+  .titlebar-windows .preview-title,
+  .titlebar-linux .preview-title {
+    min-width: 0;
+  }
+
+  /* A video's "Edit video" keeps only its icon (its accessible name and
+     title stay), so the action row does not grow a third row. */
+  .titlebar-windows .preview-edit-video-label,
+  .titlebar-linux .preview-edit-video-label {
+    display: none;
+  }
+
+  .titlebar-windows .preview-head-tools,
+  .titlebar-linux .preview-head-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+  }
+
+  .titlebar-windows .preview-end-actions,
+  .titlebar-linux .preview-end-actions {
+    flex-wrap: nowrap;
+    grid-column: 2;
+    grid-row: 2;
+  }
 }

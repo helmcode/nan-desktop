@@ -323,6 +323,20 @@ describe("the MCP App panel", () => {
     expect(invokedWith("connectors_app_open")).toEqual([]);
   });
 
+  it("groups its header like the preview pane, so the panel close stays on the action row", async () => {
+    renderPanel([card()]);
+    const close = await screen.findByRole("button", { name: "Close the apps panel" });
+    const header = close.closest(".preview-header");
+    // Same wrappers as the file preview: the narrow layout (titlebar.css)
+    // puts the title row first and every action below, never out of sight.
+    expect(header?.parentElement?.classList.contains("preview-head")).toBe(true);
+    expect(header?.querySelector(":scope > .preview-end-actions")?.contains(close)).toBe(true);
+    expect(close.closest(".preview-head-tools")).toBeNull();
+    expect(screen.getByRole("tablist").closest(".preview-head-main")).toBeTruthy();
+    const reload = await screen.findByRole("button", { name: "Reload show_chart" });
+    expect(reload.closest(".preview-head-tools")).toBeTruthy();
+  });
+
   it("closes the oldest tab past the limit and releases its page", async () => {
     resetTauri({
       connectors_app_open: (args) => {

@@ -112,6 +112,13 @@ export const en = {
     scope: "That folder cannot be used: it is too broad or holds app data. Pick a more specific folder, like one inside Documents.",
     generic: "Could not complete that. Try again.",
   },
+  titlebar: {
+    controls: "Window controls",
+    minimize: "Minimize",
+    maximize: "Maximize",
+    restore: "Restore",
+    close: "Close window",
+  },
   sidebar: {
     find: "Find a chat",
     noMatches: "No matching chats.",
