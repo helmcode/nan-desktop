@@ -20,14 +20,50 @@ sees none of it; signing out keeps it for when you sign back in.
   memory API — `api.nan.builders` (NaN) or `api.helmcode.com` (Helmcode) —
   authenticated with your login session. Your inference key never travels
   there; it never leaves the Rust core.
-- Sync is **incremental** with a cursor based on the **server's** clock
-  (`synced_at`), so a device with a skewed clock cannot hide changes. The
-  merge is idempotent: the newest copy of each conversation wins, deletions
-  propagate.
+- Sync is **incremental**: the account listing is read page by page (100
+  conversations at a time, following the server's `next_cursor`), and the
+  position reached is kept next to the conversations themselves, inside
+  `chat.db`, so later syncs ask only for what changed. That position never
+  moves past a conversation left for next time (a reply was still being
+  written, or a page could not be written), and it is forgotten with the
+  database: a deleted or replaced `chat.db` is read from the beginning
+  again. The merge is idempotent and the newest copy of a conversation
+  wins.
+- **Deleting a conversation deletes it everywhere.** If you delete it on one
+  device, your other devices delete their copy on their next sync, also if
+  it is the chat open on screen: the account never brings a deleted
+  conversation back, whatever its timestamp. Uploads say they understand
+  deletions, so a conversation deleted on any device is never stored back,
+  and a deletion goes out even while an upload is failing. On your other
+  devices, the only things lost are what existed only there: messages they
+  sent that had not been uploaded yet, and images that existed only there
+  (images are never uploaded). What you never sent is not lost: text typed
+  and not sent, messages still waiting to be sent and their files, the
+  text and files of a message edit you left open (only what you changed;
+  the message's own attachments stay with it) and the composer's images an
+  open image edit borrowed move to a new chat, and a notice says so. A
+  document either box was still reading is read again there; images you
+  picked for an image edit are not attachments, so only their originals
+  stay on disk. A conversation with a reply or an image still being
+  written is deleted when that work ends, not in the middle of it, and a
+  reply cut off by closing the app is closed when you open it again with a
+  notice that says it was interrupted and a button to continue it. A
+  conversation that was never uploaded, or one of another account, is never
+  deleted this way. The 200-conversation limit removes the oldest
+  conversations from the account: that is not a deletion, and nothing is
+  deleted here because a conversation is missing from a listing. The
+  account keeps at most 2000 deletion records per user (the oldest are
+  dropped) and they disappear with your account; they hold only the
+  conversation id and timestamps, never a title or content.
 - **Multi-device by design**: same account, same conversations on every
   machine you sign in from.
 - **Abuse limits**: 2 MiB per message, 50 MiB per user, 200 conversations
-  (oldest are evicted), and a read rate limiter.
+  (the oldest are evicted). Uploads leave in batches of at most 1.9 MiB and
+  200 conversations; a conversation too large to fit in a request of its
+  own stays on this device and is retried later. Reads and writes are rate
+  limited by the platform: a busy service pauses this cycle, also when it
+  answers 503 with Retry-After, and the rest goes up next time; it never
+  turns the account memory off.
 - **Strict isolation**: every row carries your `user_id` (plus `org_id` on
   Helmcode enterprise) — no user can ever read or write another user's
   memory.
@@ -39,6 +75,9 @@ sees none of it; signing out keeps it for when you sign back in.
   change (local → cloud uploads, cloud → local downloads), safe to
   interrupt.
 - You can switch back at any time without duplicates.
+- Going back to cloud sync takes the account as it is: a conversation
+  deleted there meanwhile is deleted here too, even if this device worked
+  on it for months while local-only.
 
 ## Silent degradation
 

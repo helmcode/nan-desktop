@@ -235,6 +235,7 @@ mod tests {
             "2026-10-01T00:00:00.000Z",
             "2099-01-01T00:00:00.000Z",
             &remote,
+            &|_| false,
         )
         .unwrap();
         let loaded = load(&conn, conversation).unwrap();

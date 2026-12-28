@@ -42,13 +42,32 @@ pub(crate) fn reuse_prefix(
     Ok(())
 }
 
-const MAX_ACK_BYTES: usize = 4096;
+/// A `PUT` reply lists the ids of the batch the account refused because
+/// they are tombstoned. A full batch (200) of those ids plus the counters
+/// takes about 8 KiB; 16 KiB leaves room for the envelope and any escaping.
+const MAX_ACK_BYTES: usize = 16 * 1024;
+
+/// The account is asking to back off rather than failing: a rate limit, or
+/// a `503` that says when to retry. The cycle ends and the profile stays
+/// available for the session.
+pub(crate) fn retry_later(status: u16, headers: &reqwest::header::HeaderMap) -> bool {
+    status == 429 || (status == 503 && headers.contains_key(reqwest::header::RETRY_AFTER))
+}
 
 pub(super) async fn read_bounded(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, MemoryError> {
     classify_status(response.status().as_u16())?;
+    read_capped(response, limit).await
+}
+
+/// Read at most `limit` bytes without judging the status: the caller reads
+/// the body of a refusal (a 413 says which limit it hit).
+async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, MemoryError> {
     if let Some(length) = response.headers().get(reqwest::header::CONTENT_LENGTH)
         && length
             .to_str()
@@ -83,28 +102,48 @@ pub(crate) async fn check_upsert(
     profile_id: &str,
     response: reqwest::Response,
     sent: usize,
-) -> Result<(), MemoryError> {
+) -> Result<Vec<String>, MemoryError> {
     #[derive(Deserialize)]
     struct Counts {
         accepted: usize,
         skipped: Option<usize>,
         evicted: Option<usize>,
+        #[serde(default)]
+        deleted: Vec<String>,
     }
 
-    let body = read_bounded(response, MAX_ACK_BYTES).await?;
+    let status = response.status().as_u16();
+    // A rate limit, or a busy server that says when to come back: this
+    // cycle stops and nothing is lost, but the account stays usable.
+    if retry_later(status, response.headers()) {
+        return Err(MemoryError::Throttled);
+    }
+    let body = read_capped(response, MAX_ACK_BYTES).await?;
+    if status == 413 {
+        let text = String::from_utf8_lossy(&body);
+        return Err(if text.contains("memory_quota_exceeded") {
+            MemoryError::QuotaExceeded
+        } else {
+            MemoryError::TooLarge
+        });
+    }
+    classify_status(status)?;
     let counts: Counts = serde_json::from_slice(&body).map_err(|_| MemoryError::Unavailable)?;
     if profile_id != profile::HELMCODE_ID && (counts.skipped.is_none() || counts.evicted.is_none())
     {
         return Err(MemoryError::Unavailable);
     }
-    // A partial acknowledgement identifies no individual conversations.
-    if counts.accepted != sent
-        || counts.skipped.is_some_and(|n| n != 0)
+    // A tombstoned conversation is never written: the server leaves it out
+    // of `accepted` (and counts it in `skipped`) and lists it in `deleted`.
+    let refused = counts.deleted.len();
+    if counts.accepted.saturating_add(refused) != sent
+        || counts.skipped.is_some_and(|n| n != refused)
         || counts.evicted.is_some_and(|n| n != 0)
     {
+        // A partial acknowledgement identifies no individual conversations.
         return Err(MemoryError::Incomplete);
     }
-    Ok(())
+    Ok(counts.deleted)
 }
 
 /// A mode selection increments the revision under the same lock used
@@ -122,6 +161,14 @@ impl<F: Fn() -> bool> SyncGate<'_, F> {
             return Err(MemoryError::Cancelled);
         }
         Ok(guard)
+    }
+
+    /// Whether the profile this gate was built for is still the active one.
+    /// A mode change is not a switch: the database and the account are the
+    /// same, so work that only touches local rows (the cleanup of the
+    /// conversations a sync deleted) still applies.
+    pub(crate) fn still_active(&self) -> bool {
+        (self.active)()
     }
 
     /// The first poll starts the prepared request while the mode is locked.

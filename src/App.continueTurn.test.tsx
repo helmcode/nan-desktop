@@ -117,6 +117,18 @@ describe("continue an unfinished turn", () => {
     expect(await screen.findByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
+  it("still shows a reply cut before any text, with the interrupted notice", async () => {
+    // A reply quit mid-stream can have nothing to show. Closed as cut (not
+    // stopped by the user) it still says so and offers Continue.
+    rows = [row(1, "user", "hi"), row(2, "assistant", "", "interrupted")];
+    resetTauri(handlers());
+    renderApp("es");
+    await screen.findByText("hi");
+    const note = await screen.findByText(/Algo falló a mitad de la tarea\./);
+    expect(note.closest("[role=status]")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continuar" })).toBeTruthy();
+  });
+
   it("shows nothing for finished, stopped or older replies", async () => {
     rows = [row(1, "user", "hi"), row(2, "assistant", "All done.", "completed")];
     resetTauri(handlers());

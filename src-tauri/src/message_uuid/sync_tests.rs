@@ -14,13 +14,30 @@ pub(super) fn test_gate() -> SyncGate<'static, impl Fn() -> bool> {
     }
 }
 
+/// One pull: the cursor sent (`None` = from the beginning) and whether the
+/// account's tombstones were asked for.
+pub(super) type PullCall = (Option<String>, bool);
+
 /// In-memory backend recording calls; `fail` makes every call unavailable.
 #[derive(Clone, Default)]
 pub(super) struct FakeRemote {
     pub(super) records: Arc<Mutex<Vec<ConversationRecord>>>,
     pub(super) deleted: Arc<Mutex<Vec<String>>>,
     pub(super) puts: Arc<Mutex<Vec<Vec<ConversationRecord>>>>,
+    /// Scripted pages, served in order before the stored records.
+    pub(super) pages: Arc<Mutex<std::collections::VecDeque<RemotePage>>>,
+    /// What the account answers as deleted (on `deleted=1` pulls and on a
+    /// PUT that carries those ids).
+    pub(super) tombstones: Arc<Mutex<Vec<String>>>,
+    pub(super) lists: Arc<Mutex<Vec<PullCall>>>,
     pub(super) put_reply: Option<&'static str>,
+    /// Real serialized size of each PUT body attempted.
+    pub(super) put_bodies: Arc<Mutex<Vec<usize>>>,
+    /// Answer for each PUT in order (`None` = the normal success); a missing
+    /// entry is a success too.
+    pub(super) put_script: Arc<Mutex<std::collections::VecDeque<Option<MemoryError>>>>,
+    /// Answer for each DELETE in order.
+    pub(super) delete_script: Arc<Mutex<std::collections::VecDeque<Option<MemoryError>>>>,
     pub(super) pause_put: Option<Arc<tokio::sync::Notify>>,
     pub(super) pause_list: Option<Arc<tokio::sync::Notify>>,
     pub(super) list_reply: Option<&'static str>,
@@ -29,18 +46,39 @@ pub(super) struct FakeRemote {
     pub(super) pause_delete: Option<Arc<tokio::sync::Notify>>,
     pub(super) oversized: Option<bool>,
     pub(super) fail: bool,
+    /// Runs inside `upsert`, after the batch is recorded and before the
+    /// reply: how a test changes the world (a mode change, a realm switch)
+    /// while a request is in flight.
+    pub(super) during_put: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl MemoryBackend for FakeRemote {
-    async fn list(&self, profile: &str) -> Result<Vec<ConversationRecord>, MemoryError> {
+    async fn list_page(
+        &self,
+        profile: &str,
+        cursor: Option<&str>,
+        deleted: bool,
+    ) -> Result<RemotePage, MemoryError> {
         if self.fail {
             return Err(MemoryError::Unavailable);
         }
+        self.lists
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .push((cursor.map(str::to_string), deleted));
         if let Some(resume) = &self.pause_list {
             resume.notified().await;
         }
+        if let Some(page) = self
+            .pages
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .pop_front()
+        {
+            return Ok(page);
+        }
         if let Some(body) = self.list_reply {
-            return parse_list_body(profile, body);
+            return super::parse_list_page(profile, body);
         }
         if let Some(reply) = &self.list_response {
             let response = reply
@@ -48,20 +86,29 @@ impl MemoryBackend for FakeRemote {
                 .map_err(|_| MemoryError::Unavailable)?
                 .take()
                 .ok_or(MemoryError::Unavailable)?;
-            return read_list(profile, response).await;
+            return read_list_page(profile, response).await;
         }
-        Ok(self
-            .records
-            .lock()
-            .map_err(|_| MemoryError::Unavailable)?
-            .clone())
+        let mut page = RemotePage::single(
+            self.records
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .clone(),
+        );
+        if deleted {
+            page.deleted = self
+                .tombstones
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?
+                .clone();
+        }
+        Ok(page)
     }
     async fn upsert(
         &self,
         profile: &str,
         records: &[ConversationRecord],
         gate: &SyncGate<'_, impl Fn() -> bool>,
-    ) -> Result<(), MemoryError> {
+    ) -> Result<Vec<String>, MemoryError> {
         if self.fail {
             return Err(MemoryError::Unavailable);
         }
@@ -79,6 +126,22 @@ impl MemoryBackend for FakeRemote {
         if first && let Some(resume) = &self.pause_put {
             resume.notified().await;
         }
+        self.put_bodies
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .push(upsert_body("device", records).to_string().len());
+        if let Some(hook) = &self.during_put {
+            hook();
+        }
+        if let Some(err) = self
+            .put_script
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .pop_front()
+            .flatten()
+        {
+            return Err(err);
+        }
         if let Some(declared) = self.oversized {
             let response = oversized_reply(declared)?;
             return check_upsert(profile, response, records.len()).await;
@@ -88,11 +151,22 @@ impl MemoryBackend for FakeRemote {
             return check_upsert(profile, response.into(), records.len()).await;
         }
         let mut stored = self.records.lock().map_err(|_| MemoryError::Unavailable)?;
+        let refused: Vec<String> = self
+            .tombstones
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .clone();
         for record in records {
+            if refused.contains(&record.id) {
+                continue;
+            }
             stored.retain(|r| r.id != record.id);
             stored.push(record.clone());
         }
-        Ok(())
+        Ok(refused
+            .into_iter()
+            .filter(|id| records.iter().any(|r| &r.id == id))
+            .collect())
     }
     async fn delete(
         &self,
@@ -105,6 +179,15 @@ impl MemoryBackend for FakeRemote {
         }
         if let Some(resume) = &self.pause_delete {
             resume.notified().await;
+        }
+        if let Some(err) = self
+            .delete_script
+            .lock()
+            .map_err(|_| MemoryError::Unavailable)?
+            .pop_front()
+            .flatten()
+        {
+            return Err(err);
         }
         gate.dispatch(async {
             self.deleted
@@ -153,6 +236,7 @@ fn pending(dir: &TempDir, profile: &str) -> Result<usize, String> {
     let local = LocalMemory {
         dir: dir.path().to_owned(),
         device_id: "device".into(),
+        replying: std::sync::Arc::new(|_| false),
     };
     local
         .dirty(profile)
@@ -369,11 +453,13 @@ fn partial_upload_reports_download_and_keeps_migration_pending() -> Test {
 
 fn oversized_reply(declared: bool) -> Result<reqwest::Response, MemoryError> {
     let counts = r#"{"accepted":1,"skipped":0,"evicted":0}"#;
+    let padding = 8192;
     let mut response = tauri::http::Response::builder();
     if declared {
-        response = response.header("Content-Length", counts.len() + 8192);
+        // One byte over the 16 KiB acknowledgement limit.
+        response = response.header("Content-Length", counts.len() + 2 * padding);
     }
-    let chunks = [counts.to_owned(), " ".repeat(4096), " ".repeat(4096)];
+    let chunks = [counts.to_owned(), " ".repeat(padding), " ".repeat(padding)];
     let stream = futures_util::stream::iter(chunks.map(Ok::<_, std::io::Error>));
     response
         .body(reqwest::Body::wrap_stream(stream))
@@ -512,6 +598,69 @@ fn reject_large_reply(declared: bool) -> Test {
 }
 
 #[test]
+fn a_put_reply_may_refuse_every_conversation_of_the_batch() -> Test {
+    // A full batch (200) of tombstoned ids makes the reply bigger than the
+    // old 4 KiB acknowledgement limit; it must still be read and applied.
+    let records: Vec<ConversationRecord> = (0..MAX_BATCH_CONVERSATIONS)
+        .map(|n| ConversationRecord {
+            id: format!("0b8e9f1c-1234-4abc-9def-{n:012}"),
+            title: String::new(),
+            created_at: String::new(),
+            updated_at: "2026-10-01T00:00:00Z".into(),
+            device_id: None,
+            messages: Vec::new(),
+            generated: std::collections::HashSet::new(),
+        })
+        .collect();
+    let refused: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+    let body = serde_json::json!({
+        "accepted": 0,
+        "skipped": refused.len(),
+        "evicted": 0,
+        "deleted": refused.clone(),
+    })
+    .to_string();
+    assert!(
+        body.len() > 4 * 1024,
+        "the reply is over the old bound: {} bytes",
+        body.len()
+    );
+    let response = tauri::http::Response::new(body);
+    assert_eq!(
+        block_on(check_upsert(NAN, response.into(), records.len())),
+        Ok(refused)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_partly_refused_batch_acknowledges_the_rest() {
+    // The account writes the conversations that are not tombstoned and
+    // lists the refused ones: the counters must add up to the batch.
+    let response =
+        tauri::http::Response::new(r#"{"accepted":1,"skipped":2,"evicted":0,"deleted":["b","c"]}"#);
+    assert_eq!(
+        block_on(check_upsert(NAN, response.into(), 3)),
+        Ok(vec!["b".to_string(), "c".to_string()])
+    );
+    for bad in [
+        // The refused ids were counted as accepted too.
+        r#"{"accepted":2,"skipped":2,"evicted":0,"deleted":["b","c"]}"#,
+        // A refusal the counters do not know about.
+        r#"{"accepted":1,"skipped":0,"evicted":0,"deleted":["b","c"]}"#,
+        // An eviction is not a deletion.
+        r#"{"accepted":1,"skipped":2,"evicted":1,"deleted":["b","c"]}"#,
+    ] {
+        let response = tauri::http::Response::new(bad);
+        assert_eq!(
+            block_on(check_upsert(NAN, response.into(), 3)),
+            Err(MemoryError::Incomplete),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn oversized_ack_with_content_length_keeps_watermark_pending() -> Test {
     reject_large_reply(true)
 }
@@ -527,10 +676,10 @@ fn rejects_excessive_declared_length_before_reading() -> Test {
     let observed = read.clone();
     let stream = futures_util::stream::once(async move {
         observed.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok::<_, std::io::Error>(" ".repeat(8192))
+        Ok::<_, std::io::Error>(" ".repeat(20_000))
     });
     let response = tauri::http::Response::builder()
-        .header("Content-Length", 8192)
+        .header("Content-Length", 20_000)
         .body(reqwest::Body::wrap_stream(stream))?;
     assert_eq!(
         block_on(check_upsert(ENTERPRISE, response.into(), 1)),

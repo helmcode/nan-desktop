@@ -51,7 +51,9 @@ export function startDraft(row: ChatMessageRow, conversationId: number): EditDra
   };
 }
 
-function changed(draft: EditDraft): boolean {
+/// Whether the box differs from what is stored (its text, the files it
+/// added, or the attachments of the message it dropped).
+export function editChanged(draft: EditDraft): boolean {
   return (
     draft.text.trim() !== draft.original.trim() ||
     draft.added.length > 0 ||
@@ -61,7 +63,7 @@ function changed(draft: EditDraft): boolean {
 
 /// Send needs some text, a change, and every added document read.
 export function canSendDraft(draft: EditDraft): boolean {
-  return draft.text.trim().length > 0 && changed(draft) && draft.added.every((file) => file.status === "ready");
+  return draft.text.trim().length > 0 && editChanged(draft) && draft.added.every((file) => file.status === "ready");
 }
 
 /// The rows before the message `messageId` (all of them when it is gone).

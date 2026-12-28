@@ -455,6 +455,7 @@ async fn store_credentials(
     stop_realm_tasks(app);
     let stored = bind_realm(app, profile_id, identity, api_key, session_token);
     crate::subagents::open_realm(app);
+    crate::memory::finalize_stale_replies(app);
     stored
 }
 

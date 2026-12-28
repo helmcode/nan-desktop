@@ -165,12 +165,40 @@ fn merge(
     Ok(records)
 }
 
-/// Image and file references of the replies an edit removes (paths only).
+/// Image and file references of one removed row (paths only).
 const KEEP_MEDIA: &str = "INSERT INTO message_edit_kept_media (conversation_id, refs)
      SELECT conversation_id, COALESCE(media_path, '') || char(10) || COALESCE(artifacts, '')
      FROM messages
-     WHERE conversation_id = ?1 AND COALESCE(sync_position, id) > ?2
-       AND (media_path IS NOT NULL OR artifacts IS NOT NULL)";
+     WHERE id = ?1 AND (media_path IS NOT NULL OR artifacts IS NOT NULL)";
+
+/// Keep the image and file references of messages that are about to be
+/// deleted, so the orphan sweep cannot delete files no row references any
+/// more (images are never uploaded: this is their only copy). Runs in the
+/// caller's transaction, before the rows go. Used by a local edit and by the
+/// sync that applies another device's copy.
+pub(crate) fn keep_media(conn: &Connection, ids: &[i64]) -> rusqlite::Result<()> {
+    let mut keep = conn.prepare(KEEP_MEDIA)?;
+    for id in ids {
+        keep.execute([id])?;
+    }
+    Ok(())
+}
+
+/// Ids of the messages an edit removes after the edited one.
+fn removed_ids(
+    conn: &Connection,
+    conversation_id: i64,
+    position: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM messages
+         WHERE conversation_id = ?1 AND COALESCE(sync_position, id) > ?2",
+    )?;
+    stmt.query_map(rusqlite::params![conversation_id, position], |row| {
+        row.get(0)
+    })?
+    .collect()
+}
 
 /// Replace `message_id` with the edited user message and remove every
 /// later message of the conversation, in one transaction that also keeps
@@ -200,8 +228,8 @@ pub fn replace_from(
         .optional()
         .map_err(save_failed)?;
     let (uuid, position) = target.ok_or_else(|| NOT_FOUND.to_string())?;
-    tx.execute(KEEP_MEDIA, rusqlite::params![conversation_id, position])
-        .map_err(save_failed)?;
+    let removed = removed_ids(&tx, conversation_id, position).map_err(save_failed)?;
+    keep_media(&tx, &removed).map_err(save_failed)?;
     crate::subagents::store::forget_from(&tx, conversation_id, position).map_err(save_failed)?;
     tx.execute(
         "DELETE FROM messages WHERE conversation_id = ?1 AND COALESCE(sync_position, id) >= ?2",

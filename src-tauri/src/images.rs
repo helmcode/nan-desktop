@@ -872,10 +872,14 @@ pub fn image_generate(
     validate_size(&size).map_err(|kind| format!("invalid size {size:?} ({kind:?})"))?;
 
     let dir = crate::realm::active_dir(&app)?;
+    // Held from before the conversation is read until the generation is
+    // reserved, so a deletion from memory sync is ordered against an image
+    // request that is starting (see `chat::lock_turn_gate`).
+    let _turn = crate::chat::lock_turn_gate();
     let conn = chat_store::open_db(&dir)?;
     let conversation = chat_store::conversation_get(&conn, conversation_id)
         .map_err(|err| err.to_string())?
-        .ok_or_else(|| format!("unknown conversation id: {conversation_id}"))?;
+        .ok_or_else(|| chat_store::CONVERSATION_GONE.to_string())?;
 
     let state = app.state::<ImagesState>();
     // Cancel-safe: reserve (aborting the previous generation for this

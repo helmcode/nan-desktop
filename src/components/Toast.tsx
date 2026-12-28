@@ -9,7 +9,8 @@ import { IconCheck, IconWarning, IconX } from "../icons";
 export interface ToastNotice {
   /// Changes for every notice so a repeated message restarts the timer.
   id: number;
-  kind: "success" | "error";
+  /// `info` states something that happened (no icon, neutral colors).
+  kind: "success" | "error" | "info";
   text: string;
 }
 
@@ -36,7 +37,11 @@ export function Toast({
     <div className="toast-region" role="status" aria-live="polite">
       {notice && (
         <div className={`toast toast-${notice.kind}`}>
-          {notice.kind === "success" ? <IconCheck size={14} /> : <IconWarning size={14} />}
+          {notice.kind === "success" ? (
+            <IconCheck size={14} />
+          ) : notice.kind === "error" ? (
+            <IconWarning size={14} />
+          ) : null}
           <span className="toast-text">{notice.text}</span>
           <button type="button" className="toast-close" aria-label={t.chat.dismissNotice} onClick={onDismiss}>
             <IconX size={12} />

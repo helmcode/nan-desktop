@@ -100,6 +100,13 @@ export interface ImageEditOptions {
   /// Images that left the edit while it stays open (removed with their X,
   /// or the base replaced by another "Edit").
   onDrop?: (images: EditImage[]) => void;
+  /// `edit_images` refused because the conversation is gone (deleted on
+  /// another device while the request was starting): the images the edit
+  /// borrowed from the composer's tray go to the unsent draft the deletion
+  /// opens; images picked for the edit are not attachments, so only their
+  /// originals stay on disk. The instruction is the composer's own text, so
+  /// it stays with that draft. Nothing is sent by itself.
+  onGone?: (images: EditImage[], conversationId: number) => void;
 }
 
 export interface ImageEdit {
@@ -140,6 +147,9 @@ export interface ImageEdit {
   takeError: (conversationId: number, kind: string) => boolean;
   /// The edit mode is open on this conversation.
   isOpenOn: (conversationId: number) => boolean;
+  /// The images of the edit open on this conversation as they are now, not
+  /// as last drawn (one added a moment ago counts); `null` when none is.
+  imagesOn: (conversationId: number) => readonly EditImage[] | null;
 }
 
 export function useImageEdit({
@@ -152,6 +162,7 @@ export function useImageEdit({
   annotationSuffix,
   onRelease,
   onDrop,
+  onGone,
 }: ImageEditOptions): ImageEdit {
   const [session, setSessionState] = useState<Session | null>(null);
   // The current session, readable synchronously (event handlers, pickers).
@@ -181,10 +192,12 @@ export function useImageEdit({
   const onDoneRef = useRef(onDone);
   const onReleaseRef = useRef(onRelease);
   const onDropRef = useRef(onDrop);
+  const onGoneRef = useRef(onGone);
   useEffect(() => {
     onDoneRef.current = onDone;
     onReleaseRef.current = onRelease;
     onDropRef.current = onDrop;
+    onGoneRef.current = onGone;
   });
   // An edit FINISHED since the edit mode opened (its images belong to it
   // now; a failed or stopped edit does not count).
@@ -458,6 +471,17 @@ export function useImageEdit({
         if (started && conversationId !== null) onJob(conversationId, false, text);
         if (gone()) return false;
         endJob();
+        // The conversation was deleted on another device while the request
+        // was starting: nothing was edited. The images go to the unsent
+        // draft the deletion opens (the instruction is that draft's own
+        // text), with the notice that says so; the edit mode ends instead of
+        // asking for a retry into an id that is gone.
+        if (conversationId !== null && String(err) === "conversation_gone") {
+          onGoneRef.current?.(images, conversationId);
+          closeSession();
+          setProblem(null);
+          return false;
+        }
         // The instruction, the images and the marks stay for a retry.
         setProblem({ kind: "error", code: err instanceof Error ? err.message : String(err) });
         return false;
@@ -483,6 +507,7 @@ export function useImageEdit({
       onJob,
       annotationSuffix,
       endJob,
+      closeSession,
       setSession,
     ],
   );
@@ -493,10 +518,11 @@ export function useImageEdit({
   // the instruction for a retry; any other image job's error (an edit left
   // running before the user came back, an image being created) stays the
   // chat's.
-  const isOpenOn = useCallback(
-    (conversationId: number): boolean => sessionRef.current?.conversationId === conversationId,
-    [],
-  );
+  const imagesOn = useCallback((conversationId: number): readonly EditImage[] | null => {
+    const current = sessionRef.current;
+    return current?.conversationId === conversationId ? current.images : null;
+  }, []);
+  const isOpenOn = useCallback((conversationId: number): boolean => imagesOn(conversationId) !== null, [imagesOn]);
 
   const takeError = useCallback(
     (conversationId: number, kind: string): boolean => {
@@ -540,5 +566,6 @@ export function useImageEdit({
     submit,
     takeError,
     isOpenOn,
+    imagesOn,
   };
 }

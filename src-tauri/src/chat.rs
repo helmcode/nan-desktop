@@ -871,12 +871,28 @@ pub(crate) fn abort_all_streams(state: &ChatState) -> usize {
 
 /// Whether a stream is registered for `conversation_id` (a send now would
 /// supersede it).
-fn has_active_stream(state: &ChatState, conversation_id: i64) -> bool {
+pub(crate) fn has_active_stream(state: &ChatState, conversation_id: i64) -> bool {
     state
         .0
         .lock()
         .map(|guard| guard.contains_key(&conversation_id.to_string()))
         .unwrap_or(false)
+}
+
+/// Orders a send that is starting against a deletion from memory sync. A
+/// send takes it before it reads the conversation and holds it until its
+/// stream is registered; an image request takes it before it reads the
+/// conversation and holds it until its generation is reserved; the deletion
+/// takes it while it checks for a running turn and deletes. So either the
+/// deletion sees the send's registration and defers, or the send finds the
+/// conversation gone. No path takes this gate while holding the chat,
+/// images or subagent registry lock, so it cannot invert them.
+static TURN_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn lock_turn_gate() -> std::sync::MutexGuard<'static, ()> {
+    TURN_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A stream id no other reservation has had or will have in this process.
@@ -1076,11 +1092,15 @@ pub fn chat_send(
     }
     // Privacy fix: the active user's realm only.
     let dir = crate::realm::active_dir(&app)?;
+    // Held from before the conversation is read until the stream is
+    // registered, so a deletion from memory sync is ordered against a send
+    // that is starting (see `lock_turn_gate`).
+    let _turn = lock_turn_gate();
     let conn = chat_store::open_db(&dir)?;
 
     let conversation = chat_store::conversation_get(&conn, conversation_id)
         .map_err(|err| err.to_string())?
-        .ok_or_else(|| format!("unknown conversation id: {conversation_id}"))?;
+        .ok_or_else(|| chat_store::CONVERSATION_GONE.to_string())?;
     if edit.is_some()
         && (has_active_stream(&app.state::<ChatState>(), conversation_id)
             || crate::images::has_active_image(
