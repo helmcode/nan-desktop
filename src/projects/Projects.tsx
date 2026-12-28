@@ -2,7 +2,11 @@ import { useRef, useState } from "react";
 import { ProjectProvider, useProjectLibrary } from "./ProjectProvider";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconArrowLeft, IconFolder, IconPlus } from "../icons";
+import { Dialog } from "../plugins/Dialog";
+import { History } from "./History";
+import { ProjectHome, type Home, type Resource } from "./ProjectHome";
+import { useHomeStrings } from "./homeStrings";
+import { IconArrowLeft, IconFolder } from "../icons";
 import type { PluginRoute, UseInChat } from "../plugins/PluginScreen";
 import { ProjectPlugins, ProjectPluginScreen } from "../plugins/ProjectPlugins";
 import type { PluginView } from "../plugins/types";
@@ -23,7 +27,8 @@ type Props = {
   onForgetProject?: (id: string) => Promise<void>;
   onBindFolder?: (id: string, grantId: string | null) => Promise<void>;
   folderError?: boolean;
-  onNewChat?: (project: Project) => void;
+  home?: Home;
+  refresh?: () => void;
   onOpenPlugins?: () => void;
   onUseSkill: UseInChat;
   onChat: (id: number, project: Project) => void;
@@ -53,13 +58,14 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, onChat, onClose,
-  initialProjectId, navigate, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill }: Props) {
+  initialProjectId, navigate, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, home, refresh, onOpenPlugins, onUseSkill }: Props) {
   const s = useProjectStrings();
   const t = useT();
+  const h = useHomeStrings();
   const { projects, save } = useProjectLibrary()!;
   const [id, setId] = useState<string | null>(initialProjectId ?? null);
   const project = projects?.find(p => p.id === id);
-  const [action, setAction] = useState<"name" | "delete" | null>(initialProjectId === "" ? "name" : null);
+  const [action, setAction] = useState<"name" | "delete" | Resource | null>(initialProjectId === "" ? "name" : null);
   const available = folders.filter(folder => folder.profile_id === profileId && folder.scope === "folder");
   const workingFolder = available.find(folder => folder.id === project?.folderGrantId);
   const [saveError, setSaveError] = useState("");
@@ -69,9 +75,11 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   const [createdPlugin, setCreatedPlugin] = useState<PluginView | null>(null);
   const cancel = () => { setSaveError(""); setAction(null); };
   const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); navigate?.(next ?? undefined); };
-  const back = () => project ? show(null) : onClose();
+  const back = () => project && !navigate ? show(null) : onClose();
   useEscape(!plugin, e => {
     e.preventDefault();
+    const menu = document.querySelector<HTMLElement>(".project-home details[open]");
+    if (menu) { menu.removeAttribute("open"); menu.querySelector("summary")?.focus(); return; }
     if (binding.current) return;
     if (action) cancel();
     else back();
@@ -128,19 +136,12 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
 
   return <section className="projects" aria-label={s.title} aria-busy={saving} inert={saving}>
     <div className="projects-body">
-      <button className="btn btn-ghost btn-sm" onClick={back}>
-        <IconArrowLeft size={15} />{project ? s.all : t.settings.back}
-      </button>
-      <header className="projects-row">
-        <h1>{project?.title ?? s.title}</h1>
-        {!action && (project || !navigate) && <>
-          <button className={project ? "btn btn-secondary btn-sm" : "btn btn-primary"}
-            onClick={() => setAction("name")}>
-            {project ? s.edit : <><IconPlus size={16} />{s.add}</>}
-          </button>
-          {project && <button className="btn btn-ghost btn-sm" onClick={() => setAction("delete")}>{s.remove}</button>}
-        </>}
-      </header>
+      {!project && <>
+        <button className="btn btn-ghost btn-sm" onClick={back}><IconArrowLeft size={15} />{t.settings.back}</button>
+        <header className="projects-row"><h1>{s.title}</h1>
+          {!action && !navigate && <button className="btn btn-primary" onClick={() => setAction("name")}>{s.add}</button>}
+        </header>
+      </>}
       {action === "name" && <ProjectForm project={project} projects={projects} folders={available} saving={saving} folderError={folderError}
         onAddFolder={onAddFolder} cancel={cancel} submit={(title, folderGrantId) => {
           if (project) update({ ...project, title, folderGrantId });
@@ -167,23 +168,16 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
             {s.confirm}
           </button>
         </div>}
-        {!action && project.folderGrantId && <div className="project-folder">
-          <IconFolder size={16} />
-          <span>{workingFolder?.canonical_path ?? s.unavailableFolder}</span>
-        </div>}
-        {!action && <div className="projects-row">
-          {onNewChat && <button className="btn btn-primary btn-sm" onClick={() => onNewChat(project)}>
-            <IconPlus size={14} />{t.sidebar.newChat}
-          </button>}
-        </div>}
-        {!action && <ProjectPlugins project={project} projects={projects} created={createdPlugin}
-          onRoute={setPlugin} onOpenAll={onOpenPlugins} />}
-        {!conversations.length && !action && <p>{s.hint}</p>}
-        {conversations.map(chat => <div key={chat.id} className="projects-row project-item">
-          <button className="project-open" onClick={() => onChat(chat.id, project)}>
-            {chat.title || t.sidebar.newChat}
-          </button>
-        </div>)}
+        <ProjectHome project={project} home={home} path={workingFolder?.canonical_path}
+          open={key => setAction(key === "folder" ? "name" : key)}
+          rename={() => setAction("name")} create={() => { show(""); setAction("name"); }}
+          remove={() => setAction("delete")}>
+          <History chats={conversations} open={id => onChat(id, project)} refresh={refresh} />
+        </ProjectHome>
+        {action === "plugins" && <Dialog title={h.projectPlugins} busy={false} onClose={cancel}>
+          <ProjectPlugins project={project} projects={projects} created={createdPlugin}
+            onRoute={setPlugin} onOpenAll={onOpenPlugins} />
+        </Dialog>}
       </>}
     </div>
   </section>;

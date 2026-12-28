@@ -1,0 +1,60 @@
+.projects { container-type:inline-size; }
+.projects-body { max-width:1392px; }
+.project-home header, .home-actions, .home-options, .home-chat, .home-options > button, .projects-heading, .home-resources button, .chat-project {
+  display:flex; align-items:center; gap:10px;
+}
+.project-home header, .home-actions { justify-content:space-between; }
+.project-home h1 { font:600 clamp(28px,3.2vw,40px)/1.2 Georgia,serif; }
+.project-home > header { margin-bottom:32px; }
+.home-columns {
+  display:grid; grid-template-columns:minmax(0,2.24fr) minmax(255px,1fr);
+  column-gap:clamp(36px,6cqw,90px); row-gap:32px;
+}
+.home-resources { grid-column:2; grid-row:1/3; min-width:0; }
+.home-resources button, .home-options > button, .home-chat-link, .home-menu button, .home-menu summary {
+  background:transparent; color:inherit; border:0; padding:0; cursor:pointer; font:inherit; text-align:left;
+}
+.home-resources button { width:100%; min-height:56px; gap:13px; border-bottom:1px solid var(--border); }
+.home-resources button:last-child { border-bottom:none; }
+.home-resources button span { margin-left:auto; }
+.home-resources svg, .home-options svg { flex:none; color:var(--text-3); }
+.home-resources small, .home-options span, .chat-project strong, .chat-project button, .home-chat-link {
+  min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.home-resources small, .home-chat time { color:var(--text-3); font-size:.85rem; }
+.home-box { border-radius:18px; border:1px solid var(--border-strong); padding:12px 10px 9px; background:var(--surface-2); box-shadow:0 3px 10px #0000000b; }
+.home-box:focus-within { border-color:var(--accent); }
+.home-box textarea { width:100%; background:transparent; padding:0 6px; border:none; color:inherit; font:inherit; line-height:1.5; min-height:47px; max-height:180px; resize:vertical; }
+.home-send { border-radius:10px; height:32px; width:32px; display:grid; place-items:center; color:white; background:#5046de; border:0; cursor:pointer; }
+.home-send:disabled { opacity:.55; cursor:default; }
+.home-options { margin:10px; flex-wrap:wrap; font-size:.88rem; }
+.home-options > button:first-child { margin-right:auto; max-width:45%; }
+.home-empty { text-align:center; margin:60px auto; max-width:340px; line-height:1.45; }
+.home-empty svg { color:var(--text-3); }
+.home-history header { flex-wrap:wrap; margin-bottom:12px; }
+.home-history h2 { font-size:1.05rem; }
+.home-history input, .project-form textarea, .project-form input { max-width:100%; padding:8px; border-radius:8px; background:var(--surface); border:1px solid var(--border); color:inherit; font:inherit; }
+.home-chat { border-top:1px solid var(--border); min-height:56px; }
+.home-chat-link,.home-chat form { flex:1; min-width:0; }
+.home-chat time { flex:none; }
+.home-menu { position:relative; }
+.home-menu summary { list-style:none; padding:6px; border-radius:7px; }
+.home-menu summary::-webkit-details-marker { display:none; }
+.home-menu > div { position:absolute; z-index:5; right:0; padding:6px; background:var(--surface); border:1px solid var(--border); border-radius:10px; box-shadow:0 6px 24px #0002; width:max-content; max-width:72cqw; }
+.home-actions .home-menu > div { left:0; right:auto; }
+.home-menu button { display:block; padding:8px 12px; width:100%; font-size:.9rem; }
+.home-menu button:hover, .home-menu summary:hover, .home-resources button:hover, .home-chat:hover { background:var(--surface-2); }
+.project-home :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.chat-project { margin-right:auto; min-width:0; }
+.chat-project button { max-width:48%; }
+.chat-main:has(.chat-project) .composer-box { border-radius:18px; }
+@container (max-width:890px) { .home-columns { column-gap:28px; } }
+@container (max-width:730px) {
+  .home-columns { grid-template-columns:minmax(0,1fr); gap:18px; }
+  .home-resources { grid-row:2; grid-column:1; }
+  .home-empty { margin:18px auto; }
+}
+@media (max-width:920px) {
+  .shell:has(.projects,.chat-project):not(.sidebar-collapsed) { grid-template-columns:56px minmax(0,1fr); }
+  .shell:has(.projects,.chat-project):not(.sidebar-collapsed) .sidebar { position:relative; width:264px; z-index:12; box-shadow:0 0 0 100vw #0004; }
+}
