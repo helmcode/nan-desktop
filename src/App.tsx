@@ -3322,7 +3322,7 @@ function ChatShell({
       <ErrorBoundary
         resetKey={`${view}|${settingsSection}|${surfaceRetry}`}
         fallback={
-          <section className="settings">
+          <section className="settings settings-fallback">
             <p className="inline-error" role="alert">
               {t.settings.surfaceCrashed}
             </p>

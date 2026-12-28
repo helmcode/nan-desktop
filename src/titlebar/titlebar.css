@@ -72,6 +72,10 @@
   padding-right: 1rem;
 }
 
+.titlebar-overlay .chat-area.with-preview .banner {
+  padding-right: 1.25rem;
+}
+
 /* Gallery, Projects and Settings are their own scroll container and start at
    the window's top edge. A margin the height of the strip keeps their content
    below it (the page background paints the band, and a press there is a plain
@@ -99,7 +103,9 @@
   padding-right: calc(0.9rem + var(--titlebar-controls));
 }
 
-.titlebar-overlay .gallery header {
+.titlebar-overlay .gallery header,
+.titlebar-overlay .surface-fallback,
+.titlebar-overlay .chat-fallback {
   padding-right: var(--titlebar-controls);
 }
 
@@ -140,10 +146,16 @@
 /* macOS: Gallery, Projects and Settings have no band, so at narrow widths
    their own padding puts the content under the toggle. These rules add only
    the missing room, derived from the layout itself, so wide windows keep
-   their normal position. Gallery's padding grows with the window; below the
-   toggle's bottom edge the max() clears it. */
-.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .gallery {
+   their normal position. The padding of Gallery and Projects grows with the
+   window; the max() keeps it below the toggle's bottom edge. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .gallery,
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .projects {
   padding-top: max(clamp(20px, 4vw, 56px), var(--titlebar-toggle-bottom));
+}
+
+/* The note shown when one of those views fails has no padding of its own. */
+.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-fallback {
+  padding-top: var(--titlebar-toggle-bottom);
 }
 
 /* Settings' header and body share the same left padding, so the whole column
@@ -151,12 +163,6 @@
 .titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-header,
 .titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-body {
   padding-left: max(1.5rem, calc(var(--titlebar-strip-start) - max(0px, (100% - 44rem) / 2)));
-}
-
-/* Projects' body holds its header row and its content: one padding moves
-   both together. */
-.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .projects-body {
-  padding-left: max(0px, calc(var(--titlebar-strip-start) - clamp(20px, 4vw, 56px) - max(0px, (100% - 900px) / 2)));
 }
 
 /* Expanded preview hides the sidebar (and with it the toggle): only macOS

@@ -199,10 +199,16 @@ describe("window buttons (Windows, Linux)", () => {
   });
 
   it("moves only the macOS views that reach the toggle, from the layout itself", () => {
-    // Gallery's padding grows with the window: below the toggle's bottom edge
-    // the max() adds the missing room and never shifts it at wide widths.
-    expect(rule(".titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .gallery")).toMatch(
-      /padding-top: max\(clamp\(20px, 4vw, 56px\), var\(--titlebar-toggle-bottom\)\);/,
+    // The padding of Gallery and Projects grows with the window: the max()
+    // adds the missing room below the toggle and never shifts them sideways.
+    for (const view of [".gallery,", ".projects {"]) {
+      expect(rule(`.titlebar-overlay.titlebar-macos .shell.sidebar-collapsed ${view}`)).toMatch(
+        /padding-top: max\(clamp\(20px, 4vw, 56px\), var\(--titlebar-toggle-bottom\)\);/,
+      );
+    }
+    expect(css).not.toContain(".projects-body");
+    expect(rule(".titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .settings-fallback")).toMatch(
+      /padding-top: var\(--titlebar-toggle-bottom\);/,
     );
     // Settings' header and body share the same left padding, so the whole
     // column moves together.
@@ -211,11 +217,6 @@ describe("window buttons (Windows, Linux)", () => {
         /padding-left: max\(1\.5rem, calc\(var\(--titlebar-strip-start\) - max\(0px, \(100% - 44rem\) \/ 2\)\)\);/,
       );
     }
-    // Projects' body holds the header row and the content: one padding moves
-    // them together.
-    expect(rule(".titlebar-overlay.titlebar-macos .shell.sidebar-collapsed .projects-body")).toMatch(
-      /padding-left: max\(0px, calc\(var\(--titlebar-strip-start\) - clamp\(20px, 4vw, 56px\) - max\(0px, \(100% - 900px\) \/ 2\)\)\);/,
-    );
     expect(rule(".titlebar-overlay")).toMatch(/--titlebar-toggle-bottom: 42px;/);
   });
 
@@ -317,8 +318,21 @@ describe("window buttons (Windows, Linux)", () => {
     expect(rule(".titlebar-overlay .lightbox-bar")).toMatch(
       /padding-right: calc\(0.9rem \+ var\(--titlebar-controls\)\);/,
     );
-    expect(rule(".titlebar-overlay .gallery header")).toMatch(
-      /padding-right: var\(--titlebar-controls\);/,
+    for (const bar of [".gallery header", ".surface-fallback", ".chat-fallback"]) {
+      expect(rule(`.titlebar-overlay ${bar}`), bar).toMatch(/padding-right: var\(--titlebar-controls\);/);
+    }
+    expect(rule(".titlebar-overlay .banner")).toMatch(
+      /padding-right: calc\(1.25rem \+ var\(--titlebar-controls\)\);/,
+    );
+  });
+
+  it("leave no empty room where they sit over something else", () => {
+    // Over the preview pane, not over the chat column; above a full-screen
+    // app, not beside its header.
+    expect(rule(".titlebar-overlay .chat-area.with-preview .chat-header")).toMatch(/padding-right: 1rem;/);
+    expect(rule(".titlebar-overlay .chat-area.with-preview .banner")).toMatch(/padding-right: 1.25rem;/);
+    expect(read("src/connectors/apps/apps.css")).toMatch(
+      /\.titlebar-overlay \.mcp-app-fullscreen \{[^}]*--titlebar-controls: 0px;/,
     );
   });
 
