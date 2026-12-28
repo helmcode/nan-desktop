@@ -11,7 +11,10 @@ import type { PluginRoute, UseInChat } from "../plugins/PluginScreen";
 import { ProjectPlugins, ProjectPluginScreen } from "../plugins/ProjectPlugins";
 import type { PluginView } from "../plugins/types";
 import type { ConversationView, GrantView } from "../types";
-import { hasProjectTitle, type Project } from "./store";
+import { ProjectForm } from "./ProjectForm";
+import { prepareFolder } from "./api";
+import { useExistingFolder } from "./useExistingFolder";
+import { type Project } from "./store";
 import { useProjectStrings } from "./strings";
 import "./projects.css";
 
@@ -23,10 +26,9 @@ type Props = {
   initialProjectId?: string;
   navigate?: (id?: string) => void;
   folders?: GrantView[];
-  onAddFolder?: () => Promise<GrantView | null>;
+  refreshFolders?: () => Promise<void>;
   onForgetProject?: (id: string) => Promise<void>;
   onBindFolder?: (id: string, grantId: string | null) => Promise<void>;
-  folderError?: boolean;
   home?: Home;
   refresh?: () => void;
   onOpenPlugins?: () => void;
@@ -58,11 +60,11 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, onChat, onClose,
-  initialProjectId, navigate, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, home, refresh, onOpenPlugins, onUseSkill }: Props) {
+  initialProjectId, navigate, folders = [], refreshFolders, onBindFolder, onForgetProject, home, refresh, onOpenPlugins, onUseSkill }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const h = useHomeStrings();
-  const { projects, save } = useProjectLibrary()!;
+  const { projects, save, key } = useProjectLibrary()!;
   const [id, setId] = useState<string | null>(initialProjectId ?? null);
   const project = projects?.find(p => p.id === id);
   const [action, setAction] = useState<"name" | "delete" | Resource | null>(initialProjectId === "" ? "name" : null);
@@ -71,9 +73,13 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const binding = useRef(false);
+  const prepared = useRef<{ token?: string; title: string; folder: GrantView } | null>(null);
+  const existing = useExistingFolder(profileId, project, async grant => {
+    if (project) await update({ ...project, folderGrantId: grant });
+  }, key);
   const [plugin, setPlugin] = useState<PluginRoute | null>(null);
   const [createdPlugin, setCreatedPlugin] = useState<PluginView | null>(null);
-  const cancel = () => { setSaveError(""); setAction(null); };
+  const cancel = () => { prepared.current = null; setSaveError(""); setAction(null); };
   const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); navigate?.(next ?? undefined); };
   const back = () => project && !navigate ? show(null) : onClose();
   useEscape(!plugin, e => {
@@ -113,6 +119,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
         setSaveError(s.saveError);
         return;
       }
+      if (after) await refreshFolders?.();
       show(target);
       if (forget) {
         try {
@@ -142,15 +149,23 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
           {!action && !navigate && <button className="btn btn-primary" onClick={() => setAction("name")}>{s.add}</button>}
         </header>
       </>}
-      {action === "name" && <ProjectForm project={project} projects={projects} folders={available} saving={saving} folderError={folderError}
-        onAddFolder={onAddFolder} cancel={cancel} submit={(title, folderGrantId) => {
-          if (project) update({ ...project, title, folderGrantId });
-          else {
-            const created = { id: crypto.randomUUID(), title, folderGrantId, lastUsed: Date.now(), conversationIds: [] };
-            persist([created, ...projects], created.id);
-          }
+      {action === "name" && <ProjectForm project={project} projects={projects} profile={profileId} busy={saving}
+        error={saveError} close={cancel} submit={async (title, token) => {
+          if (project) return update({ ...project, title });
+          if (binding.current) return;
+          binding.current = true;
+          setSaving(true);
+          try {
+            const folder = prepared.current?.token === token && prepared.current?.title === title
+              ? prepared.current.folder : await prepareFolder(profileId, title, token);
+            prepared.current = { token, title, folder };
+            binding.current = false;
+            const created = { id: crypto.randomUUID(), title, folderGrantId: folder.id, lastUsed: Date.now(), conversationIds: [] };
+            await persist([created, ...projects], created.id);
+          } catch { setSaveError(s.folderError); }
+          finally { binding.current = false; setSaving(false); }
         }} />}
-      {saveError && <p role="alert" className="inline-error">{saveError}</p>}
+      {saveError && action !== "name" && <p role="alert" className="inline-error">{saveError}</p>}
       {!project ? <>
         {!projects.length && <p>{s.empty}</p>}
         <div className="projects-grid">
@@ -168,7 +183,10 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
             {s.confirm}
           </button>
         </div>}
-        <ProjectHome project={project} home={home} path={workingFolder?.canonical_path}
+        {existing.missing && <div role="alert">{s.unavailableFolder}
+          <button className="btn btn-ghost" onClick={existing.retry}>{t.app.tryAgain}</button>
+        </div>}
+        <ProjectHome project={project} home={home} path={existing.missing ? undefined : workingFolder?.canonical_path}
           open={key => setAction(key === "folder" ? "name" : key)}
           rename={() => setAction("name")} create={() => { show(""); setAction("name"); }}
           remove={() => setAction("delete")}>
@@ -181,71 +199,4 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
       </>}
     </div>
   </section>;
-}
-
-type ProjectFormProps = {
-  project?: Project;
-  projects: Project[];
-  folders: GrantView[];
-  onAddFolder?: Props["onAddFolder"];
-  folderError?: boolean;
-  saving: boolean;
-  cancel: () => void;
-  submit: (title: string, folderGrantId?: string) => void;
-};
-
-function ProjectForm({ project, projects, folders, onAddFolder, saving, folderError, cancel, submit }: ProjectFormProps) {
-  const s = useProjectStrings();
-  const [name, setName] = useState(project?.title ?? "");
-  const [folderId, setFolderId] = useState(project?.folderGrantId ?? "");
-  const [picked, setPicked] = useState(false);
-  const [choosing, setChoosing] = useState(false);
-  const [error, setError] = useState(false);
-  const title = name.trim();
-  const duplicate = hasProjectTitle(projects, title, project?.id);
-  const unavailable = !!folderId && !folders.some(f => f.id === folderId);
-  const disabled = saving || !title || duplicate || choosing || (unavailable && folderId !== project?.folderGrantId);
-
-  async function choose() {
-    setError(false);
-    setPicked(false);
-    setChoosing(true);
-    try {
-      const folder = await onAddFolder?.();
-      if (folder?.scope === "folder") setFolderId(folder.id);
-    } catch {
-      setError(true);
-    } finally {
-      setPicked(true);
-      setChoosing(false);
-    }
-  }
-
-  return <form className="projects-panel project-form" onSubmit={e => {
-    e.preventDefault();
-    if (!disabled) submit(title, folderId || undefined);
-  }}>
-    <label>{s.name}
-      <input autoFocus maxLength={100} value={name} onChange={e => setName(e.target.value)} />
-    </label>
-    {duplicate && <p role="alert">{s.duplicate}</p>}
-    <div className="projects-row">
-      <label>{s.folder}
-        <select value={folderId} disabled={choosing} onChange={e => { setError(false); setPicked(false); setFolderId(e.target.value); }}>
-          <option value="">{s.noFolder}</option>
-          {unavailable && <option value={folderId} disabled>{s.unavailableFolder}</option>}
-          {folders.map(f => <option key={f.id} value={f.id}>{f.canonical_path}</option>)}
-        </select>
-      </label>
-      {onAddFolder && <button type="button" className="btn btn-secondary" disabled={choosing} onClick={choose}>
-        <IconFolder size={15} />{s.choose}
-      </button>}
-    </div>
-    {(error || (picked && folderError)) && <p role="alert" className="inline-error">{s.folderError}</p>}
-    {folderId && !unavailable && <p>{s.folderHint}</p>}
-    <div className="projects-row">
-      <button className="btn btn-primary" disabled={disabled}>{project ? s.save : s.create}</button>
-      <button className="btn btn-secondary" type="button" onClick={cancel}>{s.cancel}</button>
-    </div>
-  </form>;
 }

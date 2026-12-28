@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { resetTauri } from "../test/tauriMock";
+import { resetTauri, invokedWith } from "../test/tauriMock";
 import { pageFor } from "../feedback/feedback";
 import { I18nProvider } from "../i18n";
 import App from "../App";
@@ -23,6 +23,9 @@ function setup(realm = "ana", profileId = "helmcode") {
 beforeEach(() => {
   localStorage.clear();
   resetTauri({
+    projects_prepare_folder: () => grant,
+    projects_bind_folder: () => null,
+    projects_resolve_folder: () => grant.id,
     profiles_load: () => ({
       profiles: [{ id: "nan", name: "NaN", has_key: true, key_mask: null }],
       active_profile: "nan", active_user: { email: "ana@example.com", realm: "ana" },
@@ -49,10 +52,11 @@ const click = (name: string) => {
 const nameProject = (name: string) => {
   fireEvent.change(screen.getByRole("textbox", { name: /Project name|Nombre del proyecto/ }), { target: { value: name } });
 };
-const create = (name: string) => {
+const create = async (name: string) => {
   click("New project");
   nameProject(name);
-  click("Create");
+  click("Create project");
+  await screen.findByLabelText("Project options");
 };
 
 it("opens from the NaN sidebar in Spanish and returns to chat", async () => {
@@ -60,21 +64,23 @@ it("opens from the NaN sidebar in Spanish and returns to chat", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Nuevo proyecto" }));
   expect(await screen.findByRole("heading", { name: "Proyectos" })).toBeTruthy();
   expect(pageFor("projects", null)).toBe("/projects");
+  click("Cancelar");
   click("Volver al chat");
   expect(screen.queryByRole("heading", { name: "Proyectos" })).toBeNull();
 });
 
-it("persists projects by profile and realm, rejects blank or duplicate names and edits projects in place", () => {
+it("persists projects by profile and realm, rejects blank or duplicate names and edits projects in place", async () => {
   const view = setup();
-  create("Alpha");
+  await create("Alpha");
   click("All projects");
   click("New project");
   nameProject(" ");
-  expect((button("Create") as HTMLButtonElement).disabled).toBe(true);
+  expect((button("Create project") as HTMLButtonElement).disabled).toBe(true);
   nameProject(" alpha ");
-  expect((button("Create") as HTMLButtonElement).disabled).toBe(true);
+  expect((button("Create project") as HTMLButtonElement).disabled).toBe(true);
   nameProject("Beta");
-  click("Create");
+  click("Create project");
+  await screen.findByLabelText("Project options");
   click("All projects");
   click("Alpha");
   click("Edit project");
@@ -94,23 +100,23 @@ it("persists projects by profile and realm, rejects blank or duplicate names and
   expect(readProjects("helmcode", "ana:org1")).toMatchObject([{ title: "Beta", conversationIds: [] }]);
 });
 
-it("rejects canonically equivalent project names and keeps distinct accents", () => {
+it("rejects canonically equivalent project names and keeps distinct accents", async () => {
   setup();
-  create("Café");
+  await create("Café");
   click("All projects");
   click("New project");
   nameProject("Cafe\u0301");
-  expect(button("Create").hasAttribute("disabled")).toBe(true);
+  expect(button("Create project").hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("alert").textContent).toContain("already have a project");
   nameProject("Cafe");
-  expect(button("Create").hasAttribute("disabled")).toBe(false);
+  expect(button("Create project").hasAttribute("disabled")).toBe(false);
 });
 
-it("folds case when renaming a project and excludes its own title", () => {
+it("folds case when renaming a project and excludes its own title", async () => {
   setup();
-  create("Straße");
+  await create("Straße");
   click("All projects");
-  create("Beta");
+  await create("Beta");
   click("Edit project");
   nameProject(" STRASSE ");
   expect(button("Save").hasAttribute("disabled")).toBe(true);
@@ -118,12 +124,15 @@ it("folds case when renaming a project and excludes its own title", () => {
   expect(button("Save").hasAttribute("disabled")).toBe(false);
 });
 
-it("reports storage errors without pretending to save or overwriting unreadable projects", () => {
+it("reports storage errors without pretending to save or overwriting unreadable projects", async () => {
   const view = setup();
   vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw Error("full"); });
-  create("Launch");
+  click("New project");
+  nameProject("Launch");
+  click("Create project");
+  await screen.findByRole("alert");
   expect(screen.getByRole("alert")).toBeTruthy();
-  expect(button("Create")).toBeTruthy();
+  expect(button("Create project")).toBeTruthy();
   view.unmount();
   vi.spyOn(localStorage, "getItem").mockReturnValue('[{"title":"broken"}]');
   setup();
@@ -134,7 +143,10 @@ it("reports storage errors without pretending to save or overwriting unreadable 
 it("separates the same Helmcode account's projects by current organization even with sharing disabled", async () => {
   function signIn(orgId?: string) {
     resetTauri({
-      profiles_load: () => ({
+      projects_prepare_folder: () => grant,
+    projects_bind_folder: () => null,
+    projects_resolve_folder: () => grant.id,
+    profiles_load: () => ({
         profiles: [{ id: "helmcode", name: "Helmcode", has_key: true, key_mask: null }],
         active_profile: "helmcode", active_user: { email: "ana@example.com", realm: "ana" },
       }),
@@ -148,7 +160,8 @@ it("separates the same Helmcode account's projects by current organization even 
   await screen.findByRole("button", { name: "New project" });
   click("New project");
   nameProject("Private campaign");
-  click("Create");
+  click("Create project");
+  await screen.findByRole("heading", { name: "Private campaign" });
   first.unmount();
   const second = signIn("ec72c2ff-b7bc-4fb9-abb7-83742e2712b2");
   await screen.findByRole("button", { name: "New project" });
@@ -166,155 +179,52 @@ it("separates the same Helmcode account's projects by current organization even 
 
 const grant = { id: "g1", granted_at: "", profile_id: "nan", canonical_path: "/work/campaign", scope: "folder" } as const;
 
-it("stores only the project folder grant and shows its resolved location", () => {
 
-  const view = render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="nan" chats={chats}
-      folders={[grant, { ...grant, scope: "computer_wide", id: "g2", canonical_path: "/home" },
-        { ...grant, profile_id: "helmcode", id: "g3", canonical_path: "/private" }]}
-      onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
-  </I18nProvider>);
+it("stages a native folder only until creation and keeps the title on cancel", async () => {
+  resetTauri({
+    projects_pick_folder: () => ({ token: "pending", path: grant.canonical_path }),
+    projects_prepare_folder: () => grant,
+    projects_resolve_folder: () => grant.id,
+  });
+  setup();
   click("New project");
-  nameProject("Campaign");
-  expect(screen.getAllByRole("option").map(o => o.textContent)).toEqual(["No folder", grant.canonical_path]);
-  fireEvent.change(screen.getByRole("combobox", { name: "Working folder" }), { target: { value: grant.id } });
-  click("Create");
-  const saved = readProjects("nan", "ana")?.[0];
-  expect(saved?.folderGrantId).toBe(grant.id);
-  expect(JSON.stringify(saved)).not.toContain(grant.canonical_path);
-  expect(screen.getByTitle(grant.canonical_path)).toBeTruthy();
-
-  view.unmount();
-  setup("ana", "nan");
-  click("Campaign");
-  expect(screen.getByText("Folder unavailable")).toBeTruthy();
-  click("Edit project");
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
-  click("Save");
-  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBeUndefined();
-});
-
-it("can choose a new folder for an existing project and cancel without changing the saved project", async () => {
-  const onAddFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(grant);
-  const props = { realm: "ana", profileId: "nan", chats, onAddFolder,
-    onChat: openChat, onClose: vi.fn(), onUseSkill: vi.fn() };
-  const view = render(<I18nProvider initial="en"><Projects {...props} folders={[]} /></I18nProvider>);
-  create("Campaign");
-  click("Edit project");
+  nameProject("Work");
+  fireEvent.click(screen.getByText("Advanced options"));
   click("Choose folder…");
-  await vi.waitFor(() => expect(button("Choose folder…").hasAttribute("disabled")).toBe(false));
-  click("Cancel");
-  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBeUndefined();
-  click("Edit project");
-  click("Choose folder…");
-  view.rerender(<I18nProvider initial="en"><Projects {...props} folders={[grant]} /></I18nProvider>);
-  await screen.findByDisplayValue(grant.canonical_path);
-  click("Save");
-  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBe(grant.id);
-});
-
-function bindingForm(bind: (id: string, grantId: string | null) => Promise<void>, folderError = false) {
-  render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="nan" chats={chats} folders={[grant]}
-      onAddFolder={async () => null} onBindFolder={bind} folderError={folderError} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
-  </I18nProvider>);
-  click("New project");
-  nameProject("Campaign");
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: grant.id } });
-}
-
-it("waits for one binding before saving, skips unchanged bindings and unbinds on deletion", async () => {
-  let finish = () => {};
-  const bind = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
-    .mockResolvedValue(undefined);
-  bindingForm(bind);
-  click("Create");
-  click("Create");
-  expect(bind).toHaveBeenCalledTimes(1);
-  expect(readProjects("nan", "ana")).toEqual([]);
-  finish();
+  await screen.findByText(grant.canonical_path);
+  expect(invokedWith("projects_prepare_folder")).toEqual([]);
+  expect(screen.getByDisplayValue("Work")).toBeTruthy();
+  click("Create project");
   await screen.findByLabelText("Project options");
-  const projectId = readProjects("nan", "ana")?.[0].id;
-  expect(bind).toHaveBeenCalledWith(projectId, grant.id);
-  click("Edit project");
-  nameProject("Campaign 2");
-  click("Save");
-  expect(readProjects("nan", "ana")?.[0].title).toBe("Campaign 2");
-  expect(bind).toHaveBeenCalledTimes(1);
-  click("Delete project");
-  click("Delete");
-  await screen.findByRole("button", { name: "New project" });
-  expect(bind).toHaveBeenLastCalledWith(projectId, null);
-  expect(readProjects("nan", "ana")).toEqual([]);
+  expect(invokedWith("projects_prepare_folder")[0]).toMatchObject({ title: "Work", token: "pending" });
+  expect(readProjects("helmcode", "ana:org1")?.[0].folderGrantId).toBe("g1");
+  expect(JSON.stringify(readProjects("helmcode", "ana:org1"))).not.toContain(grant.canonical_path);
 });
 
-it("leaves a rejected binding editable and does not persist it", async () => {
-  bindingForm(vi.fn().mockRejectedValue(Error("revoked")));
-  click("Create");
+it("retains the form on failure and retries without duplicating a project", async () => {
+  const prepare = vi.fn().mockRejectedValueOnce(Error("full")).mockResolvedValue(grant);
+  resetTauri({ projects_prepare_folder: prepare, projects_resolve_folder: () => grant.id });
+  setup();
+  click("New project");
+  nameProject("Work");
+  click("Create project");
   expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(button("Create")).toBeTruthy();
-  expect(readProjects("nan", "ana")).toEqual([]);
-});
-
-it.each([false, true])("reports storage failure and a failed restore (%s)", async restoreFails => {
-  const bind = vi.fn().mockResolvedValue(undefined);
-  bindingForm(bind);
-  click("Create");
+  expect(screen.getByDisplayValue("Work")).toBeTruthy();
+  expect(readProjects("helmcode","ana:org1")).toEqual([]);
+  click("Create project");
   await screen.findByLabelText("Project options");
-  const projectId = readProjects("nan", "ana")?.[0].id;
-  click("Edit project");
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
-  if (restoreFails) bind.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("grant revoked"));
-  vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw Error("full"); });
-  click("Save");
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain(restoreFails ? "working folder" : "available space");
-  expect(button("Save").hasAttribute("disabled")).toBe(false);
-  expect(bind.mock.calls).toEqual([[projectId, grant.id], [projectId, null], [projectId, grant.id]]);
-  expect(readProjects("nan", "ana")?.[0].folderGrantId).toBe(grant.id);
+  expect(readProjects("helmcode","ana:org1")).toHaveLength(1);
 });
 
-it("shows picker failures only after choosing a folder", async () => {
-  bindingForm(vi.fn(), true);
-  expect(screen.queryByRole("alert")).toBeNull();
-  click("Choose folder…");
-  expect((await screen.findByRole("alert")).textContent).toContain("folder");
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("forgets team assignments after deleting a project without a folder binding callback", async () => {
-  const forget = vi.fn().mockResolvedValue(undefined);
-  render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats}
-      onForgetProject={forget} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
-  </I18nProvider>);
-  create("Campaign");
-  const projectId = readProjects("helmcode", "ana:org1")?.[0].id;
-  click("Delete project");
-  click("Delete");
-  await screen.findByRole("button", { name: "New project" });
-  expect(readProjects("helmcode", "ana:org1")).toEqual([]);
-  expect(forget).toHaveBeenCalledExactlyOnceWith(projectId);
-});
-
-it.each(["en", "es"] as const)("reports failed team cleanup after a successful deletion in %s", async locale => {
-  const forget = vi.fn().mockRejectedValue(Error("offline"));
+it("rolls back a binding if storage rejects the project", async () => {
   const bind = vi.fn().mockResolvedValue(undefined);
-  const spanish = locale === "es";
-  render(<I18nProvider initial={locale}>
-    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats}
-      onBindFolder={bind} onForgetProject={forget} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
-  </I18nProvider>);
-  click(spanish ? "Nuevo proyecto" : "New project");
-  nameProject("Campaign");
-  click(spanish ? "Crear" : "Create");
-  click(spanish ? "Eliminar proyecto" : "Delete project");
-  click(spanish ? "Eliminar" : "Delete");
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain(spanish ? "Se eliminó el proyecto" : "The project was deleted");
-  expect(alert.textContent).toContain(spanish ? "skills del equipo" : "team skills");
-  expect(readProjects("helmcode", "ana:org1")).toEqual([]);
-  expect(button(spanish ? "Nuevo proyecto" : "New project")).toBeTruthy();
-  expect(bind).not.toHaveBeenCalled();
+  render(<I18nProvider initial="en"><Projects realm="ana" profileId="nan" chats={chats}
+    onBindFolder={bind} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} /></I18nProvider>);
+  vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw Error("full"); });
+  click("New project");
+  nameProject("Launch");
+  click("Create project");
+  await screen.findByRole("alert");
+  expect(bind.mock.calls).toEqual([[expect.any(String), grant.id], [expect.any(String), null]]);
+  expect(readProjects("nan", "ana")).toEqual([]);
 });

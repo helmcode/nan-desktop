@@ -134,3 +134,29 @@ fn a_folder_with_the_data_of_the_app_is_never_a_project() -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+#[test]
+fn automatic_folders_are_unique_and_safe_across_accounts() -> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().canonicalize()?;
+    let first = folders::allocate(&home, "Launch")?;
+    let second = folders::allocate(&home, "Launch")?;
+    assert_eq!(first, home.join("Helmcode/Proyectos/Launch"));
+    assert_eq!(second, home.join("Helmcode/Proyectos/Launch (2)"));
+    for title in ["..", "../outside", "A:B", "CON.txt", "a/b"] {
+        let path = folders::allocate(&home, title)?;
+        assert_eq!(path.parent(), first.parent());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn automatic_folders_reject_a_redirected_parent() -> Result<(), Box<dyn Error>> {
+    let home = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    std::os::unix::fs::symlink(other.path(), home.path().join("Helmcode"))?;
+    assert!(folders::allocate(&home.path().canonicalize()?, "Launch").is_err());
+    assert!(!other.path().join("Proyectos").exists());
+    Ok(())
+}
