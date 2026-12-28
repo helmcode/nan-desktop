@@ -6,6 +6,7 @@ import { applyPreference, storedPreference, watchSystemTheme } from "./theme/the
 import "./theme/theme.css";
 import { installTitlebar } from "./titlebar/titlebar";
 import { windowControls } from "./titlebar/api";
+import { mountWindowControls } from "./titlebar/mount";
 import "./titlebar/titlebar.css";
 
 // The stored theme is applied before the first render so the window never
@@ -13,9 +14,14 @@ import "./titlebar/titlebar.css";
 applyPreference(storedPreference());
 watchSystemTheme();
 
-// macOS: the page draws the title bar, so it marks itself and moves the
-// window when its top strip is dragged.
+// macOS, Windows and Linux: the page draws the title bar, so it marks itself
+// and moves the window when its top strip is dragged.
 installTitlebar(document, navigator.userAgent, windowControls);
+
+// Windows and Linux: the minimize, maximize/restore and close buttons the page
+// draws at the strip's right (nothing on macOS). Their own root, outside the
+// app tree, so a crash in the app never takes the only close button with it.
+mountWindowControls();
 
 // R19-A: the app runs under a root error boundary and a window crash guard,
 // so a crash shows a recovery screen instead of a black window.

@@ -60,7 +60,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -86,7 +86,8 @@ jobs:
 
       # Same split as release.yml on Windows (compile, then `tauri bundle`),
       # so the dry-run exercises the exact commands the release runs.
-      - name: Build
+      - name: Build (Windows, Linux)
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -96,6 +97,14 @@ jobs:
           else
             pnpm tauri build --ci ${{ matrix.args }}
           fi
+
+      # The same action, pin and inputs as release.yml (build only).
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        with:
+          args: ${{ matrix.args }}
+          uploadUpdaterJson: false
 
       - name: Ad-hoc seal and dmg repack (macOS)
         if: runner.os == 'macOS'
