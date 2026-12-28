@@ -273,17 +273,24 @@ it before removing any rows. Attachment updates reserve the SQLite write
 before reading the attachment list so they cannot restore a removed file.
 
 A deletion reported by the account is not a local deletion. One sync
-deletes the rows of every conversation that went, cleans up as a user
-deletion does (a running turn or image stops, "allow in this chat" ends)
-and emits one `memory://deleted` per sync (`memory::DELETED_EVENT`) with
-every local id, its title and the profile they belong to. The renderer
+deletes the rows of every conversation that went and emits one
+`memory://deleted` per sync (`memory::DELETED_EVENT`) with every local id,
+its title and the profile they belong to. A conversation a turn is working
+on now (a reply, an image generation or children) is never deleted under
+it: the deletion is **deferred** to a later sync, and the pull position
+does not move past it. The cleanup the renderer sees is the one a user
+deletion runs ("allow in this chat" ends); a turn racing the deletion is
+caught by the turn gate, and then it ends like Stop does, so the renderer
+never waits for an event that will not come. The renderer
 ignores an event for another profile, and never infers a deletion from the
 conversation list (another reply can refresh that list during the same
 sync): it acts on those events only, after the turn writing in that
 conversation ends. It keeps what was never sent: the draft's text and
-files keep their key with no conversation, and queued messages (with their
-files) are appended to it, so they show under Recents as an unsaved chat
-and are never sent by themselves. Files past the tray limit of 10 open
+files keep their key with no conversation, queued messages (with their
+files) are appended to it, and an open "Edit message" box hands over the
+text it changed and the files it added (never the stored message's own
+attachments), so they show under Recents as an unsaved chat and are never
+sent by themselves. Files past the tray limit of 10 open
 another unsaved draft, in order, instead of being discarded. A notice with
 `role="status"` says so, once per sync: one open chat keeps today's
 wording, one closed conversation is named by its title (cut when long), and
@@ -292,14 +299,26 @@ turns plural and wins over the plain one. Focus returns to the composer
 only when the deleted conversation was open. A send or an image request
 that fails because the conversation is gone (the command answers
 `conversation_gone`) moves its text and files into that same unsaved draft.
+Each merge write takes the turn gate for that one conversation (never for a
+whole page), before its transaction opens: a send holds the same gate from
+before it stores its user message until its reply is registered, so a
+merge can never land in that gap and replace the transcript under it.
 `write_remote_conversation` returns `None` when it wrote nothing (a reply,
 an image or a child is running now for that local conversation): that
 conversation is `deferred` and the pull position does not move past it. A
 refused upload of a conversation a turn kept is not marked synced either:
-the upload and the deletion retry after the turn ends. A reply left
-`in_progress` by quitting or signing out is closed like Stop does when the
+the upload and the deletion retry after the turn ends. An upload marks only
+the rows it carried (their local id and UUID): an edit made while the
+request was in flight leaves its new row unmarked. A reply left
+`in_progress` by quitting or signing out is closed as `interrupted` when the
 account's database opens next (never one a turn is running for), so it
-neither blocks the pull nor the deletion.
+neither blocks the pull nor the deletion; its conversation keeps its
+`updated_at` when it was already due for upload, and otherwise moves the
+minimum 2 ms past `synced_at`, never to the current time: a copy cut days
+ago still loses against a newer one the account received meanwhile. The
+cleanup and the event wait only for the same account to still be active: a
+memory mode change during the cycle cancels its requests, not the notice
+about rows that are already gone.
 
 The desktop limits encoded history responses to 64 MiB for NaN and
 512 MiB for Enterprise. It checks the declared length and each chunk
@@ -527,7 +546,9 @@ React state (drafts per conversation) → react-markdown + highlight + sanitize
   - `interrupted`: a request failed AFTER a tool round completed (for
     example the context grew too long, a 5xx, a 429): text and trace are
     kept instead of deleted (`turn::keeps_reply_on_error`). An expired
-    session or a missing key still deletes the reply and reports the error;
+    session or a missing key still deletes the reply and reports the error.
+    A reply cut by a quit or a sign-out is closed with it when the account's
+    database opens (see T4b);
   - `user_stop`: Stop, or a new send that superseded a running turn (its
     row is finalized the same way).
 
@@ -785,11 +806,18 @@ button is disabled in image mode); a dictation that
   generated the composer stays disabled. Telemetry is unchanged (no new
   event).
 
-### Interrupted marker (crash leftovers)
+### Interrupted replies (crash leftovers)
 
-`messages_list` flags every `status='in_progress'` row (at most one per
-conversation: a crash leftover) with `partial: true`. The UI renders a
-subtle "message interrupted" notice instead of a clean bubble. Interrupted
+`messages_list` flags every `status='in_progress'` row with `partial: true`.
+Such a row exists only while its reply streams, or in the moment between a
+quit and the next time the account's database is opened: nothing else
+closes it, so it cannot stay behind. When an account's database opens,
+every `in_progress` row with no turn behind it (a reply cut by quitting or
+signing out; a turn running now, as in a second window, keeps its own) is
+closed in place with `status='complete'` and `end_reason='interrupted'`,
+and its conversation becomes due for upload. The chat then renders the
+unfinished-turn notice with Continue, also when no text arrived: a cut is
+not something the user stopped, so it never wears `user_stop`. Interrupted
 rows are never resumed network-wise: the next `chat_send` continues the
 conversation history including the partial text as-is.
 

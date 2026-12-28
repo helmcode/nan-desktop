@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("./test/tauriMock")).
 import { chooseFromAddMenu } from "./test/composerAddMenu";
 import App from "./App";
 import { I18nProvider } from "./i18n";
-import type { ChatMessageRow } from "./types";
+import type { ChatMessageRow, MessageAttachment } from "./types";
 
 const IMAGE_PATH = "/Users/ana/Library/Application Support/app/images/attachments/aaaa.jpg";
 const MOVED =
@@ -339,6 +339,82 @@ describe("a conversation deleted on another device (#121)", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Informe" })).toBeNull());
     expect(await screen.findByText(MOVED)).toBeTruthy();
     expect(composer().value).toBe("un gato");
+  });
+
+  it("moves an open message edit's text and added files to the unsent draft", async () => {
+    const stored: MessageAttachment = {
+      id: "a1",
+      kind: "image",
+      name: "foto.png",
+      size: 10,
+      path: "/p/a1.jpg",
+      truncated: false,
+    };
+    rows = [{ ...row(1, "user", "Hola"), attachments: [stored] }];
+    resetTauri(
+      handlers({
+        attachments_pick: () => ({
+          staged: [{ id: "n1", kind: "text", name: "extra.md", size: 12, preview_path: null }],
+          rejected: [],
+        }),
+        attachment_read: () => new TextEncoder().encode("# Más").buffer,
+      }),
+    );
+    renderApp();
+    await screen.findByText("Hola");
+    fireEvent.click(screen.getByRole("button", { name: "Editar este mensaje" }));
+    const box = screen.getByRole("group", { name: "Editar mensaje" });
+    const input = within(box).getByRole("textbox", { name: "Mensaje editado" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Hola editado" } });
+    await act(async () => {
+      fireEvent.click(within(box).getByRole("button", { name: "Adjuntar archivos" }));
+    });
+    await within(box).findByText("extra.md");
+    // The stored message's own attachment belongs to it, not to the draft.
+    expect(within(box).getByText("foto.png")).toBeTruthy();
+
+    await act(async () => {
+      deleted([{ id: 7, title: "Informe" }]);
+    });
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Editar mensaje" })).toBeNull();
+    expect(composer().value).toBe("Hola editado");
+    expect(screen.getByText("extra.md", { selector: ".attach-name" })).toBeTruthy();
+    expect(screen.queryByText("foto.png", { selector: ".attach-name" })).toBeNull();
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("does not move an edit left open unchanged", async () => {
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Hola");
+    fireEvent.click(screen.getByRole("button", { name: "Editar este mensaje" }));
+    expect(screen.getByRole("group", { name: "Editar mensaje" })).toBeTruthy();
+    await act(async () => {
+      deleted([{ id: 7, title: "Informe" }]);
+    });
+    expect(await screen.findByText("Esta conversación se borró en otro dispositivo.")).toBeTruthy();
+    expect(screen.queryByText(MOVED)).toBeNull();
+    expect(composer().value).toBe("");
+  });
+
+  it.each([
+    ["chat://stopped", { conversation_id: 7, reason: "user_stop", error_kind: null }],
+    ["chat://error", { conversation_id: 7, kind: "server" }],
+    ["images://error", { conversation_id: 7, kind: "server" }],
+    ["images://stopped", { conversation_id: 7 }],
+  ])("syncs the account after %s", async (event, payload) => {
+    // A turn that ends releases the deletion the account reported while it
+    // ran: every end must ask for a sync, so the parked deletion applies.
+    resetTauri(handlers());
+    renderApp();
+    await screen.findByText("Hola");
+    await waitFor(() => expect(invokedWith("memory_sync").length).toBeGreaterThan(0));
+    const before = invokedWith("memory_sync").length;
+    await act(async () => {
+      emit(event, payload);
+    });
+    await waitFor(() => expect(invokedWith("memory_sync").length).toBe(before + 1));
   });
 
   it("ignores a deletion reported for another profile", async () => {

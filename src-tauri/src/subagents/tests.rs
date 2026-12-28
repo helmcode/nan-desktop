@@ -2079,10 +2079,11 @@ fn sync_cancels_only_runs_started_before_a_parent_revision()
     chat_store::insert_message(conn, id, "user", "Look", None)?;
     let parent = chat_store::insert_message(conn, id, "assistant", "Launching", None)?;
     let stale = admit_from(&state, &db, Some(parent))?;
-    let (_, mut remote) = crate::memory::export_records(conn, "nan", "desktop", false)
+    let mut remote = crate::memory::export_records(conn, "nan", "desktop", false)
         .map_err(|err| format!("{err:?}"))?
         .pop()
-        .ok_or("missing conversation")?;
+        .ok_or("missing conversation")?
+        .record;
     remote.updated_at = "2099-01-01T00:00:00.000Z".into();
     remote.messages[0].content = "Revised request".into();
     remote.messages[1].content = "Revised reply".into();
@@ -2130,10 +2131,11 @@ fn sync_keeps_a_delayed_report_only_if_its_parent_turn_survives()
         settle_run(&state, run, &completed("First result")).ok_or("missing run")?;
         let report = result_rows(&db)?.pop().ok_or("missing report")?;
 
-        let (_, mut remote) = crate::memory::export_records(conn, "nan", "desktop", false)
+        let mut remote = crate::memory::export_records(conn, "nan", "desktop", false)
             .map_err(|err| format!("{err:?}"))?
             .pop()
-            .ok_or("missing conversation")?;
+            .ok_or("missing conversation")?
+            .record;
         remote.updated_at = "2099-01-01T00:00:00.000Z".into();
         if keep_parent {
             remote.messages.truncate(2);

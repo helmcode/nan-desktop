@@ -957,11 +957,14 @@ pub fn edit_images(
     let conn = chat_store::open_db(&app_data)?;
     let conversation = chat_store::conversation_get(&conn, conversation_id)
         .map_err(|err| err.to_string())?
-        .ok_or_else(|| format!("unknown conversation id: {conversation_id}"))?;
+        .ok_or_else(|| chat_store::CONVERSATION_GONE.to_string())?;
     // The cap follows the model the conversation's tenant edits with:
     // refused here, before the server would 400.
     let model = edit_model_for(&conversation.profile_id)
         .ok_or_else(|| EditErrorKind::Protocol.as_str().to_string())?;
+    // Validation reads and decodes files (seconds of disk work on a big
+    // set): done before the turn gate is taken, so a deletion never waits on
+    // it. The conversation is re-read under the gate below.
     let (instruction, sources, annotation) = validate_annotated_request(
         &app_data,
         &instruction,
@@ -978,7 +981,7 @@ pub fn edit_images(
     }
 
     let state = app.state::<images::ImagesState>();
-    let generation = images::reserve_image(&state, conversation_id)?;
+    let generation = reserve_edit(&state, &conn, conversation_id)?;
     let handle = tauri::async_runtime::spawn(run_image_edit(
         app.clone(),
         window,
@@ -996,6 +999,27 @@ pub fn edit_images(
     ));
     images::attach_image(&state, conversation_id, generation, handle)?;
     Ok(())
+}
+
+/// Reserve the edit of a conversation, re-reading it under the turn gate so
+/// the request is ordered against a deletion from memory sync: the gate is
+/// the one a deletion holds while it checks for a running turn and deletes,
+/// so either the deletion sees the reserved generation and defers, or this
+/// finds the conversation gone. Held only for the re-read and the
+/// reservation (the files were validated before it).
+fn reserve_edit(
+    state: &images::ImagesState,
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+) -> Result<u64, String> {
+    let _turn = crate::chat::lock_turn_gate();
+    if chat_store::conversation_get(conn, conversation_id)
+        .map_err(|err| err.to_string())?
+        .is_none()
+    {
+        return Err(chat_store::CONVERSATION_GONE.to_string());
+    }
+    images::reserve_image(state, conversation_id)
 }
 
 struct EditJob {
@@ -2791,6 +2815,52 @@ mod tests {
         std::fs::write(&phone, crate::image_edit_fit::tests::png_header(5712, 4284))
             .expect("write");
         assert!(stage_picked_source(&app, &store, "nan", None, &phone).is_ok());
+    }
+
+    #[test]
+    fn an_edit_of_a_gone_conversation_is_refused_and_reserves_nothing() {
+        let tmp = TempDir::new().expect("dir");
+        let conn = chat_store::open_db(tmp.path()).expect("db");
+        let state = images::ImagesState::default();
+        assert_eq!(
+            reserve_edit(&state, &conn, 42),
+            Err(chat_store::CONVERSATION_GONE.to_string())
+        );
+        assert!(
+            !images::has_active_image(&state, 42),
+            "nothing is reserved for a conversation that is gone"
+        );
+    }
+
+    #[test]
+    fn an_edit_waits_for_a_deletion_running_under_the_turn_gate() {
+        // The deletion holds the gate while it checks for a running turn and
+        // deletes: an edit taking it cannot read the conversation in the gap.
+        let tmp = TempDir::new().expect("dir");
+        let conn = chat_store::open_db(tmp.path()).expect("db");
+        let id = chat_store::insert_conversation(&conn, "nan", "chat").expect("conv");
+        let turn = crate::chat::lock_turn_gate();
+        let (done, probe) = std::sync::mpsc::channel();
+        let path = tmp.path().to_path_buf();
+        let edit = std::thread::spawn(move || {
+            let conn = chat_store::open_db(&path).expect("db");
+            let state = images::ImagesState::default();
+            let reserved = reserve_edit(&state, &conn, id);
+            let _ = done.send(());
+            (reserved, images::has_active_image(&state, id))
+        });
+        assert!(
+            probe
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "the edit ran while the deletion held the gate"
+        );
+        // The deletion wins: the row is gone before the edit is let through.
+        chat_store::delete_synced_conversation(&conn, id).expect("deleted");
+        drop(turn);
+        let (reserved, active) = edit.join().expect("thread");
+        assert_eq!(reserved, Err(chat_store::CONVERSATION_GONE.to_string()));
+        assert!(!active, "no generation is reserved behind a deletion");
     }
 
     #[test]

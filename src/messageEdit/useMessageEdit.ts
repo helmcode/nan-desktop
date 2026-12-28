@@ -54,6 +54,12 @@ export interface MessageEdit {
   canSend: boolean;
   /// The message whose Edit button takes the focus back after a cancel.
   returnTo: number | null;
+  /// The conversation was deleted on another device: the box's unsent text
+  /// (only when it changed) and the files it added leave for the caller's
+  /// unsent draft, and the session ends without discarding them. The stored
+  /// message's own attachments are not unsent and are never copied. `null`
+  /// when there is nothing to carry (an untouched box is not unsent text).
+  takeForDeletion: (conversationId: number) => { text: string; files: PendingAttachment[] } | null;
   start: (row: ChatMessageRow) => void;
   setText: (text: string) => void;
   remove: (id: string) => void;
@@ -300,6 +306,28 @@ export function useMessageEdit({
       ? draft
       : null;
 
+  const takeForDeletion = useCallback(
+    (id: number): { text: string; files: PendingAttachment[] } | null => {
+      const current = draftRef.current;
+      // A send in flight keeps its own outcome: its failure path already
+      // takes the text and the files.
+      if (!current || current.conversationId !== id || sendingRef.current) return null;
+      sessionRef.current += 1;
+      setReturnTo(null);
+      setDraft(null);
+      report(null);
+      const text = current.text.trim() !== current.original.trim() ? current.text : "";
+      // Only the files this box added are unsent: the stored message's own
+      // attachments stay with it, never copied into a draft.
+      if (text.trim().length === 0 && current.added.length === 0) {
+        discardFiles(current.added);
+        return null;
+      }
+      return { text, files: current.added };
+    },
+    [draftRef, sendingRef, setDraft, report],
+  );
+
   return {
     draft,
     orphan,
@@ -308,6 +336,7 @@ export function useMessageEdit({
     busy,
     returnTo,
     canSend: draft !== null && sendable(draft),
+    takeForDeletion,
     start,
     setText,
     remove,

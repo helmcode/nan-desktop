@@ -46,6 +46,10 @@ pub(super) struct FakeRemote {
     pub(super) pause_delete: Option<Arc<tokio::sync::Notify>>,
     pub(super) oversized: Option<bool>,
     pub(super) fail: bool,
+    /// Runs inside `upsert`, after the batch is recorded and before the
+    /// reply: how a test changes the world (a mode change, a realm switch)
+    /// while a request is in flight.
+    pub(super) during_put: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl MemoryBackend for FakeRemote {
@@ -126,6 +130,9 @@ impl MemoryBackend for FakeRemote {
             .lock()
             .map_err(|_| MemoryError::Unavailable)?
             .push(upsert_body("device", records).to_string().len());
+        if let Some(hook) = &self.during_put {
+            hook();
+        }
         if let Some(err) = self
             .put_script
             .lock()

@@ -29,8 +29,10 @@
 //!
 //! Turn continuity: every assistant reply records WHY its turn ended
 //! (`end_reason`: `completed`, `tool_cap`, `stream_cut`, `length`,
-//! `user_stop`; NULL for rows written before this existed and for crash
-//! leftovers) so the UI can offer to continue after a reload, and the tool
+//! `user_stop`, `interrupted`; NULL only for rows written before this
+//! existed — a reply cut by a quit is closed as `interrupted` when the
+//! account's database opens again, see `memory::finalize_stale_replies`)
+//! so the UI can offer to continue after a reload, and the tool
 //! exchange of the turn (`tool_trace`: the OpenAI-shaped assistant
 //! `tool_calls` and `tool` result messages, results already truncated) so
 //! the next turn can replay it. Both are device-local: they never reach
@@ -114,8 +116,10 @@ pub struct ChatMessageRow {
     pub content: String,
     pub model: Option<String>,
     pub created_at: String,
-    /// T4b: `true` only for `status='in_progress'` crash leftovers — the
-    /// reply never finished, so the UI renders an interrupted notice.
+    /// T4b: `true` for a `status='in_progress'` row — the reply never
+    /// finished (it is streaming now, or it was cut and the account's
+    /// database has not closed it yet), so the UI renders an interrupted
+    /// notice.
     pub partial: bool,
     /// T5: absolute path of the generated image file for assistant image
     /// messages (`<uuid>.png` or, for JPEG replies, `<uuid>.jpg`). `None` for
@@ -715,6 +719,24 @@ pub fn touch_conversation(conn: &Connection, conversation_id: i64) -> Result<(),
              COALESCE(julianday(updated_at), 0) + 2.0 / 86400000,
              COALESCE(julianday(synced_at), 0) + 2.0 / 86400000))
          WHERE id = ?1",
+        [conversation_id],
+    )?;
+    Ok(())
+}
+
+/// A change that closes a reply cut by a quit or a sign-out: it must upload,
+/// so the text that arrived is not lost, but it must never look newer than
+/// the account's copy. A conversation already dirty keeps its `updated_at`
+/// (its send bumped it, and a later time would beat a newer copy written on
+/// another device). A clean one moves the minimum 2 ms past `synced_at`,
+/// never to the current time: a copy cut days ago still loses against one
+/// the account received meanwhile.
+pub fn touch_closed_reply(conn: &Connection, conversation_id: i64) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE conversations SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', max(
+             COALESCE(julianday(updated_at), 0),
+             COALESCE(julianday(synced_at), 0) + 2.0 / 86400000))
+         WHERE id = ?1 AND synced_at IS NOT NULL AND updated_at <= synced_at",
         [conversation_id],
     )?;
     Ok(())
@@ -1416,25 +1438,41 @@ pub fn export_messages(
     conn: &Connection,
     conversation_id: i64,
 ) -> Result<Vec<MessageRecord>, rusqlite::Error> {
+    Ok(export_messages_with_ids(conn, conversation_id)?
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect())
+}
+
+/// [`export_messages`] with each row's local id. An upload marks only the
+/// rows it actually carried: an edit can replace one of them, with the same
+/// UUID, while the request is in flight.
+pub fn export_messages_with_ids(
+    conn: &Connection,
+    conversation_id: i64,
+) -> Result<Vec<(i64, MessageRecord)>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT uuid, role, content, model, created_at, sources, attachments
+        "SELECT id, uuid, role, content, model, created_at, sources, attachments
          FROM messages WHERE conversation_id = ?1 AND media_path IS NULL AND status = ?2
            AND role IN ('user', 'assistant')
          ORDER BY COALESCE(sync_position, id)",
     )?;
     stmt.query_map(rusqlite::params![conversation_id, STATUS_COMPLETE], |row| {
-        let uuid = uuid::Uuid::parse_str(&row.get::<_, String>(0)?).map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+        let uuid = uuid::Uuid::parse_str(&row.get::<_, String>(1)?).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(err))
         })?;
-        let attachments = crate::attachments::decode_records(row.get(6)?);
-        Ok(MessageRecord {
-            uuid,
-            role: row.get(1)?,
-            content: crate::attachments::sync_content(&row.get::<_, String>(2)?, &attachments),
-            model: row.get(3)?,
-            created_at: row.get(4)?,
-            sources: decode_sources(row.get(5)?),
-        })
+        let attachments = crate::attachments::decode_records(row.get(7)?);
+        Ok((
+            row.get(0)?,
+            MessageRecord {
+                uuid,
+                role: row.get(2)?,
+                content: crate::attachments::sync_content(&row.get::<_, String>(3)?, &attachments),
+                model: row.get(4)?,
+                created_at: row.get(5)?,
+                sources: decode_sources(row.get(6)?),
+            },
+        ))
     })?
     .collect()
 }
@@ -1498,23 +1536,31 @@ pub fn write_remote_conversation(
 }
 
 /// Record a successful upload of the conversation state at `updated_at`.
-/// `uuids` are the portable rows that went in that upload: they are marked
-/// as uploaded here, so a pull can tell a local-only row from one the
-/// account already holds without comparing clocks.
+/// `uuids` and `row_ids` are the portable rows that went in that upload, as
+/// [`export_messages_with_ids`] returned them: they are marked as uploaded
+/// here, so a pull can tell a local-only row from one the account already
+/// holds without comparing clocks. Only a row that is still the exported one
+/// (same local id AND same UUID) is marked: an edit made while the request
+/// was in flight replaces it with a new row that was never uploaded.
 pub fn mark_synced(
     conn: &Connection,
     conversation_id: i64,
     updated_at: &str,
     uuids: &[String],
+    row_ids: &[i64],
 ) -> Result<(), rusqlite::Error> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    if !uuids.is_empty() {
+    if !uuids.is_empty() && !row_ids.is_empty() {
         let encoded = serde_json::to_string(uuids)
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+        let rows = serde_json::to_string(row_ids)
             .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
         tx.execute(
             "UPDATE messages SET uploaded = 1
-             WHERE conversation_id = ?1 AND uuid IN (SELECT value FROM json_each(?2))",
-            rusqlite::params![conversation_id, encoded],
+             WHERE conversation_id = ?1
+               AND id IN (SELECT value FROM json_each(?2))
+               AND uuid IN (SELECT value FROM json_each(?3))",
+            rusqlite::params![conversation_id, rows, encoded],
         )?;
     }
     let advanced = tx.execute(
@@ -2700,7 +2746,7 @@ mod tests {
                 .map_err(|e| format!("{e:?}"))?
                 .into_iter()
                 .next()
-                .map(|(_, record)| record)
+                .map(|exported| exported.record)
                 .ok_or("missing export".to_string())
         };
         let winner = export(&fast)?;
@@ -2718,7 +2764,7 @@ mod tests {
         let conn = open_temp_db(&dir);
         let id = insert_conversation(&conn, "nan", "t").expect("insert");
         let sync = list_sync_conversations(&conn, "nan").expect("list");
-        mark_synced(&conn, id, &sync[0].updated_at, &[]).expect("mark");
+        mark_synced(&conn, id, &sync[0].updated_at, &[], &[]).expect("mark");
         assert!(!list_sync_conversations(&conn, "nan").expect("list")[0].is_dirty());
 
         conn.execute(
@@ -2727,6 +2773,45 @@ mod tests {
         )
         .expect("bump");
         assert!(list_sync_conversations(&conn, "nan").expect("list")[0].is_dirty());
+    }
+
+    #[test]
+    fn an_edit_during_the_upload_does_not_mark_the_replacement_row() {
+        // The PUT carried the old row. An edit landing while it was in
+        // flight replaces the row with a new one carrying the same UUID:
+        // only the exported row id plus its UUID is marked.
+        let dir = TempDir::new().expect("temp dir");
+        let conn = open_temp_db(&dir);
+        let conv = insert_conversation(&conn, "nan", "t").expect("insert");
+        let row = insert_message(&conn, conv, "user", "hi", None).expect("insert");
+        let uuid: String = conn
+            .query_row("SELECT uuid FROM messages WHERE id = ?1", [row], |r| {
+                r.get(0)
+            })
+            .expect("uuid");
+        let exported =
+            crate::memory::export_records(&conn, "nan", "desktop", true).expect("export");
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].rows, [row]);
+
+        delete_message(&conn, row).expect("old row");
+        let replacement = insert_user_row(&conn, conv, "edited", &[], Some(&uuid)).expect("new");
+        mark_synced(
+            &conn,
+            conv,
+            &exported[0].record.updated_at,
+            &[uuid],
+            &exported[0].rows,
+        )
+        .expect("mark");
+        let uploaded: i64 = conn
+            .query_row(
+                "SELECT uploaded FROM messages WHERE id = ?1",
+                [replacement],
+                |r| r.get(0),
+            )
+            .expect("uploaded");
+        assert_eq!(uploaded, 0, "a row that was never uploaded is not marked");
     }
 
     #[test]
@@ -3696,7 +3781,7 @@ mod tests {
         let dir = TempDir::new()?;
         let conn = open_db(dir.path())?;
         let synced = insert_conversation(&conn, "nan", "synced")?;
-        mark_synced(&conn, synced, "2026-10-01T00:00:00.000Z", &[])?;
+        mark_synced(&conn, synced, "2026-10-01T00:00:00.000Z", &[], &[])?;
         let remote_id = list_sync_conversations(&conn, "nan")?
             .into_iter()
             .find(|c| c.id == synced)

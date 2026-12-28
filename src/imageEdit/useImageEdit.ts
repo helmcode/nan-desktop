@@ -100,6 +100,12 @@ export interface ImageEditOptions {
   /// Images that left the edit while it stays open (removed with their X,
   /// or the base replaced by another "Edit").
   onDrop?: (images: EditImage[]) => void;
+  /// `edit_images` refused because the conversation is gone (deleted on
+  /// another device while the request was starting): the images the user
+  /// attached go to the unsent draft the deletion opens. The instruction is
+  /// the composer's own text, so it stays with that draft. Never lost,
+  /// never sent by itself.
+  onGone?: (images: EditImage[], conversationId: number) => void;
 }
 
 export interface ImageEdit {
@@ -152,6 +158,7 @@ export function useImageEdit({
   annotationSuffix,
   onRelease,
   onDrop,
+  onGone,
 }: ImageEditOptions): ImageEdit {
   const [session, setSessionState] = useState<Session | null>(null);
   // The current session, readable synchronously (event handlers, pickers).
@@ -181,10 +188,12 @@ export function useImageEdit({
   const onDoneRef = useRef(onDone);
   const onReleaseRef = useRef(onRelease);
   const onDropRef = useRef(onDrop);
+  const onGoneRef = useRef(onGone);
   useEffect(() => {
     onDoneRef.current = onDone;
     onReleaseRef.current = onRelease;
     onDropRef.current = onDrop;
+    onGoneRef.current = onGone;
   });
   // An edit FINISHED since the edit mode opened (its images belong to it
   // now; a failed or stopped edit does not count).
@@ -458,6 +467,17 @@ export function useImageEdit({
         if (started && conversationId !== null) onJob(conversationId, false, text);
         if (gone()) return false;
         endJob();
+        // The conversation was deleted on another device while the request
+        // was starting: nothing was edited. The images go to the unsent
+        // draft the deletion opens (the instruction is that draft's own
+        // text), with the notice that says so; the edit mode ends instead of
+        // asking for a retry into an id that is gone.
+        if (conversationId !== null && String(err) === "conversation_gone") {
+          onGoneRef.current?.(images, conversationId);
+          closeSession();
+          setProblem(null);
+          return false;
+        }
         // The instruction, the images and the marks stay for a retry.
         setProblem({ kind: "error", code: err instanceof Error ? err.message : String(err) });
         return false;
@@ -483,6 +503,7 @@ export function useImageEdit({
       onJob,
       annotationSuffix,
       endJob,
+      closeSession,
       setSession,
     ],
   );

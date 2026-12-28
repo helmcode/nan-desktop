@@ -38,12 +38,15 @@ sees none of it; signing out keeps it for when you sign back in.
   devices, the only things lost are what existed only there: messages they
   sent that had not been uploaded yet, and images that existed only there
   (images are never uploaded). What you never sent is not lost: text typed
-  and not sent, messages still waiting to be sent and their files move to a
-  new chat, and a notice says so. A conversation with a reply or an image
-  still being written is deleted when that work ends, not in the middle of
-  it, and a reply cut off by closing the app is closed when you open it
-  again. A conversation that was never uploaded, or one of another account,
-  is never deleted this way. The 200-conversation limit removes the oldest
+  and not sent, messages still waiting to be sent and their files, and the
+  text and files of a message edit you left open (only what you changed;
+  the message's own attachments stay with it) move to a new chat, and a
+  notice says so. A conversation with a reply or an image still being
+  written is deleted when that work ends, not in the middle of it, and a
+  reply cut off by closing the app is closed when you open it again with a
+  notice that says it was interrupted and a button to continue it. A
+  conversation that was never uploaded, or one of another account, is never
+  deleted this way. The 200-conversation limit removes the oldest
   conversations from the account: that is not a deletion, and nothing is
   deleted here because a conversation is missing from a listing. The
   account keeps at most 2000 deletion records per user (the oldest are

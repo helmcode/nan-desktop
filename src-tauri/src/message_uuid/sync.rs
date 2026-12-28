@@ -163,6 +163,14 @@ impl<F: Fn() -> bool> SyncGate<'_, F> {
         Ok(guard)
     }
 
+    /// Whether the profile this gate was built for is still the active one.
+    /// A mode change is not a switch: the database and the account are the
+    /// same, so work that only touches local rows (the cleanup of the
+    /// conversations a sync deleted) still applies.
+    pub(crate) fn still_active(&self) -> bool {
+        (self.active)()
+    }
+
     /// The first poll starts the prepared request while the mode is locked.
     /// Waiting for the response leaves mode changes free to proceed.
     pub(crate) async fn dispatch<T>(

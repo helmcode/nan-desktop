@@ -30,7 +30,10 @@ fn identity(conn: &Connection, id: i64) -> rusqlite::Result<String> {
 fn put(conn: &Connection) -> Result<Value, String> {
     let records =
         memory::export_records(conn, "nan", "desktop", false).map_err(|e| format!("{e:?}"))?;
-    let records: Vec<_> = records.into_iter().map(|(_, r)| r).collect();
+    let records: Vec<_> = records
+        .into_iter()
+        .map(|exported| exported.record)
+        .collect();
     Ok(memory::upsert_body("desktop", &records))
 }
 
@@ -176,7 +179,7 @@ fn edit_keeps_synced_identity_but_replaces_row_and_discards_tail() -> Test {
     let dirty =
         memory::export_records(&reopened, "nan", "desktop", true).map_err(|e| format!("{e:?}"))?;
     assert_eq!(dirty.len(), 1);
-    let record = &dirty[0].1;
+    let record = &dirty[0].record;
     assert_eq!(record.id, CHAT);
     assert_eq!(record.messages.len(), 1);
     let body = memory::upsert_body("desktop", std::slice::from_ref(record));
@@ -207,7 +210,7 @@ fn repeated_pull_and_newer_reorder_keep_metadata_with_the_right_uuid() -> Test {
     store::touch_conversation(&conn, conv)?;
     let dirty =
         memory::export_records(&conn, "nan", "desktop", true).map_err(|e| format!("{e:?}"))?;
-    let body = memory::upsert_body("desktop", &[dirty[0].1.clone()]);
+    let body = memory::upsert_body("desktop", &[dirty[0].record.clone()]);
     let msgs = &body["conversations"][0]["messages"];
     assert_eq!(msgs[0]["uuid"], B);
     assert_eq!(msgs[1]["uuid"], A);
@@ -413,7 +416,7 @@ fn upload_without_matching_pull_retires_markers_on_reopen() -> Test {
         "CREATE TEMP TRIGGER fail_cleanup BEFORE UPDATE OF uuid_snapshot ON messages
          BEGIN SELECT RAISE(ABORT, 'cleanup'); END;",
     )?;
-    assert!(store::mark_synced(&conn, 1, LATER, &[]).is_err());
+    assert!(store::mark_synced(&conn, 1, LATER, &[], &[]).is_err());
     conn.execute_batch("DROP TRIGGER fail_cleanup")?;
     let before = store::list_sync_conversations(&conn, "nan")?.remove(0);
     assert_eq!(before.synced_at.as_deref(), Some(T));

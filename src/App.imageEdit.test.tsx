@@ -1293,6 +1293,36 @@ describe("images lent by the composer's tray (review round 2)", () => {
     expect(screen.queryByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
   });
 
+  it("an edit whose conversation is gone moves its images to the unsent draft", async () => {
+    resetTauri(
+      handlers({
+        ...attachHandlers,
+        edit_images: () => {
+          throw "conversation_gone";
+        },
+      }),
+    );
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("make it snowy");
+    // The edit mode ends with no error of its own: the conversation is gone
+    // and what the user had goes to the unsent draft the deletion opens.
+    expect(
+      await screen.findByText(
+        "This conversation was deleted on another device. Your unsent text is in a new chat.",
+      ),
+    ).toBeTruthy();
+    expect(queryPanel()).toBeNull();
+    expect(
+      (screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value,
+    ).toBe("make it snowy");
+    // The lent image went back to the draft, never discarded.
+    expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
   it("no tray note or chip flickers while the base is still loading", async () => {
     let ready: (value: { path: string; name: string }) => void = () => {};
     resetTauri(

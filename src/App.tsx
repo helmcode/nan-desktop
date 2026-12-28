@@ -1217,6 +1217,11 @@ function ChatShell({
   const movedDraftKeyRef = useRef<Map<number, string>>(new Map());
   const newUnsavedDraftRef = useRef(newUnsavedDraft);
   newUnsavedDraftRef.current = newUnsavedDraft;
+  // An open "Edit message" box: what it changed is unsent text too. Assigned
+  // where the hook is created (below), read when a deletion arrives.
+  const messageEditTakeRef = useRef<
+    ((id: number) => { text: string; files: PendingAttachment[] } | null) | null
+  >(null);
 
   // `null` = the list could not be read (the sidebar stays as-is); an empty
   // array is a real answer.
@@ -1319,8 +1324,14 @@ function ChatShell({
     const open = activeConvRef.current === conversationId;
     const queued = queueOf(queuesRef.current, conversationId).items;
     const queuedFiles = queued.flatMap((item) => item.attachments ?? []);
-    const extraText = extra?.text ?? "";
-    const extraFiles = extra?.files ?? [];
+    // An open message edit is unsent text too: the text it changed and the
+    // files it added (never the stored message's own attachments) join the
+    // draft, and the box closes without discarding them.
+    const edit = messageEditTakeRef.current?.(conversationId) ?? null;
+    const extraText = [extra?.text ?? "", edit?.text ?? ""]
+      .filter((text) => text.trim().length > 0)
+      .join("\n\n");
+    const extraFiles = [...(extra?.files ?? []), ...(edit?.files ?? [])];
     const key = draftKeyFor(conversationId);
     const hasFiles = key !== null && attachFirstFileNameRef.current(key) !== undefined;
     const unsent = draftText(conversationId).trim().length > 0
@@ -2363,6 +2374,26 @@ function ChatShell({
         attachDiscardRef.current(lent.item.id);
       }
     }, []),
+    // The conversation was deleted on another device while the edit was
+    // starting: nothing was edited. The attached images that came from the
+    // tray had left the draft's tray for the edit, so they go back to the
+    // unsent draft the deletion opens (the instruction is that draft's own
+    // text). Never lost, never sent by itself.
+    onGone: useCallback((images: { path: string }[], conversationId: number): void => {
+      const files: PendingAttachment[] = [];
+      for (const image of images) {
+        const lent = lentFromTrayRef.current.get(image.path);
+        if (!lent) continue;
+        lentFromTrayRef.current.delete(image.path);
+        files.push(lent.item);
+      }
+      if (deletedConvsRef.current.has(conversationId)) {
+        appendToDeletedDraftRef.current(conversationId, "", files);
+      } else {
+        forgetRemoteRef.current(conversationId, { text: "", files });
+      }
+      void refreshConversations();
+    }, [refreshConversations]),
   });
   editTakesErrorRef.current = imageEdit.takeError;
   editModeOnRef.current = imageEdit.isOpenOn;
@@ -2651,6 +2682,7 @@ function ChatShell({
     busy: streamingActive || imageGeneratingActive,
     send: (request) => send(request.text, false, request.files, undefined, false, false, 0, request),
   });
+  messageEditTakeRef.current = messageEdit.takeForDeletion;
 
   const sendImage = useCallback(async (): Promise<void> => {
     const prompt = composer.trim();
