@@ -1083,8 +1083,8 @@ function ChatShell({
   // Set below: leave the edit mode (the caller has already taken back the
   // tray's images it borrowed).
   const editExitRef = useRef<() => void>(() => undefined);
-  // Set below too: the images of the open edit.
-  const editImagesRef = useRef<readonly { path: string }[]>([]);
+  // Set below too: the images of the edit open on a conversation, or null.
+  const editImagesOnRef = useRef<(conversationId: number) => readonly { path: string }[] | null>(() => null);
   // The composer's attached images the edit mode holds as references (by
   // path), to give back to the tray when it closes.
   const lentFromTrayRef = useRef<Map<string, { item: PendingAttachment; preexisting: boolean }>>(new Map());
@@ -1347,10 +1347,11 @@ function ChatShell({
     // draft is worked out, so its release cannot put them back into a draft
     // that is about to go nor drop them.
     const lent: PendingAttachment[] = [];
-    if (editModeOnRef.current(conversationId)) {
+    const editImages = editImagesOnRef.current(conversationId);
+    if (editImages) {
       // Only the images of this edit: the map can still hold one that an
       // earlier edit of another chat used up.
-      for (const { path } of editImagesRef.current) {
+      for (const { path } of editImages) {
         const entry = lentFromTrayRef.current.get(path);
         if (!entry) continue;
         lent.push(entry.item);
@@ -2411,7 +2412,7 @@ function ChatShell({
   editTakesErrorRef.current = imageEdit.takeError;
   editModeOnRef.current = imageEdit.isOpenOn;
   editExitRef.current = imageEdit.exit;
-  editImagesRef.current = imageEdit.images;
+  editImagesOnRef.current = imageEdit.imagesOn;
   const startImageEdit = imageEdit.startOn;
 
   // While editing, image chips in the composer's tray (already there, or

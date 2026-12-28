@@ -147,6 +147,9 @@ export interface ImageEdit {
   takeError: (conversationId: number, kind: string) => boolean;
   /// The edit mode is open on this conversation.
   isOpenOn: (conversationId: number) => boolean;
+  /// The images of the edit open on this conversation as they are now, not
+  /// as last drawn (one added a moment ago counts); `null` when none is.
+  imagesOn: (conversationId: number) => readonly EditImage[] | null;
 }
 
 export function useImageEdit({
@@ -515,10 +518,11 @@ export function useImageEdit({
   // the instruction for a retry; any other image job's error (an edit left
   // running before the user came back, an image being created) stays the
   // chat's.
-  const isOpenOn = useCallback(
-    (conversationId: number): boolean => sessionRef.current?.conversationId === conversationId,
-    [],
-  );
+  const imagesOn = useCallback((conversationId: number): readonly EditImage[] | null => {
+    const current = sessionRef.current;
+    return current?.conversationId === conversationId ? current.images : null;
+  }, []);
+  const isOpenOn = useCallback((conversationId: number): boolean => imagesOn(conversationId) !== null, [imagesOn]);
 
   const takeError = useCallback(
     (conversationId: number, kind: string): boolean => {
@@ -562,5 +566,6 @@ export function useImageEdit({
     submit,
     takeError,
     isOpenOn,
+    imagesOn,
   };
 }
