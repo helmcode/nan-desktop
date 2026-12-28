@@ -1,6 +1,6 @@
 // Fixtures shared by the connectors tests.
 
-import type { ConnectorView, Snapshot } from "./types";
+import type { ConnectorView } from "./types";
 
 export function connector(patch: Partial<ConnectorView> = {}): ConnectorView {
   return {
@@ -8,7 +8,6 @@ export function connector(patch: Partial<ConnectorView> = {}): ConnectorView {
     name: "Docs",
     url: "https://docs.example/mcp",
     origin: "mine",
-    owner: true,
     auth: "bearer",
     header_names: [],
     oauth: {},
@@ -23,15 +22,6 @@ export function connector(patch: Partial<ConnectorView> = {}): ConnectorView {
       },
       { name: "fetch", title: null, description: null, enabled: false },
     ],
-    ...patch,
-  };
-}
-
-export function snapshot(patch: Partial<Snapshot> = {}): Snapshot {
-  return {
-    connectors: [connector()],
-    enabled_tools: 1,
-    tool_warning_limit: 40,
     ...patch,
   };
 }

@@ -31,6 +31,7 @@ use crate::browser::tools::error;
 use crate::permissions::{
     self, AskReason, ChatAllowKey, Decision, PermissionLevel, PermissionsState,
 };
+use crate::plugins::runtime::ReplyPlugins;
 use crate::tools::audit::{self, AuditEntry};
 use crate::tools::{AppApprover, Approver};
 
@@ -245,14 +246,19 @@ pub struct ChatTools {
 
 impl ChatTools {
     /// The tools on offer for a reply with `model`, stored in the chat
-    /// database in `store_dir`.
-    pub async fn for_reply(app: &AppHandle, model: &str, store_dir: &Path) -> Self {
+    /// database in `store_dir`: those of the connectors of `plugins`.
+    pub async fn for_reply(
+        app: &AppHandle,
+        model: &str,
+        store_dir: &Path,
+        plugins: &ReplyPlugins,
+    ) -> Self {
         let Some(manager) = app.try_state::<Manager>() else {
             return Self::default();
         };
-        let offer = manager.reply_tools().await;
+        let offer = manager.reply_tools(plugins.connectors()).await;
         Self {
-            map: ToolMap::new(&offer.tools),
+            map: ToolMap::new(&offer.tools).with_plugins(plugins.names()),
             unavailable: offer.unavailable,
             connecting: offer.connecting,
             audit_dir: offer.audit_dir,
@@ -605,7 +611,7 @@ fn guidance(offered: bool, unavailable: &[String], connecting: &[String]) -> Opt
     if !unavailable.is_empty() {
         parts.push(format!(
             "These connectors are on but unavailable right now, so their tools are missing: {}. \
-If the user needs them, say the connector needs attention in Settings → Connectors.",
+If the user needs them, say the connector needs attention in its plugin, under Plugins.",
             unavailable.join(", ")
         ));
     }
@@ -1571,6 +1577,7 @@ mod tests {
         let out = tools.with_guidance(messages.clone());
         let text = out[0]["content"].as_str().unwrap_or_default();
         assert!(text.starts_with("base\n\n") && text.contains("Drive"));
+        assert!(text.contains("in its plugin, under Plugins") && !text.contains("Settings"));
         assert!(!text.contains("untrusted") && !text.contains("still connecting"));
         let tools = ChatTools {
             connecting: vec!["Jira".into()],

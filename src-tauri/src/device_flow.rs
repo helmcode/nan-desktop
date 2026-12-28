@@ -327,11 +327,13 @@ pub fn device_login_cancel(state: State<'_, DeviceLoginState>) -> Result<(), Str
 /// are KEPT: the same user gets everything back on their next login, any
 /// other user can only reach their own realm.
 #[tauri::command]
-pub fn device_logout(app: AppHandle, profile_id: String) -> Result<(), String> {
+pub async fn device_logout(app: AppHandle, profile_id: String) -> Result<(), String> {
     if profile::profile_by_id(&profile_id).is_none() {
         return Err(format!("unknown profile id: {profile_id:?}"));
     }
     let dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+    let connectors = app.state::<crate::connectors::Manager>();
+    let _change = connectors.changing_account().await;
     let accounts = logout_accounts(&dir, &profile_id);
     let refs: Vec<&str> = accounts.iter().map(String::as_str).collect();
     crate::credentials::store()
@@ -372,8 +374,10 @@ fn stop_realm_tasks(app: &AppHandle) {
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();
-    app.state::<crate::skills::install::drafts::Registry>()
-        .clear();
+    app.state::<crate::skills::chat::Registry>().clear();
+    if let Some(plugins) = app.try_state::<crate::plugins::editor::Plugins>() {
+        plugins.forget_imports();
+    }
     // The previous user's sandboxed site previews go with their realm.
     app.state::<crate::site_preview::SiteRegistry>().clear();
     // Connector call results kept for MCP App views go with it too.
@@ -439,13 +443,15 @@ pub fn bind_and_store(
 /// [`bind_and_store`] against the running app: stops the previous realm's
 /// tasks first, then binds and stores, then reopens subagents for the realm
 /// active after it, also when the bind failed.
-fn store_credentials(
+async fn store_credentials(
     app: &AppHandle,
     profile_id: &str,
     identity: &crate::realm::Identity,
     api_key: &str,
     session_token: &str,
 ) -> Result<bool, ErrorKind> {
+    let connectors = app.state::<crate::connectors::Manager>();
+    let _change = connectors.changing_account().await;
     stop_realm_tasks(app);
     let stored = bind_realm(app, profile_id, identity, api_key, session_token);
     crate::subagents::open_realm(app);
@@ -609,6 +615,7 @@ async fn run_device_login(app: AppHandle, window: Window, profile_id: String) {
                 };
                 let fresh_realm =
                     match store_credentials(&app, &profile_id, &identity, &api_key, &session_token)
+                        .await
                     {
                         Ok(fresh) => fresh,
                         Err(kind) => {
@@ -963,7 +970,7 @@ mod tests {
     // surface the renderer can reach is checked after each login:
     //   * sidebar conversations + transcripts      (chat.db, conversation_list/messages_list)
     //   * memory tombstones                        (chat.db, memory_sync)
-    //   * local skills                             (skills/, skills_list)
+    //   * plugins                                  (plugins/, plugins_list)
     //   * org skills offline cache                 (skills-cache/<profile>, skills_team_cache_load)
     //   * folder grants + run_command switch       (tools.json, tools_grant_list/settings)
     //   * memory settings                          (memory.json, memory_settings_get)
@@ -1050,7 +1057,9 @@ mod tests {
         fn visible(dir: &Path) -> (Vec<String>, usize, usize, usize, usize) {
             let conn = chat_store::open_db(dir).unwrap();
             let tombstones = chat_store::list_tombstones(&conn, "nan").unwrap().len();
-            let skills = skills::list(&skills::skills_dir_in(dir)).unwrap().len();
+            let skills = skills::store::list_local(&skills::skills_dir_in(dir))
+                .unwrap()
+                .len();
             let team = skills_team::view(&skills_team::cache_dir_in(dir, "nan").unwrap())
                 .skills
                 .len();
@@ -1079,7 +1088,7 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            skills::create_at(
+            skills::store::create_local(
                 &root.join(skills::SKILLS_DIR),
                 &skills::SkillInput {
                     title: "A skill".into(),

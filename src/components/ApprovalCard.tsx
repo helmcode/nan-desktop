@@ -155,7 +155,9 @@ export function ApprovalCard({
   // unless the core explicitly offers a scoped "Allow in this chat".
   const site = card.action === "browser_site" || card.action === "browser_local_site";
   const scope = card.action === "run_command" ? t.approval.chatCommands
-    : card.action === "browser_irreversible" ? t.approval.chatPosts : t.approval.chatFiles;
+    : card.action === "browser_irreversible" ? t.approval.chatPosts
+    : card.action === "connector_tool" || card.action === "connector_destructive" ? t.approval.chatConnector
+    : t.approval.chatFiles;
   return (
     <div
       className={`approval-card${danger ? " danger" : ""}${card.share ? " approval-card-share" : ""}`}

@@ -14,7 +14,7 @@ import {
   type CallEvent,
   type HistoryEntry,
 } from "./callCards";
-import type { AuthorizeOutcome, Change, SaveOutcome, SaveRequest, Snapshot } from "./types";
+import type { AuthorizeOutcome, Change } from "./types";
 
 /** Emitted by the core whenever a connector's status, tools or settings change. */
 export const CONNECTORS_CHANGED_EVENT = "connectors://changed";
@@ -25,16 +25,8 @@ export const CONNECTOR_NOTICE_EVENT = "connectors://notice";
 /** The chat events that end a reply. */
 export const CHAT_END_EVENTS = ["chat://done", "chat://stopped", "chat://error"] as const;
 
-export function listConnectors(): Promise<Snapshot> {
-  return invoke<Snapshot>("connectors_list");
-}
-
-export function saveConnector(request: SaveRequest): Promise<SaveOutcome> {
-  return invoke<SaveOutcome>("connectors_save", { request });
-}
-
-export function changeConnectors(change: Change): Promise<Snapshot> {
-  return invoke<Snapshot>("connectors_change", { change });
+export function changeConnectors(change: Change): Promise<void> {
+  return invoke<void>("connectors_change", { change });
 }
 
 /** Opens the connector's authorization page in the browser and resolves

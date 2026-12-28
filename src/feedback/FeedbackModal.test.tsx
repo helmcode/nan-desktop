@@ -217,6 +217,17 @@ describe("FeedbackModal", () => {
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: /Message/ }));
   });
 
+  it("keeps focus when a screenshot is removed as soon as the pasted shots appear", async () => {
+    const { dialog, onDraftChange } = renderModal();
+    // Act at the first commit, while the effects for the paste are still running.
+    onDraftChange.mockImplementation(({ shots }: FeedbackDraft) => {
+      if (shots.length === 3) screen.getByRole("button", { name: "Remove screenshot 2" }).click();
+    });
+    pasteFiles(dialog, [png("a.png"), png("b.png"), png("c.png")]);
+    await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(2));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove screenshot 2" }));
+  });
+
   it("removing a screenshot by keyboard moves focus to the next remove button, then to Add screenshot", async () => {
     const { dialog } = renderModal();
     pasteFiles(dialog, [png("a.png"), png("b.png"), png("c.png")]);

@@ -7,7 +7,7 @@
 // page.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../../test/tauriMock")).eventModule());
@@ -71,9 +71,17 @@ function card(patch: Partial<CallCard> = {}): CallCard {
   };
 }
 
-function Harness({ cards }: { cards: CallCard[] }) {
+function Harness({ cards, conversation, onFrame }: {
+  cards: CallCard[];
+  conversation: number;
+  onFrame?: (view: Window) => void;
+}) {
   const [composer, setComposer] = useState("Draft");
-  const apps = useMcpApps(cards, 4, setComposer, () => (shows += 1));
+  const apps = useMcpApps(cards, conversation, setComposer, () => (shows += 1));
+  useLayoutEffect(() => {
+    const view = document.querySelector("iframe")?.contentWindow;
+    if (view && onFrame) onFrame(view);
+  }, [apps.active?.url, onFrame]);
   return (
     <>
       <output aria-label="composer">{composer}</output>
@@ -82,10 +90,10 @@ function Harness({ cards }: { cards: CallCard[] }) {
   );
 }
 
-function panel(cards: CallCard[]) {
+function panel(cards: CallCard[], conversation = 4) {
   return (
     <I18nProvider initial="en">
-      <Harness cards={cards} />
+      <Harness cards={cards} conversation={conversation} />
     </I18nProvider>
   );
 }
@@ -155,6 +163,22 @@ describe("the MCP App panel", () => {
     expect(invokedWith("connectors_app_open")).toEqual([
       { request: { conversation_id: 4, call_id: "call-1", connector_id: "c1", tool: "show_chart" } },
     ]);
+  });
+
+  it("receives an initialization sent as soon as the frame is mounted", async () => {
+    const posted: unknown[] = [];
+    function initialize(view: Window) {
+      vi.spyOn(view, "postMessage").mockImplementation((message: unknown) => { posted.push(message); });
+      const data = { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} };
+      window.dispatchEvent(new MessageEvent("message", { data, source: view }));
+    }
+    render(
+      <I18nProvider initial="en">
+        <Harness cards={[card()]} conversation={4} onFrame={initialize} />
+      </I18nProvider>,
+    );
+    await screen.findByTitle("show_chart app from Charts");
+    expect(posted).toEqual([expect.objectContaining({ id: 1, result: expect.any(Object) })]);
   });
 
   it("answers only its own frame's window, whatever origin a message claims", async () => {
@@ -314,6 +338,18 @@ describe("the MCP App panel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("explains that returning to a chat rebuilds the app from the original result", async () => {
+    const cards = [card()];
+    const { rerender } = renderPanel(cards);
+    await openFrame();
+    expect(screen.queryByText(/original result/)).toBeNull();
+    rerender(panel([], 5));
+    expect(screen.queryByRole("complementary")).toBeNull();
+    rerender(panel(cards));
+    await openFrame();
+    expect(screen.getByText(/original result/)).toBeTruthy();
   });
 
   it("does not open a view of another conversation", async () => {

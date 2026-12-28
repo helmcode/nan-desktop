@@ -184,7 +184,9 @@ export function FeedbackModal({
 
   useEffect(() => {
     const target = focusAfterRemove.current;
-    if (target === null) return;
+    // A remove click can arrive before the paste effect runs. Only the
+    // commit with the current thumbnails may consume the focus request.
+    if (target === null || shots !== shotsRef.current) return;
     focusAfterRemove.current = null;
     if (target < 0) {
       addRef.current?.focus();

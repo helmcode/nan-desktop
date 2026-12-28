@@ -54,7 +54,6 @@ function handlers(rows: ChatMessageRow[], extra: Record<string, Handler> = {}): 
     models_list: () => ["deepseek-v4-flash", "glm5.3"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     attachments_pick: () => PICKED,
     attachment_read: () => new TextEncoder().encode("# Más").buffer,
     attachment_discard: () => undefined,

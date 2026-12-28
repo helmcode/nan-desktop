@@ -1,19 +1,32 @@
 // @vitest-environment jsdom
-// The composer's "+" button: a menu with "Upload image or file", "View
-// skills" (a submenu of skills with their switches) and "Create an image". While the image mode is on, a chip next to the
-// button shows it and turns it off.
+// The composer's "+" button: a menu with "Upload image or file", "Plugins" (a
+// submenu with their switches) and "Create an image". While the image mode is
+// on, a chip next to the button shows it and turns it off.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nProvider, type Lang } from "../i18n";
+import type { InChat } from "../plugins/useChatPlugins";
 import { EMPTY_VIEW } from "../skills/team";
 import { ComposerAddMenu } from "./ComposerAddMenu";
+
+const NONE: InChat = {
+  project: [],
+  app: [],
+  taken: new Set(),
+  skills: [],
+  tools: 0,
+  toReview: false,
+  projectTitle: null,
+  state: "ready",
+  refresh: () => Promise.resolve(),
+};
 
 type Props = Parameters<typeof ComposerAddMenu>[0];
 
 function setup(over: Partial<Props> = {}, lang: Lang = "en") {
   const props: Props = {
     imageMode: false,
-    skills: { skills: [], team: EMPTY_VIEW, onConnected: vi.fn(), onCreate: vi.fn(), onManage: vi.fn() },
+    plugins: { plugins: NONE, onOpen: vi.fn(), team: EMPTY_VIEW, onTeamEnabled: vi.fn() },
     disabled: false,
     uploadOnly: false,
     onUpload: vi.fn(),
@@ -47,7 +60,7 @@ describe("ComposerAddMenu", () => {
     const menu = open();
     expect(plus().getAttribute("aria-expanded")).toBe("true");
     const all = items(menu);
-    expect(all.map((i) => i.textContent)).toEqual(["Upload image or file", "View skills", "Create an image"]);
+    expect(all.map((i) => i.textContent)).toEqual(["Upload image or file", "Plugins", "Create an image"]);
     expect(all.every((i) => i.querySelector("svg") !== null)).toBe(true);
     expect(document.activeElement).toBe(all[0]);
   });
@@ -57,13 +70,9 @@ describe("ComposerAddMenu", () => {
     fireEvent.click(within(open()).getByRole("menuitem", { name: "Upload image or file" }));
     expect(props.onUpload).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.click(within(open()).getByRole("menuitem", { name: "View skills" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Manage skills" }));
-    expect(props.skills.onManage).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.click(within(open()).getByRole("menuitem", { name: "View skills" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "New skill" }));
-    expect(props.skills.onCreate).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(open()).getByRole("menuitem", { name: "Plugins" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Manage plugins" }));
+    expect(props.plugins.onOpen).toHaveBeenCalledWith(null);
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(within(open()).getByRole("menuitemcheckbox", { name: "Create an image" }));
     expect(props.onToggleImage).toHaveBeenCalledTimes(1);
@@ -91,19 +100,19 @@ describe("ComposerAddMenu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("View skills opens its submenu on hover and the menu's arrows skip the submenu's items", () => {
+  it("Plugins opens its submenu on hover and the menu's arrows skip the submenu's items", () => {
     setup();
     const menu = open();
-    const entry = within(menu).getByRole("menuitem", { name: "View skills" });
+    const entry = within(menu).getByRole("menuitem", { name: "Plugins" });
     fireEvent.mouseEnter(entry.parentElement as HTMLElement);
     expect(entry.className).toContain("active");
-    expect(screen.getByRole("menu", { name: "View skills" })).toBeTruthy();
+    expect(screen.getByRole("menu", { name: "Plugins" })).toBeTruthy();
     entry.focus();
     fireEvent.keyDown(entry, { key: "ArrowDown" });
     expect(document.activeElement).toBe(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }));
   });
 
-  it("in image mode: upload and skills are off, Create an image is checked, and a chip turns the mode off", () => {
+  it("in image mode: upload and plugins are off, Create an image is checked, and a chip turns the mode off", () => {
     const props = setup({ imageMode: true });
     const chip = screen.getByRole("button", { name: "Back to messages" });
     expect(chip.textContent).toContain("Create image");
@@ -111,7 +120,7 @@ describe("ComposerAddMenu", () => {
     expect(props.onToggleImage).toHaveBeenCalledTimes(1);
     const menu = open();
     expect(within(menu).getByRole("menuitem", { name: "Upload image or file" }).hasAttribute("disabled")).toBe(true);
-    expect(within(menu).getByRole("menuitem", { name: "View skills" }).hasAttribute("disabled")).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "Plugins" }).hasAttribute("disabled")).toBe(true);
     expect(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }).getAttribute("aria-checked")).toBe(
       "true",
     );
@@ -127,26 +136,26 @@ describe("ComposerAddMenu", () => {
     setup({ uploadOnly: true });
     const menu = open();
     expect(within(menu).getByRole("menuitem", { name: "Upload image or file" }).hasAttribute("disabled")).toBe(false);
-    expect(within(menu).getByRole("menuitem", { name: "View skills" }).hasAttribute("disabled")).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "Plugins" }).hasAttribute("disabled")).toBe(true);
     expect(within(menu).getByRole("menuitemcheckbox", { name: "Create an image" }).hasAttribute("disabled")).toBe(true);
   });
 
-  it("offers Save as skill under Skills when the chat has messages, off while a reply streams", () => {
-    const onSaveSkill = vi.fn();
-    setup({ onSaveSkill });
+  it("offers Save as plugin under Plugins when the chat has messages, off while a reply streams", () => {
+    const onSavePlugin = vi.fn();
+    setup({ onSavePlugin });
     const menu = open();
     expect(items(menu).map((i) => i.textContent)).toEqual([
       "Upload image or file",
-      "View skills",
-      "Save as skill",
+      "Plugins",
+      "Save as plugin",
       "Create an image",
     ]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Save as skill" }));
-    expect(onSaveSkill).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Save as plugin" }));
+    expect(onSavePlugin).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     cleanup();
-    setup({ onSaveSkill, uploadOnly: true });
-    expect(within(open()).getByRole("menuitem", { name: "Save as skill" }).hasAttribute("disabled")).toBe(true);
+    setup({ onSavePlugin, uploadOnly: true });
+    expect(within(open()).getByRole("menuitem", { name: "Save as plugin" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("names everything in Spanish", () => {
@@ -154,7 +163,7 @@ describe("ComposerAddMenu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Añadir archivos y más" }));
     expect(items(screen.getByRole("menu")).map((i) => i.textContent)).toEqual([
       "Subir imagen o archivo",
-      "Ver skills",
+      "Plugins",
       "Crear una imagen",
     ]);
   });

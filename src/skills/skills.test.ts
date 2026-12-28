@@ -1,31 +1,27 @@
-// Local skills (T14/S1): the pure helpers behind the Skills view, the
-// composer picker and "Save as skill".
+// Skills: the pure helpers behind the composer picker, "Save as skill" and the
+// texts of what the core refuses.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 import {
+  FOLDER_EXTENSIONS,
+  FOLDER_LIMITS,
   parseSkillDraftEvent,
-  MAX_REFERENCE_BYTES,
-  REFERENCE_ACCEPT,
   activeSkillFor,
-  addReferenceFiles,
   adoptActiveSkill,
   checkDraft,
   draftFromConversation,
   draftFromDistilled,
-  draftFromSkill,
-  emptyDraft,
   filterSkills,
   fold,
+  folderErrorText,
+  formatBytes,
   preloadFromConversation,
-  readReferenceFile,
-  resolvedTitle,
   settleSkillDraft,
   skillErrorText,
   slashQuery,
-  upsertSkill,
   withActiveSkill,
-  withoutSkill,
   type Skill,
 } from "./skills";
 
@@ -41,10 +37,6 @@ function skill(id: string, title: string, extra: Partial<Skill> = {}): Skill {
     updated_at: 1,
     ...extra,
   };
-}
-
-function textFile(name: string, content: string | Uint8Array): File {
-  return new File([content as BlobPart], name, { type: "text/plain" });
 }
 
 describe("the / picker query", () => {
@@ -88,30 +80,10 @@ describe("Save as skill (preload)", () => {
     expect(preloadFromConversation([{ role: "user", content: "  " }, { role: "user", content: "real" }])).toBe("real");
     expect(preloadFromConversation([])).toBe("");
   });
-
-  it("opens a new draft marked as coming from a chat", () => {
-    const draft = draftFromConversation([{ role: "user", content: "Do X" }]);
-    expect(draft).toEqual({ ...emptyDraft(), instructions: "Do X", fromChat: true });
-    expect(draft.id).toBeNull();
-  });
-
-  it("edit opens the skill's own fields (edit = regenerate)", () => {
-    const s = skill("a", "Tone", { references: [{ name: "a.md", content: "x" }] });
-    const draft = draftFromSkill(s);
-    expect(draft).toEqual({
-      id: "a",
-      title: "Tone",
-      description: "Tone description",
-      instructions: "Tone instructions",
-      references: [{ name: "a.md", content: "x" }],
-      fromChat: false,
-    });
-    expect(draft.references[0]).not.toBe(s.references[0]);
-  });
 });
 
 describe("form checks", () => {
-  const ok = { title: "T", description: "D", instructions: "I", references: [] };
+  const ok = { title: "T", description: "D", instructions: "I" };
 
   it("accepts a complete form", () => {
     expect(checkDraft(ok)).toBeNull();
@@ -127,77 +99,6 @@ describe("form checks", () => {
 
   it("rejects 100 KiB of instructions", () => {
     expect(checkDraft({ ...ok, instructions: "a".repeat(100 * 1024) })).toEqual({ code: "too_large" });
-  });
-
-  it("rejects a bundle over 256 KiB with its files", () => {
-    const big = "a".repeat(MAX_REFERENCE_BYTES);
-    const references = [1, 2, 3, 4].map((n) => ({ name: `${n}.md`, content: big }));
-    expect(checkDraft({ ...ok, instructions: "a".repeat(40 * 1024), references })).toEqual({
-      code: "bundle_too_large",
-    });
-  });
-});
-
-describe("reference files", () => {
-  it("accepts the allowlisted text files", async () => {
-    expect(REFERENCE_ACCEPT).toBe(".md,.txt,.json,.yaml,.yml");
-    for (const name of ["a.md", "b.txt", "c.json", "d.yaml", "e.yml", "F.MD"]) {
-      expect(await readReferenceFile(textFile(name, "hola"))).toEqual({ name, content: "hola" });
-    }
-  });
-
-  it("refuses other extensions, dotfiles, oversize, non-UTF-8 and NUL", async () => {
-    expect(await readReferenceFile(textFile("run.sh", "x"))).toEqual({ code: "extension", name: "run.sh" });
-    expect(await readReferenceFile(textFile("notes", "x"))).toEqual({ code: "extension", name: "notes" });
-    expect(await readReferenceFile(textFile(".env.md", "x"))).toEqual({ code: "file_invalid", name: ".env.md" });
-    expect(await readReferenceFile(textFile("big.md", "a".repeat(MAX_REFERENCE_BYTES + 1)))).toEqual({
-      code: "file_too_large",
-      name: "big.md",
-    });
-    expect(await readReferenceFile(textFile("bin.md", new Uint8Array([0xff, 0xfe, 0x00])))).toEqual({
-      code: "not_text",
-      name: "bin.md",
-    });
-    expect(await readReferenceFile(textFile("nul.md", "a\0b"))).toEqual({ code: "not_text", name: "nul.md" });
-  });
-
-  it("normalizes names to NFC", async () => {
-    const read = await readReferenceFile(textFile("guía.md", "x"));
-    expect(read).toEqual({ name: "guía.md", content: "x" });
-  });
-
-  it("keeps at most five and no duplicate names", async () => {
-    const five = [1, 2, 3, 4, 5].map((n) => textFile(`${n}.md`, "x"));
-    const full = await addReferenceFiles([], five);
-    expect(full.references.map((r) => r.name)).toEqual(["1.md", "2.md", "3.md", "4.md", "5.md"]);
-    expect(full.problem).toBeNull();
-    const sixth = await addReferenceFiles(full.references, [textFile("6.md", "x")]);
-    expect(sixth.references).toHaveLength(5);
-    expect(sixth.problem).toEqual({ code: "too_many_files", name: "6.md" });
-    // The same file picked twice in one go is added once.
-    const twice = await addReferenceFiles([], [textFile("1.md", "a"), textFile("1.md", "b")]);
-    expect(twice.references).toEqual([{ name: "1.md", content: "a" }]);
-    expect(twice.problem).toEqual({ code: "duplicate", name: "1.md" });
-  });
-
-  it("bug fix: attaching a file named like an attached one replaces it (the way to edit an attached file)", async () => {
-    const current = [
-      { name: "brandbook.md", content: "old colours" },
-      { name: "tone.txt", content: "T" },
-    ];
-    const updated = await addReferenceFiles(current, [textFile("brandbook.md", "new colours")]);
-    expect(updated.problem).toBeNull();
-    // Same place in the list, new content, nothing else touched.
-    expect(updated.references).toEqual([
-      { name: "brandbook.md", content: "new colours" },
-      { name: "tone.txt", content: "T" },
-    ]);
-    // A full list (five files) can still replace one of them.
-    const five = [1, 2, 3, 4, 5].map((n) => ({ name: `${n}.md`, content: "x" }));
-    const replaced = await addReferenceFiles(five, [textFile("3.md", "y")]);
-    expect(replaced.problem).toBeNull();
-    expect(replaced.references.find((r) => r.name === "3.md")?.content).toBe("y");
-    expect(replaced.references).toHaveLength(5);
   });
 });
 
@@ -221,25 +122,12 @@ describe("per-conversation active skill", () => {
   });
 
   it("a deleted or unknown skill is never active", () => {
-    const active = withActiveSkill(withActiveSkill(new Map(), 7, "a"), 8, "b");
+    const active = withActiveSkill(new Map(), 7, "a");
     expect(activeSkillFor(active, 7, [list[1]])).toBeNull();
-    const pruned = withoutSkill(active, "a");
-    expect([...pruned.entries()]).toEqual([[8, "b"]]);
-  });
-
-  it("a saved skill replaces its old copy and goes first", () => {
-    const edited = skill("b", "B2");
-    expect(upsertSkill(list, edited).map((s) => s.title)).toEqual(["B2", "A"]);
-    expect(upsertSkill(list, skill("c", "C")).map((s) => s.id)).toEqual(["c", "a", "b"]);
   });
 });
 
 describe("error texts", () => {
-  it("round 14 (C13): the save form's guide reads in Spanish", () => {
-    expect(es.skills.purposeHint).toContain("Úsala cuando");
-    expect(es.skills.purposeHint).not.toContain("Use when");
-    expect(es.skills.purposePlaceholder).not.toContain("Use when");
-  });
   it("round 14: secret_detected names the file in en and es, defaulting to SKILL.md", () => {
     expect(skillErrorText(en, { code: "secret_detected", path: "references/a.md" })).toBe(
       en.skills.errors.secretDetected("references/a.md"),
@@ -269,35 +157,10 @@ describe("error texts", () => {
     expect(skillErrorText(en, { code: "extension_not_allowed", path: "references/x.sh" })).toBe(
       en.skills.errors.extension("x.sh"),
     );
-    expect(skillErrorText(en, { code: "extension", name: "x.sh" })).toBe(en.skills.errors.extension("x.sh"));
     expect(skillErrorText(es, { code: "bundle_too_large" })).toBe(es.skills.errors.bundleTooLarge);
     expect(skillErrorText(es, { code: "not_found" })).toBe(es.skills.errors.notFound);
     expect(skillErrorText(en, new Error("boom"))).toBe(en.skills.errors.generic);
     expect(skillErrorText(en, { code: "something_new" })).toBe(en.skills.errors.generic);
-  });
-});
-
-describe("resolvedTitle (round 15/F2, mirror of skills.rs unique_title)", () => {
-  const taken = [{ title: "Informe" }, { title: "Informe 2" }, { title: "Otro" }];
-
-  it("keeps a free title and suffixes a taken one past every taken suffix", () => {
-    expect(resolvedTitle("Nuevo", taken)).toBe("Nuevo");
-    expect(resolvedTitle("Informe", taken)).toBe("Informe 3");
-    expect(resolvedTitle("Info", taken)).toBe("Info");
-  });
-
-  it("compares like the core: any case, collapsed whitespace, NFC", () => {
-    expect(resolvedTitle("  otro ", taken)).toBe("otro 2");
-    expect(resolvedTitle("Informe   semanal", [{ title: "informe semanal" }])).toBe("Informe semanal 2");
-    expect(resolvedTitle("Revisión", [{ title: "Revisio\u0301n" }])).toBe("Revisión 2");
-  });
-
-  it("stays within the title limit and is empty for an empty title", () => {
-    const long = "a".repeat(120);
-    const out = resolvedTitle(long, [{ title: long }]);
-    expect([...out].length).toBe(120);
-    expect(out.endsWith(" 2")).toBe(true);
-    expect(resolvedTitle("   ", taken)).toBe("");
   });
 });
 
@@ -310,12 +173,9 @@ describe("save-as-skill drafts (round 15/F4)", () => {
 
   it("the model's draft prefills every field and is marked as distilled", () => {
     expect(draftFromDistilled(distilled)).toEqual({
-      id: null,
       title: "T",
       description: "D. Use when: x.",
       instructions: "1. Step.",
-      references: [],
-      fromChat: true,
       distilled: true,
     });
   });
@@ -374,6 +234,83 @@ describe("R19-A: the chat://skill_draft payload is parsed defensively", () => {
     const form = settleSkillDraft(parsed?.draft, true, []);
     expect(typeof form?.title.trim()).toBe("string");
     expect(typeof form?.description.trim()).toBe("string");
-    expect(Array.isArray(form?.references)).toBe(true);
+    expect(typeof form?.instructions.trim()).toBe("string");
+  });
+});
+
+describe("Folder refusals", () => {
+  it("have their own text in every language", () => {
+    for (const t of [en, es]) {
+      const texts = [
+        skillErrorText(t, { code: "contains_bom", path: "references/a.md" }),
+        skillErrorText(t, { code: "content_mismatch", path: "assets/a.png" }),
+        skillErrorText(t, { code: "not_shareable" }),
+        skillErrorText(t, { code: "archive_invalid" }),
+        skillErrorText(t, { code: "file_too_large", path: "scripts/big.py" }),
+        skillErrorText(t, { code: "front_matter_invalid" }),
+        folderErrorText(t, { code: "bundle_too_large" }),
+      ];
+      for (const text of texts) expect(text).not.toBe(t.skills.errors.generic);
+      expect(texts[4]).toBe(t.skills.errors.folderFileTooLarge("scripts/big.py", "256 KB", "2 MB"));
+      expect(skillErrorText(t, { code: "bundle_too_large" })).toBe(t.skills.errors.bundleTooLarge);
+    }
+  });
+
+  it("use the folder limits, not the form's, and full paths", () => {
+    expect(folderErrorText(en, { code: "too_many_files" })).toBe("A skill can have up to 100 files.");
+    expect(folderErrorText(en, { code: "bundle_too_large" })).toBe("The skill is too large (8 MB at most with all its files).");
+    expect(folderErrorText(en, { code: "file_too_large", path: "assets/img/logo.png" })).toBe(
+      "assets/img/logo.png is too large (256 KB for text files, 2 MB for images).",
+    );
+    expect(folderErrorText(en, { code: "file_too_large", path: "SKILL.md" })).toBe("SKILL.md is too large (64 KB at most).");
+    expect(folderErrorText(en, { code: "content_mismatch", path: "assets/img/logo.png" })).toBe(
+      en.skills.errors.contentMismatch("assets/img/logo.png"),
+    );
+    expect(folderErrorText(es, { code: "too_many_files" })).toBe("Una skill puede tener hasta 100 archivos.");
+  });
+
+  it("have their own texts for an import", () => {
+    expect(folderErrorText(en, { code: "path_invalid", path: "SKILL.md" })).toBe(
+      "The folder has no SKILL.md with a name and description header.",
+    );
+    expect(folderErrorText(en, { code: "path_invalid", path: "notes/a.md" })).toBe(
+      "notes/a.md is not allowed in a skill. Only SKILL.md and files in references/, scripts/ and assets/ are, at most 3 levels deep.",
+    );
+    expect(folderErrorText(en, { code: "name_invalid" })).toBe(
+      "The name in SKILL.md must use lowercase letters, digits and hyphens.",
+    );
+    expect(folderErrorText(en, { code: "extension_not_allowed", path: "references/a.exe" })).toContain(
+      "references/a.exe is not allowed in a skill.",
+    );
+    for (const code of ["path_invalid", "name_invalid", "extension_not_allowed"]) {
+      const text = folderErrorText(es, { code, path: "notes/a.md" });
+      expect(text).not.toBe(es.skills.errors.generic);
+      expect(text).not.toContain("adjuntar");
+    }
+    expect(folderErrorText(es, { code: "path_invalid", path: "SKILL.md" })).toBe(
+      "La carpeta no tiene un SKILL.md con una cabecera de name y description.",
+    );
+  });
+
+  it("use the same limits as the core", () => {
+    const rust = readFileSync("src-tauri/src/skills/layout.rs", "utf8");
+    const constant = (name: string): string => rust.match(new RegExp(`const ${name}: [^=]+= ([^;]+);`))?.[1] ?? "";
+    const list = (name: string): string[] => [...constant(name).matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    expect(constant("MAX_FILES")).toBe(String(FOLDER_LIMITS.files));
+    expect(constant("MAX_SEGMENTS")).toBe(String(FOLDER_LIMITS.depth));
+    expect(constant("MAX_TEXT_BYTES")).toBe(`${FOLDER_LIMITS.textBytes / 1024} * 1024`);
+    expect(constant("MAX_BINARY_BYTES")).toBe(`${FOLDER_LIMITS.imageBytes / (1024 * 1024)} * 1024 * 1024`);
+    expect(constant("MAX_SKILL_BYTES")).toBe(`${FOLDER_LIMITS.skillBytes / (1024 * 1024)} * 1024 * 1024`);
+    expect(FOLDER_EXTENSIONS.references).toEqual(list("TEXT_EXTENSIONS"));
+    expect(FOLDER_EXTENSIONS.scripts).toEqual(list("SCRIPT_EXTENSIONS"));
+    expect(FOLDER_EXTENSIONS.assets).toEqual([
+      ...list("TEXT_EXTENSIONS"),
+      ...list("ASSET_TEXT_EXTENSIONS"),
+      ...list("IMAGE_EXTENSIONS"),
+    ]);
+  });
+
+  it("formats sizes", () => {
+    expect([formatBytes(10), formatBytes(2048), formatBytes(3 * 1024 * 1024)]).toEqual(["10 B", "2 KB", "3.0 MB"]);
   });
 });

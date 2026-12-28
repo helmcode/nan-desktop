@@ -31,6 +31,8 @@ pub const APP_HTML: &str = "<!doctype html><html><head><title>Chart</title></hea
 #[derive(Default)]
 pub struct MemoryStore {
     entries: Mutex<HashMap<String, String>>,
+    /// Every account written, even if it was deleted later.
+    written: Mutex<Vec<String>>,
     /// While set, every read fails as a locked keychain would.
     failing: AtomicBool,
     /// While set, every delete fails.
@@ -110,6 +112,24 @@ impl MemoryStore {
         self.entries.lock().unwrap().is_empty()
     }
 
+    /// The accounts that hold something.
+    #[cfg(unix)]
+    pub fn accounts(&self) -> Vec<String> {
+        self.entries.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// The accounts written so far, in order.
+    #[cfg(unix)]
+    pub fn written(&self) -> Vec<String> {
+        self.written.lock().unwrap().clone()
+    }
+
+    /// Whether it holds something for the connector `id`.
+    pub fn has(&self, id: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries.keys().any(|account| account.contains(id))
+    }
+
     pub fn clear(&self) {
         self.entries.lock().unwrap().clear();
     }
@@ -133,6 +153,7 @@ impl CredentialStore for MemoryStore {
             .lock()
             .unwrap()
             .insert(account.to_owned(), secret.to_owned());
+        self.written.lock().unwrap().push(account.to_owned());
         Ok(())
     }
 
@@ -284,6 +305,8 @@ struct Shared {
     /// While set, every connection is closed without an answer.
     down: AtomicBool,
     anonymous: AtomicBool,
+    /// Whether calls to the tool `held` are answered.
+    released: AtomicBool,
     lists: AtomicUsize,
     /// Unanswered `tools/list` requests the client gave up on.
     abandoned: AtomicUsize,
@@ -313,6 +336,7 @@ impl MockServer {
             headers: Mutex::new(Vec::new()),
             stream: Mutex::new(None),
             down: AtomicBool::new(false),
+            released: AtomicBool::new(false),
             anonymous: AtomicBool::new(false),
             lists: AtomicUsize::new(0),
             abandoned: AtomicUsize::new(0),
@@ -358,6 +382,11 @@ impl MockServer {
     /// again on the same port (`false`).
     pub fn set_down(&self, down: bool) {
         self.shared.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Answer the calls to the tool `held`, which wait until this.
+    pub fn release(&self) {
+        self.shared.released.store(true, Ordering::SeqCst);
     }
 
     pub fn allow_anonymous(&self) {
@@ -711,7 +740,12 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
                     "content": [{"type": "text", "text": "no such item"}],
                     "isError": true
                 }),
-                _ => json!({"content": [{"type": "text", "text": format!("{name}: {arguments}")}]}),
+                _ => {
+                    while name == "held" && !shared.released.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    json!({"content": [{"type": "text", "text": format!("{name}: {arguments}")}]})
+                }
             }
         }
         "resources/read" if message["params"]["uri"] == APP_URI => json!({

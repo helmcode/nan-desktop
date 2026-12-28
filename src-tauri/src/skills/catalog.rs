@@ -7,16 +7,16 @@
 //! byte-identical while the skills do not change (prompt caching). Every
 //! value taken from a skill is one-lined and delimiter-neutralized.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
 use super::context::{ActiveSkill, attribute, neutralize_delimiters};
-use super::store::{self, FileEntry, LocalSkill};
+use super::store;
 use super::team::{self as skills_team, TEAM_PREFIX};
-use super::{MAX_DESCRIPTION_CHARS, REFERENCES_DIR, SkillError, one_line, skills_dir_in};
+use super::{MAX_DESCRIPTION_CHARS, SkillError, one_line};
 
 /// The most bytes the catalog message may take.
 pub const CATALOG_BUDGET_BYTES: usize = 12 * 1024;
@@ -38,33 +38,6 @@ pub fn connected(switch_on: bool, in_place: bool) -> bool {
     switch_on && in_place
 }
 
-/// A local skill as the context sees it: its folder and every indexed file
-/// except SKILL.md (the form references included). A single-file record
-/// has no folder.
-pub fn local_active(skills_dir: &Path, local: LocalSkill) -> ActiveSkill {
-    let mut files: Vec<FileEntry> = local
-        .skill
-        .references
-        .iter()
-        .map(|reference| FileEntry {
-            path: format!("{REFERENCES_DIR}/{}", reference.name),
-            bytes: u64::try_from(reference.content.len()).unwrap_or(u64::MAX),
-            binary: false,
-        })
-        .chain(local.files)
-        .collect();
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    let folder = local
-        .migration_failed
-        .is_none()
-        .then(|| skills_dir.join(&local.skill.name));
-    let active = ActiveSkill::local(local.skill);
-    match folder {
-        Some(dir) => active.with_folder(dir, files),
-        None => active,
-    }
-}
-
 /// One skill the catalog knows of, connected or not.
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -73,8 +46,10 @@ pub struct Candidate {
 }
 
 /// Give every candidate its key: a local skill its name, a team skill
-/// `team:<name>`, with `-2`, `-3`, ... when a key is taken. Locals first,
-/// each kind in (name, id) order, so the keys do not depend on list order.
+/// `team:<name>`. Of the local skills that share a name, those of a plugin get
+/// `<plugin folder>:<name>`. Any other key that is taken gets `-2`, `-3`, ...
+/// Locals first, each kind in (name, id) order, so the keys do not depend on
+/// list order.
 fn assign_keys(candidates: &mut [Candidate]) {
     candidates.sort_by(|a, b| {
         (a.skill.is_team(), &a.skill.skill.name, &a.skill.skill.id).cmp(&(
@@ -83,12 +58,19 @@ fn assign_keys(candidates: &mut [Candidate]) {
             &b.skill.skill.id,
         ))
     });
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for candidate in candidates.iter().filter(|c| !c.skill.is_team()) {
+        *names.entry(candidate.skill.skill.name.clone()).or_default() += 1;
+    }
     let mut taken: BTreeSet<String> = BTreeSet::new();
     for candidate in candidates.iter_mut() {
-        let base = if candidate.skill.is_team() {
-            format!("{TEAM_PREFIX}{}", candidate.skill.skill.name)
-        } else {
-            candidate.skill.skill.name.clone()
+        let name = &candidate.skill.skill.name;
+        let base = match &candidate.skill.plugin {
+            _ if candidate.skill.is_team() => format!("{TEAM_PREFIX}{name}"),
+            Some(plugin) if names.get(name).is_some_and(|count| *count > 1) => {
+                format!("{}:{name}", plugin.dir)
+            }
+            _ => name.clone(),
         };
         let mut key = base.clone();
         let mut counter = 2;
@@ -98,15 +80,6 @@ fn assign_keys(candidates: &mut [Candidate]) {
         }
         taken.insert(key.clone());
         candidate.skill.key = key;
-    }
-}
-
-/// A local skill as a catalog candidate. A record that could not be moved
-/// into a folder is served read-only and never connected.
-pub fn local_candidate(skills_dir: &Path, local: LocalSkill) -> Candidate {
-    Candidate {
-        connected: connected(local.connected, local.migration_failed.is_none()),
-        skill: local_active(skills_dir, local),
     }
 }
 
@@ -120,13 +93,38 @@ pub enum TeamRead {
     Read(skills_team::Adopted),
 }
 
+impl TeamRead {
+    /// The skills of the cache `dir` that a chat of `project` can use, or a
+    /// chat outside any project.
+    pub fn of(dir: Option<&Path>, project: Option<&str>) -> Self {
+        match dir.map(|dir| skills_team::adopted_in(dir, project)) {
+            None => Self::NoCache,
+            Some(Err(_)) => Self::Failed,
+            Some(Ok(adopted)) => Self::Read(adopted),
+        }
+    }
+
+    /// The team skill `id`, for the user to pick, if it is on.
+    pub fn pick(&self, id: &str) -> Option<ActiveSkill> {
+        let Self::Read(adopted) = self else {
+            return None;
+        };
+        let wanted = |(skill, on): &&(ActiveSkill, bool)| *on && skill.skill.id == id;
+        adopted
+            .skills
+            .iter()
+            .find(wanted)
+            .map(|(skill, _)| skill.clone())
+    }
+}
+
 /// The skills of one reply: every candidate with its key, the catalog
 /// message (the connected ones sorted by key; the budget may leave the
 /// last ones out) and which stores could not be read.
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     pub all: Vec<Candidate>,
-    /// The local skills could not be listed.
+    /// The local skills, or some of them, could not be read.
     pub local_failed: bool,
     pub project_failed: bool,
     /// The team cache index could not be read.
@@ -137,36 +135,15 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// The catalog of the local skills in `skills_dir` and the adopted team
-    /// skills in `team_dir`.
-    pub fn build(skills_dir: &Path, team_dir: Option<&Path>) -> Self {
-        Self::build_in(skills_dir, team_dir, None)
-    }
-
-    pub fn build_in(skills_dir: &Path, team_dir: Option<&Path>, project: Option<&str>) -> Self {
-        Self::from_stores(
-            skills_dir,
-            store::list_local(skills_dir).ok(),
-            match team_dir.map(|dir| skills_team::adopted_in(dir, project)) {
-                None => TeamRead::NoCache,
-                Some(Err(_)) => TeamRead::Failed,
-                Some(Ok(adopted)) => TeamRead::Read(adopted),
-            },
-        )
-    }
-
-    /// The catalog of what the stores answered (`locals` is `None` when the
-    /// local skills could not be listed). A team skill the user published
-    /// is left out when a local skill is linked to it: the local copy is the
-    /// one listed.
-    pub fn from_stores(skills_dir: &Path, locals: Option<Vec<LocalSkill>>, team: TeamRead) -> Self {
-        let local_failed = locals.is_none();
-        let mut all: Vec<Candidate> = locals
-            .unwrap_or_default()
-            .into_iter()
-            .map(|local| local_candidate(skills_dir, local))
-            .collect();
-        let local_ids: BTreeSet<&str> = all.iter().map(|c| c.skill.skill.id.as_str()).collect();
+    /// The catalog of `all` and the team's skills. `local_ids` are the skills
+    /// the user has, also the ones that `all` leaves out. A team skill the user
+    /// published is left out when one of them is linked to it: the local copy
+    /// is the one that counts.
+    pub fn with_team(
+        mut all: Vec<Candidate>,
+        local_ids: &BTreeSet<String>,
+        team: TeamRead,
+    ) -> Self {
         let team_failed = matches!(team, TeamRead::Failed);
         let adopted = match team {
             TeamRead::Read(adopted) => adopted,
@@ -175,7 +152,7 @@ impl Catalog {
         let linked: BTreeSet<&str> = adopted
             .links
             .iter()
-            .filter(|(local, _)| local_ids.contains(local.as_str()))
+            .filter(|(local, _)| local_ids.contains(*local))
             .map(|(_, remote)| remote.as_str())
             .collect();
         let team: Vec<Candidate> = adopted
@@ -189,41 +166,9 @@ impl Catalog {
             .collect();
         all.extend(team);
         Catalog {
-            local_failed,
             team_failed,
             team_unreadable: adopted.unreadable,
             ..Self::from_candidates(all)
-        }
-    }
-
-    /// Only one local or project skill owns a name for this reply. An
-    /// explicit pick wins, then a connected project skill. Team names have
-    /// their own namespace. Preserve store failures for the session.
-    pub fn with_project(
-        mut self,
-        mut project: Vec<Candidate>,
-        picked: Option<&ActiveSkill>,
-    ) -> Self {
-        if project.is_empty() {
-            return self;
-        }
-        let manual = picked.filter(|skill| !skill.is_team());
-        project.retain(
-            |entry| match manual.filter(|p| p.skill.name == entry.skill.skill.name) {
-                Some(p) => p.skill.id == entry.skill.skill.id,
-                None => entry.connected,
-            },
-        );
-        let names: BTreeSet<_> = project.iter().map(|c| &c.skill.skill.name).collect();
-        self.all
-            .retain(|c| c.skill.is_team() || !names.contains(&c.skill.skill.name));
-        self.all.extend(project);
-        Self {
-            local_failed: self.local_failed,
-            project_failed: self.project_failed,
-            team_failed: self.team_failed,
-            team_unreadable: self.team_unreadable,
-            ..Self::from_candidates(self.all)
         }
     }
 
@@ -273,6 +218,15 @@ impl Catalog {
             .collect();
         keys.sort();
         keys
+    }
+
+    /// The connected skill with this origin and id.
+    pub fn by_id(&self, origin: &str, id: &str) -> Option<&ActiveSkill> {
+        self.all
+            .iter()
+            .filter(|candidate| candidate.connected)
+            .map(|candidate| &candidate.skill)
+            .find(|skill| skill.origin() == origin && skill.skill.id == id)
     }
 
     /// The key this reply gives the skill `skill` (matched by origin and
@@ -389,53 +343,6 @@ fn render(listed: &[ActiveSkill]) -> Option<String> {
     }
 }
 
-/// Manual project selection requires the current approved content in the
-/// selected folder, even when the skill is disconnected.
-pub fn forced_scoped(
-    realm_dir: &Path,
-    profile_id: &str,
-    id: &str,
-    scope: Option<&super::scope::Scope>,
-) -> Result<ActiveSkill, String> {
-    if !id.starts_with("project:") {
-        if let Some(remote) = id.strip_prefix(TEAM_PREFIX) {
-            let project = scope.map(|s| s.project_id.as_str());
-            if !team_dir(realm_dir, profile_id)
-                .is_some_and(|dir| skills_team::allowed_in(&dir, remote, project))
-            {
-                return Err(SkillError::NotFound.to_string());
-            }
-        }
-        return resolve_pick(realm_dir, profile_id, id);
-    }
-    scope
-        .into_iter()
-        .flat_map(|scope| scope.approved(realm_dir, profile_id))
-        .find(|candidate| candidate.skill.skill.id == id)
-        .map(|candidate| candidate.skill)
-        .ok_or_else(|| SkillError::NotFound.to_string())
-}
-
-/// The skill the user picked for a reply: a local id or `team:<id>`, read
-/// from the store of `realm_dir` (the picker works whether the skill is
-/// connected or not).
-#[cfg(test)]
-pub fn forced(realm_dir: &Path, profile_id: &str, id: &str) -> Result<ActiveSkill, String> {
-    forced_scoped(realm_dir, profile_id, id, None)
-}
-
-fn resolve_pick(realm_dir: &Path, profile_id: &str, id: &str) -> Result<ActiveSkill, String> {
-    match skills_team::resolve_active(realm_dir, profile_id, id) {
-        Some(team) => team.map_err(|err| err.to_string()),
-        None => {
-            let skills_dir = skills_dir_in(realm_dir);
-            store::get_local(&skills_dir, id)
-                .map(|local| local_active(&skills_dir, local))
-                .map_err(|err| err.to_string())
-        }
-    }
-}
-
 /// The team cache folder of the active profile in `realm_dir`.
 pub fn team_dir(realm_dir: &Path, profile_id: &str) -> Option<PathBuf> {
     skills_team::cache_dir_in(realm_dir, profile_id).ok()
@@ -445,13 +352,13 @@ pub fn team_dir(realm_dir: &Path, profile_id: &str) -> Option<PathBuf> {
 
 #[derive(Debug, Deserialize)]
 pub struct SetConnectedRequest {
-    /// A local skill id, or `team:<id>` for a team skill.
+    /// `team:<id>`.
     pub id: String,
     pub connected: bool,
 }
 
-/// Turn the switch of a skill in the signed-in user's realm: a local skill
-/// in its sidecar, a team skill in the active profile's team cache index.
+/// Turn the switch of a team skill in the team cache of the signed-in user's
+/// active profile.
 pub fn set_connected_in(root: &Path, id: &str, connected: bool) -> Result<(), SkillError> {
     let store = crate::profile::load_or_seed(root).map_err(|_| SkillError::Io)?;
     let (profile_id, _) = store.active_binding().ok_or(SkillError::Io)?;
@@ -464,11 +371,11 @@ pub fn set_connected_in(root: &Path, id: &str, connected: bool) -> Result<(), Sk
                 _ => SkillError::Io,
             })
         }
-        None => store::set_connected(&skills_dir_in(&realm), id, connected),
+        None => Err(SkillError::NotFound),
     }
 }
 
-/// Connect or disconnect a skill. It takes effect on the next request.
+/// Connect or disconnect a skill of the team. It takes effect on the next request.
 #[tauri::command]
 pub async fn skills_set_connected(
     app: AppHandle,
@@ -524,47 +431,6 @@ mod tests {
             .message()
             .and_then(|message| message["content"].as_str().map(str::to_string))
             .unwrap_or_default()
-    }
-
-    #[test]
-    fn project_priority_respects_connectivity_explicit_choices_and_team_namespace() {
-        let baseline = || {
-            Catalog::from_candidates(vec![
-                local("z", "report", true),
-                team("sk_1", "report", true),
-                local("x", "other", true),
-            ])
-        };
-        let project = local("project:aa", "report", true);
-        let catalog = baseline().with_project(vec![project.clone()], None);
-        assert_eq!(catalog.listed_keys(), ["other", "report", "team:report"]);
-        assert_eq!(
-            catalog.find("report").map(|s| s.skill.id.as_str()),
-            Some("project:aa")
-        );
-        assert!(text(&catalog).contains(r#"source="project""#));
-        let local_pick = local("z", "report", true).skill;
-        let catalog = baseline().with_project(vec![project], Some(&local_pick));
-        assert_eq!(
-            catalog.find("report").map(|s| s.skill.id.as_str()),
-            Some("z")
-        );
-        let off = local("project:aa", "report", false);
-        let catalog = baseline().with_project(vec![off.clone()], None);
-        assert_eq!(
-            catalog.find("report").map(|s| s.skill.id.as_str()),
-            Some("z")
-        );
-        let catalog = baseline().with_project(vec![off.clone()], Some(&off.skill));
-        assert_eq!(catalog.listed_keys(), ["other", "team:report"]);
-        assert_eq!(catalog.key_of(&off.skill).as_deref(), Some("report"));
-    }
-
-    #[test]
-    fn a_project_id_is_never_resolved_from_the_global_store() -> Result<(), std::io::Error> {
-        let dir = tempfile::tempdir()?;
-        assert!(forced_scoped(dir.path(), "nan", "project:missing", None).is_err());
-        Ok(())
     }
 
     #[test]
@@ -722,33 +588,6 @@ mod tests {
         assert!(!text.contains("tail"));
     }
 
-    fn local_skill(id: &str, name: &str, failed: bool) -> LocalSkill {
-        LocalSkill {
-            skill: skill(id, name, "local things"),
-            connected: true,
-            files: Vec::new(),
-            ignored: Vec::new(),
-            migration_failed: failed.then_some(SkillError::Io),
-        }
-    }
-
-    #[test]
-    fn a_record_that_could_not_move_into_a_folder_is_never_connected() {
-        let catalog = Catalog::from_stores(
-            Path::new("/skills"),
-            Some(vec![
-                local_skill("a", "kept", false),
-                local_skill("b", "stuck", true),
-            ]),
-            TeamRead::NoCache,
-        );
-        assert_eq!(catalog.connected_keys(), ["kept"]);
-        assert_eq!(
-            catalog.key_of(&catalog.all[1].skill).as_deref(),
-            Some("stuck")
-        );
-    }
-
     #[test]
     fn the_users_published_team_skill_is_not_listed_twice() {
         let own = ActiveSkill::team_scoped(
@@ -763,60 +602,31 @@ mod tests {
             unreadable: BTreeSet::from(["sk_gone".to_string()]),
             links: [("a".to_string(), "sk_own".to_string())].into(),
         };
-        let catalog = Catalog::from_stores(
-            Path::new("/skills"),
-            Some(vec![local_skill("a", "report", false)]),
-            TeamRead::Read(adopted),
+        let mine = BTreeSet::from(["a".to_string()]);
+        let catalog = Catalog::with_team(
+            vec![local("a", "report", true)],
+            &mine,
+            TeamRead::Read(adopted.clone()),
         );
         assert_eq!(catalog.connected_keys(), ["report", "team:notes"]);
         assert!(catalog.team_unreadable.contains("sk_gone"));
-        let unlinked = Catalog::from_stores(
-            Path::new("/skills"),
-            Some(Vec::new()),
+        // The copy the user has is there, but this reply cannot use it.
+        let off = Catalog::with_team(Vec::new(), &mine, TeamRead::Read(adopted));
+        assert_eq!(off.connected_keys(), ["team:notes"]);
+        let unlinked = Catalog::with_team(
+            Vec::new(),
+            &BTreeSet::new(),
             TeamRead::Read(skills_team::Adopted {
                 skills: vec![(own, true)],
                 ..Default::default()
             }),
         );
         assert_eq!(unlinked.connected_keys(), ["team:report"]);
-        let failed = Catalog::from_stores(Path::new("/skills"), None, TeamRead::Failed);
-        assert!(failed.local_failed && failed.team_failed);
+        assert!(Catalog::with_team(Vec::new(), &mine, TeamRead::Failed).team_failed);
     }
 
     #[test]
-    fn a_local_skill_in_a_folder_indexes_its_references_and_other_files() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = tmp.path().join("skills");
-        let input = crate::skills::SkillInput {
-            title: "Informe".into(),
-            description: "Writes the report. Use when: report.".into(),
-            instructions: "Collect the numbers.".into(),
-            references: vec![ReferenceFile {
-                name: "plantilla.md".into(),
-                content: "# Plantilla".into(),
-            }],
-        };
-        let id = store::create_local(&dir, &input, 1).unwrap().skill.id;
-        let catalog = Catalog::build(&dir, None);
-        let active = catalog.find("informe").unwrap();
-        assert_eq!(active.skill.id, id);
-        assert_eq!(active.dir, Some(dir.join("informe")));
-        assert_eq!(
-            active.files,
-            vec![FileEntry {
-                path: "references/plantilla.md".into(),
-                bytes: 11,
-                binary: false,
-            }]
-        );
-        store::set_connected(&dir, &id, false).unwrap();
-        assert_eq!(Catalog::build(&dir, None).message(), None);
-        // The picker still works for a disconnected skill.
-        assert_eq!(forced(tmp.path(), "nan", &id).unwrap().skill.id, id);
-    }
-
-    #[test]
-    fn the_switch_turns_a_local_or_team_skill_and_refuses_an_unknown_id() {
+    fn the_switch_turns_a_team_skill_and_refuses_an_unknown_id() {
         let tmp = tempfile::TempDir::new().unwrap();
         let root = tmp.path();
         let mut profiles = crate::profile::load_or_seed(root).unwrap();
@@ -826,17 +636,6 @@ mod tests {
         profiles.set_active_profile("nan").unwrap();
         crate::profile::save(root, &profiles).unwrap();
         let realm = crate::realm::active_dir_in(root).unwrap();
-        let skills_dir = skills_dir_in(&realm);
-        let input = crate::skills::SkillInput {
-            title: "Informe".into(),
-            description: "Writes the report.".into(),
-            instructions: "Collect the numbers.".into(),
-            references: Vec::new(),
-        };
-        let id = store::create_local(&skills_dir, &input, 1)
-            .unwrap()
-            .skill
-            .id;
         let team_dir = skills_team::cache_dir_in(&realm, "nan").unwrap();
         let meta = skills_team::TeamMeta {
             id: "sk_1".into(),
@@ -851,8 +650,6 @@ mod tests {
         }];
         skills_team::adopt(&team_dir, skills_team::WireSkill { meta, files }).unwrap();
 
-        set_connected_in(root, &id, false).unwrap();
-        assert!(!store::get_local(&skills_dir, &id).unwrap().connected);
         set_connected_in(root, "team:sk_1", false).unwrap();
         assert!(!skills_team::is_connected(&team_dir, "sk_1"));
         set_connected_in(root, "team:sk_1", true).unwrap();

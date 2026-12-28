@@ -4494,10 +4494,11 @@ mod tests {
         let (folder, guard) = tempdir();
         let runner = std::thread::spawn(move || {
             let _guard = guard;
-            run_captured("ping -n 300 127.0.0.42", &folder, Duration::from_secs(8))
+            run_captured("ping -n 300 127.0.0.42", &folder, Duration::from_secs(20))
         });
-        // Non-vacuous: the grandchild really runs before the timeout.
-        let deadline = Instant::now() + Duration::from_secs(6);
+        // Non-vacuous: the grandchild really runs before the timeout. Both
+        // times leave room for PowerShell to start on a busy machine.
+        let deadline = Instant::now() + Duration::from_secs(18);
         let mut seen = 0;
         while seen == 0 && Instant::now() < deadline {
             seen = pings_alive();

@@ -45,7 +45,6 @@ function setup(extra: Record<string, () => unknown> = {}) {
     models_catalog: () => CATALOG,
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
     chat_send: () => undefined,
     ...extra,
@@ -67,6 +66,7 @@ async function openLoadedSlider(): Promise<HTMLElement> {
   await waitFor(() => {
     expect(slider.getAttribute("aria-valuemax")).toBe("2");
     // The headliner stays the default: Medium, in the middle.
+    expect(slider.getAttribute("aria-valuenow")).toBe("1");
     expect(slider.getAttribute("aria-valuetext")).toBe("Medium, deepseek-v4-flash");
   });
   return slider;

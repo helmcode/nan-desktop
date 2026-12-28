@@ -26,7 +26,6 @@ function setup() {
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
   });
   render(
