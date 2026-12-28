@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { resetTauri } from "../test/tauriMock";
 import { pageFor } from "../feedback/feedback";
 import { I18nProvider } from "../i18n";
@@ -12,18 +12,11 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
 
 const chats = [{ id: 8, title: "Marketing", last_message: null, updated_at: "" }];
-const messages = [
-  { id: 12, conversation_id: 8, content: "Sunrise", media_path: "/private/sun.png" },
-  { id: 13, conversation_id: 8, attachments: [{ id: "lake", kind: "image", name: "Lake.png", path: "/private/lake.png" }] },
-  { id: 14, conversation_id: 8, artifacts: [{ kind: "image", path: "/private/bird.png" }] },
-];
-
-const openVideo = vi.fn();
 const openChat = vi.fn();
 function setup(realm = "ana", profileId = "helmcode") {
   return render(<I18nProvider initial="en">
-    <Projects realm={realm} profileId={profileId} orgId="org1" chats={chats} activeChat={8}
-      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
+    <Projects realm={realm} profileId={profileId} orgId="org1" chats={chats}
+      onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
 }
 
@@ -35,7 +28,7 @@ beforeEach(() => {
       active_profile: "nan", active_user: { email: "ana@example.com", realm: "ana" },
     }),
     conversation_list: () => chats,
-    messages_list: () => messages,
+    messages_list: () => [],
     memory_sync: () => false,
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
@@ -64,7 +57,7 @@ it("opens from the NaN sidebar in Spanish and returns to chat", async () => {
   expect(screen.queryByRole("heading", { name: "Proyectos" })).toBeNull();
 });
 
-it("persists projects by profile and realm, rejects blank or duplicate names and edits linked projects in place", () => {
+it("persists projects by profile and realm, rejects blank or duplicate names and edits projects in place", () => {
   const view = setup();
   create("Alpha");
   click("All projects");
@@ -75,9 +68,7 @@ it("persists projects by profile and realm, rejects blank or duplicate names and
   expect((button("Create") as HTMLButtonElement).disabled).toBe(true);
   nameProject("Beta");
   click("Create");
-  click("Link project");
-  expect(screen.queryByRole("button", { name: "Beta" })).toBeNull();
-  click("Alpha");
+  click("All projects");
   click("Alpha");
   click("Edit project");
   nameProject("Gamma");
@@ -86,7 +77,6 @@ it("persists projects by profile and realm, rejects blank or duplicate names and
   expect(readProjects("nan", "ana:org1")).toEqual([]);
   expect(readProjects("helmcode", "bea:org1")).toEqual([]);
   setup();
-  click("Beta");
   click("Gamma");
   click("Delete project");
   click("Cancel");
@@ -94,7 +84,7 @@ it("persists projects by profile and realm, rejects blank or duplicate names and
   click("Delete");
   click("Beta");
   expect(screen.queryByRole("button", { name: "Gamma" })).toBeNull();
-  expect(readProjects("helmcode", "ana:org1")).toMatchObject([{ title: "Beta", links: [] }]);
+  expect(readProjects("helmcode", "ana:org1")).toMatchObject([{ title: "Beta", conversationIds: [] }]);
 });
 
 it("rejects canonically equivalent project names and keeps distinct accents", () => {
@@ -119,48 +109,6 @@ it("folds case when renaming a project and excludes its own title", () => {
   expect(button("Save").hasAttribute("disabled")).toBe(true);
   nameProject("BETA");
   expect(button("Save").hasAttribute("disabled")).toBe(false);
-});
-
-it("links and opens chats, videos and chat images without persisting paths or messages", async () => {
-  const view = setup();
-  create("Launch");
-  click("Link chat");
-  click("Marketing");
-  click("Link video");
-  fireEvent.click(await screen.findByRole("button", { name: "Ad" }));
-  click("Link image");
-  await screen.findByRole("button", { name: "Sunrise" });
-  expect(button("Lake.png")).toBeTruthy();
-  expect(button("bird.png")).toBeTruthy();
-  click("Sunrise");
-  view.unmount();
-  expect(JSON.stringify(readProjects("helmcode", "ana:org1"))).not.toMatch(/private|Sunrise|Marketing/);
-  setup();
-  click("Launch");
-  fireEvent.click(await screen.findByRole("button", { name: "Sunrise" }));
-  expect(within(screen.getByRole("dialog")).getByRole("img").getAttribute("src")).toContain("sun.png");
-  fireEvent.keyDown(document, { key: "Escape" });
-  click("Marketing");
-  expect(openChat).toHaveBeenCalledWith(8, expect.objectContaining({ title: "Launch" }));
-  click("Ad");
-  expect(openVideo).toHaveBeenCalledWith("v1");
-  click("Unlink Ad");
-  expect(screen.queryByRole("button", { name: "Ad" })).toBeNull();
-  click("Link chat");
-  expect(screen.queryAllByRole("button", { name: "Marketing" })).toHaveLength(1);
-});
-
-it("keeps unavailable links removable if their chat or video has gone", async () => {
-  const view = setup();
-  create("Launch");
-  click("Link video");
-  fireEvent.click(await screen.findByRole("button", { name: "Ad" }));
-  view.unmount();
-  resetTauri({ video_list: () => [] });
-  setup();
-  click("Launch");
-  fireEvent.click(await screen.findByRole("button", { name: "Unlink Unavailable video" }));
-  expect(readProjects("helmcode", "ana:org1")?.[0].links).toEqual([]);
 });
 
 it("reports storage errors without pretending to save or overwriting unreadable projects", () => {
@@ -209,57 +157,15 @@ it("separates the same Helmcode account's projects by current organization even 
   expect(await screen.findByText("Private campaign")).toBeTruthy();
 });
 
-it("resolves linked web pages and documents from the original message even after reordering", async () => {
-  const { webcrypto } = await import("node:crypto");
-  vi.stubGlobal("crypto", webcrypto);
-  const onFile = vi.fn();
-  let messageId = 12;
-  const files = ["/private/one/site.html", "/private/two/report.pdf"].map(path => ({ kind: "file", path }));
-  resetTauri({
-    video_list: () => [],
-    messages_list: () => [
-      { id: messageId, conversation_id: 8, artifacts: files },
-      { id: messageId + 1, conversation_id: 8, artifacts: files },
-      { id: 12, conversation_id: 9, artifacts: [{ kind: "file", path: "/other/other.pdf" }] },
-    ],
-  });
-  const ui = () => render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} onFile={onFile}
-      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
-  </I18nProvider>);
-  const first = ui();
-  create("Files");
-  click("Link file");
-  await screen.findByRole("button", { name: "site.html" });
-  expect(screen.queryByText("other.pdf")).toBeNull();
-  expect(screen.queryByRole("img", { hidden: true })).toBeNull();
-  click("site.html");
-  expect(JSON.stringify(readProjects("nan", "ana"))).not.toMatch(/private|site/);
-  first.unmount();
-  messageId = 42; // Sync replaces text rows with newly allocated ids.
-  files.reverse();
-  const second = ui();
-  click("Files");
-  fireEvent.click(await screen.findByRole("button", { name: "site.html" }));
-  expect(onFile).toHaveBeenCalledWith("/private/one/site.html", 8);
-  second.unmount();
-  files.pop();
-  ui();
-  click("Files");
-  fireEvent.click(await screen.findByRole("button", { name: "Unlink Unavailable file" }));
-  expect(readProjects("nan", "ana")?.[0].links).toEqual([]);
-  vi.unstubAllGlobals();
-});
-
 const grant = { id: "g1", granted_at: "", profile_id: "nan", canonical_path: "/work/campaign", scope: "folder" } as const;
 
 it("stores only the project folder grant and starts chats with that project", () => {
   const onNewChat = vi.fn();
   const view = render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} onNewChat={onNewChat}
+    <Projects realm="ana" profileId="nan" chats={chats} onNewChat={onNewChat}
       folders={[grant, { ...grant, scope: "computer_wide", id: "g2", canonical_path: "/home" },
         { ...grant, profile_id: "helmcode", id: "g3", canonical_path: "/private" }]}
-      onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
+      onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   click("New project");
   nameProject("Campaign");
@@ -284,8 +190,8 @@ it("stores only the project folder grant and starts chats with that project", ()
 
 it("can choose a new folder for an existing project and cancel without changing the saved project", async () => {
   const onAddFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(grant);
-  const props = { realm: "ana", profileId: "nan", chats, activeChat: 8, onAddFolder,
-    onVideo: openVideo, onChat: openChat, onClose: vi.fn(), onUseSkill: vi.fn() };
+  const props = { realm: "ana", profileId: "nan", chats, onAddFolder,
+    onChat: openChat, onClose: vi.fn(), onUseSkill: vi.fn() };
   const view = render(<I18nProvider initial="en"><Projects {...props} folders={[]} /></I18nProvider>);
   create("Campaign");
   click("Edit project");
@@ -303,8 +209,8 @@ it("can choose a new folder for an existing project and cancel without changing 
 
 function bindingForm(bind: (id: string, grantId: string | null) => Promise<void>, folderError = false) {
   render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="nan" chats={chats} activeChat={8} folders={[grant]}
-      onAddFolder={async () => null} onBindFolder={bind} folderError={folderError} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
+    <Projects realm="ana" profileId="nan" chats={chats} folders={[grant]}
+      onAddFolder={async () => null} onBindFolder={bind} folderError={folderError} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   click("New project");
   nameProject("Campaign");
@@ -374,8 +280,8 @@ it("shows picker failures only after choosing a folder", async () => {
 it("forgets team assignments after deleting a project without a folder binding callback", async () => {
   const forget = vi.fn().mockResolvedValue(undefined);
   render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats} activeChat={8}
-      onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
+    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats}
+      onForgetProject={forget} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   create("Campaign");
   const projectId = readProjects("helmcode", "ana:org1")?.[0].id;
@@ -391,8 +297,8 @@ it.each(["en", "es"] as const)("reports failed team cleanup after a successful d
   const bind = vi.fn().mockResolvedValue(undefined);
   const spanish = locale === "es";
   render(<I18nProvider initial={locale}>
-    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats} activeChat={8}
-      onBindFolder={bind} onForgetProject={forget} onVideo={openVideo} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
+    <Projects realm="ana" profileId="helmcode" orgId="org1" chats={chats}
+      onBindFolder={bind} onForgetProject={forget} onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
   </I18nProvider>);
   click(spanish ? "Nuevo proyecto" : "New project");
   nameProject("Campaign");

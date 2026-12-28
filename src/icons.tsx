@@ -77,13 +77,6 @@ export const IconFolder = (p: IconProps) => (
   </Icon>
 );
 
-export const IconProjectFolder = ({ linked, ...p }: IconProps & { linked: boolean }) => (
-  <Icon {...p}>
-    <path d={folderOutline} />
-    <path strokeWidth={2} d={linked ? "M8.5 13l2.5 2.5 4.5-5" : "M9 13h6m-3-3v6"} />
-  </Icon>
-);
-
 export const IconComputer = (p: IconProps) => (
   <Icon {...p}>
     <rect x="3" y="4" width="18" height="12" rx="2" />

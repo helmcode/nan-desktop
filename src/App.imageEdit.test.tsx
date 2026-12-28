@@ -221,8 +221,6 @@ describe("images in the chat", () => {
     });
     expect(invokedWith("image_save_as")).toEqual([{ sourcePath: "/data/images/r.png" }]);
     expect(await screen.findByText("Image saved to /Users/ana/Desktop/fox.png")).toBeTruthy();
-    expect(within(pane).getByRole("button", { name: "Add to project" })).toBeTruthy();
-    expect(document.querySelector(".msg-image-wrap .project-trigger")).toBeNull();
   });
 
   it("an image the user attached gets the same menu and can be edited", async () => {
@@ -580,7 +578,6 @@ describe("adding images from the computer", () => {
     expect(within(pane).queryByRole("button", { name: "Download image" })).toBeNull();
     expect(within(pane).queryByRole("button", { name: "Edit image" })).toBeNull();
     expect(within(panel()).getByRole("button", { name: "Download image" })).toBeTruthy();
-    expect(within(panel()).getByRole("button", { name: "Add to project" })).toBeTruthy();
     await typeAndApply("snow");
     await waitFor(() => expect(invokedWith("edit_images")[0]?.parentMessageId).toBe(2));
   });

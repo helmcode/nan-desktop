@@ -27,27 +27,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("creates and unlinks projects from chat, reflecting changes made in Projects in Recents immediately", async () => {
-  render(<I18nProvider initial="es"><App /></I18nProvider>);
-  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-  fireEvent.click(await screen.findByRole("button", { name: "Marketing" }));
-  const trigger = await screen.findByRole("button", { name: "Añadir a proyecto" });
-  fireEvent.click(trigger);
-  fireEvent.change(screen.getByLabelText("Nombre del proyecto"), { target: { value: "  Lanzamiento  " } });
-  click("Crear y añadir");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(within(screen.getByRole("complementary")).getByText("Lanzamiento")).toBeTruthy();
-  expect(readProjects("nan", "ana")).toMatchObject([{ title: "Lanzamiento", links: [{ kind: "chat", id: "8" }] }]);
-  click("Proyectos");
-  click("Lanzamiento");
-  click("Desvincular Marketing");
-  expect(within(screen.getByRole("complementary")).queryByText("Lanzamiento")).toBeNull();
-  click("Marketing");
-  click("Añadir a proyecto");
-  click("Lanzamiento");
-  click("Gestionar proyectos, Lanzamiento");
-  expect(screen.getByRole("button", { name: "Lanzamiento" }).getAttribute("aria-pressed")).toBe("true");
-  click("Lanzamiento");
-  expect(readProjects("nan", "ana")?.[0].links).toEqual([]);
-  expect(screen.getByRole("button", { name: "Marketing" })).toBeTruthy();
+it("opens a migrated project conversation without manual linking controls", async () => {
+  const links = ["chat", "project", "video", "image", "file", "chat"].map(kind => ({ kind, id: "8" }));
+  localStorage.setItem("helmcode.projects.v1:nan:ana", JSON.stringify([
+    { id: "p", title: "Lanzamiento", links },
+  ]));
+  for (let launch = 0; launch < 3; launch++) {
+    const view = render(<I18nProvider initial="es"><App /></I18nProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Lanzamiento" }));
+    const page = within(screen.getByRole("region", { name: "Proyectos" }));
+    expect(page.queryByRole("button", { name: /Vincular/ })).toBeNull();
+    fireEvent.click(page.getByRole("button", { name: "Marketing" }));
+    const back = await screen.findByRole("button", { name: "Proyecto · Lanzamiento" });
+    expect(screen.queryByRole("button", { name: "Añadir a proyecto" })).toBeNull();
+    fireEvent.click(back);
+    expect(await screen.findByRole("heading", { name: "Lanzamiento" })).toBeTruthy();
+    expect(readProjects("nan", "ana")?.[0].conversationIds).toEqual([8]);
+    view.unmount();
+  }
 });

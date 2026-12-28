@@ -4,8 +4,7 @@ import { useEscape } from "../escapeLayers";
 import { useI18n, useT } from "../i18n";
 import { IconArrowLeft, IconFile, IconFilm, IconGlobe, IconImage } from "../icons";
 import { previewKind, type PreviewTarget } from "../preview/kind";
-import { ProjectButton } from "../projects/ProjectButton";
-import { messageFiles, messageImages } from "../projects/media";
+import { messageFiles, messageImages } from "./media";
 import type { ChatMessageRow, ConversationView } from "../types";
 import { videoList } from "../video/api";
 import "./gallery.css";
@@ -41,11 +40,10 @@ async function files(profileId: string, chats: ConversationView[]): Promise<Resu
     const source = sources.get(chat);
     if (source === undefined) continue;
     const common = { chat, source, date: Date.parse(row.created_at) || 0 };
-    const message = { ...row, content: "" };
-    for (const { id, title, path } of messageImages(message)) {
+    for (const { id, title, path } of messageImages(row)) {
       results.push({ ...common, id, title, kind: "image", category: "image", target: { kind: "media", ref: path } });
     }
-    for (const { id, title, path } of await messageFiles(message)) {
+    for (const { id, title, path } of await messageFiles(row)) {
       // Rows arrive newest first. Show one card per live file in this chat.
       if (latest.has(id)) continue;
       latest.add(id);
@@ -136,7 +134,6 @@ export function Gallery({ profileId, chats, onClose, onOpen, onVideo }: {
             <strong title={item.title}>{item.title}</strong>
             <span>{item.source}</span>
           </button>
-          <ProjectButton kind={item.kind} id={item.id} />
         </li>;
       })}
     </ul>

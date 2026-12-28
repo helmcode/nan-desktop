@@ -53,8 +53,8 @@ limits of local projects, ZIP attachments and shared web pages.
   markdown and code, a curated model picker, and conversation memory. Grant
   folders and the assistant can work with the files in them, with a native
   confirmation for every action.
-- **Projects** group related chats, images, videos and other projects on
-  this computer. Removing links keeps the originals.
+- **Projects** organize conversations on this computer. Choose a working
+  folder and review plugins for each project.
 - **Attachments**: attach images, PDFs, Word documents, spreadsheets, ZIP archives and
   text/code files to a message (paperclip, drag and drop, or paste a
   screenshot). Documents are read on your computer; images are downscaled

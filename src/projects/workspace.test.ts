@@ -1,14 +1,14 @@
 import { expect, it } from "vitest";
 import { activeProject, effectiveFolders, markProject } from "./workspace";
 
-const a = { id:"a", title:"A", folderGrantId:"f1", links:[{kind:"chat" as const,id:"7"}] };
+const a = { id:"a", title:"A", folderGrantId:"f1", conversationIds:[7] };
 const b = { ...a, id:"b", folderGrantId:"f2" };
 it("never inherits a folder merely from membership and requires a live link", () => {
   expect(activeProject([a,b],7,{})).toBeUndefined();
   const map = markProject({},7,a);
   expect(activeProject([a,b],7,map)).toEqual(a);
   expect(activeProject([b],7,map)).toBeUndefined();
-  expect(activeProject([{...a, links:[]}],7,map)).toBeUndefined();
+  expect(activeProject([{...a, conversationIds:[]}],7,map)).toBeUndefined();
   expect(activeProject([a,b],8,map)).toBeUndefined();
 });
 it("switches only the inherited folder and respects deselection", () => {

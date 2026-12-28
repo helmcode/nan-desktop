@@ -11,7 +11,6 @@ import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
 import { IconDownload, IconExpand, IconPencil } from "../icons";
 import { useImageDimensions } from "../imageEdit/ImageActions";
-import { ProjectButton } from "../projects/ProjectButton";
 import { ImageLightbox } from "../imageEdit/ImageLightbox";
 import { useSaveImage, type SaveImageResult } from "./useSaveImage";
 
@@ -115,10 +114,9 @@ export function ChatImage({
       >
         <img className={imageClassName} src={convertFileSrc(path)} alt={alt} title={alt} onLoad={dimensions.onLoad} />
       </button>
-      {!previewed && (
+      {!previewed && imageClassName === "msg-image" && dimensions.label && (
         <div className="image-details">
-          {imageClassName === "msg-image" && dimensions.label && <span>{dimensions.label}</span>}
-          {!selected && <ProjectButton kind="image" path={path} iconOnly={imageClassName === "msg-attach-image"} />}
+          <span>{dimensions.label}</span>
         </div>
       )}
       {open && (

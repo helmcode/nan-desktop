@@ -1,9 +1,4 @@
-// Links hold only identifiers. Resolve paths and captions from the active
-// account's library when the project opens, never from renderer storage.
-export const kinds = ["project", "chat", "image", "video", "file"] as const;
-export type Kind = typeof kinds[number];
-export type Link = { kind: Kind; id: string };
-export type Project = { id: string; title: string; links: Link[]; folderGrantId?: string };
+export type Project = { id: string; title: string; conversationIds: number[]; folderGrantId?: string };
 
 function titleKey(title: string): string {
   // Fold both forms of sharp S to SS and both Greek sigmas to Σ.
@@ -18,22 +13,40 @@ export function hasProjectTitle(projects: Project[], title: string, exceptId: st
   return projects.some(p => p.id !== exceptId && titleKey(p.title) === candidate);
 }
 
-function key(profileId: string, realm: string) {
+function key(profileId: string, realm: string, version: number) {
   if (!profileId || !realm) throw Error("No active account");
-  return `helmcode.projects.v1:${profileId}:${realm}`;
+  return `helmcode.projects.v${version}:${profileId}:${realm}`;
 }
 
 function validProject(item: Project): boolean {
   return typeof item?.id === "string" && !!item.id && typeof item.title === "string" && !!item.title.trim()
     && (item.folderGrantId === undefined || (typeof item.folderGrantId === "string" && !!item.folderGrantId.trim()))
-    && Array.isArray(item.links) && item.links.every((link) =>
-      kinds.includes(link?.kind) && typeof link.id === "string" && !!link.id);
+    && Array.isArray(item.conversationIds) && item.conversationIds.every(id => Number.isSafeInteger(id) && id > 0);
+}
+
+type Legacy = Omit<Project, "conversationIds"> & { links: { kind: string; id: string }[] };
+
+function migrate({ id, title, folderGrantId, links }: Legacy): Project {
+  const conversations = links
+    .filter(link => link?.kind === "chat" && typeof link.id === "string" && /^[1-9][0-9]*$/.test(link.id))
+    .map(link => Number(link.id)).filter(Number.isSafeInteger);
+  return { id, title, folderGrantId, conversationIds: [...new Set(conversations)] };
 }
 
 export function readProjects(profileId: string, realm: string): Project[] | null {
   try {
-    const rows = JSON.parse(localStorage.getItem(key(profileId, realm)) ?? "[]");
-    return Array.isArray(rows) && rows.every(validProject) ? rows : null;
+    const current = localStorage.getItem(key(profileId, realm, 2));
+    if (current !== null) {
+      const rows = JSON.parse(current);
+      return Array.isArray(rows) && rows.every(validProject) ? rows : null;
+    }
+    const previous = localStorage.getItem(key(profileId, realm, 1));
+    if (previous === null) return [];
+    const rows: Project[] = JSON.parse(previous).map(migrate);
+    if (!rows.every(validProject)) return null;
+    // Keep the library readable when there is only room for the original.
+    writeProjects(profileId, realm, rows);
+    return rows;
   } catch {
     return null;
   }
@@ -41,8 +54,11 @@ export function readProjects(profileId: string, realm: string): Project[] | null
 
 export function writeProjects(profileId: string, realm: string, projects: Project[]): boolean {
   try {
-    localStorage.setItem(key(profileId, realm), JSON.stringify(projects));
-    return true;
+    if (!projects.every(validProject)) return false;
+    const target = key(profileId, realm, 2);
+    const encoded = JSON.stringify(projects);
+    localStorage.setItem(target, encoded);
+    return localStorage.getItem(target) === encoded;
   } catch {
     return false;
   }

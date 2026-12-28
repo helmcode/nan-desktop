@@ -8,7 +8,6 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../i18n";
-import { ProjectButton } from "../projects/ProjectButton";
 import { releaseSitePreview } from "../core";
 import { IconArrowLeft, IconChevronDown, IconImage, IconSparkles, IconTrash, IconX } from "../icons";
 import {
@@ -520,7 +519,6 @@ export function VideoEditor({
           <IconSparkles size={14} />
           {t.video.askWhole}
         </button>
-        <ProjectButton kind="video" id={project.id} />
       </header>
 
       <div className="video-editor-body">

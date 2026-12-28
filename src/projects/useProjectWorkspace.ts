@@ -73,7 +73,7 @@ export function useProjectWorkspace(profile: string | null, realm: string, org: 
       const current = readProjects(profile, scope);
       if (!current?.some(p => p.id === target.id)) return reportError();
       const next = current.map(p => p.id !== target.id ? p : {
-        ...p, links: [...p.links, {kind:"chat" as const, id:String(id)}],
+        ...p, conversationIds: [...new Set([...p.conversationIds, id])],
       });
       if (!writeProjects(profile, scope, next)) return reportError();
       setRevision(n => n + 1);

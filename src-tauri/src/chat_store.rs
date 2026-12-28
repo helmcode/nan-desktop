@@ -1229,7 +1229,6 @@ pub struct GalleryRow {
     artifacts: Vec<Artifact>,
 }
 
-/// Keep the original artifact order as project image links use the index.
 pub fn gallery_list(conn: &Connection, profile_id: &str) -> rusqlite::Result<Vec<GalleryRow>> {
     let mut stmt = conn.prepare(
         "SELECT m.id, m.conversation_id, m.created_at, m.media_path, m.artifacts

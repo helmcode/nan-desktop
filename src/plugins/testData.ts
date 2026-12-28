@@ -46,8 +46,8 @@ export function projectPlugin({ dir = "issues", ...patch }: Partial<Files> & { d
 }
 
 export const PROJECTS: Project[] = [
-  { id: "web", title: "Web", links: [], folderGrantId: "g1" },
-  { id: "loose", title: "Loose", links: [] },
+  { id: "web", title: "Web", conversationIds: [], folderGrantId: "g1" },
+  { id: "loose", title: "Loose", conversationIds: [] },
 ];
 
 /** The whole of `plugin`, to review it for the first time. */
