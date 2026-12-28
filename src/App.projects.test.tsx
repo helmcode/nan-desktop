@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 import { I18nProvider } from "./i18n";
-import { readProjects } from "./projects/store";
+import { readProjects, writeProjects } from "./projects/store";
 import { resetTauri } from "./test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("./test/tauriMock")).coreModule());
@@ -34,7 +34,6 @@ it("opens a migrated project conversation without manual linking controls", asyn
   ]));
   for (let launch = 0; launch < 3; launch++) {
     const view = render(<I18nProvider initial="es"><App /></I18nProvider>);
-    fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
     fireEvent.click(await screen.findByRole("button", { name: "Lanzamiento" }));
     const page = within(screen.getByRole("region", { name: "Proyectos" }));
     expect(page.queryByRole("button", { name: /Vincular/ })).toBeNull();
@@ -45,5 +44,31 @@ it("opens a migrated project conversation without manual linking controls", asyn
     expect(await screen.findByRole("heading", { name: "Lanzamiento" })).toBeTruthy();
     expect(readProjects("nan", "ana")?.[0].conversationIds).toEqual([8]);
     view.unmount();
+  }
+});
+
+it.each([0,5,6,12])("folds projects independently and persists the most recent of %i", async count => {
+  writeProjects("nan", "ana", Array.from({ length: count }, (_, i) => ({
+    id: String(i), title: "Work " + i, conversationIds: [],
+  })));
+  const view = render(<I18nProvider initial="es"><App /></I18nProvider>);
+  const toggle = await screen.findByRole("button", { name: "Proyectos" });
+  expect(screen.queryAllByRole("button", { name: /^Work / })).toHaveLength(Math.min(5, count));
+  const more = screen.queryByText("Show More");
+  expect(!!more).toBe(count > 5);
+  fireEvent.click(toggle);
+  expect(screen.queryAllByRole("button", { name: /^Work / })).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "Nuevo proyecto" })).toBeTruthy();
+  expect(await screen.findByText("Marketing")).toBeTruthy();
+  fireEvent.click(toggle);
+  if (count > 5) {
+    fireEvent.click(screen.getByText("Show More"));
+    const all = screen.getAllByRole("button", { name: /^Work / });
+    expect(all).toHaveLength(count);
+    fireEvent.click(all[count-1]);
+    expect(readProjects("nan", "ana")?.[0].title).toBe("Work " + (count-1));
+    view.unmount();
+    render(<I18nProvider initial="es"><App /></I18nProvider>);
+    expect((await screen.findAllByRole("button", { name: /^Work / }))[0].textContent).toBe("Work " + (count-1));
   }
 });

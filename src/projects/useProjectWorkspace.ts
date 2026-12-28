@@ -32,7 +32,7 @@ export function useProjectWorkspace(profile: string | null, realm: string, org: 
   const [verified, setVerified] = useState("");
   const id = project?.id;
   const grant = project?.folderGrantId;
-  const token = JSON.stringify([key, id, grant, revision, chat]);
+  const token = JSON.stringify([key, id, grant, chat]);
   useEffect(() => {
     let current = true;
     setVerified("");
@@ -56,9 +56,23 @@ export function useProjectWorkspace(profile: string | null, realm: string, org: 
     if (!profile || !scope) return;
     const kept: Choices = {};
     for (const id of Object.keys(choices).map(Number)) {
-      if (activeProject(after, id, choices)) kept[id] = choices[id];
+      if (activeProject(after, id, choices)?.id === choices[id].id) kept[id] = choices[id];
     }
     remember(kept);
+  }
+
+  function touch(id?: string) {
+    if (!id || !profile || !scope || live.current !== key) return;
+    const current = readProjects(profile, scope);
+    if (!current) return;
+    const next = current.map(row => row.id === id ? { ...row, lastUsed: Date.now() } : row);
+    if (writeProjects(profile, scope, next)) setRevision(n => n + 1);
+    else reportError();
+  }
+
+  function visitChat(id: number) {
+    const target = activeProject(rows, id, latest.current);
+    if (target) touch(target.id);
   }
 
   function open(id: number, target: Project) {
@@ -73,7 +87,7 @@ export function useProjectWorkspace(profile: string | null, realm: string, org: 
       const current = readProjects(profile, scope);
       if (!current?.some(p => p.id === target.id)) return reportError();
       const next = current.map(p => p.id !== target.id ? p : {
-        ...p, conversationIds: [...new Set([...p.conversationIds, id])],
+        ...p, lastUsed: Date.now(), conversationIds: [...new Set([...p.conversationIds, id])],
       });
       if (!writeProjects(profile, scope, next)) return reportError();
       setRevision(n => n + 1);
@@ -91,6 +105,6 @@ export function useProjectWorkspace(profile: string | null, realm: string, org: 
 
   const bind = (id: string, grant: string | null) => profile && scope
     ? bindFolder(profile, id, grant) : Promise.reject(new Error("No active account"));
-  return { project, bind, revision, changed, open, start, manual,
+  return { project, rows, touch, visitChat, bind, revision, changed, open, start, manual,
     folders: (ids: string[]) => effectiveFolders(ids, verified === token ? project : undefined, chat === null ? undefined : choices[chat]) };
 }

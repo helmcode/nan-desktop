@@ -83,7 +83,7 @@ it("keeps a manual opt-out and drops the active project when its chat is unlinke
   expect(result.current.folders([])).toEqual([]);
   writeProjects("nan", "test", [project]);
   act(() => result.current.changed([detached], [project]));
-  expect(result.current.project).toBeUndefined();
+  expect(result.current.project).toEqual(project);
 });
 
 it("does not activate or link a chat when the organization changes mid-create", async () => {

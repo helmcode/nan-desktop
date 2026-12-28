@@ -50,7 +50,7 @@ const create = (name: string) => {
 
 it("opens from the NaN sidebar in Spanish and returns to chat", async () => {
   render(<I18nProvider initial="es"><App /></I18nProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Nuevo proyecto" }));
   expect(await screen.findByRole("heading", { name: "Proyectos" })).toBeTruthy();
   expect(pageFor("projects", null)).toBe("/projects");
   click("Volver al chat");
@@ -138,12 +138,12 @@ it("separates the same Helmcode account's projects by current organization even 
     return render(<I18nProvider initial="en"><App /></I18nProvider>);
   }
   const first = signIn("d904d133-a4c4-48ac-9af7-10e369fbc098");
-  fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
   await screen.findByRole("button", { name: "New project" });
-  create("Private campaign");
+  click("New project");
+  nameProject("Private campaign");
+  click("Create");
   first.unmount();
   const second = signIn("ec72c2ff-b7bc-4fb9-abb7-83742e2712b2");
-  fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
   await screen.findByRole("button", { name: "New project" });
   expect(screen.queryByText("Private campaign")).toBeNull();
   second.unmount();
@@ -154,7 +154,7 @@ it("separates the same Helmcode account's projects by current organization even 
   expect(screen.queryByText("Private campaign")).toBeNull();
   resetTauri({ artifacts_request: () => ({ status: 200, body: { orgId: "d904d133-a4c4-48ac-9af7-10e369fbc098" } }) });
   click("Try again");
-  expect(await screen.findByText("Private campaign")).toBeTruthy();
+  expect((await screen.findAllByText("Private campaign")).length).toBeGreaterThan(0);
 });
 
 const grant = { id: "g1", granted_at: "", profile_id: "nan", canonical_path: "/work/campaign", scope: "folder" } as const;

@@ -186,6 +186,7 @@ import { useChatModels } from "./models/useChatModels";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { useComposerDrafts } from "./composer/useComposerDrafts";
+import { ProjectsSection } from "./projects/ProjectsSection";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
 import { forgetProject } from "./plugins/api";
@@ -2003,13 +2004,14 @@ function ChatShell({
   const selectConversation = useCallback(
     (conversationId: number): void =>
       setView("chat", () => {
+        projectSpace.visitChat(conversationId);
         selectDraft(conversationId);
         setUnreadIds((prev) => (prev.has(conversationId) ? withoutKey(prev, conversationId) : prev));
         setInlineError("");
         setSessionExpired(false);
         void loadMessages(conversationId);
       }),
-    [loadMessages, selectDraft, setView],
+    [loadMessages, selectDraft, setView, projectSpace.visitChat],
   );
 
   const toggleSpeak = useCallback(
@@ -2560,6 +2562,7 @@ function ChatShell({
       setConversations((prev) =>
         withConversation(prev, id, titleFromFirstMessage(text || (shownAttachments[0]?.name ?? ""))),
       );
+      projectSpace.touch(projectId ?? undefined);
       await sendChat({
         conversationId: id,
         model,
@@ -2689,7 +2692,7 @@ function ChatShell({
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, inChat.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
+  }, [composer, streamingActive, projectSpace.touch, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, inChat.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
 
   const messageEdit = useMessageEdit({
     conversationId: activeConvId,
@@ -3472,18 +3475,6 @@ function ChatShell({
                 <IconPlus size={16} />
                 <span className="sidebar-label">{t.sidebar.newChat}</span>
               </button>
-              {realm && (
-                <button
-                  type="button"
-                  className={`sidebar-link${view === "projects" ? " active" : ""}`}
-                  aria-current={view === "projects" ? "page" : undefined}
-                  title={sidebar.collapsed ? projectStrings.title : undefined}
-                  onClick={() => { setProjectPage(undefined); setView("projects"); }}
-                >
-                  <IconFolder size={16} />
-                  <span className="sidebar-label">{projectStrings.title}</span>
-                </button>
-              )}
               <PluginsLink active={view === "plugins"} collapsed={sidebar.collapsed} toReview={inChat.toReview}
                 onOpen={() => openPlugins()} />
               <button type="button"
@@ -3526,6 +3517,8 @@ function ChatShell({
           </nav>
         ) : sidebar.collapsed ? null : (
           <nav className="conv-list" aria-label={t.sidebar.history}>
+            {realm && <ProjectsSection current={view === "projects" ? projectPage : view === "chat" ? projectId ?? undefined : undefined}
+              visit={id => setView("projects", () => { projectSpace.touch(id); setProjectPage(id); })} />}
             <RecentsSection open={sidebar.recentsOpen} onToggle={sidebar.toggleRecents}>
             {unsavedDrafts.map(({ key, title }) => (
               <div key={key} className="conv-item">
@@ -3709,7 +3702,7 @@ function ChatShell({
       ) : view === "plugins" && overview.active_profile ? (
         <PluginsView key={`${overview.active_profile} ${pluginsOpen.opened}`} initial={pluginsOpen.route} team={team} onClose={() => setView("chat")}
           onUse={startChatWith} onTextUsed={dismiss}
-          onOpenProject={(id) => { setProjectPage(id); setView("projects"); }} />
+          onOpenProject={(id) => { projectSpace.touch(id); setProjectPage(id); setView("projects"); }} />
       ) : view === "projects" && overview.active_profile ? (
         <Projects
           profileId={overview.active_profile}
@@ -3717,7 +3710,7 @@ function ChatShell({
           orgId={artifactsAccess.orgId}
           chats={conversations}
           folders={workspace.folders} onAddFolder={workspace.pickFolder}
-          initialProjectId={projectPage}
+          key={projectPage} initialProjectId={projectPage} navigate={id => { projectSpace.touch(id); setProjectPage(id); }}
           onForgetProject={async id => {
             await forgetProject(id);
             if (!teamProfile) return;
@@ -4185,7 +4178,7 @@ function ChatShell({
                   )}
                   {projectSpace.project && <button className="btn btn-ghost btn-sm" type="button"
                     aria-label={projectStrings.project + " · " + projectSpace.project.title}
-                    onClick={() => { setProjectPage(projectSpace.project?.id); setView("projects"); }}>
+                    onClick={() => { projectSpace.touch(projectId ?? undefined); setProjectPage(projectSpace.project?.id); setView("projects"); }}>
                     {projectSpace.project.title}
                   </button>}
                   <FolderPicker

@@ -17,6 +17,7 @@ type Props = {
   orgId?: string;
   chats: ConversationView[];
   initialProjectId?: string;
+  navigate?: (id?: string) => void;
   folders?: GrantView[];
   onAddFolder?: () => Promise<GrantView | null>;
   onForgetProject?: (id: string) => Promise<void>;
@@ -52,13 +53,13 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, onChat, onClose,
-  initialProjectId, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill }: Props) {
+  initialProjectId, navigate, folders = [], onAddFolder, onBindFolder, onForgetProject, folderError, onNewChat, onOpenPlugins, onUseSkill }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const { projects, save } = useProjectLibrary()!;
   const [id, setId] = useState<string | null>(initialProjectId ?? null);
   const project = projects?.find(p => p.id === id);
-  const [action, setAction] = useState<"name" | "delete" | null>(null);
+  const [action, setAction] = useState<"name" | "delete" | null>(initialProjectId === "" ? "name" : null);
   const available = folders.filter(folder => folder.profile_id === profileId && folder.scope === "folder");
   const workingFolder = available.find(folder => folder.id === project?.folderGrantId);
   const [saveError, setSaveError] = useState("");
@@ -67,7 +68,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   const [plugin, setPlugin] = useState<PluginRoute | null>(null);
   const [createdPlugin, setCreatedPlugin] = useState<PluginView | null>(null);
   const cancel = () => { setSaveError(""); setAction(null); };
-  const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); };
+  const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); navigate?.(next ?? undefined); };
   const back = () => project ? show(null) : onClose();
   useEscape(!plugin, e => {
     e.preventDefault();
@@ -132,7 +133,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
       </button>
       <header className="projects-row">
         <h1>{project?.title ?? s.title}</h1>
-        {!action && <>
+        {!action && (project || !navigate) && <>
           <button className={project ? "btn btn-secondary btn-sm" : "btn btn-primary"}
             onClick={() => setAction("name")}>
             {project ? s.edit : <><IconPlus size={16} />{s.add}</>}
@@ -144,7 +145,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
         onAddFolder={onAddFolder} cancel={cancel} submit={(title, folderGrantId) => {
           if (project) update({ ...project, title, folderGrantId });
           else {
-            const created = { id: crypto.randomUUID(), title, folderGrantId, conversationIds: [] };
+            const created = { id: crypto.randomUUID(), title, folderGrantId, lastUsed: Date.now(), conversationIds: [] };
             persist([created, ...projects], created.id);
           }
         }} />}

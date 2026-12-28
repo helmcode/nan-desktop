@@ -44,7 +44,7 @@ it("asks before leaving a plugin being created with pieces, from any link", asyn
   await screen.findByText("Aún no tienes plugins");
   fireEvent.click(screen.getAllByRole("button", { name: "Crear plugin" })[0]);
   await screen.findByText("Minutes");
-  click("Proyectos");
+  click("Nuevo proyecto");
   expect(screen.getByRole("alertdialog", { name: "¿Salir sin crear el plugin?" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Plugins" }).getAttribute("aria-current")).toBe("page");
   click("Salir");
@@ -103,7 +103,6 @@ it("uses a skill of a plugin in a new chat", async () => {
 });
 
 async function openProject(name: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
   fireEvent.click(await screen.findByRole("button", { name }));
 }
 

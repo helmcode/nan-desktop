@@ -1,4 +1,8 @@
-export type Project = { id: string; title: string; conversationIds: number[]; folderGrantId?: string };
+export type Project = { id: string; title: string; conversationIds: number[]; lastUsed?: number; folderGrantId?: string };
+
+function byUsage(a: Project, b: Project) {
+  return (b.lastUsed ?? 0) - (a.lastUsed ?? 0);
+}
 
 function titleKey(title: string): string {
   // Fold both forms of sharp S to SS and both Greek sigmas to Σ.
@@ -38,7 +42,7 @@ export function readProjects(profileId: string, realm: string): Project[] | null
     const current = localStorage.getItem(key(profileId, realm, 2));
     if (current !== null) {
       const rows = JSON.parse(current);
-      return Array.isArray(rows) && rows.every(validProject) ? rows : null;
+      return Array.isArray(rows) && rows.every(validProject) ? rows.sort(byUsage) : null;
     }
     const previous = localStorage.getItem(key(profileId, realm, 1));
     if (previous === null) return [];

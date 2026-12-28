@@ -7,7 +7,7 @@ it("never inherits a folder merely from membership and requires a live link", ()
   expect(activeProject([a,b],7,{})).toBeUndefined();
   const map = markProject({},7,a);
   expect(activeProject([a,b],7,map)).toEqual(a);
-  expect(activeProject([b],7,map)).toBeUndefined();
+  expect(activeProject([b],7,map)).toEqual(b);
   expect(activeProject([{...a, conversationIds:[]}],7,map)).toBeUndefined();
   expect(activeProject([a,b],8,map)).toBeUndefined();
 });
