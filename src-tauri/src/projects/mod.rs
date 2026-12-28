@@ -1,5 +1,8 @@
 //! Project folders are references to existing grants, scoped to one account.
 //! A binding never creates a grant or authorizes a file action.
+#[cfg(test)]
+mod file_tests;
+pub(crate) mod files;
 pub(crate) mod folders;
 use std::path::Path;
 

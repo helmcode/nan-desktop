@@ -86,7 +86,8 @@ export function ProjectHome({ project, home, path, open, rename, create, remove,
           return <button key={key} onClick={() => open(key)}
             aria-label={key === "plugins" ? s.projectPlugins : key === "files" ? s.projectFiles : s[key]}
             title={key === "folder" ? path : undefined}>
-            <Icon size={19} />{s[key]}<small>{key === "folder" && folder}</small>
+            <Icon size={19} />{s[key]}<small aria-live="polite">{key === "folder" && folder}
+              {key === "files" && !!project.files?.length && p.fileCount(project.files.length)}</small>
             <span>{key === "folder" ? s.change : key === "instructions" && project.instructions ? s.edit : s.add}</span>
           </button>;
         })}

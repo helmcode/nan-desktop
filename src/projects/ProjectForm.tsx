@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { hasProjectTitle, type Project } from "./store";
+import { Files, type FileSelection } from "./Files";
 import { ProjectDialog } from "./ProjectDialog";
 import { pickFolder, type Pick } from "./api";
 import { useProjectStrings } from "./strings";
 import { useHomeStrings } from "./homeStrings";
 
-export function ProjectForm({ project, projects, profile, busy, error, close, submit }: {
-  project?: Project; projects: Project[]; profile: string; busy: boolean; error: string;
+export function ProjectForm({ project, projects, profile, busy, selection, error, close, submit }: {
+  project?: Project; projects: Project[]; profile: string; selection: FileSelection; busy: boolean; error: string;
   close: () => void; submit: (title: string, instructions: string, token?: string) => void;
 }) {
   const s = useProjectStrings();
@@ -18,7 +19,7 @@ export function ProjectForm({ project, projects, profile, busy, error, close, su
   const [failed, fail] = useState(false);
   const title = name.trim();
   const duplicate = hasProjectTitle(projects, title, project?.id);
-  const disabled = busy || !title || duplicate || choosing;
+  const disabled = selection.picking || busy || !title || duplicate || choosing;
   const preview = title.replace(/[<>:"/\\|?*]/g, "-").replace(/^[. ]+|[. ]+$/g, "");
   async function select() {
     choose(true);
@@ -41,6 +42,7 @@ export function ProjectForm({ project, projects, profile, busy, error, close, su
       {!project && <label>{h.instructions}
         <textarea rows={4} value={instructions} onChange={e => setInstructions(e.target.value)} />
       </label>}
+      {!project && <Files selection={selection} />}
       {!project && <details>
         <summary>{s.advanced}</summary>
         <p>{picked?.path ?? "~/Helmcode/Proyectos/" + (preview || s.name)}</p>

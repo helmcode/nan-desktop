@@ -1,4 +1,4 @@
-export type Project = { id: string; title: string; conversationIds: number[]; lastUsed?: number; instructions?: string; folderGrantId?: string };
+export type Project = { id: string; title: string; conversationIds: number[]; lastUsed?: number; instructions?: string; files?: {name: string; size: number}[]; folderGrantId?: string };
 
 function byUsage(a: Project, b: Project) {
   return (b.lastUsed ?? 0) - (a.lastUsed ?? 0);
@@ -26,6 +26,8 @@ function validProject(item: Project): boolean {
   return typeof item?.id === "string" && !!item.id && typeof item.title === "string" && !!item.title.trim()
     && (item.folderGrantId === undefined || (typeof item.folderGrantId === "string" && !!item.folderGrantId.trim()))
     && (item.instructions === undefined || typeof item.instructions === "string")
+    && (item.files === undefined || (Array.isArray(item.files) && item.files.every(f =>
+      typeof f?.name === "string" && !!f.name && Number.isFinite(f.size) && f.size >= 0)))
     && Array.isArray(item.conversationIds) && item.conversationIds.every(id => Number.isSafeInteger(id) && id > 0);
 }
 
