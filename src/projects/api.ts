@@ -25,3 +25,24 @@ export function pickFolder(profileId: string) {
 export function prepareFolder(profileId: string, title: string, token?: string) {
   return invoke<GrantView>("projects_prepare_folder", { profileId, title, token });
 }
+
+import { listen } from "@tauri-apps/api/event";
+import type { Project } from "./store";
+export type ProjectFile = { name: string; size: number; token?: string };
+
+export const pickFiles = (profileId: string) => invoke<ProjectFile[]>("projects_pick_files", { profileId });
+
+export function syncFiles(profile_id: string, project: Project, tokens: string[]) {
+  return invoke<string[]>("projects_files", {
+    request: { profile_id, project_id: project.id, grant_id: project.folderGrantId },
+    tokens, names: (project.files ?? []).map(f => f.name),
+  });
+}
+
+export function targetDrops(target: { id: string; profile: string; composer?: number[] } | null) {
+  return invoke("projects_drop_target", { target });
+}
+
+export function listenFiles(handle: (id: string, files: ProjectFile[] | null) => void) {
+  return listen<[string, ProjectFile[] | null]>("projects://files", event => handle(...event.payload));
+}

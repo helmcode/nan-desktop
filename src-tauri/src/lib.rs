@@ -426,7 +426,7 @@ pub fn run() {
         // chat's image edit mode is open.
         .on_window_event(|window, event| {
             if accepts_file_drops(window.label())
-                && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
+                && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) =
                     event
                 && !paths.is_empty()
             {
@@ -439,7 +439,13 @@ pub fn run() {
                 match route {
                     DropRoute::ImageEdit => image_edit::stage_dropped(app, paths.clone()),
                     DropRoute::Feedback => feedback::stage_dropped(app, paths.clone()),
-                    DropRoute::Attachments => attachments::stage_dropped(app, paths.clone()),
+                    DropRoute::Attachments => {
+                        if !app.state::<attachments::AttachmentsState>().in_page_drag()
+                            && !projects::files::dropped(app, paths, position.x, position.y)
+                        {
+                            attachments::stage_dropped(app, paths.clone());
+                        }
+                    }
                     DropRoute::Ignore => {}
                 }
             }
@@ -508,6 +514,9 @@ pub fn run() {
             tools::tools_grant_add,
             tools::tools_grant_computer_wide,
             tools::tools_grant_list,
+            projects::files::projects_drop_target,
+            projects::files::projects_pick_files,
+            projects::files::projects_files,
             projects::projects_bind_folder,
             projects::folders::projects_pick_folder,
             projects::folders::projects_prepare_folder,

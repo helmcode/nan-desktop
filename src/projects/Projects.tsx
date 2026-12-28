@@ -13,7 +13,9 @@ import type { PluginView } from "../plugins/types";
 import type { ConversationView, GrantView } from "../types";
 import { ProjectDialog } from "./ProjectDialog";
 import { ProjectForm } from "./ProjectForm";
-import { prepareFolder } from "./api";
+import { Files } from "./Files";
+import { useProjectFiles } from "./useProjectFiles";
+import { prepareFolder, syncFiles } from "./api";
 import { useExistingFolder } from "./useExistingFolder";
 import { type Project } from "./store";
 import { useProjectStrings } from "./strings";
@@ -80,7 +82,10 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   }, key);
   const [plugin, setPlugin] = useState<PluginRoute | null>(null);
   const [createdPlugin, setCreatedPlugin] = useState<PluginView | null>(null);
-  const cancel = () => { prepared.current = null; setSaveError(""); setAction(null); };
+  const creating = !project && action === "name";
+  const selection = useProjectFiles(profileId, project, creating || action === "files",
+    !saving && !plugin && (creating || action === "files" || (!!project && !action)), () => setAction("files"));
+  const cancel = () => { selection.reset(); prepared.current = null; setSaveError(""); setAction(null); };
   const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); navigate?.(next ?? undefined); };
   const back = () => project && !navigate ? show(null) : onClose();
   useEscape(!plugin, e => {
@@ -97,7 +102,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     <p role="alert">{s.readError}</p>
   </section>;
 
-  const persist = async (next: Project[], target = id) => {
+  const persist = async (next: Project[], target = id, tokens: string[] = []) => {
     if (binding.current) return;
     const projectId = project?.id ?? target;
     const before = project?.folderGrantId ?? null;
@@ -105,7 +110,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     const deleting = !!project && !next.some(row => row.id === projectId);
     const bind = before !== after ? onBindFolder : undefined;
     const forget = deleting ? onForgetProject : undefined;
-    if (!projectId || (!bind && !forget)) {
+    if (!projectId || (!bind && !forget && !tokens.length)) {
       if (save(next)) show(target);
       else setSaveError(s.saveError);
       return;
@@ -115,6 +120,18 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     setSaveError("");
     try {
       if (bind) await bind(projectId, after);
+      if (tokens.length) {
+        const destination = next.find(row => row.id === projectId);
+        if (!destination) throw Error("missing project");
+        try {
+          await syncFiles(profileId, destination, tokens);
+        } catch (error) {
+          if (bind) await bind(projectId, before);
+          if (String(error) === "exists") selection.warn(true);
+          else setSaveError(s.copyError);
+          return;
+        }
+      }
       if (!save(next)) {
         if (bind) await bind(projectId, before);
         setSaveError(s.saveError);
@@ -150,7 +167,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
           {!action && !navigate && <button className="btn btn-primary" onClick={() => setAction("name")}>{s.add}</button>}
         </header>
       </>}
-      {action === "name" && <ProjectForm project={project} projects={projects} profile={profileId} busy={saving}
+      {action === "name" && <ProjectForm project={project} projects={projects} selection={selection} profile={profileId} busy={saving}
         error={saveError} close={cancel} submit={async (title, instructions, token) => {
           if (project) return update({ ...project, title });
           if (binding.current) return;
@@ -161,8 +178,8 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
               ? prepared.current.folder : await prepareFolder(profileId, title, token);
             prepared.current = { token, title, folder };
             binding.current = false;
-            const created = { id: crypto.randomUUID(), title, instructions, folderGrantId: folder.id, lastUsed: Date.now(), conversationIds: [] };
-            await persist([created, ...projects], created.id);
+            const created = { id: crypto.randomUUID(), title, instructions, files: selection.saved, folderGrantId: folder.id, lastUsed: Date.now(), conversationIds: [] };
+            await persist([created, ...projects], created.id, selection.tokens);
           } catch { setSaveError(s.folderError); }
           finally { binding.current = false; setSaving(false); }
         }} />}
@@ -188,11 +205,22 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
           <button className="btn btn-ghost" onClick={existing.retry}>{t.app.tryAgain}</button>
         </div>}
         <ProjectHome project={project} home={home} path={existing.missing ? undefined : workingFolder?.canonical_path}
-          open={key => setAction(key === "folder" ? "name" : key)}
+          open={key => { if (key === "files") selection.reset(); setAction(key === "folder" ? "name" : key); }}
           rename={() => setAction("name")} create={() => { show(""); setAction("name"); }}
           remove={() => setAction("delete")}>
           <History chats={conversations} open={id => onChat(id, project)} refresh={refresh} />
         </ProjectHome>
+        {action === "files" && <ProjectDialog title={h.projectFiles} busy={saving} close={cancel}>
+          <Files selection={selection} />
+          {saveError && <p role="alert">{saveError}</p>}
+          <div className="modal-actions">
+            <button type="button" className="btn btn-secondary" onClick={cancel}>{s.cancel}</button>
+            <button className="btn btn-primary" disabled={selection.picking}
+              onClick={() => persist(projects.map(p => p === project ? { ...p, files: selection.saved } : p), id, selection.tokens)}>
+              {s.save}
+            </button>
+          </div>
+        </ProjectDialog>}
         {action === "instructions" && <ProjectDialog title={h.instructions} busy={saving} close={cancel}>
           <form className="project-form" onSubmit={e => {
             e.preventDefault();

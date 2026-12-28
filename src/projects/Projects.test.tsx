@@ -228,3 +228,30 @@ it("rolls back a binding if storage rejects the project", async () => {
   expect(bind.mock.calls).toEqual([[expect.any(String), grant.id], [expect.any(String), null]]);
   expect(readProjects("nan", "ana")).toEqual([]);
 });
+
+it("copies native selections only when confirmed and keeps removal local to the list", async () => {
+  const files = vi.fn().mockResolvedValue([]);
+  resetTauri({
+    projects_prepare_folder: () => grant,
+    projects_resolve_folder: () => grant.id,
+    projects_pick_files: () => [{ token: "native", name: "notes.txt", size: 12 }],
+    projects_files: files,
+  });
+  setup();
+  click("New project");
+  nameProject("Launch");
+  click("Choose files");
+  expect(await screen.findByText("notes.txt")).toBeTruthy();
+  expect(files).not.toHaveBeenCalled();
+  click("Create project");
+  await screen.findByLabelText("Project options");
+  expect(files.mock.calls[0][0]).toMatchObject({ tokens: ["native"], request: { grant_id: "g1" } });
+  click("Project files");
+  click("Remove notes.txt");
+  click("Cancel");
+  expect(readProjects("helmcode", "ana:org1")?.[0].files).toEqual([{ name: "notes.txt", size: 12 }]);
+  click("Project files");
+  click("Remove notes.txt");
+  click("Save");
+  await vi.waitFor(() => expect(readProjects("helmcode","ana:org1")?.[0].files).toEqual([]));
+});
