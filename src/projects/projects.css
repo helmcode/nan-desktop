@@ -140,3 +140,5 @@
 .project-folder svg {
   flex: none;
 }
+
+.projects-heading { display: flex; align-items: center; justify-content: space-between; }
