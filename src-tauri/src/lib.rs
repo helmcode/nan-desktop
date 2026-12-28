@@ -377,7 +377,8 @@ pub fn run() {
             // every session from an empty one.
             browser::clear_profile_dir(app.handle());
             // The signed-in realm opens: subagent housekeeping (background),
-            // and any reply a quit left half-written closes like a Stop.
+            // and any reply a quit left half-written closes as `interrupted`
+            // (the Continue notice), not as a Stop.
             subagents::open_realm(app.handle());
             memory::finalize_stale_replies(app.handle());
             let main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())

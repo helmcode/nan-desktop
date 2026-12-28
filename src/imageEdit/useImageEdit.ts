@@ -101,10 +101,11 @@ export interface ImageEditOptions {
   /// or the base replaced by another "Edit").
   onDrop?: (images: EditImage[]) => void;
   /// `edit_images` refused because the conversation is gone (deleted on
-  /// another device while the request was starting): the images the user
-  /// attached go to the unsent draft the deletion opens. The instruction is
-  /// the composer's own text, so it stays with that draft. Never lost,
-  /// never sent by itself.
+  /// another device while the request was starting): the images the edit
+  /// borrowed from the composer's tray go to the unsent draft the deletion
+  /// opens; images picked for the edit are not attachments, so only their
+  /// originals stay on disk. The instruction is the composer's own text, so
+  /// it stays with that draft. Nothing is sent by itself.
   onGone?: (images: EditImage[], conversationId: number) => void;
 }
 

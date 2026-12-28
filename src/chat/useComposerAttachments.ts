@@ -75,8 +75,10 @@ export interface ComposerAttachments {
   /// the extra ones are discarded with the "too many" notice.
   append: (items: readonly PendingAttachment[]) => void;
   /// Same, on an explicit draft (a deleted chat's queued files moving to a
-  /// new unsaved chat). Returns the files that did not fit (the caller puts
-  /// them in another draft, in order); it never discards one.
+  /// new unsaved chat). A document that arrives still `reading` (its
+  /// previous reader dropped the result) is read here. Returns the files
+  /// that did not fit (the caller puts them in another draft, in order); it
+  /// never discards one.
   appendTo: (items: readonly PendingAttachment[], key: string) => PendingAttachment[];
   /// Discard every pending file of a conversation (it was deleted).
   discardFor: (draftKey: string) => void;
@@ -147,6 +149,9 @@ export function useComposerAttachments({
     return keyRef.current;
   };
 
+  // Reads running now, by attachment id: a file is never read twice at once
+  // (a chip appended while its read still runs waits for that one).
+  const readingIdsRef = useRef<Set<string>>(new Set());
   const readDocument = useCallback(async (id: string, kind: PendingAttachment["kind"], name: string) => {
     try {
       const extracted = await withTimeout(
@@ -163,6 +168,14 @@ export function useComposerAttachments({
       setProblem({ reason: "read_failed", name }, key);
     }
   }, []);
+  const startRead = useCallback(
+    (item: PendingAttachment): void => {
+      if (readingIdsRef.current.has(item.id)) return;
+      readingIdsRef.current.add(item.id);
+      void readDocument(item.id, item.kind, item.name).finally(() => readingIdsRef.current.delete(item.id));
+    },
+    [readDocument],
+  );
 
   const add = useCallback(
     (result: StageResult, key: string) => {
@@ -180,10 +193,10 @@ export function useComposerAttachments({
       commit(withTray(key, [...tray, ...fresh]));
       if (key === keyRef.current) onAddedRef.current?.();
       for (const item of fresh) {
-        if (item.status === "reading") void readDocument(item.id, item.kind, item.name);
+        if (item.status === "reading") startRead(item);
       }
     },
-    [readDocument],
+    [startRead],
   );
 
   // The core stages native drops only while the composer accepts them, and
@@ -309,11 +322,16 @@ export function useComposerAttachments({
     const tray = traysRef.current.get(key) ?? [];
     const room = Math.max(MAX_ATTACHMENTS - tray.length, 0);
     const kept = more.slice(0, room);
-    if (kept.length > 0) commit(withTray(key, [...tray, ...kept]));
+    if (kept.length > 0) {
+      commit(withTray(key, [...tray, ...kept]));
+      // A document whose reader is gone (its edit box ended) arrives with
+      // its text missing: read it here, so the draft can be sent.
+      for (const item of kept) if (item.status === "reading") startRead(item);
+    }
     // Never discarded here: the caller moves the overflow to another draft,
     // in order, when it has one.
     return more.slice(room);
-  }, []);
+  }, [startRead]);
 
   const append = useCallback((more: readonly PendingAttachment[]) => {
     const extra = appendTo(more, keyRef.current);

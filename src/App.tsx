@@ -1080,6 +1080,9 @@ function ChatShell({
   const editTakesErrorRef = useRef<(conversationId: number, kind: string) => boolean>(() => false);
   // Set below too: the edit mode is open on this conversation.
   const editModeOnRef = useRef<(conversationId: number) => boolean>(() => false);
+  // Set below: leave the edit mode (the caller has already taken back the
+  // tray's images it borrowed).
+  const editExitRef = useRef<() => void>(() => undefined);
   // The composer's attached images the edit mode holds as references (by
   // path), to give back to the tray when it closes.
   const lentFromTrayRef = useRef<Map<string, { item: PendingAttachment; preexisting: boolean }>>(new Map());
@@ -1337,7 +1340,23 @@ function ChatShell({
     const extraText = [extra?.text ?? "", edit?.text ?? ""]
       .filter((text) => text.trim().length > 0)
       .join("\n\n");
-    const extraFiles = [...(extra?.files ?? []), ...(edit?.files ?? [])];
+    // An open image edit on it holds images the composer lent: they are
+    // unsent too. They leave the lent map and the mode closes BEFORE the
+    // draft is worked out, so its release cannot put them back into a draft
+    // that is about to go nor drop them.
+    const lent: PendingAttachment[] = [];
+    if (editModeOnRef.current(conversationId)) {
+      for (const [path, entry] of [...lentFromTrayRef.current]) {
+        lent.push(entry.item);
+        lentFromTrayRef.current.delete(path);
+      }
+      // No edit is open any more: the draft must not lend these images
+      // again (the effect that lends tray chips still sees the previous
+      // render here, so the closed mode alone does not stop it).
+      trayAtEditOpenRef.current = { key: "", ids: new Set() };
+      editExitRef.current();
+    }
+    const extraFiles = [...(extra?.files ?? []), ...(edit?.files ?? []), ...lent];
     const key = draftKeyFor(conversationId);
     const hasFiles = key !== null && attachFirstFileNameRef.current(key) !== undefined;
     const unsent = draftText(conversationId).trim().length > 0
@@ -2385,6 +2404,7 @@ function ChatShell({
   });
   editTakesErrorRef.current = imageEdit.takeError;
   editModeOnRef.current = imageEdit.isOpenOn;
+  editExitRef.current = imageEdit.exit;
   const startImageEdit = imageEdit.startOn;
 
   // While editing, image chips in the composer's tray (already there, or

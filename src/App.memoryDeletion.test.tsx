@@ -384,6 +384,108 @@ describe("a conversation deleted on another device (#121)", () => {
     expect(invokedWith("attachment_discard")).toEqual([]);
   });
 
+  it("reads in the new draft a document the edit box was still reading", async () => {
+    const reads: Array<(bytes: ArrayBuffer) => void> = [];
+    resetTauri(
+      handlers({
+        attachments_pick: () => ({
+          staged: [{ id: "n1", kind: "text", name: "extra.md", size: 12, preview_path: null }],
+          rejected: [],
+        }),
+        attachment_read: () => {
+          const read = Promise.withResolvers<ArrayBuffer>();
+          reads.push(read.resolve);
+          return read.promise;
+        },
+      }),
+    );
+    renderApp();
+    await screen.findByText("Hola");
+    fireEvent.click(screen.getByRole("button", { name: "Editar este mensaje" }));
+    const box = screen.getByRole("group", { name: "Editar mensaje" });
+    fireEvent.change(within(box).getByRole("textbox", { name: "Mensaje editado" }), {
+      target: { value: "Hola editado" },
+    });
+    await act(async () => {
+      fireEvent.click(within(box).getByRole("button", { name: "Adjuntar archivos" }));
+    });
+    const chip = () => screen.getByText("extra.md", { selector: ".attach-name" }).closest("li");
+    await waitFor(() => expect(chip()?.getAttribute("aria-busy")).toBe("true"));
+
+    await act(async () => {
+      deleted([{ id: 7, title: "Informe" }]);
+    });
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    // The file arrives with its text unread (the box's reader dropped its
+    // result when the edit ended): the draft reads it again.
+    expect(chip()?.getAttribute("aria-busy")).toBe("true");
+    fireEvent.change(composer(), { target: { value: "mira esto" } });
+    await act(async () => {
+      fireEvent.keyDown(composer(), { key: "Enter" });
+    });
+    expect(invokedWith("chat_send")).toHaveLength(0);
+
+    await act(async () => {
+      for (const resolve of reads) resolve(new TextEncoder().encode("# Más").buffer);
+    });
+    await waitFor(() => expect(chip()?.getAttribute("aria-busy")).toBe("false"));
+    await act(async () => {
+      fireEvent.keyDown(composer(), { key: "Enter" });
+    });
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({
+      conversationId: 9,
+      content: "mira esto",
+      attachments: [{ id: "n1", text: "# Más" }],
+    });
+  });
+
+  it("drops a document the new draft could not read and still sends the text", async () => {
+    const failures: Array<(err: unknown) => void> = [];
+    resetTauri(
+      handlers({
+        attachments_pick: () => ({
+          staged: [{ id: "n1", kind: "text", name: "extra.md", size: 12, preview_path: null }],
+          rejected: [],
+        }),
+        attachment_read: () => {
+          const read = Promise.withResolvers<ArrayBuffer>();
+          failures.push(read.reject);
+          return read.promise;
+        },
+      }),
+    );
+    renderApp();
+    await screen.findByText("Hola");
+    fireEvent.click(screen.getByRole("button", { name: "Editar este mensaje" }));
+    const box = screen.getByRole("group", { name: "Editar mensaje" });
+    fireEvent.change(within(box).getByRole("textbox", { name: "Mensaje editado" }), {
+      target: { value: "Hola editado" },
+    });
+    await act(async () => {
+      fireEvent.click(within(box).getByRole("button", { name: "Adjuntar archivos" }));
+    });
+    await waitFor(() => expect(screen.getByText("extra.md", { selector: ".attach-name" })).toBeTruthy());
+
+    await act(async () => {
+      deleted([{ id: 7, title: "Informe" }]);
+    });
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    await act(async () => {
+      for (const fail of failures) fail("read_failed");
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe("No se pudo leer el texto de «extra.md».");
+    expect(screen.queryByText("extra.md", { selector: ".attach-name" })).toBeNull();
+    expect(invokedWith("attachment_discard")).toEqual([{ id: "n1" }]);
+
+    await act(async () => {
+      fireEvent.keyDown(composer(), { key: "Enter" });
+    });
+    await waitFor(() => expect(invokedWith("chat_send")).toHaveLength(1));
+    expect(invokedWith("chat_send")[0]).toMatchObject({ conversationId: 9, content: "Hola editado" });
+    expect(invokedWith("chat_send")[0]).not.toHaveProperty("attachments");
+  });
+
   it("does not move an edit left open unchanged", async () => {
     resetTauri(handlers());
     renderApp();

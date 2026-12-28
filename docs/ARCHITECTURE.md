@@ -292,8 +292,13 @@ conversation ends. It keeps what was never sent: the draft's text and
 files keep their key with no conversation, queued messages (with their
 files) are appended to it, and an open "Edit message" box hands over the
 text it changed and the files it added (never the stored message's own
-attachments), so they show under Recents as an unsaved chat and are never
-sent by themselves. Files past the tray limit of 10 open
+attachments). An open image edit gives back the composer's images it
+borrowed the same way and closes before the draft is worked out, so nothing
+takes them again; a document either box was still reading arrives unread
+and the draft reads it again (dropped with its notice when the read fails).
+Images picked for an image edit are not attachments: only their originals
+stay on disk. All of it shows under Recents as an unsaved chat and is never
+sent by itself. Files past the tray limit of 10 open
 another unsaved draft, in order, instead of being discarded. A notice with
 `role="status"` says so, once per sync: one open chat keeps today's
 wording, one closed conversation is named by its title (cut when long), and

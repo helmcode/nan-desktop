@@ -1526,3 +1526,99 @@ describe("final polish (review round 4)", () => {
     expect(await screen.findByText("beach.jpg", { selector: ".attach-name" })).toBeTruthy();
   });
 });
+
+describe("a deletion from another device while the image edit is open (review round 6)", () => {
+  const MOVED =
+    "This conversation was deleted on another device. Your unsent text is in a new chat.";
+  const handlersWithAttach = {
+    attachments_pick: () => ({
+      staged: [
+        { id: "i1", kind: "image", name: "beach.jpg", size: 1000, preview_path: "/data/images/attachments/i1.jpg" },
+      ],
+      rejected: [],
+    }),
+    attachment_discard: () => undefined,
+  };
+
+  async function attachBeach(): Promise<void> {
+    await screen.findByText("a red fox");
+    openAddMenu();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Upload image or file" }));
+    });
+    await screen.findByText("beach.jpg");
+  }
+
+  /// The core's one event per sync: the local ids the account no longer has.
+  async function deleted(entries: Array<{ id: number; title: string }>): Promise<void> {
+    await act(async () => {
+      emit("memory://deleted", {
+        profile_id: "nan",
+        conversations: entries.map((entry) => ({ conversation_id: entry.id, title: entry.title })),
+      });
+    });
+  }
+
+  const chip = (name: string) => screen.queryAllByText(name, { selector: ".attach-name" });
+  const composer = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+  it("moves the borrowed image to the unsent draft, with the composer's text", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    fireEvent.change(instructionBox(), { target: { value: "keep this" } });
+
+    await deleted([{ id: 7, title: "Fox" }]);
+
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    expect(queryPanel()).toBeNull();
+    expect(composer().value).toBe("keep this");
+    // Exactly once: neither dropped nor put back a second time.
+    expect(chip("beach.jpg")).toHaveLength(1);
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("moves the borrowed image alone and says the file moved", async () => {
+    resetTauri(handlers(handlersWithAttach));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+
+    await deleted([{ id: 7, title: "Fox" }]);
+
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    expect(queryPanel()).toBeNull();
+    expect(chip("beach.jpg")).toHaveLength(1);
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+
+  it("waits for a running edit and then moves the borrowed image once", async () => {
+    // The account no longer lists it once the deletion is reported.
+    let chats = [{ id: 7, title: "Fox", updated_at: "", last_message: null }];
+    resetTauri(handlers({ ...handlersWithAttach, conversation_list: () => chats }));
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+
+    // The edit still writes into it: the deletion waits for the end.
+    chats = [];
+    await deleted([{ id: 7, title: "Fox" }]);
+    expect(panel()).toBeTruthy();
+
+    rows = [...rows, row(3, "assistant", "done", { media_path: "/data/images/e1.png", parent_message_id: 2 })];
+    await act(async () => {
+      emit("images://done", { conversation_id: 7, media_path: "/data/images/e1.png" });
+    });
+
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+    expect(queryPanel()).toBeNull();
+    expect(chip("beach.jpg")).toHaveLength(1);
+    expect(invokedWith("attachment_discard")).toEqual([]);
+  });
+});

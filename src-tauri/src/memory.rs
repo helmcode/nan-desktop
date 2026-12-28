@@ -1545,9 +1545,11 @@ pub(crate) fn reply_active(app: &AppHandle, conversation_id: i64) -> bool {
             .has_runs(conversation_id)
 }
 
-/// Close every reply left `in_progress` by a quit or a sign-out, exactly as
-/// Stop closes one, when an account's database opens. A turn running now (a
-/// second window, an account switch and back) keeps its rows.
+/// Close every reply left `in_progress` by a quit or a sign-out when an
+/// account's database opens: completed with `interrupted` (which offers
+/// Continue), not as a user Stop, and without stamping the current time. A
+/// turn running now (a second window, an account switch and back) keeps its
+/// rows.
 pub(crate) fn finalize_stale_replies(app: &AppHandle) {
     let Ok(dir) = crate::realm::active_dir(app) else {
         return;
@@ -3447,6 +3449,42 @@ mod tests {
         let dirty = local.dirty("nan").map_err(memory_error)?;
         assert_eq!(dirty.len(), 1);
         assert_eq!(dirty[0].id, second);
+        Ok(())
+    }
+
+    #[test]
+    fn a_413_split_marks_the_rows_of_both_halves_uploaded() -> SyncTest {
+        let dir = TempDir::new()?;
+        let first = chat_with_text(&dir, "nan", "one", 10);
+        let second = chat_with_text(&dir, "nan", "two", 10);
+        let remote = FakeRemote {
+            put_script: Arc::new(Mutex::new([Some(MemoryError::TooLarge), None, None].into())),
+            ..FakeRemote::default()
+        };
+        let local = local(&dir);
+        tauri::async_runtime::block_on(sync_remote("nan", &local, &remote))
+            .map_err(memory_error)?;
+        let sizes: Vec<usize> = remote
+            .puts
+            .lock()
+            .map_err(|_| "puts")?
+            .iter()
+            .map(|batch| batch.len())
+            .collect();
+        assert_eq!(sizes, [2, 1, 1], "the 413 halves the batch, both accepted");
+        assert_eq!(pending(&dir, "nan")?, 0, "nothing stays dirty");
+        let db = conn(&dir);
+        for id in [first, second] {
+            let unmarked: i64 = db.query_row(
+                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND uploaded = 0",
+                [id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                unmarked, 0,
+                "every row of conversation {id} was marked uploaded"
+            );
+        }
         Ok(())
     }
 
