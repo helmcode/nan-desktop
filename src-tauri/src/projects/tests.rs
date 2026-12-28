@@ -141,8 +141,14 @@ fn automatic_folders_are_unique_and_safe_across_accounts() -> Result<(), Box<dyn
     let home = root.path().canonicalize()?;
     let first = folders::allocate(&home, "Launch")?;
     let second = folders::allocate(&home, "Launch")?;
-    assert_eq!(first, home.join("Helmcode/Proyectos/Launch"));
-    assert_eq!(second, home.join("Helmcode/Proyectos/Launch (2)"));
+    assert_eq!(
+        first,
+        home.join("Helmcode").join("Proyectos").join("Launch")
+    );
+    assert_eq!(
+        second,
+        home.join("Helmcode").join("Proyectos").join("Launch (2)")
+    );
     for title in ["..", "../outside", "A:B", "CON.txt", "a/b"] {
         let path = folders::allocate(&home, title)?;
         assert_eq!(path.parent(), first.parent());
@@ -158,5 +164,33 @@ fn automatic_folders_reject_a_redirected_parent() -> Result<(), Box<dyn Error>> 
     std::os::unix::fs::symlink(other.path(), home.path().join("Helmcode"))?;
     assert!(folders::allocate(&home.path().canonicalize()?, "Launch").is_err());
     assert!(!other.path().join("Proyectos").exists());
+    Ok(())
+}
+
+#[test]
+fn enterprise_project_grants_and_native_picks_follow_verified_organization()
+-> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let realm = root.join("realm");
+    let profile = crate::profile::HELMCODE_ID;
+    let first = uuid::Uuid::new_v4();
+    let mut folder = grant(&realm, "independent")?;
+    folder.profile_id = profile.into();
+    assert!(org::visible(&realm, &folder));
+    folder.id = format!("project-folder-{first}-test");
+    assert!(!org::visible(&realm, &folder));
+    org::update(Some((realm.clone(), first)));
+    assert!(org::visible(&realm, &folder));
+    assert!(org::selected(&folder));
+    assert!(!org::visible(&root, &folder));
+    let path = root.join("document.txt");
+    std::fs::write(&path, "original")?;
+    let batch = files::stage(&realm, vec![path])?;
+    org::update(Some((realm.clone(), uuid::Uuid::new_v4())));
+    assert!(!org::visible(&realm, &folder));
+    assert!(!org::selected(&folder));
+    assert!(files::copy_batch(&realm, &folder.canonical_path, &batch).is_err());
+    org::update(None);
     Ok(())
 }

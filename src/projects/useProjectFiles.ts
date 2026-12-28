@@ -4,7 +4,7 @@ import type { Project } from "./store";
 
 export function useProjectFiles(profile: string, project: Project | undefined, edit: boolean,
   active: boolean, open: () => void) {
-  const [files, set] = useState<ProjectFile[]>([]);
+  const [files, set] = useState<ProjectFile[]>(() => project?.files ?? []);
   const [missing, mark] = useState<string[]>([]);
   const [error, fail] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -37,7 +37,7 @@ export function useProjectFiles(profile: string, project: Project | undefined, e
     });
     function update() {
       const rect = !edit && document.querySelector(".home-box")?.getBoundingClientRect();
-      const composer = rect ? [rect.left, rect.top, rect.right, rect.bottom].map(v => v * window.devicePixelRatio) : undefined;
+      const composer = rect ? [rect.left, rect.top, rect.right, rect.bottom].map(v => v * (/Mac/i.test(navigator.userAgent) ? 1 : window.devicePixelRatio)) : undefined;
       void targetDrops({ profile, id, composer }).catch(() => {});
     }
     update();
@@ -62,7 +62,8 @@ export function useProjectFiles(profile: string, project: Project | undefined, e
     catch { fail(true); }
     finally { setPicking(false); }
   }
-  return { files, missing, error, duplicate, picking, pick, reset, warn,
+  const collision = new Set(files.map(item => item.name)).size !== files.length;
+  return { files, missing, error, duplicate: duplicate || collision, picking, pick, reset, warn,
     remove: (index: number) => { set(prev => prev.filter((_,i) => i !== index)); warn(false); },
     tokens: files.flatMap(file => file.token ? [file.token] : []),
     saved: files.map(({name, size}) => ({ name, size })),

@@ -19,8 +19,9 @@ export function ProjectForm({ project, projects, profile, busy, selection, error
   const [failed, fail] = useState(false);
   const title = name.trim();
   const duplicate = hasProjectTitle(projects, title, project?.id);
-  const disabled = selection.picking || busy || !title || duplicate || choosing;
-  const preview = title.replace(/[<>:"/\\|?*]/g, "-").replace(/^[. ]+|[. ]+$/g, "");
+  const disabled = selection.duplicate || selection.picking || busy || !title || duplicate || choosing;
+  const safeName = title.replace(/[<>:"/\\|?*]/g, "-").replace(/^[. ]+|[. ]+$/g, "");
+  const preview = /^(con\.|aux\.|nul\.|prn\.|com|lpt|con$|aux$|nul$|prn$)/i.test(safeName) ? "_" + safeName : safeName;
   async function select() {
     choose(true);
     fail(false);

@@ -73,6 +73,8 @@ pub(crate) struct Picked {
     path: PathBuf,
     #[serde(skip)]
     realm: PathBuf,
+    #[serde(skip)]
+    prefix: String,
 }
 
 static PICKS: Mutex<Vec<Picked>> = Mutex::new(Vec::new());
@@ -83,6 +85,7 @@ pub(crate) async fn projects_pick_folder(
     profile_id: String,
 ) -> Result<Option<Picked>, String> {
     let realm = crate::realm::dir_for(&app, &profile_id)?;
+    let prefix = super::org::prefix(&realm, &profile_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(picked) = app.dialog().file().blocking_pick_folder() else {
             return Ok(None);
@@ -99,6 +102,7 @@ pub(crate) async fn projects_pick_folder(
         )
         .map_err(|_| "invalid_folder")?;
         let picked = Picked {
+            prefix,
             path,
             realm,
             token: uuid::Uuid::new_v4().to_string(),
@@ -123,6 +127,7 @@ pub(crate) async fn projects_prepare_folder(
 ) -> Result<Grant, String> {
     let realm = crate::realm::dir_for(&app, &profile_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let prefix = super::org::prefix(&realm, &profile_id)?;
         let home = std::env::home_dir()
             .ok_or("no_home")?
             .canonicalize()
@@ -132,7 +137,7 @@ pub(crate) async fn projects_prepare_folder(
                 .lock()
                 .map_err(|_| "busy")?
                 .iter()
-                .find(|p| p.token == token && p.realm == realm)
+                .find(|p| p.token == token && p.realm == realm && p.prefix == prefix)
                 .ok_or("invalid_folder")?
                 .path
                 .clone()
@@ -145,9 +150,11 @@ pub(crate) async fn projects_prepare_folder(
         if !path.is_dir() {
             return Err("invalid_folder".into());
         }
+        fs::read_dir(&path).map_err(|_| "folder_unavailable")?;
+        tempfile::NamedTempFile::new_in(&path).map_err(|_| "folder_unavailable")?;
         let mut store = grants::load_or_seed(&realm)?;
         let grant = store.add_grant(
-            uuid::Uuid::new_v4().to_string(),
+            format!("{prefix}{}", uuid::Uuid::new_v4()),
             &profile_id,
             path,
             crate::tools::audit::timestamp_now_rfc3339(),
@@ -157,4 +164,40 @@ pub(crate) async fn projects_prepare_folder(
     })
     .await
     .map_err(|_| "create_folder")?
+}
+
+/// Never revoke independent permissions or a folder still used by a project.
+#[tauri::command]
+pub(crate) async fn projects_release_folder(
+    app: tauri::AppHandle,
+    profile_id: String,
+    grant_id: String,
+) -> Result<(), String> {
+    let dir = crate::realm::dir_for(&app, &profile_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !grant_id.starts_with("project-folder-") {
+            return Ok(());
+        }
+        let conn = crate::chat_store::open_db(&dir)?;
+        super::ensure_table(&conn)?;
+        let used: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_folders WHERE grant_id=?1)",
+                [&grant_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| "busy")?;
+        let mut store = grants::load_or_seed(&dir)?;
+        if !used
+            && store
+                .grant_by_id(&grant_id)
+                .is_some_and(|g| g.profile_id == profile_id && super::org::visible(&dir, g))
+        {
+            store.revoke(&grant_id);
+            grants::save(&dir, &store)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "busy")?
 }

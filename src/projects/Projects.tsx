@@ -14,10 +14,11 @@ import { ProjectPlugins, ProjectPluginScreen } from "../plugins/ProjectPlugins";
 import type { PluginView } from "../plugins/types";
 import type { ConversationView, GrantView } from "../types";
 import { ProjectDialog } from "./ProjectDialog";
+import { ChangeFolder } from "./ChangeFolder";
 import { ProjectForm } from "./ProjectForm";
 import { Files } from "./Files";
 import { useProjectFiles } from "./useProjectFiles";
-import { prepareFolder, syncFiles } from "./api";
+import { prepareFolder, syncFiles, releaseFolder } from "./api";
 import { useExistingFolder } from "./useExistingFolder";
 import { type Project } from "./store";
 import { useProjectStrings } from "./strings";
@@ -29,6 +30,7 @@ type Props = {
   orgId?: string;
   chats: ConversationView[];
   initialProjectId?: string;
+  initialPanel?: Resource;
   navigate?: (id?: string) => void;
   folders?: GrantView[];
   refreshFolders?: () => Promise<void>;
@@ -65,33 +67,49 @@ export function Projects(props: Props) {
 }
 
 function ProjectLibrary({ profileId, chats, onChat, onClose,
-  initialProjectId, navigate, folders = [], refreshFolders, onBindFolder, onForgetProject, home, refresh, onOpenPlugins, onUseSkill }: Props) {
+  initialPanel, initialProjectId, navigate, folders = [], refreshFolders, onBindFolder, onForgetProject, home, refresh, onOpenPlugins, onUseSkill }: Props) {
   const s = useProjectStrings();
   const t = useT();
   const h = useHomeStrings();
-  const { projects, save, key } = useProjectLibrary()!;
+  const { projects, save, stage, key } = useProjectLibrary()!;
   const [id, setId] = useState<string | null>(initialProjectId ?? null);
   const project = projects?.find(p => p.id === id);
   useOnScreen(project ?? null);
   const library = usePlugins(project ? [project] : []);
   const count = library.value?.projects.find(p => p.project === id)?.plugins.filter(works).length ?? 0;
-  const [action, setAction] = useState<"name" | "delete" | Resource | null>(initialProjectId === "" ? "name" : null);
+  const [action, setAction] = useState<"name" | "delete" | Resource | null>(initialProjectId === "" ? "name" : initialPanel ?? null);
   const available = folders.filter(folder => folder.profile_id === profileId && folder.scope === "folder");
   const workingFolder = available.find(folder => folder.id === project?.folderGrantId);
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const binding = useRef(false);
-  const prepared = useRef<{ token?: string; title: string; folder: GrantView } | null>(null);
   const existing = useExistingFolder(profileId, project, async grant => {
     if (project) await update({ ...project, folderGrantId: grant });
   }, key);
+  const [pending, setPending] = useState<Record<string, boolean>>({});
   const [plugin, setPlugin] = useState<PluginRoute | null>(null);
   const [createdPlugin, setCreatedPlugin] = useState<PluginView | null>(null);
   const creating = !project && action === "name";
   const selection = useProjectFiles(profileId, project, creating || action === "files",
     !saving && !plugin && (creating || action === "files" || (!!project && !action)), () => setAction("files"));
-  const cancel = () => { selection.reset(); prepared.current = null; setSaveError(""); setAction(null); };
-  const show = (next: string | null) => { cancel(); setCreatedPlugin(null); setId(next); navigate?.(next ?? undefined); };
+  const clear = () => {
+    setPending({});
+    selection.reset();
+    setSaveError("");
+    setAction(null);
+  };
+  const cancel = () => {
+    clear();
+    if (creating) navigate?.();
+    if (initialPanel) onClose();
+  };
+  const show = (next: string | null) => {
+    clear();
+    setCreatedPlugin(null);
+    setId(next);
+    if (initialPanel) onClose();
+    else navigate?.(next ?? undefined);
+  };
   const back = () => project && !navigate ? show(null) : onClose();
   useEscape(!plugin, e => {
     e.preventDefault();
@@ -113,6 +131,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     const before = project?.folderGrantId ?? null;
     const after = next.find(row => row.id === projectId)?.folderGrantId ?? null;
     const deleting = !!project && !next.some(row => row.id === projectId);
+    let committed = false;
     const bind = before !== after ? onBindFolder : undefined;
     const forget = deleting ? onForgetProject : undefined;
     if (!projectId || (!bind && !forget && !tokens.length)) {
@@ -125,23 +144,32 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     setSaveError("");
     try {
       if (bind) await bind(projectId, after);
+      const finish = stage(next, tokens.length > 0);
+      if (!finish) {
+        if (bind) await bind(projectId, before);
+        setSaveError(s.saveError);
+        return;
+      }
       if (tokens.length) {
         const destination = next.find(row => row.id === projectId);
         if (!destination) throw Error("missing project");
         try {
           await syncFiles(profileId, destination, tokens);
         } catch (error) {
+          const restored = finish(false);
           if (bind) await bind(projectId, before);
-          if (String(error) === "exists") selection.warn(true);
+          if (!restored) setSaveError(s.saveError);
+          else if (String(error) === "exists") selection.warn(true);
           else setSaveError(s.copyError);
           return;
         }
       }
-      if (!save(next)) {
+      if (!finish(true)) {
         if (bind) await bind(projectId, before);
         setSaveError(s.saveError);
         return;
       }
+      committed = true;
       if (after) await refreshFolders?.();
       show(target);
       if (forget) {
@@ -154,6 +182,9 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     } catch {
       setSaveError(s.bindError);
     } finally {
+      if (bind) {
+        await releaseFolder(profileId, committed ? before : after).catch(() => setSaveError(s.bindError));
+      }
       binding.current = false;
       setSaving(false);
     }
@@ -179,16 +210,14 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
           binding.current = true;
           setSaving(true);
           try {
-            const folder = prepared.current?.token === token && prepared.current?.title === title
-              ? prepared.current.folder : await prepareFolder(profileId, title, token);
-            prepared.current = { token, title, folder };
+            const folder = await prepareFolder(profileId, title, token);
             binding.current = false;
             const created = { id: crypto.randomUUID(), title, instructions, files: selection.saved, folderGrantId: folder.id, lastUsed: Date.now(), conversationIds: [] };
             await persist([created, ...projects], created.id, selection.tokens);
           } catch { setSaveError(s.folderError); }
           finally { binding.current = false; setSaving(false); }
         }} />}
-      {saveError && action !== "name" && <p role="alert" className="inline-error">{saveError}</p>}
+      {saveError && (!action || action === "delete") && <p role="alert" className="inline-error">{saveError}</p>}
       {!project ? <>
         {!projects.length && <p>{s.empty}</p>}
         <div className="projects-grid">
@@ -210,17 +239,19 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
           <button className="btn btn-ghost" onClick={existing.retry}>{t.app.tryAgain}</button>
         </div>}
         <ProjectHome pluginCount={count} project={project} home={home} path={existing.missing ? undefined : workingFolder?.canonical_path}
-          open={key => { if (key === "files") selection.reset(); setAction(key === "folder" ? "name" : key); }}
+          open={key => { if (key === "files") selection.reset(); setAction(key); }}
           rename={() => setAction("name")} create={() => { show(""); setAction("name"); }}
           remove={() => setAction("delete")}>
           <History chats={conversations} open={id => onChat(id, project)} refresh={refresh} />
         </ProjectHome>
+        {action === "folder" && <ChangeFolder project={project} profile={profileId} current={workingFolder?.canonical_path}
+          saving={saving} error={saveError} save={update} close={cancel} />}
         {action === "files" && <ProjectDialog title={h.projectFiles} busy={saving} close={cancel}>
           <Files selection={selection} />
           {saveError && <p role="alert">{saveError}</p>}
           <div className="modal-actions">
             <button type="button" className="btn btn-secondary" onClick={cancel}>{s.cancel}</button>
-            <button className="btn btn-primary" disabled={selection.picking}
+            <button className="btn btn-primary" disabled={selection.picking || selection.duplicate}
               onClick={() => persist(projects.map(p => p === project ? { ...p, files: selection.saved } : p), id, selection.tokens)}>
               {s.save}
             </button>
@@ -240,7 +271,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
             </div>
           </form>
         </ProjectDialog>}
-        {action === "plugins" && <ProjectPlugins library={library} close={cancel} project={project} projects={projects} created={createdPlugin}
+        {action === "plugins" && <ProjectPlugins pending={pending} set={setPending} library={library} close={cancel} project={project} projects={projects} created={createdPlugin}
             onRoute={setPlugin} onOpenAll={onOpenPlugins} />}
       </>}
     </div>

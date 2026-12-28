@@ -243,11 +243,11 @@ impl GrantsStore {
         canonical_path: PathBuf,
         granted_at: String,
     ) -> Result<Grant, String> {
-        if let Some(existing) = self
-            .grants
-            .iter()
-            .find(|grant| grant.profile_id == profile_id && grant.canonical_path == canonical_path)
-        {
+        if let Some(existing) = self.grants.iter().find(|grant| {
+            grant.profile_id == profile_id
+                && grant.canonical_path == canonical_path
+                && !grant.id.starts_with("project-folder-")
+        }) {
             return Ok(existing.clone());
         }
         let grant = Grant {

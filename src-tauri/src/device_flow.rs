@@ -369,6 +369,7 @@ pub fn logout_accounts(root: &std::path::Path, profile_id: &str) -> Vec<String> 
 fn stop_realm_tasks(app: &AppHandle) {
     // Children first: it closes the registry, so no wake-up turn starts
     // after the streams are aborted.
+    crate::projects::org::update(None);
     crate::subagents::abort_all(app);
     crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());

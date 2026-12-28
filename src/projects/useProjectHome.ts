@@ -5,9 +5,9 @@ import type { useProjectWorkspace } from "./useProjectWorkspace";
 import type { Project } from "./store";
 import { resolveFolder } from "./api";
 
-type Pending = { scope: string; project: Project; chat: number; text: string; files: PendingAttachment[] };
+type Pending = { scope: string; project: Project; chat: number; text: string; files: PendingAttachment[]; recover: () => void };
 
-export function useProjectHome(space: ReturnType<typeof useProjectWorkspace>, page: string | undefined,
+export function useProjectHome(space: ReturnType<typeof useProjectWorkspace>, page: string | null,
   attach: ComposerAttachments, select: (id: number) => void, chat: number | null, grant: string | null,
   send: (text: string, continuation: boolean, files: PendingAttachment[]) => Promise<boolean>,
   restore: (text: string, files: PendingAttachment[]) => void) {
@@ -16,7 +16,9 @@ export function useProjectHome(space: ReturnType<typeof useProjectWorkspace>, pa
   const [failed, setFailed] = useState(false);
   const starting = useRef(false);
   const pending = useRef<Pending | null>(null);
-  const key = JSON.stringify([space.scope, page]);
+  const key = page ?? "";
+  const visible = useRef(key);
+  visible.current = key;
   const [draft, setDraft] = useState({ key, text: "" });
   const text = draft.key === key ? draft.text : drafts.current.get(key) ?? "";
   function change(text: string) {
@@ -28,21 +30,29 @@ export function useProjectHome(space: ReturnType<typeof useProjectWorkspace>, pa
     starting.current = true;
     setBusy(true);
     setFailed(false);
+    const files = attach.takeAll();
+    const recover = () => {
+      drafts.current.set(key, text);
+      if (visible.current === key) setDraft({ key, text });
+      attach.restore(files, undefined, key);
+    };
     let started = false;
     try {
       if (project.folderGrantId && await resolveFolder(space.profile, project.id) !== project.folderGrantId) return;
+      if (visible.current !== key) return;
       await space.start(project, id => {
-        pending.current = { scope: space.scope, project, chat: id, text, files: attach.takeAll() };
+        pending.current = { scope: space.scope, project, chat: id, text, files, recover };
         started = true;
         change("");
         select(id);
-      });
+      }, () => visible.current === key);
     } catch {
       setFailed(true);
     } finally {
       starting.current = false;
       setBusy(false);
-      setFailed(!started);
+      if (!started) recover();
+      setFailed(!started && visible.current === key);
     }
   }
 
@@ -51,8 +61,10 @@ export function useProjectHome(space: ReturnType<typeof useProjectWorkspace>, pa
     if (!turn) return;
     if (space.scope !== turn.scope || chat !== turn.chat || space.project?.id !== turn.project.id) {
       pending.current = null;
+      turn.recover();
       return;
     }
+    turn.recover = () => restore(turn.text, turn.files);
     if (turn.project.folderGrantId && !grant && !space.resolved) return;
     pending.current = null;
     if (turn.project.folderGrantId && !grant) return restore(turn.text, turn.files);

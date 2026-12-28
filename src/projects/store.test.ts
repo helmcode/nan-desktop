@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { readProjects, writeProjects } from "./store";
+import { readProjects, writeProjects, mergeChanges } from "./store";
 
 const key = "helmcode.projects.v1:nan:ana";
 const legacy = JSON.stringify(["a", "b"].map(id => ({
@@ -33,4 +33,12 @@ it("leaves migration retryable on failed verification and never replaces invalid
   localStorage.setItem(key.replace("v1", "v2"), "broken");
   expect(readProjects("nan", "ana")).toBeNull();
   expect(localStorage.getItem(key)).toBe(legacy);
+});
+
+it("keeps background chat activity and rejects conflicting project edits", () => {
+  const base = {id: "a", title: "Work", conversationIds: [8]};
+  const latest = { ...base, instructions: "Spanish", conversationIds: [8, 9] };
+  expect(mergeChanges([base], [{...base, folderGrantId:"g"}], [latest])).toEqual([{...latest, folderGrantId:"g"}]);
+  expect(mergeChanges([base], [{...base, instructions:"German"}], [latest])).toBeNull();
+  expect(mergeChanges([base], [{...base, instructions:"German"}], [])).toBeNull();
 });

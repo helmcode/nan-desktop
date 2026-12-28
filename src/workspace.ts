@@ -42,7 +42,7 @@ export async function loadGrants(profileId: string | null): Promise<GrantView[]>
   return list.filter((g) => g.profile_id === profileId);
 }
 
-export function useWorkspace(profileId: string | null): Workspace {
+export function useWorkspace(profileId: string | null, projectScope = ""): Workspace {
   const [grants, setGrants] = useState<GrantView[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<GrantErrorKind>("");
@@ -57,7 +57,7 @@ export function useWorkspace(profileId: string | null): Workspace {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, projectScope]);
 
   const run = useCallback(
     async <T,>(work: () => Promise<T>, fallback: T): Promise<T> => {
