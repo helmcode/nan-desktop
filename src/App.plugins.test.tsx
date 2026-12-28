@@ -118,6 +118,7 @@ it("uses a skill of a project plugin in a new chat of the project", async () => 
   });
   show();
   await openProject("Web");
+  fireEvent.click(within(screen.getByLabelText("Recursos del proyecto")).getByRole("button", { name: "Plugins del proyecto" }));
   fireEvent.click(await screen.findByRole("button", { name: "Issues" }));
   fireEvent.click(await screen.findByRole("button", { name: "Usar Minutes en un chat" }));
   expect(await screen.findByText("Usando: Minutes")).toBeTruthy();
@@ -129,6 +130,7 @@ it("forgets the plugins of a project that is deleted", async () => {
   fakeCore({}, app);
   show();
   await openProject("Loose");
+  fireEvent.click(screen.getByLabelText("Opciones del proyecto"));
   click("Eliminar proyecto");
   click("Eliminar");
   await waitFor(() => expect(invokedWith("plugins_forget_project")).toEqual([{ request: { project: "loose" } }]));

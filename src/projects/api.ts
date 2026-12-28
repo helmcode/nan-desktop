@@ -11,3 +11,7 @@ export function bindFolder(profile_id: string, project_id: string, grant_id: str
 export function resolveFolder(profile_id: string, project_id: string) {
   return invoke<string | null>("projects_resolve_folder", { request: { profile_id, project_id } });
 }
+
+export function renameChat(conversationId: number, title: string) {
+  return invoke<string>("conversation_rename", { conversationId, title });
+}

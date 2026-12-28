@@ -38,9 +38,16 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const button = (name: string) => screen.getByRole("button", { name });
-const click = (name: string) => fireEvent.click(button(name));
+const click = (name: string) => {
+  if (name === "All projects") return fireEvent.keyDown(window, { key: "Escape" });
+  if (["Edit project", "Delete project", "Eliminar proyecto"].includes(name)) {
+    const menu = screen.getByLabelText(name === "Eliminar proyecto" ? "Opciones del proyecto" : "Project options");
+    fireEvent.click(menu);
+  }
+  fireEvent.click(button(name === "Edit project" ? "Rename" : name));
+};
 const nameProject = (name: string) => {
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: name } });
+  fireEvent.change(screen.getByRole("textbox", { name: /Project name|Nombre del proyecto/ }), { target: { value: name } });
 };
 const create = (name: string) => {
   click("New project");
@@ -159,10 +166,10 @@ it("separates the same Helmcode account's projects by current organization even 
 
 const grant = { id: "g1", granted_at: "", profile_id: "nan", canonical_path: "/work/campaign", scope: "folder" } as const;
 
-it("stores only the project folder grant and starts chats with that project", () => {
-  const onNewChat = vi.fn();
+it("stores only the project folder grant and shows its resolved location", () => {
+
   const view = render(<I18nProvider initial="en">
-    <Projects realm="ana" profileId="nan" chats={chats} onNewChat={onNewChat}
+    <Projects realm="ana" profileId="nan" chats={chats}
       folders={[grant, { ...grant, scope: "computer_wide", id: "g2", canonical_path: "/home" },
         { ...grant, profile_id: "helmcode", id: "g3", canonical_path: "/private" }]}
       onChat={openChat} onClose={vi.fn()} onUseSkill={vi.fn()} />
@@ -175,9 +182,8 @@ it("stores only the project folder grant and starts chats with that project", ()
   const saved = readProjects("nan", "ana")?.[0];
   expect(saved?.folderGrantId).toBe(grant.id);
   expect(JSON.stringify(saved)).not.toContain(grant.canonical_path);
-  expect(screen.getByText(grant.canonical_path)).toBeTruthy();
-  click("New chat");
-  expect(onNewChat).toHaveBeenCalledWith(saved);
+  expect(screen.getByTitle(grant.canonical_path)).toBeTruthy();
+
   view.unmount();
   setup("ana", "nan");
   click("Campaign");
@@ -227,7 +233,7 @@ it("waits for one binding before saving, skips unchanged bindings and unbinds on
   expect(bind).toHaveBeenCalledTimes(1);
   expect(readProjects("nan", "ana")).toEqual([]);
   finish();
-  await screen.findByRole("button", { name: "Edit project" });
+  await screen.findByLabelText("Project options");
   const projectId = readProjects("nan", "ana")?.[0].id;
   expect(bind).toHaveBeenCalledWith(projectId, grant.id);
   click("Edit project");
@@ -254,7 +260,7 @@ it.each([false, true])("reports storage failure and a failed restore (%s)", asyn
   const bind = vi.fn().mockResolvedValue(undefined);
   bindingForm(bind);
   click("Create");
-  await screen.findByRole("button", { name: "Edit project" });
+  await screen.findByLabelText("Project options");
   const projectId = readProjects("nan", "ana")?.[0].id;
   click("Edit project");
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });

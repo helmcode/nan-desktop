@@ -187,6 +187,8 @@ import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { useComposerDrafts } from "./composer/useComposerDrafts";
 import { ProjectsSection } from "./projects/ProjectsSection";
+import { ProjectHeader } from "./projects/ProjectHeader";
+import { useProjectHome } from "./projects/useProjectHome";
 import { Projects } from "./projects/Projects";
 import { useProjectStrings } from "./projects/strings";
 import { forgetProject } from "./plugins/api";
@@ -1189,12 +1191,14 @@ function ChatShell({
   // Composer attachments (paperclip, drop on the window, pasted images).
   // They stay usable while a reply runs: they then go with the queued
   // message.
+  const homeKey = view === "projects" && projectPage ? JSON.stringify([projectSpace.scope, projectPage]) : null;
   // Attaching leaves image mode: files go with a chat message.
   const attach = useComposerAttachments({
-    enabled: view === "chat",
-    draftKey: activeKey,
+    enabled: view === "chat" || !!homeKey,
+    draftKey: homeKey ?? activeKey,
     pastedImageName: t.attachments.pastedImage,
     onAdded: () => {
+      if (homeKey) return;
       const key = activeConvRef.current ?? NEW_CHAT_KEY;
       setImageModes((prev) => (prev.has(key) ? withoutKey(prev, key) : prev));
     },
@@ -3121,6 +3125,12 @@ function ChatShell({
 
   // The automatic continuation: after a short pause, once, only for the
   // conversation still on screen and only while nothing else runs there.
+  const projectHome = useProjectHome(projectSpace, projectPage, attach, id => {
+    setView("chat", () => { selectDraft(id); setMessages([]); setInlineError(""); });
+  }, activeConvId, grantId, send, (text, files) => {
+    appendToDraft(activeKey, text);
+    attach.restore(files, undefined, activeKey);
+  });
   const sendRef = useRef(send);
   useEffect(() => {
     sendRef.current = send;
@@ -3719,10 +3729,8 @@ function ChatShell({
           }}
           onBindFolder={projectSpace.bind} folderError={!!workspace.error}
           onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
-          onNewChat={project => void projectSpace.start(project, id => {
-            void refreshConversations();
-            selectConversation(id);
-          })}
+          home={{ ...projectHome, options: <><IntelligencePicker models={models} value={model} onChange={setModel} />
+            <LevelChip permission={permission} /></> }} refresh={refreshConversations}
           onOpenPlugins={() => openPlugins()} onUseSkill={startChatWith}
           onClose={() => setView("chat")}
         />
@@ -3791,6 +3799,8 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
+              <ProjectHeader space={projectSpace} chat={conversations.find(c => c.id === activeConvId)}
+                back={id => { projectSpace.touch(id); setProjectPage(id); setView("projects"); }} />
               {preview && (
                 <button
                   type="button"
@@ -4176,11 +4186,6 @@ function ChatShell({
                       onToggleImage={toggleImageMode}
                     />
                   )}
-                  {projectSpace.project && <button className="btn btn-ghost btn-sm" type="button"
-                    aria-label={projectStrings.project + " · " + projectSpace.project.title}
-                    onClick={() => { projectSpace.touch(projectId ?? undefined); setProjectPage(projectSpace.project?.id); setView("projects"); }}>
-                    {projectSpace.project.title}
-                  </button>}
                   <FolderPicker
                     onAttach={imageMode || editingImage || imageGeneratingActive ? undefined : () => void attach.pick()}
                     workspace={workspace}
@@ -4212,7 +4217,7 @@ function ChatShell({
                       </select>
                     </label>
                   )}
-                  {VOICE_UI && (
+                  {VOICE_UI && !projectId && (
                     <button
                       type="button"
                       className={`icon-btn${recording ? " recording" : ""}`}
