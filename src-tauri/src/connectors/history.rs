@@ -198,11 +198,11 @@ mod tests {
         let mut remote = chat_store::export_messages(&tx, conversation)?;
         remote.reverse();
         expected.reverse();
-        crate::message_uuid::reconcile(&tx, conversation, &remote)?;
+        crate::message_uuid::reconcile(&tx, conversation, &remote, None)?;
         assert_eq!(load(&tx, conversation)?, expected);
 
         remote[0].content = "Edited".into();
-        crate::message_uuid::reconcile(&tx, conversation, &remote)?;
+        crate::message_uuid::reconcile(&tx, conversation, &remote, None)?;
         assert_eq!(load(&tx, conversation)?, expected[1..]);
         Ok(())
     }

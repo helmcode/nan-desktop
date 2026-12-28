@@ -301,6 +301,9 @@ export const en = {
     imageSaved: (path: string) => `Image saved to ${path}`,
     imageSaveFailed: "Could not save the image. Try again.",
     dismissNotice: "Dismiss",
+    deletedElsewhere: "This conversation was deleted on another device.",
+    deletedElsewhereMoved:
+      "This conversation was deleted on another device. Your unsent text is in a new chat.",
     imageSizeLabel: "Image format",
     imageModeOn: "Create image",
     imageModeOff: "Back to messages",

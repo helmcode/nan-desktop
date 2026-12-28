@@ -2055,7 +2055,7 @@ fn an_edit_after_sync_cuts_runs_and_reports_in_transcript_order()
     let mut remote = chat_store::export_messages(conn, id)?;
     remote.rotate_left(2);
     let tx = conn.unchecked_transaction()?;
-    crate::message_uuid::reconcile(&tx, id, &remote)?;
+    crate::message_uuid::reconcile(&tx, id, &remote, None)?;
     tx.commit()?;
     let stop = admit_from(&state, &db, Some(first))?;
     let keep = admit_from(&state, &db, Some(second))?;
@@ -2168,7 +2168,7 @@ fn sync_discarded_results_stay_out_of_the_inbox_and_recovery()
     let mut remote = chat_store::export_messages(conn, id)?;
     remote[0].content = "Revised".into();
     let tx = conn.unchecked_transaction()?;
-    crate::message_uuid::reconcile(&tx, id, &remote)?;
+    crate::message_uuid::reconcile(&tx, id, &remote, None)?;
     tx.commit()?;
     assert!(delivered(&db, run)?);
     assert!(deliver(&state, conn, id, &history(&db)?).is_empty());

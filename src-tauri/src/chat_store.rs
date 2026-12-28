@@ -1437,6 +1437,10 @@ pub fn export_messages(
 /// remote one and no reply of the conversation is in progress, checked
 /// inside the transaction (a change made after the caller looked is kept
 /// and uploaded later).
+///
+/// Returns the local id when the snapshot was written, `None` when nothing
+/// was written (the copy or the turn state changed after the caller looked):
+/// the caller must not count that as a merge.
 #[allow(clippy::too_many_arguments)]
 pub fn write_remote_conversation(
     conn: &Connection,
@@ -1447,10 +1451,17 @@ pub fn write_remote_conversation(
     created_at: &str,
     updated_at: &str,
     messages: &[MessageRecord],
-) -> Result<i64, rusqlite::Error> {
+) -> Result<Option<i64>, rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
-    let id = match local {
+    let (id, uploaded_at) = match local {
         Some((id, seen_updated_at)) => {
+            // The upload watermark of the copy this pull replaces: a local
+            // row created after it never left this device.
+            let uploaded_at: Option<String> = tx.query_row(
+                "SELECT synced_at FROM conversations WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
             let replaced = tx.execute(
                 "UPDATE conversations SET title = ?1, updated_at = ?2, synced_at = ?2
                  WHERE id = ?3 AND updated_at = ?5 AND updated_at < ?2
@@ -1458,9 +1469,9 @@ pub fn write_remote_conversation(
                 rusqlite::params![title, updated_at, id, STATUS_IN_PROGRESS, seen_updated_at],
             )?;
             if replaced == 0 {
-                return Ok(id);
+                return Ok(None);
             }
-            id
+            (id, uploaded_at)
         }
         None => {
             tx.execute(
@@ -1468,12 +1479,12 @@ pub fn write_remote_conversation(
                  VALUES (?1, ?2, ?3, ?4, ?5, ?4)",
                 rusqlite::params![title, profile_id, created_at, updated_at, remote_id],
             )?;
-            tx.last_insert_rowid()
+            (tx.last_insert_rowid(), None)
         }
     };
-    crate::message_uuid::reconcile(&tx, id, messages)?;
+    crate::message_uuid::reconcile(&tx, id, messages, uploaded_at.as_deref())?;
     tx.commit()?;
-    Ok(id)
+    Ok(Some(id))
 }
 
 /// Record a successful upload of the conversation state at `updated_at`.
@@ -2914,6 +2925,14 @@ mod tests {
         conv: i64,
         messages: &[MessageRecord],
     ) -> rusqlite::Result<()> {
+        // The account has these rows: this device uploaded them at their
+        // current version (a pull only replaces a copy that left it), and
+        // the upload stamped the conversation after its messages.
+        touch_conversation(conn, conv)?;
+        conn.execute(
+            "UPDATE conversations SET synced_at = updated_at WHERE id = ?1",
+            [conv],
+        )?;
         write_remote_conversation(
             conn,
             Some((conv, &seen(conn, conv))),
@@ -2941,7 +2960,7 @@ mod tests {
             ("removed", 2, false),
         ] {
             remote[0].content = text.into();
-            crate::message_uuid::reconcile(&tx, conv, &remote)?;
+            crate::message_uuid::reconcile(&tx, conv, &remote, None)?;
             let row = &list_messages(&tx, conv)?[0];
             assert_eq!(
                 (row.id, row.sync_revision, row.synced_document),
@@ -3226,7 +3245,8 @@ mod tests {
             "2026-10-01T00:00:01.000Z",
             &first,
         )
-        .expect("insert");
+        .expect("insert")
+        .expect("written");
         assert_eq!(
             find_by_remote_id(&conn, "rid-1").expect("find"),
             Some((id, "nan".into()))
@@ -3260,7 +3280,7 @@ mod tests {
             &second,
         )
         .expect("replace");
-        assert_eq!(same, id);
+        assert_eq!(same, Some(id));
         let conv = conversation_get(&conn, id).expect("get").expect("exists");
         assert_eq!(conv.title, "New title");
         assert_eq!(conv.updated_at, "2026-10-02T00:00:00.000Z");
@@ -3271,6 +3291,45 @@ mod tests {
             1
         );
         assert_eq!(messages.last().expect("last").sources.len(), 1);
+    }
+
+    #[test]
+    fn write_remote_conversation_reports_when_it_wrote_nothing() {
+        let dir = TempDir::new().expect("temp dir");
+        let conn = open_temp_db(&dir);
+        let conv = insert_conversation(&conn, "nan", "chat").expect("conv");
+        insert_message(&conn, conv, "user", "hola", None).expect("msg");
+        let seen = seen(&conn, conv);
+        // A reply started after the caller read the copy.
+        insert_in_progress_assistant(&conn, conv, Some("m")).expect("stream");
+        let record = vec![MessageRecord {
+            uuid: uuid::Uuid::new_v4(),
+            role: "user".into(),
+            content: "other".into(),
+            model: None,
+            created_at: "2026-10-01T00:00:00.000Z".into(),
+            sources: vec![],
+        }];
+        assert_eq!(
+            write_remote_conversation(
+                &conn,
+                Some((conv, &seen)),
+                "nan",
+                "rid",
+                "t",
+                "2026-10-01T00:00:00.000Z",
+                "2099-01-01T00:00:00.000Z",
+                &record,
+            )
+            .expect("write"),
+            None,
+            "a reply that started wins over the pulled copy"
+        );
+        assert_eq!(
+            list_messages(&conn, conv).expect("list").len(),
+            2,
+            "nothing was replaced"
+        );
     }
 
     #[test]
@@ -3296,7 +3355,8 @@ mod tests {
             "2026-10-01T00:00:01.000Z",
             &first,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .ok_or("written")?;
         let result_row = insert_message(
             &conn,
             id,

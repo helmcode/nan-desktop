@@ -16,10 +16,14 @@ fn same_revision(row: &Row<'_>, message: &MessageRecord) -> rusqlite::Result<boo
         ) == message.content)
 }
 
+/// `uploaded_at` is the conversation's upload watermark before this copy
+/// replaces it (`synced_at`): a local row created after it never left this
+/// device.
 pub(crate) fn reconcile(
     tx: &Transaction<'_>,
     conversation: i64,
     messages: &[MessageRecord],
+    uploaded_at: Option<&str>,
 ) -> rusqlite::Result<()> {
     let incoming: HashMap<_, _> = messages
         .iter()
@@ -34,9 +38,15 @@ pub(crate) fn reconcile(
     let mut gaps: HashMap<usize, Vec<i64>> = HashMap::new();
     let mut gap = 0;
     // A device-local row belongs to the message in front of it: when that
-    // message is gone from the remote copy (an edit dropped the tail), so is
-    // the row.
-    let mut preceded_by_removed = false;
+    // message is gone from the remote copy (an edit dropped the tail), or its
+    // text was revised (the image belonged to the old one), so is the row.
+    // Unless that message never left this device: the file exists nowhere
+    // else, so the row is a conflict and stays.
+    let never_uploaded = |created_at: &str| {
+        uploaded_at.is_none_or(|stamp| normalize_timestamp(created_at) > normalize_timestamp(stamp))
+    };
+    let mut cut = false;
+    let mut cut_never_uploaded = false;
     // A report can arrive several turns after the reply that launched it.
     let parents = crate::subagents::store::run_parents(tx, conversation)?;
     let mut intact_replies = HashMap::new();
@@ -45,7 +55,7 @@ pub(crate) fn reconcile(
     let mut discarded_runs = Vec::new();
     {
         let mut stmt = tx.prepare(
-            "SELECT id, uuid, role, content, created_at, attachments,
+            "SELECT id, uuid, role, content, created_at, attachments, media_path,
                     media_path IS NOT NULL OR role NOT IN ('user', 'assistant') AS local_only
              FROM messages WHERE conversation_id = ?1 ORDER BY COALESCE(sync_position, id)",
         )?;
@@ -53,12 +63,18 @@ pub(crate) fn reconcile(
         while let Some(row) = rows.next()? {
             let id: i64 = row.get("id")?;
             if row.get::<_, bool>("local_only")? {
-                if preceded_by_removed
-                    && row.get::<_, String>("role")? != crate::subagents::RESULT_ROLE
-                {
-                    // Its preceding message was removed on another device:
-                    // an image of a discarded reply must go with it.
-                    removed.push(id);
+                let role = row.get::<_, String>("role")?;
+                if cut && role != crate::subagents::RESULT_ROLE {
+                    let image = row.get::<_, Option<String>>("media_path")?.is_some();
+                    if image && cut_never_uploaded {
+                        // The message in front was never uploaded, so its
+                        // image exists only here: keep it where it was.
+                        gaps.entry(gap).or_default().push(id);
+                    } else {
+                        // Its preceding message was removed on another
+                        // device: an image of a discarded reply goes with it.
+                        removed.push(id);
+                    }
                     continue;
                 }
                 let mut local_gap = gap;
@@ -78,12 +94,15 @@ pub(crate) fn reconcile(
                 }
                 gaps.entry(local_gap).or_default().push(id);
             } else if let Some(&index) = incoming.get(&row.get::<_, String>("uuid")?) {
-                preceded_by_removed = false;
                 let unchanged = same_revision(row, &messages[index])?;
                 if !unchanged {
                     revised.push(id);
                 }
                 let prompt = messages[index].role == "user";
+                // A revised prompt is a new turn: the local rows after it
+                // belonged to the old text. A revised reply keeps its image.
+                cut = prompt && !unchanged;
+                cut_never_uploaded = false;
                 intact_turn = unchanged && (prompt || (intact_turn && gap == index));
                 matched[index] = Some((id, unchanged));
                 gap = index + 1;
@@ -100,7 +119,8 @@ pub(crate) fn reconcile(
             } else {
                 intact_turn = false;
                 keep_untracked_report = false;
-                preceded_by_removed = true;
+                cut = true;
+                cut_never_uploaded = never_uploaded(&row.get::<_, String>("created_at")?);
                 removed.push(id);
             }
         }
@@ -124,6 +144,10 @@ pub(crate) fn reconcile(
     if !discarded_runs.is_empty() {
         crate::subagents::store::mark_delivered(tx, &discarded_runs)?;
     }
+    // The removed rows' images and files exist nowhere else (images never
+    // travel): keep their references, in this same transaction, so the
+    // orphan sweep cannot delete them. Same rule as a local edit.
+    crate::message_edit::keep_media(tx, &removed)?;
     let mut delete = tx.prepare("DELETE FROM messages WHERE id = ?1")?;
     for id in removed {
         delete.execute([id])?;

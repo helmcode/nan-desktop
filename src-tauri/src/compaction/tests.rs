@@ -671,7 +671,8 @@ fn synced_documents_offer_a_device_explanation_without_the_original_id()
         "2026-01-01T00:00:00Z",
         "2026-01-01T00:01:00Z",
         &exported,
-    )?;
+    )?
+    .ok_or("written")?;
     chat_store::insert_user_message(&conn, conv, "Summarize the report", &[])?;
     let stored = rows(&conn, conv);
     assert!(stored[0].attachments.is_empty());
@@ -804,7 +805,8 @@ fn only_user_file_placeholders_offer_synced_documents() -> rusqlite::Result<()> 
         "2026-01-01T00:00:00Z",
         "2026-01-01T00:01:00Z",
         &exported,
-    )?;
+    )?
+    .expect("written");
     let stored = rows(&conn, imported);
     assert!(!read_attachment::offered(&stored));
     assert_eq!(

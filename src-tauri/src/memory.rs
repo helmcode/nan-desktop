@@ -85,6 +85,16 @@ const MAX_CURSOR_LEN: usize = 512;
 const MAX_BATCH_BYTES: usize = 1_900_000;
 /// Conversations per PUT (an account holds at most 200).
 const MAX_BATCH_CONVERSATIONS: usize = 200;
+/// Event: a conversation the account deleted went from this device too. The
+/// payload is [`DeletedConversation`]; the renderer moves whatever was never
+/// sent to a new chat before forgetting it.
+pub const DELETED_EVENT: &str = "memory://deleted";
+
+/// Payload of [`DELETED_EVENT`] (local conversation id).
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct DeletedConversation {
+    pub conversation_id: i64,
+}
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -584,7 +594,7 @@ pub fn merge_page(
         if let Some((id, _)) = local_id {
             reuse_prefix(conn, id, &record.generated, &mut messages)?;
         }
-        chat_store::write_remote_conversation(
+        if chat_store::write_remote_conversation(
             conn,
             local_id,
             profile_id,
@@ -593,7 +603,14 @@ pub fn merge_page(
             &created_at,
             &updated_at,
             &messages,
-        )?;
+        )?
+        .is_none()
+        {
+            // Nothing was written (the copy or a turn changed after the
+            // check above): the pull must not move past it.
+            deferred.push(record.id.clone());
+            continue;
+        }
         changed = true;
     }
     Ok(MergeOutcome { changed, deferred })
@@ -712,9 +729,10 @@ impl MemoryBackend for RemoteMemory {
         if cursor.is_some() && status == 400 {
             return Err(MemoryError::BadCursor);
         }
-        // The read rate limit: this cycle ends and the account stays
-        // available (the same pages are read on the next one).
-        if status == 429 {
+        // The read rate limit, or a busy server that says when to retry:
+        // this cycle ends and the account stays available (the same pages
+        // are read on the next one).
+        if retry_later(status, response.headers()) {
             return Err(MemoryError::Throttled);
         }
         read_list_page(profile_id, response).await
@@ -929,8 +947,13 @@ async fn sync_locked<R: MemoryBackend>(
     let mut seen: HashSet<String> = cursor.iter().cloned().collect();
     let mut restarted = false;
     let mut pages = 0;
+    // A one-time download (Local) has to read everything: a conversation a
+    // streaming reply kept out, or the page cap, leaves it incomplete.
+    let mut deferred_any = false;
+    let mut at_page_cap = false;
     loop {
         if pages >= MAX_PAGES {
+            at_page_cap = true;
             break;
         }
         let sent = cursor.clone();
@@ -960,21 +983,29 @@ async fn sync_locked<R: MemoryBackend>(
         let next = page.next_cursor.filter(|c| c.len() <= MAX_CURSOR_LEN);
         drop(page.records);
         // A conversation a streaming reply kept out of this page must stay
-        // behind the boundary: stop here and retry it next time.
-        if !outcome.deferred.is_empty() {
+        // behind the boundary: the account pull stops here and retries it
+        // next time. A one-time download keeps reading (it stores no
+        // boundary) but cannot be called complete.
+        deferred_any |= !outcome.deferred.is_empty();
+        if !outcome.deferred.is_empty() && pulls_tombstones(mode) {
             break;
         }
         let Some(next) = next else { break };
         if !seen.insert(next.clone()) {
             break; // a repeated or cycling boundary: never loop on it
         }
-        local.set_cursor(profile_id, &next)?;
+        if pulls_tombstones(mode) {
+            local.set_cursor(profile_id, &next)?;
+        }
         cursor = Some(next);
         if !page.has_more {
             break;
         }
     }
     if !pulls_tombstones(mode) {
+        if deferred_any || at_page_cap {
+            return Err(MemoryError::Incomplete);
+        }
         return Ok(());
     }
 
@@ -1007,6 +1038,16 @@ async fn sync_locked<R: MemoryBackend>(
         }
         match remote.upsert(profile_id, &batch.records, gate).await {
             Ok(deleted) => {
+                // Only an id this batch carried can be refused: anything
+                // else is no acknowledgement, so nothing is deleted here and
+                // the batch waits for the next cycle.
+                if deleted
+                    .iter()
+                    .any(|id| !batch.records.iter().any(|record| &record.id == id))
+                {
+                    outcome = Err(MemoryError::Incomplete);
+                    break;
+                }
                 remove_local(profile_id, local, &deleted, changed, cleanup)?;
                 local.mark_synced(&batch.ids, &batch.records)?;
             }
@@ -1289,13 +1330,24 @@ async fn run_sync(
 ) -> Result<bool, String> {
     // A conversation another device deleted is cleaned exactly like a user
     // deletion: its running reply and children stop and "allow in this chat"
-    // ends with it.
+    // ends with it. The renderer is told which id went (it moves what was
+    // never sent to a new chat before forgetting the conversation), so it
+    // never has to guess from the list: another reply can refresh that list
+    // during the same sync.
     let cleanup = |id: i64| {
+        use tauri::Emitter;
         use tauri::Manager;
         let _ = crate::subagents::wake::stop_turn(app, id);
         app.state::<crate::tools::ToolsState>()
             .permissions
             .forget_conversation(id);
+        let _ = app.emit_to(
+            "main",
+            DELETED_EVENT,
+            DeletedConversation {
+                conversation_id: id,
+            },
+        );
     };
     run_sync_with_settings(
         state,
@@ -2323,8 +2375,8 @@ mod tests {
     // ---- HTTP wire contract (std TcpListener mock) ----------------------------
 
     /// Serve `responses` (status, body) in order; return the raw requests.
-    fn mock_server(
-        responses: Vec<(u16, &'static str)>,
+    fn mock_server<T: Into<String>>(
+        responses: Vec<(u16, T)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         mock_server_with_headers(
             responses
@@ -2334,13 +2386,20 @@ mod tests {
         )
     }
 
+    /// Extra response headers of one scripted reply.
+    type MockHeaders = &'static [(&'static str, &'static str)];
+
     /// One scripted reply: status, extra headers, body.
-    type MockReply = (u16, &'static [(&'static str, &'static str)], &'static str);
+    type MockReply = (u16, MockHeaders, String);
 
     /// Same, with extra response headers per reply.
-    fn mock_server_with_headers(
-        responses: Vec<MockReply>,
+    fn mock_server_with_headers<T: Into<String>>(
+        responses: Vec<(u16, MockHeaders, T)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let responses: Vec<MockReply> = responses
+            .into_iter()
+            .map(|(status, extra, body)| (status, extra, body.into()))
+            .collect();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         let handle = std::thread::spawn(move || {
@@ -2469,7 +2528,8 @@ mod tests {
     }
 
     /// A conversation already uploaded once (`synced_at` set), with its
-    /// remote id chosen by the test.
+    /// remote id chosen by the test. Its message carries the watermark as
+    /// `created_at`, like a turn that was part of that upload.
     fn synced_chat(
         conn: &rusqlite::Connection,
         profile: &str,
@@ -2479,12 +2539,22 @@ mod tests {
         let id = chat_store::insert_conversation(conn, profile, title).expect("conv");
         chat_store::insert_message(conn, id, "user", "hi", None).expect("msg");
         conn.execute(
+            "UPDATE messages SET created_at = '2026-10-01T00:00:00.000Z' WHERE conversation_id = ?1",
+            [id],
+        )
+        .expect("message stamp");
+        conn.execute(
             "UPDATE conversations SET remote_id = ?1, updated_at = '2026-10-01T00:00:00.000Z',
                  synced_at = '2026-10-01T00:00:00.000Z' WHERE id = ?2",
             rusqlite::params![remote_id, id],
         )
         .expect("mark synced");
         id
+    }
+
+    /// A file path as the chat store keeps it.
+    fn path(file: &std::path::Path) -> Result<&str, String> {
+        file.to_str().ok_or_else(|| "path".to_string())
     }
 
     fn pending(dir: &TempDir, profile: &str) -> Result<usize, String> {
@@ -3240,14 +3310,18 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_elsewhere_drops_the_images_of_removed_replies() -> SyncTest {
+    fn an_edit_elsewhere_drops_the_local_rows_after_an_edited_prompt_and_keeps_their_files()
+    -> SyncTest {
+        // Device B knows: prompt, an image of it, a reply, an image of the
+        // reply. Device A edited the prompt, which replaces the turn and
+        // drops the tail. The image rows follow the turn they belonged to,
+        // but their files exist nowhere else: the orphan sweep must keep
+        // them.
         const USER: &str = "abc10000-1234-4abc-8123-123456789012";
-        const REPLY: &str = "abc20000-1234-4abc-8123-123456789012";
         let dir = TempDir::new()?;
         let db = conn(&dir);
         let conv = synced_chat(&db, "nan", "edited", "chat");
-        // The order device B knows: prompt, an image of it, a reply, an image
-        // of the reply.
+        let images = crate::images::images_dir(dir.path());
         let prompt: i64 = db.query_row(
             "SELECT id FROM messages WHERE conversation_id = ?1 ORDER BY id LIMIT 1",
             [conv],
@@ -3257,18 +3331,20 @@ mod tests {
             "UPDATE messages SET uuid = ?1 WHERE id = ?2",
             rusqlite::params![USER, prompt],
         )?;
-        let kept = chat_store::insert_image_message(&db, conv, "kept", "m", "/img/kept.png")?;
-        let reply = chat_store::insert_message(&db, conv, "assistant", "reply", None)?;
+        let kept = crate::images::save_image(&images, b"one").map_err(|e| format!("{e:?}"))?;
+        chat_store::insert_image_message(&db, conv, "of the prompt", "m", path(&kept)?)?;
+        let reply = chat_store::insert_message(&db, conv, "assistant", "reply", Some("m"))?;
         db.execute(
-            "UPDATE messages SET uuid = ?1 WHERE id = ?2",
-            rusqlite::params![REPLY, reply],
+            "UPDATE messages SET created_at = '2026-10-01T00:00:00.000Z' WHERE id = ?1",
+            [reply],
         )?;
-        let dropped = chat_store::insert_image_message(&db, conv, "dropped", "m", "/img/x.png")?;
+        let dropped = crate::images::save_image(&images, b"two").map_err(|e| format!("{e:?}"))?;
+        chat_store::insert_image_message(&db, conv, "of the reply", "m", path(&dropped)?)?;
 
-        // Device A edited the prompt: the newer copy has only that message.
+        // Device A edited the prompt: the newer copy has only that turn.
         let (base, server) = mock_server(vec![(
             200,
-            r#"{"conversations":[{"id":"edited","title":"chat","updated_at":"2026-10-02T00:00:00Z","messages":[{"uuid":"abc10000-1234-4abc-8123-123456789012","role":"user","content":"edited"}]}]}"#,
+            r#"{"conversations":[{"id":"edited","title":"chat","updated_at":"2026-10-02T00:00:00Z","messages":[{"uuid":"abc10000-1234-4abc-8123-123456789012","role":"user","content":"edited","created_at":"2026-10-01T00:00:00.000Z"}]}]}"#,
         )]);
         pull_at(&base, &dir, "nan").map_err(memory_error)?;
         server.join().expect("server");
@@ -3279,11 +3355,280 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [prompt, kept],
-            "the image of the surviving prompt stays; the reply and its image go"
+            [prompt],
+            "the images follow the turn they belonged to"
         );
-        assert!(!rows.contains(&dropped));
         assert_eq!(chat_store::export_messages(&db, conv)?[0].content, "edited");
+        assert_eq!(
+            crate::images::sweep_orphan_images(
+                dir.path(),
+                std::time::Duration::ZERO,
+                std::time::SystemTime::now()
+            ),
+            0,
+            "the removed rows still reference their files"
+        );
+        assert!(kept.exists(), "{} was deleted", kept.display());
+        assert!(dropped.exists(), "{} was deleted", dropped.display());
+        Ok(())
+    }
+
+    #[test]
+    fn a_turn_never_uploaded_keeps_the_image_it_anchored() -> SyncTest {
+        // Device B, offline: a new turn and an image of it. Device A wrote
+        // later in the same conversation, so the account's newer copy wins
+        // and does not have B's turn. The image exists only here: it is a
+        // conflict, not an edit made elsewhere, so it stays.
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let conv = synced_chat(&db, "nan", "conflict", "chat");
+        let uploaded: String = db.query_row(
+            "SELECT uuid FROM messages WHERE conversation_id = ?1 ORDER BY id LIMIT 1",
+            [conv],
+            |row| row.get(0),
+        )?;
+        chat_store::insert_message(&db, conv, "user", "mine", None)?;
+        chat_store::touch_conversation(&db, conv)?;
+        let image_file = crate::images::save_image(&crate::images::images_dir(dir.path()), b"mine")
+            .map_err(|e| format!("{e:?}"))?;
+        let image = chat_store::insert_image_message(&db, conv, "mine", "m", path(&image_file)?)?;
+
+        // Device A's copy: the uploaded turn plus A's own newer one.
+        let body = format!(
+            r#"{{"conversations":[{{"id":"conflict","title":"chat","updated_at":"2099-01-01T00:00:00Z","messages":[
+                {{"uuid":"{uploaded}","role":"user","content":"hi","created_at":"2026-10-01T00:00:00.000Z"}},
+                {{"uuid":"abc30000-1234-4abc-8123-123456789012","role":"assistant","content":"A","created_at":"2099-01-01T00:00:00Z"}}]}}]}}"#
+        );
+        let (base, server) = mock_server(vec![(200, body)]);
+        pull_at(&base, &dir, "nan").map_err(memory_error)?;
+        server.join().expect("server");
+
+        let rows = chat_store::list_messages(&db, conv)?;
+        assert!(
+            rows.iter().any(|row| row.id == image),
+            "the image kept on this device must survive"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.content == "mine" && row.media_path.is_none()),
+            "the account's copy wins for the portable turn"
+        );
+        assert_eq!(
+            crate::images::sweep_orphan_images(
+                dir.path(),
+                std::time::Duration::ZERO,
+                std::time::SystemTime::now()
+            ),
+            0
+        );
+        assert!(image_file.exists(), "{} was deleted", image_file.display());
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_that_wrote_nothing_is_not_a_merge_and_holds_the_boundary() -> SyncTest {
+        // The same id twice in one page: the second write finds a copy that
+        // changed after the page was read. Nothing is written, and that is
+        // not a merge: the pull must not move its cursor past it.
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        synced_chat(&db, "nan", "twice", "chat");
+        let (base, server) = mock_server(vec![(
+            200,
+            r#"{"conversations":[
+                {"id":"twice","title":"one","updated_at":"2026-10-02T00:00:00Z"},
+                {"id":"twice","title":"two","updated_at":"2026-10-03T00:00:00Z"}],
+                "next_cursor":"c2","has_more":true}"#,
+        )]);
+        assert!(pull_at(&base, &dir, "nan").map_err(memory_error)?);
+        server.join().expect("server");
+        assert_eq!(
+            cursor_of(&dir, "nan"),
+            None,
+            "the boundary stays before the unwritten record"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_local_download_keeps_reading_pages_past_a_streaming_reply_and_stays_pending() -> SyncTest {
+        use std::collections::VecDeque;
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let id = synced_chat(&db, "nan", "current", "chat");
+        chat_store::insert_in_progress_assistant(&db, id, Some("m"))?;
+        let remote = FakeRemote {
+            pages: Arc::new(Mutex::new(VecDeque::from(vec![
+                RemotePage {
+                    records: vec![record(
+                        "current",
+                        "chat",
+                        "2026-10-02T00:00:00Z",
+                        vec![message("user", "newer")],
+                    )],
+                    next_cursor: Some("c2".into()),
+                    has_more: true,
+                    ..RemotePage::default()
+                },
+                RemotePage {
+                    records: vec![record(
+                        "later",
+                        "later",
+                        "2026-10-03T00:00:00Z",
+                        vec![message("user", "later")],
+                    )],
+                    ..RemotePage::default()
+                },
+            ]))),
+            ..FakeRemote::default()
+        };
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            Some(MemoryMode::Local),
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        assert!(
+            chat_store::find_by_remote_id(&conn(&dir), "later")?.is_some(),
+            "the download kept reading after the skipped conversation"
+        );
+        assert_eq!(
+            cursor_of(&dir, "nan"),
+            None,
+            "a local download keeps no boundary"
+        );
+        assert!(
+            load_settings(dir.path())?.needs_migration("nan"),
+            "a deferred conversation keeps the download pending"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_local_download_stopped_at_the_page_cap_stays_pending() -> SyncTest {
+        use std::collections::VecDeque;
+        let dir = TempDir::new()?;
+        let pages: Vec<RemotePage> = (0..MAX_PAGES)
+            .map(|page| RemotePage {
+                next_cursor: Some(format!("c{page}")),
+                has_more: true,
+                ..RemotePage::default()
+            })
+            .collect();
+        let remote = FakeRemote {
+            pages: Arc::new(Mutex::new(VecDeque::from(pages))),
+            ..FakeRemote::default()
+        };
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            Some(MemoryMode::Local),
+            || Ok(dir.path().to_path_buf()),
+            |_, _| Ok(remote.clone()),
+        ))?;
+        assert!(
+            load_settings(dir.path())?.needs_migration("nan"),
+            "there may be more to download"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_read_pauses_the_cycle_without_disabling_the_profile() -> SyncTest {
+        let dir = TempDir::new()?;
+        chat_with_text(&dir, "nan", "upload", 10);
+        let (base, server) = mock_server_with_headers(vec![(503, &[("retry-after", "120")], "")]);
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| RemoteMemory::new(&base, "session-jwt".into(), "this-device".into()),
+        ))?;
+        assert!(
+            !state.is_unavailable("nan"),
+            "503 + Retry-After is a pause, not an outage"
+        );
+        assert_eq!(pending(&dir, "nan")?, 1, "the upload waits for next time");
+        server.join().expect("server");
+
+        // Without the header the account is unusable for this session.
+        let dir = TempDir::new()?;
+        chat_with_text(&dir, "nan", "upload", 10);
+        let (base, server) = mock_server(vec![(503, "")]);
+        let state = MemoryState::default();
+        tauri::async_runtime::block_on(run_sync_in(
+            &state,
+            "nan",
+            None,
+            || Ok(dir.path().to_path_buf()),
+            |_, _| RemoteMemory::new(&base, "session-jwt".into(), "this-device".into()),
+        ))?;
+        assert!(state.is_unavailable("nan"));
+        server.join().expect("server");
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_id_outside_the_batch_deletes_nothing() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        synced_chat(&db, "nan", "sent", "sent");
+        synced_chat(&db, "nan", "other", "other");
+        // Only "sent" changed: it is the whole batch.
+        db.execute(
+            "UPDATE conversations SET updated_at = '2099-01-01T00:00:00.000Z' WHERE remote_id = 'sent'",
+            [],
+        )?;
+        let remote = FakeRemote {
+            put_reply: Some(r#"{"accepted":0,"skipped":1,"evicted":0,"deleted":["other"]}"#),
+            ..FakeRemote::default()
+        };
+        let cleanup = Mutex::new(Vec::new());
+        assert!(
+            sync_recorded("nan", &dir, &remote, &cleanup).is_err(),
+            "an id that was not sent is an incomplete cycle"
+        );
+        assert!(
+            chat_store::find_by_remote_id(&db, "other")?.is_some(),
+            "a refused id outside the batch never deletes a conversation"
+        );
+        assert!(
+            cleanup.lock().map_err(|_| "cleanup")?.is_empty(),
+            "nothing is cleaned up"
+        );
+        assert_eq!(pending(&dir, "nan")?, 1, "the batch stays pending");
+        Ok(())
+    }
+
+    #[test]
+    fn a_conversation_deleted_while_it_replies_goes_when_the_reply_ends() -> SyncTest {
+        let dir = TempDir::new()?;
+        let db = conn(&dir);
+        let id = synced_chat(&db, "nan", "gone", "gone");
+        chat_store::insert_in_progress_assistant(&db, id, Some("m"))?;
+        let tombstone = Arc::new(Mutex::new(vec!["gone".to_string()]));
+        let remote = FakeRemote {
+            tombstones: tombstone,
+            ..FakeRemote::default()
+        };
+        let cleanup = Mutex::new(Vec::new());
+        sync_recorded("nan", &dir, &remote, &cleanup)?;
+        assert!(
+            chat_store::find_by_remote_id(&db, "gone")?.is_some(),
+            "a reply still being written is never removed"
+        );
+        assert!(cleanup.lock().map_err(|_| "cleanup")?.is_empty());
+
+        chat_store::finalize_in_progress(&db, id, "completed")?;
+        sync_recorded("nan", &dir, &remote, &cleanup)?;
+        assert!(chat_store::find_by_remote_id(&db, "gone")?.is_none());
+        assert_eq!(*cleanup.lock().map_err(|_| "cleanup")?, [id]);
         Ok(())
     }
 

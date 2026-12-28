@@ -301,6 +301,9 @@ export const es: Strings = {
     imageSaved: (path: string) => `Imagen guardada en ${path}`,
     imageSaveFailed: "No se ha podido guardar la imagen. Vuelve a intentarlo.",
     dismissNotice: "Cerrar",
+    deletedElsewhere: "Esta conversación se borró en otro dispositivo.",
+    deletedElsewhereMoved:
+      "Esta conversación se borró en otro dispositivo. Tu texto sin enviar está en un chat nuevo.",
     imageSizeLabel: "Formato de la imagen",
     imageModeOn: "Crear imagen",
     imageModeOff: "Volver a los mensajes",

@@ -22,26 +22,32 @@ sees none of it; signing out keeps it for when you sign back in.
   there; it never leaves the Rust core.
 - Sync is **incremental**: the account listing is read page by page (100
   conversations at a time, following the server's `next_cursor`), and the
-  last boundary that merged completely is kept next to the conversations
-  themselves, inside `chat.db`, so later syncs ask only for what changed.
-  That boundary never moves past a conversation that was skipped because a
-  reply was still being written, and it dies with the database: a deleted
-  or replaced `chat.db` is read from the beginning again. The merge is
-  idempotent and the newest copy of each conversation wins.
-- **Deletions reach every device.** Deleting a conversation removes it from
-  the account and leaves a tombstone there; your other devices remove their
-  copy on their next sync, also when it is the chat open on screen (the
-  account's answer never revives a deleted conversation, whatever its
-  timestamp). Uploads also say they understand these tombstones, so a
-  conversation deleted on any device is never stored back. A deletion goes
-  out even while an upload is failing. A conversation that was never
-  uploaded, one of another account, or one with a reply still being written
-  is never removed that way. The 200-conversation cap evicts old
-  conversations: an eviction is not a deletion, and nothing is removed here
-  because a conversation is missing from a listing. The account keeps at
-  most 2000 deletion records per user (the oldest are dropped) and they
-  disappear with your account; they hold only the conversation id and
-  timestamps, never a title or content.
+  position reached is kept next to the conversations themselves, inside
+  `chat.db`, so later syncs ask only for what changed. That position never
+  moves past a conversation left for next time (a reply was still being
+  written, or a page could not be written), and it is forgotten with the
+  database: a deleted or replaced `chat.db` is read from the beginning
+  again. The merge is idempotent and the newest copy of a conversation
+  wins.
+- **Deleting a conversation deletes it everywhere.** If you delete it on one
+  device, your other devices delete their copy on their next sync, also if
+  it is the chat open on screen: the account never brings a deleted
+  conversation back, whatever its timestamp. Uploads say they understand
+  deletions, so a conversation deleted on any device is never stored back,
+  and a deletion goes out even while an upload is failing. What was never
+  sent is lost with it: text typed and not sent, messages still waiting to
+  be sent, attached files, and images that existed only on the other
+  devices (images are never uploaded). On the device where you are typing,
+  that unsent text and those files move to a new chat instead of being
+  thrown away, and a notice says so. A conversation with a reply still
+  being written is deleted when that reply ends, not in the middle of it.
+  A conversation that was never uploaded, or one of another account, is
+  never deleted this way. The 200-conversation limit removes the oldest
+  conversations from the account: that is not a deletion, and nothing is
+  deleted here because a conversation is missing from a listing. The
+  account keeps at most 2000 deletion records per user (the oldest are
+  dropped) and they disappear with your account; they hold only the
+  conversation id and timestamps, never a title or content.
 - **Multi-device by design**: same account, same conversations on every
   machine you sign in from.
 - **Abuse limits**: 2 MiB per message, 50 MiB per user, 200 conversations
@@ -62,6 +68,9 @@ sees none of it; signing out keeps it for when you sign back in.
   change (local → cloud uploads, cloud → local downloads), safe to
   interrupt.
 - You can switch back at any time without duplicates.
+- Going back to cloud sync takes the account as it is: a conversation
+  deleted there meanwhile is deleted here too, even if this device worked
+  on it for months while local-only.
 
 ## Silent degradation
 

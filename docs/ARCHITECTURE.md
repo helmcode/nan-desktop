@@ -239,8 +239,17 @@ It orders text rows by their position in the snapshot. A local image (or
 any other device-local row) belongs to the message in front of it: it
 stays, in its position, while that message survives the pull, and it goes
 with it when the other device removed that message (an edit dropping the
-tail takes the images of the dropped replies; their files follow the
-kept-media rules). A local
+tail takes the images of the dropped replies), or when the other device
+revised a user message in front of it (the image belonged to the old
+turn). Images are never uploaded, so a removed row's files exist only
+here: every removed row's `media_path` and `artifacts` go to
+`message_edit_kept_media` in the same transaction, before the delete,
+reusing the function a local edit uses, so `sweep_orphan_images` cannot
+delete them. The exception is a conflict: an image whose message in front
+was never uploaded from this device (it was created after the
+conversation's upload watermark, `conversations.synced_at`, which is read
+before the pull replaces the copy) is kept where it is, because the
+account's newer copy did not drop that turn, it never had it. A local
 child report survives when its originating prompt and replies through
 the parent reply still match in order, even if the report arrived later.
 NaN requires a nonzero, unique `uuid` per message. Enterprise may omit
@@ -254,6 +263,21 @@ Changing a message revision increments its local `sync_revision`.
 A draft captures that value when opened. The edit transaction checks
 it before removing any rows. Attachment updates reserve the SQLite write
 before reading the attachment list so they cannot restore a removed file.
+
+A deletion reported by the account is not a local deletion. The core
+deletes the rows, cleans up as a user deletion does (a running turn stops,
+"allow in this chat" ends) and emits `memory://deleted` with the local id
+(`memory::DELETED_EVENT`). The renderer never infers a deletion from the
+conversation list (another reply can refresh that list during the same
+sync): it acts on those events only, after the turn writing in that
+conversation ends. It keeps what was never sent: the draft's text and
+files keep their key with no conversation, and queued messages (with their
+files) are appended to it, so they show under Recents as an unsaved chat
+and are never sent by themselves. A notice with `role="status"` says so.
+Focus returns to the composer only when the deleted conversation was open.
+`write_remote_conversation` returns `None` when it wrote nothing (a reply
+started after the caller read the copy): that conversation is `deferred`
+and the pull position does not move past it.
 
 The desktop limits encoded history responses to 64 MiB for NaN and
 512 MiB for Enterprise. It checks the declared length and each chunk

@@ -74,6 +74,9 @@ export interface ComposerAttachments {
   /// Put files back (Edit on a queued message), capped at MAX_ATTACHMENTS:
   /// the extra ones are discarded with the "too many" notice.
   append: (items: readonly PendingAttachment[]) => void;
+  /// Same, on an explicit draft (a deleted chat's queued files moving to a
+  /// new unsaved chat).
+  appendTo: (items: readonly PendingAttachment[], key: string) => void;
   /// Discard every pending file of a conversation (it was deleted).
   discardFor: (draftKey: string) => void;
   dismissProblem: () => void;
@@ -300,16 +303,20 @@ export function useComposerAttachments({
     return true;
   }, []);
 
-  const append = useCallback((more: readonly PendingAttachment[]) => {
+  const appendTo = useCallback((more: readonly PendingAttachment[], key: string) => {
     if (more.length === 0) return;
-    const tray = current();
+    const tray = traysRef.current.get(key) ?? [];
     const room = Math.max(MAX_ATTACHMENTS - tray.length, 0);
     const kept = more.slice(0, room);
     const extra = more.slice(room);
     for (const file of extra) void discardAttachment(file.id).catch(() => {});
-    if (extra.length > 0) setProblem({ reason: "too_many", name: extra[0].name });
-    commit(withTray(keyRef.current, [...tray, ...kept]));
+    if (extra.length > 0) setProblem({ reason: "too_many", name: extra[0].name }, key);
+    commit(withTray(key, [...tray, ...kept]));
   }, []);
+
+  const append = useCallback((more: readonly PendingAttachment[]) => {
+    appendTo(more, keyRef.current);
+  }, [appendTo]);
 
   const takeAll = useCallback((): PendingAttachment[] => {
     const taken = current();
@@ -366,6 +373,7 @@ export function useComposerAttachments({
     takeImages,
     restore,
     append,
+    appendTo,
     discardFor,
     dismissProblem: useCallback(() => setProblem(null), []),
   };
