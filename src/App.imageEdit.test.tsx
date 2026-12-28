@@ -1621,4 +1621,43 @@ describe("a deletion from another device while the image edit is open (review ro
     expect(chip("beach.jpg")).toHaveLength(1);
     expect(invokedWith("attachment_discard")).toEqual([]);
   });
+
+  it("never moves an image that belonged to an earlier edit of another chat", async () => {
+    resetTauri(
+      handlers({
+        ...handlersWithAttach,
+        conversation_list: () => [
+          { id: 7, title: "Fox", updated_at: "", last_message: null },
+          { id: 8, title: "Owl", updated_at: "", last_message: null },
+        ],
+      }),
+    );
+    renderApp();
+    await attachBeach();
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(2));
+    // The attached image becomes the base and the finished edit replaces it.
+    fireEvent.click(within(tray()).getByRole("button", { name: "Use beach.jpg as the base" }));
+    await typeAndApply("make it snowy");
+    await waitFor(() => expect(invokedWith("edit_images")).toHaveLength(1));
+    rows = [...rows, row(3, "assistant", "done", { media_path: "/data/images/e1.png", parent_message_id: 2 })];
+    await act(async () => {
+      emit("images://done", { conversation_id: 7, media_path: "/data/images/e1.png" });
+    });
+    await waitFor(() => expect(trayNames().join()).not.toContain("beach.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Owl" }));
+    });
+    await editFromChat();
+    await waitFor(() => expect(trayNames()).toHaveLength(1));
+
+    await deleted([{ id: 8, title: "Owl" }]);
+
+    // Nothing was unsent there: no file appears and the notice claims none.
+    expect(await screen.findByText("This conversation was deleted on another device.")).toBeTruthy();
+    expect(queryPanel()).toBeNull();
+    expect(chip("beach.jpg")).toHaveLength(0);
+  });
 });
