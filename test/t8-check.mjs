@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const cargoDir = join(repoRoot, "src-tauri");
+const SUITE_LIMIT_MS = 12 * 60_000;
 
 const ALLOWED_EVENTS = new Set([
   "propose",
@@ -173,11 +174,19 @@ const env = {
 };
 
 console.log("t8-check: running cargo test (all suites) …");
+// A pass takes ten minutes on the slowest runner. A test that never ends has to
+// be named here: the job's own limit would cut this script with nothing shown.
 const cargo = spawnSync(cargoPath, ["test"], {
   cwd: cargoDir,
   env,
   encoding: "utf8",
+  timeout: SUITE_LIMIT_MS,
 });
+if (cargo.error?.code === "ETIMEDOUT") {
+  console.error(cargo.stdout);
+  console.error(cargo.stderr);
+  fail(`cargo test did not finish in ${SUITE_LIMIT_MS / 60_000} minutes; the output above names the tests that did`);
+}
 if (cargo.error) {
   fail(`cannot run cargo (${cargoPath}): ${cargo.error.message}`);
 }
