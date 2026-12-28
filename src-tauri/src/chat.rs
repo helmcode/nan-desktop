@@ -1074,6 +1074,7 @@ pub fn chat_send(
     grant_ids: Option<Vec<String>>,
     skill_id: Option<String>,
     project_scope: Option<skills::scope::Scope>,
+    project_instructions: Option<String>,
     continuation: Option<bool>,
     attachments: Option<Vec<crate::attachments::AttachmentInput>>,
     artifacts: Option<String>,
@@ -1261,7 +1262,12 @@ pub fn chat_send(
     // generation so a superseded task is aborted instead of orphaned.
     let superseding = has_active_stream(&state, conversation_id);
     let generation = reserve_stream(&state, conversation_id)?;
-    crate::subagents::user_sent(&app, conversation_id, project_scope.clone());
+    crate::subagents::user_sent(
+        &app,
+        conversation_id,
+        project_scope.clone(),
+        project_instructions.clone(),
+    );
     if superseding {
         // The replaced turn ends like a Stop: its reply keeps what arrived
         // and records `user_stop` (its task reports the same from Drop), and
@@ -1279,6 +1285,7 @@ pub fn chat_send(
         model,
         skill,
         project_scope,
+        project_instructions,
         generation,
         // The renderer's reading of `/api/auth/me` (artifacts on for this
         // account): only a UX gate for offering `share_artifact`. The
@@ -1358,6 +1365,7 @@ pub(crate) async fn run_chat_stream(
     model: String,
     skill: Option<skills::ActiveSkill>,
     project_scope: Option<skills::scope::Scope>,
+    project_instructions: Option<String>,
     generation: u64,
     share_offer: tools::share_artifact::ShareOffer,
     video_note: Option<crate::video::context::Note>,
@@ -1460,6 +1468,8 @@ pub(crate) async fn run_chat_stream(
     let browser_backend = crate::tools::browser_backend(&app);
     // The catalog and the skill blocks are built once: every request of the
     // reply sends the same bytes.
+    let project_prompt =
+        crate::projects::instructions(project_scope.is_some(), project_instructions);
     let reply_skills = std::sync::Arc::new(plugins.skills(
         &dir,
         &conn,
@@ -1489,6 +1499,7 @@ pub(crate) async fn run_chat_stream(
         browser_backend,
         shares: tools::share_artifact::ShareTurn::new(workspace.is_some()),
         workspace,
+        project_prompt,
         reply_skills,
         connector_tools: std::sync::Arc::new(connector_tools),
         share_offer,
@@ -1551,6 +1562,7 @@ struct TurnHost {
     browser_title: String,
     browser_backend: BrowserBackendKind,
     workspace: Option<tools::Workspace>,
+    project_prompt: Option<String>,
     reply_skills: std::sync::Arc<skills::session::ReplySkills>,
     connector_tools: std::sync::Arc<crate::connectors::chat::ChatTools>,
     writes: tools::Writes,
@@ -1627,7 +1639,10 @@ impl TurnHost {
     fn compose(&self, history: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
         let mut messages = self.connector_tools.with_guidance(with_browser_guidance(
             with_share_guidance(
-                compose_messages(self.workspace.as_ref(), Some(&self.reply_skills), history),
+                append_system(
+                    compose_messages(self.workspace.as_ref(), Some(&self.reply_skills), history),
+                    self.project_prompt.as_deref(),
+                ),
                 self.share_offer,
             ),
             self.browser_backend,
@@ -4005,5 +4020,30 @@ mod tests {
     fn default_model_is_the_headliner() {
         assert_eq!(DEFAULT_MODEL, "deepseek-v4-flash");
         assert_eq!(crate::models::embedded().headliner, DEFAULT_MODEL);
+    }
+}
+
+#[cfg(test)]
+mod project_prompt_tests {
+    use super::*;
+    #[test]
+    fn only_the_current_project_changes_the_system_message() {
+        let history = vec![serde_json::json!({"role":"user","content":"Hello"})];
+        for value in ["Use Spanish", "Use English", "  "] {
+            for active in [true, false] {
+                let prompt = crate::projects::instructions(active, Some(value.to_string()));
+                let messages = append_system(
+                    compose_messages(None, None, history.clone()),
+                    prompt.as_deref(),
+                );
+                assert_eq!(messages[1], history[0]);
+                let content = messages[0]["content"].as_str().unwrap_or_default();
+                if active && !value.trim().is_empty() {
+                    assert_eq!(content.matches(value).count(), 1);
+                } else {
+                    assert_eq!(content, system_prompt(None));
+                }
+            }
+        }
     }
 }

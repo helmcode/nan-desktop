@@ -2573,6 +2573,7 @@ function ChatShell({
         content: text,
         grantIds,
         ...(skillId ? { skillId } : {}),
+        ...(projectSpace.project?.instructions ? { projectInstructions: projectSpace.project.instructions } : {}),
         ...(projectId ? { projectScope: { project_id: projectId, grant_id: grantId } } : {}),
         ...(continuation ? { continuation: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -2696,7 +2697,7 @@ function ChatShell({
       void refreshConversations();
       return false;
     }
-  }, [composer, streamingActive, projectSpace.touch, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, inChat.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
+  }, [composer, streamingActive, projectSpace.project, projectSpace.touch, ensureConversation, model, refreshConversations, selectedFolders, projectId, grantId, inChat.refresh, activeSkill, loadMessages, syncTeamLibrary, attach, artifactsAccess.availability, videoAsk, setComposer, clearVideoDraft, isCurrentDraft, activeKey]);
 
   const messageEdit = useMessageEdit({
     conversationId: activeConvId,

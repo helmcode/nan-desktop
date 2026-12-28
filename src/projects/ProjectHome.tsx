@@ -87,7 +87,7 @@ export function ProjectHome({ project, home, path, open, rename, create, remove,
             aria-label={key === "plugins" ? s.projectPlugins : key === "files" ? s.projectFiles : s[key]}
             title={key === "folder" ? path : undefined}>
             <Icon size={19} />{s[key]}<small>{key === "folder" && folder}</small>
-            <span>{key === "folder" ? s.change : s.add}</span>
+            <span>{key === "folder" ? s.change : key === "instructions" && project.instructions ? s.edit : s.add}</span>
           </button>;
         })}
       </aside>

@@ -854,9 +854,14 @@ pub fn stop_conversation(app: &AppHandle, conversation_id: i64) {
 
 /// The user sent a message in the conversation (`chat_send`): its
 /// wake-ups count from zero again ([`SubagentState::user_sent`]).
-pub fn user_sent(app: &AppHandle, conversation_id: i64, scope: Option<Scope>) {
+pub fn user_sent(
+    app: &AppHandle,
+    conversation_id: i64,
+    scope: Option<Scope>,
+    instructions: Option<String>,
+) {
     let state = app.state::<SubagentState>();
-    state.set_scope(conversation_id, scope);
+    state.set_scope(conversation_id, scope, instructions);
     state.user_sent(conversation_id);
 }
 

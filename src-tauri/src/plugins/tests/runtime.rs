@@ -469,7 +469,7 @@ fn a_subagent_loads_a_project_skill_only_while_its_chat_can() {
     let (state, tools) = (SubagentState::default(), ToolsState::default());
     let selected = scope.grant_id.clone().map(|id| vec![id]);
     tools.set_conversation_scope(1, selected.clone());
-    state.set_scope(1, Some(scope.clone()));
+    state.set_scope(1, Some(scope.clone()), None);
     let auto = std::sync::Arc::new(reply.child(None));
     let loader = SkillRun {
         state: &state,
@@ -501,10 +501,10 @@ fn a_subagent_loads_a_project_skill_only_while_its_chat_can() {
         project_id: "other".into(),
         ..scope.clone()
     };
-    state.set_scope(1, Some(other));
+    state.set_scope(1, Some(other), None);
     assert_eq!(load(labels), GONE);
     assert!(run().is_err());
-    state.set_scope(1, Some(scope));
+    state.set_scope(1, Some(scope), None);
     tools.set_conversation_scope(1, Some(Vec::new()));
     assert_eq!(load(labels), GONE);
     assert!(run().is_err());
