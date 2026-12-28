@@ -28,6 +28,7 @@ export function PluginRows({
   plugins,
   damaged,
   failed = [],
+  stage,
   refresh,
   onRoute,
 }: {
@@ -36,6 +37,7 @@ export function PluginRows({
   damaged: readonly Damaged[];
   /** The pieces of older versions that are not plugins yet. */
   failed?: readonly Unmigrated[];
+  stage?: (plugin: PluginView, enabled: boolean) => void;
   refresh: () => Promise<void>;
   onRoute: (route: PluginRoute) => void;
 }) {
@@ -110,6 +112,7 @@ export function PluginRows({
               checked={plugin.enabled}
               disabled={switching === keyOf(owner)}
               onChange={(enabled) => {
+                if (stage) return stage(plugin, enabled);
                 setSwitching(keyOf(owner));
                 void run(owner, setPluginEnabled(owner, enabled)).then(() => setSwitching(null));
               }}

@@ -3,16 +3,18 @@
 import type { PluginRoute } from "./PluginScreen";
 import { PluginRows } from "./PluginRows";
 import { usePluginStrings } from "./strings";
-import type { InProject } from "./types";
+import type { InProject, PluginView } from "./types";
 
 export function ProjectRows({
   label,
   listed,
+  stage,
   refresh,
   onRoute,
 }: {
   label: string;
   listed: InProject;
+  stage?: (plugin: PluginView, enabled: boolean) => void;
   refresh: () => Promise<void>;
   onRoute: (route: PluginRoute) => void;
 }) {
@@ -23,6 +25,7 @@ export function ProjectRows({
     <PluginRows
       label={label}
       plugins={listed.plugins}
+      stage={stage}
       damaged={listed.unreadable.map(({ dir, reason }) => ({ owner: { scope: "project", project, dir }, dir, reason }))}
       refresh={refresh}
       onRoute={onRoute}
