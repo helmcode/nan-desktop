@@ -26,7 +26,9 @@ export function IntelligencePicker({
   models,
   value,
   onChange,
+  prefix,
 }: {
+  prefix?: string;
   /** The chat models the server offers, fastest first (see `rankModels`). */
   models: readonly string[];
   /** The selected model id. */
@@ -111,6 +113,7 @@ export function IntelligencePicker({
         title={`${current} · ${ranked[index] ?? value}`}
         onClick={() => setOpen((v) => !v)}
       >
+        {!open && prefix}
         <span>{open ? s.button : current}</span>
         <IconChevronDown size={14} />
       </button>

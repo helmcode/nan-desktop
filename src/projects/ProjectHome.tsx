@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { IconArrowUp, IconBook, IconFile, IconFolder, IconPlug, IconPlus } from "../icons";
+import { IconArrowUp, IconChevronDown, IconBook, IconFile, IconFolder, IconPlug, IconPlus } from "../icons";
 import { useT } from "../i18n";
 import { AttachmentTray, attachProblemText } from "../components/Attachments";
 import type { Project } from "./store";
@@ -73,7 +73,7 @@ export function ProjectHome({ pluginCount, project, home, path, open, rename, cr
             </div>
           </div>
           <div className="home-options">
-            <button title={path} onClick={() => open("folder")}><IconFolder size={15} /> <span>{folder}</span></button>
+            <button title={path} onClick={() => open("folder")}><IconFolder size={15} /> <span>{folder}</span><IconChevronDown size={13} /></button>
             {home.options}
           </div>
           {home.failed && <p role="alert">{p.saveError}</p>}
