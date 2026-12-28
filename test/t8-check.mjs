@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const cargoDir = join(repoRoot, "src-tauri");
-const SUITE_LIMIT_MS = 12 * 60_000;
+const SUITE_LIMIT_MS = 11 * 60_000;
 
 const ALLOWED_EVENTS = new Set([
   "propose",
@@ -160,8 +160,10 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 // contents never reach the audit log.
 const CANARY = "TOP-SECRET-CANARY-CONTENT";
 
-function fail(message) {
-  console.error(`t8-check: FAIL — ${message}`);
+/** Ends with an error once everything written before is out: on macOS and Linux
+ *  `process.exit` drops what a pipe has not taken yet. */
+async function fail(message) {
+  await new Promise((written) => process.stderr.write(`t8-check: FAIL — ${message}\n`, written));
   process.exit(1);
 }
 
@@ -185,15 +187,15 @@ const cargo = spawnSync(cargoPath, ["test"], {
 if (cargo.error?.code === "ETIMEDOUT") {
   console.error(cargo.stdout);
   console.error(cargo.stderr);
-  fail(`cargo test did not finish in ${SUITE_LIMIT_MS / 60_000} minutes; the output above names the tests that did`);
+  await fail(`cargo test did not finish in ${SUITE_LIMIT_MS / 60_000} minutes; the output above names the tests that did`);
 }
 if (cargo.error) {
-  fail(`cannot run cargo (${cargoPath}): ${cargo.error.message}`);
+  await fail(`cannot run cargo (${cargoPath}): ${cargo.error.message}`);
 }
 if (cargo.status !== 0) {
   console.error(cargo.stdout);
   console.error(cargo.stderr);
-  fail(`cargo test exited with status ${cargo.status}`);
+  await fail(`cargo test exited with status ${cargo.status}`);
 }
 const summaries = cargo.stdout.split("\n").filter((line) => line.startsWith("test result: "));
 let totalPassed = 0;
@@ -211,7 +213,7 @@ const passedTests = new Set(
     .map((match) => match[1]),
 );
 for (const required of REQUIRED_TESTS) {
-  if (!passedTests.has(required)) fail(`required acceptance test did not run/pass: ${required}`);
+  if (!passedTests.has(required)) await fail(`required acceptance test did not run/pass: ${required}`);
 }
 console.log(`t8-check: ${REQUIRED_TESTS.length} acceptance tests ran and passed`);
 
@@ -229,7 +231,7 @@ try {
   if (withFixture.status !== 0) {
     console.error(withFixture.stdout);
     console.error(withFixture.stderr);
-    fail("audit fixture cargo test failed");
+    await fail("audit fixture cargo test failed");
   }
   raw = readFileSync(join(fixtureDir, "tools-audit.log"), "utf8");
 } finally {
@@ -237,7 +239,7 @@ try {
 }
 
 const lines = raw.split("\n").filter((line) => line.trim().length > 0);
-if (lines.length === 0) fail("audit fixture file is empty");
+if (lines.length === 0) await fail("audit fixture file is empty");
 
 const seenEvents = new Set();
 for (const [index, line] of lines.entries()) {
@@ -245,29 +247,29 @@ for (const [index, line] of lines.entries()) {
   try {
     entry = JSON.parse(line);
   } catch (err) {
-    fail(`line ${index + 1} is not valid JSON: ${err.message}`);
+    await fail(`line ${index + 1} is not valid JSON: ${err.message}`);
   }
   for (const key of Object.keys(entry)) {
-    if (!ALLOWED_KEYS.has(key)) fail(`line ${index + 1} has unexpected key "${key}"`);
+    if (!ALLOWED_KEYS.has(key)) await fail(`line ${index + 1} has unexpected key "${key}"`);
   }
   for (const required of ["ts", "event", "action", "outcome"]) {
     if (typeof entry[required] !== "string" || entry[required].length === 0) {
-      fail(`line ${index + 1} is missing a non-empty "${required}"`);
+      await fail(`line ${index + 1} is missing a non-empty "${required}"`);
     }
   }
-  if (!RFC3339.test(entry.ts)) fail(`line ${index + 1} ts is not RFC3339 UTC: ${entry.ts}`);
-  if (!ALLOWED_EVENTS.has(entry.event)) fail(`line ${index + 1} unknown event "${entry.event}"`);
-  if (!ALLOWED_OUTCOMES.has(entry.outcome)) fail(`line ${index + 1} unknown outcome "${entry.outcome}"`);
-  if (!ALLOWED_ACTIONS.has(entry.action)) fail(`line ${index + 1} unknown action "${entry.action}"`);
+  if (!RFC3339.test(entry.ts)) await fail(`line ${index + 1} ts is not RFC3339 UTC: ${entry.ts}`);
+  if (!ALLOWED_EVENTS.has(entry.event)) await fail(`line ${index + 1} unknown event "${entry.event}"`);
+  if (!ALLOWED_OUTCOMES.has(entry.outcome)) await fail(`line ${index + 1} unknown outcome "${entry.outcome}"`);
+  if (!ALLOWED_ACTIONS.has(entry.action)) await fail(`line ${index + 1} unknown action "${entry.action}"`);
   seenEvents.add(entry.event);
 }
 
 for (const requiredEvent of ["propose", "approve", "execute", "deny", "settings"]) {
-  if (!seenEvents.has(requiredEvent)) fail(`fixture is missing the "${requiredEvent}" event`);
+  if (!seenEvents.has(requiredEvent)) await fail(`fixture is missing the "${requiredEvent}" event`);
 }
 
 if (raw.includes(CANARY)) {
-  fail("audit log contains file CONTENTS (canary leaked) — audit must store paths/summaries only");
+  await fail("audit log contains file CONTENTS (canary leaked) — audit must store paths/summaries only");
 }
 
 console.log(
