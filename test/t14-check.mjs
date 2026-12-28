@@ -68,8 +68,10 @@ const REQUIRED_UI = [
   "a renderer that throws while rendering shows a closable note instead of a blank window",
 ];
 
-function fail(message) {
-  console.error(`t14-check: FAIL — ${message}`);
+/** Ends with an error once everything written before is out: on macOS and Linux
+ *  `process.exit` drops what a pipe has not taken yet. */
+async function fail(message) {
+  await new Promise((written) => process.stderr.write(`t14-check: FAIL — ${message}\n`, written));
   process.exit(1);
 }
 
@@ -88,11 +90,11 @@ const cargo = spawnSync(process.env.CARGO ?? "cargo", ["test", "--lib", "--", "i
   env,
   encoding: "utf8",
 });
-if (cargo.error) fail(`cannot run cargo: ${cargo.error.message}`);
+if (cargo.error) await fail(`cannot run cargo: ${cargo.error.message}`);
 if (cargo.status !== 0) {
   console.error(cargo.stdout);
   console.error(cargo.stderr);
-  fail(`cargo test exited with status ${cargo.status}`);
+  await fail(`cargo test exited with status ${cargo.status}`);
 }
 const passedRust = new Set(
   cargo.stdout
@@ -102,7 +104,7 @@ const passedRust = new Set(
     .map((match) => match[1]),
 );
 for (const name of REQUIRED_RUST) {
-  if (!passedRust.has(name)) fail(`required Rust test did not run/pass: ${name}`);
+  if (!passedRust.has(name)) await fail(`required Rust test did not run/pass: ${name}`);
 }
 console.log(`t14-check: ${REQUIRED_RUST.length} required Rust tests passed`);
 
@@ -119,14 +121,14 @@ try {
     [join(repoRoot, "node_modules", "vitest", "vitest.mjs"), "run", ...UI_FILES, "--reporter=json", `--outputFile=${report}`],
     { cwd: repoRoot, env, encoding: "utf8" },
   );
-  if (vitest.error) fail(`cannot run vitest: ${vitest.error.message}`);
+  if (vitest.error) await fail(`cannot run vitest: ${vitest.error.message}`);
   let results;
   try {
     results = JSON.parse(readFileSync(report, "utf8"));
   } catch (err) {
     console.error(vitest.stdout);
     console.error(vitest.stderr);
-    fail(`no vitest JSON report: ${err.message}`);
+    await fail(`no vitest JSON report: ${err.message}`);
   }
   const passedUi = new Set(
     results.testResults
@@ -139,10 +141,10 @@ try {
       .flatMap((file) => file.assertionResults)
       .filter((test) => test.status !== "passed")
       .map((test) => `${test.title}: ${(test.failureMessages ?? []).join(" ").slice(0, 400)}`);
-    fail(`vitest failed:\n  ${failed.join("\n  ")}`);
+    await fail(`vitest failed:\n  ${failed.join("\n  ")}`);
   }
   for (const title of REQUIRED_UI) {
-    if (!passedUi.has(title)) fail(`required UI test did not run/pass: ${title}`);
+    if (!passedUi.has(title)) await fail(`required UI test did not run/pass: ${title}`);
   }
   console.log(`t14-check: ${REQUIRED_UI.length} required UI flows passed`);
 } finally {
