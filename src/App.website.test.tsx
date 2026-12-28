@@ -42,7 +42,6 @@ function setup(messages: ChatMessageRow[]): void {
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
     chat_send: () => undefined,
     // What the core replies for a website write_website wrote this session.
     preview_read_file: () => ({

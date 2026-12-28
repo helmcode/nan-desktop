@@ -1,5 +1,6 @@
 //! `connectors.json` in the active realm folder.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::model::ConnectorsFile;
@@ -13,20 +14,25 @@ fn path(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
+/// The realm's connectors, or an empty list if the file cannot be read now
+/// ([`read`]).
+pub fn load(dir: &Path) -> ConnectorsFile {
+    read(dir).unwrap_or_default()
+}
+
 /// The realm's connectors. A missing file is an empty list; a corrupt one is
 /// set aside as `connectors.corrupt.json`.
-pub fn load(dir: &Path) -> ConnectorsFile {
+pub fn read(dir: &Path) -> io::Result<ConnectorsFile> {
     let path = path(dir);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return ConnectorsFile::default();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(ConnectorsFile::default()),
+        Err(err) => return Err(err),
     };
-    match serde_json::from_slice(&bytes) {
-        Ok(file) => file,
-        Err(_) => {
-            let _ = std::fs::rename(&path, dir.join(CORRUPT_NAME));
-            ConnectorsFile::default()
-        }
-    }
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        let _ = std::fs::rename(&path, dir.join(CORRUPT_NAME));
+        ConnectorsFile::default()
+    }))
 }
 
 /// Write the realm's connectors atomically.
@@ -36,7 +42,24 @@ pub fn save(dir: &Path, file: &ConnectorsFile) -> Result<(), String> {
         .map_err(|e| format!("Could not save the connectors: {e}"))
 }
 
-/// A fresh connector id.
+/// Store the connector `id` as it is in `file`, or remove it if `file` does
+/// not have it. The others are left as they are.
+pub fn save_one(dir: &Path, id: &str, file: &ConnectorsFile) -> Result<(), String> {
+    let mut stored = load(dir);
+    let def = file.connectors.iter().find(|def| def.id == id);
+    match (def, stored.connectors.iter_mut().find(|def| def.id == id)) {
+        (Some(def), Some(slot)) => *slot = def.clone(),
+        (Some(def), None) => stored.connectors.push(def.clone()),
+        (None, _) => stored.connectors.retain(|def| def.id != id),
+    }
+    match file.prefs.get(id) {
+        Some(prefs) => stored.prefs.insert(id.to_owned(), prefs.clone()),
+        None => stored.prefs.remove(id),
+    };
+    save(dir, &stored)
+}
+
+/// A new random id, as [`crate::skills::is_valid_id`] expects it.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }

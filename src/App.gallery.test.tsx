@@ -30,7 +30,7 @@ function setup(fail = false) {
       ] }];
     },
     memory_sync: () => false, models_list: () => ["deepseek-v4-flash"], tools_grant_list: () => [],
-    tts_stop: () => undefined, skills_list: () => [],
+    tts_stop: () => undefined,
     video_list: () => [{ id: "v", title: "Trailer", updated_ms: 100, aspect: "16:9" }],
   });
   render(<I18nProvider initial="es"><App /></I18nProvider>);

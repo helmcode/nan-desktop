@@ -117,13 +117,56 @@ export function SubmenuSwitch({
         if (!busy) onClick();
       }}
     >
+      <RowBody icon={icon} label={label} detail={detail} aside={aside} />
+      <span className={`submenu-switch${on ? " on" : ""}`} aria-hidden="true" />
+    </button>
+  );
+}
+
+function RowBody({ icon, label, detail, aside }: Record<"icon" | "detail" | "aside", ReactNode> & { label: string }) {
+  return (
+    <>
       {icon}
       <span className="submenu-grow submenu-text">
         <span className="submenu-label">{label}</span>{" "}
         {detail && <span className="submenu-detail">{detail}</span>}
       </span>
       {aside && <span className="submenu-aside">{aside}</span>}
-      <span className={`submenu-switch${on ? " on" : ""}`} aria-hidden="true" />
+    </>
+  );
+}
+
+/** A flyout row about one thing, that opens where to act on it. */
+export function SubmenuLink({
+  icon,
+  label,
+  detail,
+  aside,
+  name,
+  autoFocus = false,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  /** A second, smaller line under the label. */
+  detail: string;
+  /** What it does, in short. */
+  aside: string;
+  /** What it does, in full: its accessible name. */
+  name: string;
+  autoFocus?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className="composer-add-item submenu-switch-item"
+      aria-label={name}
+      autoFocus={autoFocus}
+      onClick={onClick}
+    >
+      <RowBody icon={icon} label={label} detail={detail} aside={aside} />
     </button>
   );
 }

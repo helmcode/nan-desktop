@@ -74,7 +74,6 @@ function realmCore(initial: Realm | null, reloginPending = false) {
     models_list: () => ["deepseek-v4-flash"],
     tools_grant_list: () => [],
     tts_stop: () => undefined,
-    skills_list: () => [],
   });
   return state;
 }

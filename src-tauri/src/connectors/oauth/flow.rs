@@ -473,18 +473,54 @@ impl Login {
     /// `REVOKE_TIMEOUT`; the caller deletes the tokens from the vault
     /// whatever the answer.
     pub async fn revoke(&self, http: &reqwest::Client, url: &str) {
-        let _ = tokio::time::timeout(REVOKE_TIMEOUT, self.revoke_now(http, url)).await;
+        if let Some(revocation) = self.revocation(url).await {
+            revocation.send(http).await;
+        }
     }
 
-    async fn revoke_now(&self, http: &reqwest::Client, url: &str) {
+    /// What it takes to revoke the stored tokens once they are deleted, or
+    /// `None` if there are none.
+    pub async fn revocation(&self, url: &str) -> Option<Revocation> {
         let generation = storage::generation(&self.account);
         let resource = resource_of(url);
         let (vault, account) = (self.vault, self.account.clone());
-        let Ok(Some(entry)) =
-            blocking(move || storage::read(vault, &account, &resource, generation)).await
-        else {
-            return;
+        let read = blocking(move || storage::read(vault, &account, &resource, generation));
+        let entry = read.await.ok()??;
+        let secret = match &entry.client_secret {
+            Some(secret) => Some(secret.clone()),
+            None => self.client_secret().await.ok().flatten(),
         };
+        Some(Revocation {
+            url: url.to_owned(),
+            entry,
+            secret,
+        })
+    }
+
+    async fn client_secret(&self) -> Result<Option<String>, AuthError> {
+        let Some(account) = self.secret_account.clone() else {
+            return Ok(None);
+        };
+        let vault = self.vault;
+        blocking(move || vault.get(&account)).await
+    }
+}
+
+/// Tokens to revoke, out of the vault.
+pub struct Revocation {
+    url: String,
+    entry: Entry,
+    secret: Option<String>,
+}
+
+impl Revocation {
+    /// Best effort and bounded by `REVOKE_TIMEOUT`.
+    pub async fn send(&self, http: &reqwest::Client) {
+        let _ = tokio::time::timeout(REVOKE_TIMEOUT, self.send_now(http)).await;
+    }
+
+    async fn send_now(&self, http: &reqwest::Client) {
+        let Self { url, entry, secret } = self;
         let Some(tokens) = entry
             .credentials
             .token_response
@@ -505,10 +541,6 @@ impl Login {
         let Some(endpoint) = revocation_endpoint(&resolution.metadata) else {
             return;
         };
-        let secret = match entry.client_secret {
-            Some(secret) => Some(secret),
-            None => self.client_secret().await.ok().flatten(),
-        };
         for hint in ["refresh_token", "access_token"] {
             let Some(token) = tokens[hint].as_str() else {
                 continue;
@@ -518,7 +550,7 @@ impl Login {
                 ("token_type_hint", hint),
                 ("client_id", entry.credentials.client_id.as_str()),
             ];
-            if let Some(secret) = &secret {
+            if let Some(secret) = secret {
                 form.push(("client_secret", secret));
             }
             let Some(body) = form_body(&form) else {
@@ -531,14 +563,6 @@ impl Login {
                 .send()
                 .await;
         }
-    }
-
-    async fn client_secret(&self) -> Result<Option<String>, AuthError> {
-        let Some(account) = self.secret_account.clone() else {
-            return Ok(None);
-        };
-        let vault = self.vault;
-        blocking(move || vault.get(&account)).await
     }
 }
 

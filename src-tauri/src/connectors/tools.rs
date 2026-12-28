@@ -6,7 +6,7 @@
 //! connector and the MCP tool name, and the connector's name leads the
 //! description so the model knows where each tool comes from.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rmcp::model::{CallToolResult, ContentBlock, ResourceContents, Tool};
 use serde_json::{Value, json};
@@ -36,6 +36,7 @@ pub struct ChatTool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offered {
     pub connector_id: String,
+    /// What the cards call it.
     pub connector: String,
     /// The MCP tool name sent in `tools/call`.
     pub tool: String,
@@ -76,6 +77,19 @@ impl ToolMap {
             );
         }
         map
+    }
+
+    /// Have the cards say which plugin each connector is of, by its id, when
+    /// the two are called differently. The model is not told.
+    pub fn with_plugins(mut self, names: &BTreeMap<String, String>) -> Self {
+        for offered in self.by_name.values_mut() {
+            if let Some(plugin) = names.get(&offered.connector_id)
+                && *plugin != offered.connector
+            {
+                offered.connector = format!("{} · {plugin}", offered.connector);
+            }
+        }
+        self
     }
 
     pub fn get(&self, name: &str) -> Option<&Offered> {
@@ -307,6 +321,22 @@ mod tests {
         let long = model_name("0123456789abcdef", &"x".repeat(200));
         assert_eq!(long.len(), 64);
         assert!(long.starts_with("c01234567__xxx"));
+    }
+
+    #[test]
+    fn a_card_says_the_plugin_only_if_it_is_called_differently() {
+        let map = ToolMap::new(&[
+            entry("aaaaaaaa11", "Docs", tool("search")),
+            entry("bbbbbbbb22", "Tickets", tool("search")),
+        ]);
+        let before = map.definitions();
+        let names = [("aaaaaaaa11", "Docs"), ("bbbbbbbb22", "Triage")];
+        let names = names.map(|(id, plugin)| (id.to_owned(), plugin.to_owned()));
+        let map = map.with_plugins(&names.into());
+        let card = |name| map.get(name).map(|o| o.connector.as_str());
+        assert_eq!(card("caaaaaaaa__search"), Some("Docs"));
+        assert_eq!(card("cbbbbbbbb__search"), Some("Tickets · Triage"));
+        assert_eq!(map.definitions(), before);
     }
 
     #[test]

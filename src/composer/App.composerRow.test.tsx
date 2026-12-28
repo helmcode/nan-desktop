@@ -27,7 +27,6 @@ function setup() {
     tools_grant_list: () => [],
     permissions_get_level: () => "automatic",
     tts_stop: () => undefined,
-    skills_list: () => [],
     artifacts_request: () => ({ status: 404, body: {} }),
   });
   render(

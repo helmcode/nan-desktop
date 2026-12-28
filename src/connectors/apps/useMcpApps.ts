@@ -28,6 +28,8 @@ export interface AppTab {
   /** The core no longer keeps the raw result: the view gets the card's
    *  text only. */
   partial: boolean;
+  /** Leaving the conversation unmounts the frame and loses its local edits. */
+  restored: boolean;
   displayMode: DisplayMode;
   /** Why the view could not be opened. */
   error: string | null;
@@ -135,6 +137,7 @@ export function useMcpApps(
         result: toolResult(card, null),
         tool: null,
         partial: false,
+        restored: false,
         displayMode: "inline",
         error: null,
       };
@@ -168,7 +171,7 @@ export function useMcpApps(
       const version = tab.version + 1;
       commit(
         tabsRef.current.map((known) =>
-          known.card.callId === callId ? { ...known, version, url: null, error: null } : known,
+          known.card.callId === callId ? { ...known, version, url: null, error: null, restored: false } : known,
         ),
       );
       load(tab.card, version);
@@ -183,6 +186,15 @@ export function useMcpApps(
     },
     [commit],
   );
+
+  // Returning to a chat recreates its frames with the initial tool result.
+  // Switching tabs inside the same chat keeps the frames mounted.
+  useEffect(() => {
+    const left = (tab: AppTab) => tab.card.conversationId !== conversationId && !tab.restored;
+    if (tabsRef.current.some(left)) {
+      commit(tabsRef.current.map((tab) => left(tab) ? { ...tab, restored: true } : tab));
+    }
+  }, [conversationId, commit]);
 
   // A call of a tool with a view opens it when it ends, once.
   useEffect(() => {

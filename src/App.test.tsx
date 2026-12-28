@@ -380,8 +380,7 @@ describe("Settings as a surface (round 14, S2)", () => {
       "Browser",
       "Memory",
       "Language",
-      "Skills",
-      "Connectors",
+      "Plugins",
     ]);
     const current = () => container.querySelector('.settings-surface')?.getAttribute("data-section");
     expect(within(nav).getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");
@@ -451,15 +450,6 @@ describe("Settings as a surface (round 14, S2)", () => {
     expect(screen.getByRole("navigation", { name: "History" })).toBeTruthy();
   });
 
-  it("the left rail no longer offers Skills (it lives in Settings)", async () => {
-    resetTauri(chatHandlers([row(1, "user", "hi")]));
-    renderApp("en");
-    await screen.findByText("hi");
-    // Nor an Image Studio: images are edited in the chat.
-    expect(screen.queryByRole("button", { name: "Image Studio" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Skills" })).toBeNull();
-  });
 });
 
 describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
@@ -623,8 +613,8 @@ describe("round 14 review fixes (B1/B2, C6, QA busy state)", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "Open Settings to add a working folder" }));
     await screen.findByRole("navigation", { name: "Settings sections" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
-    expect(await screen.findByRole("heading", { name: "Skills", level: 1 })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+    expect(await screen.findByRole("heading", { name: "Plugins", level: 1 })).toBeTruthy();
     fireEvent.click(within(screen.getByRole("complementary", { name: "Settings sections" })).getByRole("button", { name: "Back to chat" }));
     expect(await screen.findByRole("region", { name: "Image editing" })).toBeTruthy();
   });

@@ -50,6 +50,13 @@ export function I18nProvider({ children, initial }: { children: ReactNode; initi
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 
+/** Its children read `t` instead of the texts of the app's language. */
+export function WithStrings({ t, children }: { t: Strings; children: ReactNode }) {
+  const outer = useContext(I18nContext);
+  const value = useMemo<I18nValue>(() => ({ ...outer, t }), [outer, t]);
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
 export function useI18n(): I18nValue {
   return useContext(I18nContext);
 }

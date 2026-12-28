@@ -90,6 +90,9 @@ export function McpAppPanel({ apps }: { apps: McpApps }) {
           </div>
         </header>
       </div>
+      {active?.restored && active.url && !active.partial && (
+        <p className="preview-note mcp-app-partial" role="status">{s.restored}</p>
+      )}
       {active?.partial && <p className="preview-note mcp-app-partial">{s.partial}</p>}
       <div className="mcp-app-body">
         {apps.tabs.map((tab) => (

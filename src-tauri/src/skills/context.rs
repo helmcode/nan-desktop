@@ -131,6 +131,17 @@ pub struct TeamSource {
     pub scope: TeamScope,
 }
 
+/// The plugin a skill is part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSource {
+    pub id: String,
+    /// The plugin's folder name.
+    pub dir: String,
+}
+
+/// What the id of a project's skill starts with.
+pub const PROJECT_PREFIX: &str = "project:";
+
 /// A skill as the context sees it: its text, its provenance, its key, its
 /// folder (none for a team bundle or a single-file record) and the index of
 /// its files other than SKILL.md.
@@ -140,8 +151,10 @@ pub struct ActiveSkill {
     /// The provenance of a skill shared by the user's team; `None` for a
     /// local skill.
     pub team: Option<TeamSource>,
-    /// The catalog key: the name of a local skill, `team:<name>` for a
-    /// team one.
+    /// `None` for a skill that is not part of a plugin.
+    pub plugin: Option<PluginSource>,
+    /// The catalog key: the name of a local skill, `<plugin folder>:<name>`
+    /// for one of a plugin that shares it, `team:<name>` for a team one.
     pub key: String,
     pub dir: Option<PathBuf>,
     pub files: Vec<FileEntry>,
@@ -175,6 +188,7 @@ impl ActiveSkill {
             files: reference_index(&skill),
             skill,
             team: None,
+            plugin: None,
             dir: None,
             mine: true,
             sha: None,
@@ -189,6 +203,7 @@ impl ActiveSkill {
             files: reference_index(&skill),
             skill,
             team: Some(TeamSource { author, scope }),
+            plugin: None,
             dir: None,
             mine,
             sha: None,
@@ -200,6 +215,11 @@ impl ActiveSkill {
     pub fn with_folder(mut self, dir: PathBuf, files: Vec<FileEntry>) -> Self {
         self.dir = Some(dir);
         self.files = files;
+        self
+    }
+
+    pub fn with_plugin(mut self, plugin: PluginSource) -> Self {
+        self.plugin = Some(plugin);
         self
     }
 
@@ -218,7 +238,7 @@ impl ActiveSkill {
     }
 
     pub fn is_project(&self) -> bool {
-        !self.is_team() && self.skill.id.starts_with("project:")
+        !self.is_team() && self.skill.id.starts_with(PROJECT_PREFIX)
     }
 
     pub fn origin(&self) -> &'static str {

@@ -517,12 +517,12 @@ describe("composer queue while a reply runs", () => {
     expect(sent()).toHaveLength(2);
   });
 
-  it("keeps image mode and skills unavailable while a reply runs", async () => {
+  it("keeps image mode and plugins unavailable while a reply runs", async () => {
     await startStreaming();
     const menu = openAddMenu("Añadir archivos y más");
     const createImage = within(menu).getByRole("menuitemcheckbox", { name: "Crear una imagen" }) as HTMLButtonElement;
     expect(createImage.disabled).toBe(true);
-    expect((within(menu).getByRole("menuitem", { name: "Ver skills" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: "Plugins" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(window, { key: "Escape" });
     // A leading "/" while busy is plain text: no picker opens.
     await type("/resumen");
@@ -572,7 +572,6 @@ describe("queue lifetime", () => {
       device_logout: () => {
         signedIn = false;
       },
-      skills_list: () => [],
     });
     renderApp("en");
     await screen.findByText("hola");
