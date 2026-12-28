@@ -15,3 +15,13 @@ export function resolveFolder(profile_id: string, project_id: string) {
 export function renameChat(conversationId: number, title: string) {
   return invoke<string>("conversation_rename", { conversationId, title });
 }
+
+import type { GrantView } from "../types";
+export type Pick = { token: string; path: string };
+
+export function pickFolder(profileId: string) {
+  return invoke<Pick | null>("projects_pick_folder", { profileId });
+}
+export function prepareFolder(profileId: string, title: string, token?: string) {
+  return invoke<GrantView>("projects_prepare_folder", { profileId, title, token });
+}

@@ -1,5 +1,6 @@
 //! Project folders are references to existing grants, scoped to one account.
 //! A binding never creates a grant or authorizes a file action.
+pub(crate) mod folders;
 use std::path::Path;
 
 use crate::tools::{

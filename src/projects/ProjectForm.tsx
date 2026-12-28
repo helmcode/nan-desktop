@@ -1,0 +1,53 @@
+import { useState } from "react";
+import { hasProjectTitle, type Project } from "./store";
+import { ProjectDialog } from "./ProjectDialog";
+import { pickFolder, type Pick } from "./api";
+import { useProjectStrings } from "./strings";
+import { useHomeStrings } from "./homeStrings";
+
+export function ProjectForm({ project, projects, profile, busy, error, close, submit }: {
+  project?: Project; projects: Project[]; profile: string; busy: boolean; error: string;
+  close: () => void; submit: (title: string, token?: string) => void;
+}) {
+  const s = useProjectStrings();
+  const h = useHomeStrings();
+  const [name, setName] = useState(project?.title ?? "");
+  const [picked, setPicked] = useState<Pick>();
+  const [choosing, choose] = useState(false);
+  const [failed, fail] = useState(false);
+  const title = name.trim();
+  const duplicate = hasProjectTitle(projects, title, project?.id);
+  const disabled = busy || !title || duplicate || choosing;
+  const preview = title.replace(/[<>:"/\\|?*]/g, "-").replace(/^[. ]+|[. ]+$/g, "");
+  async function select() {
+    choose(true);
+    fail(false);
+    try {
+      const next = await pickFolder(profile);
+      if (next) setPicked(next);
+    } catch { fail(true); }
+    finally { choose(false); }
+  }
+  return <ProjectDialog title={project ? h.rename : s.add} busy={busy || choosing} close={close}>
+    <form className="project-form" onSubmit={e => {
+      e.preventDefault();
+      if (!disabled) submit(title, picked?.token);
+    }}>
+      <label>{s.name}
+        <input autoFocus required maxLength={100} value={name} onChange={e => setName(e.target.value)} />
+      </label>
+      {duplicate && <p role="alert">{s.duplicate}</p>}
+      {!project && <details>
+        <summary>{s.advanced}</summary>
+        <p>{picked?.path ?? "~/Helmcode/Proyectos/" + (preview || s.name)}</p>
+        <button type="button" className="btn btn-secondary" onClick={select}>{s.choose}</button>
+        {picked && <button type="button" className="btn btn-ghost" onClick={() => setPicked(undefined)}>{s.auto}</button>}
+      </details>}
+      {(failed || error) && <p role="alert" className="inline-error">{failed ? s.folderError : error}</p>}
+      <div className="modal-actions">
+        <button className="btn btn-secondary" type="button" onClick={close}>{s.cancel}</button>
+        <button className="btn btn-primary" disabled={disabled}>{project ? s.save : s.create}</button>
+      </div>
+    </form>
+  </ProjectDialog>;
+}

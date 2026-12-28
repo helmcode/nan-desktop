@@ -3719,7 +3719,7 @@ function ChatShell({
           realm={realm}
           orgId={artifactsAccess.orgId}
           chats={conversations}
-          folders={workspace.folders} onAddFolder={workspace.pickFolder}
+          folders={workspace.folders} refreshFolders={workspace.refresh}
           key={projectPage} initialProjectId={projectPage} navigate={id => { projectSpace.touch(id); setProjectPage(id); }}
           onForgetProject={async id => {
             await forgetProject(id);
@@ -3727,7 +3727,7 @@ function ChatShell({
             const view = await forgetTeamProject(teamProfile, id);
             setTeamState(prev => ({ ...prev, view }));
           }}
-          onBindFolder={projectSpace.bind} folderError={!!workspace.error}
+          onBindFolder={projectSpace.bind}
           onChat={(id, project) => { projectSpace.open(id, project); selectConversation(id); }}
           home={{ ...projectHome, options: <><IntelligencePicker models={models} value={model} onChange={setModel} />
             <LevelChip permission={permission} /></> }} refresh={refreshConversations}

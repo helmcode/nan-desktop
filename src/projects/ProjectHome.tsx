@@ -53,7 +53,7 @@ export function ProjectHome({ project, home, path, open, rename, create, remove,
             <textarea ref={input} value={home.text} onChange={e => home.change(e.target.value)}
               placeholder={s.placeholder} aria-label={s.placeholder} disabled={home.busy} onPaste={attach.paste}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (project.folderGrantId && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void home.submit(project);
                 }
@@ -68,7 +68,7 @@ export function ProjectHome({ project, home, path, open, rename, create, remove,
                 </div>
               </details>
               <button className="home-send" aria-label={t.chat.send}
-                disabled={home.busy || attach.reading || (!home.text.trim() && !attach.items.length)}
+                disabled={!project.folderGrantId || home.busy || attach.reading || (!home.text.trim() && !attach.items.length)}
                 onClick={() => void home.submit(project)}><IconArrowUp size={19} /></button>
             </div>
           </div>
