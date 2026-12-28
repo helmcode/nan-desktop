@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 // "Show in folder" next to the close button: reveals a previewed local file
 // in the OS file manager through the grant-checked core command.
-import { webcrypto } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -10,9 +9,6 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock"))
 
 import { I18nProvider } from "../i18n";
 import { invoke, invokedWith, resetTauri } from "../test/tauriMock";
-import { ProjectProvider } from "../projects/ProjectProvider";
-import { writeProjects } from "../projects/store";
-import type { ChatMessageRow } from "../types";
 import PreviewPane from "./PreviewPane";
 import type { PreviewTarget } from "./kind";
 
@@ -89,37 +85,6 @@ describe("PreviewPane: show in folder", () => {
 // Release integration (r18): the artifacts Share action and Show in folder
 // both live in the header; Show in folder stays right next to close.
 describe("PreviewPane: share and show in folder together", () => {
-  it("distinguishes adding a file to a project, its linked state and revealing its folder", async () => {
-    vi.stubGlobal("crypto", webcrypto);
-    try {
-      resetTauri({ preview_read_file: () => ({ base64: btoa("hello"), size: 5 }) });
-      writeProjects("nan", "test", [{ id: "p", title: "Marketing", links: [] }]);
-      const messages = [{ id: 5, conversation_id: 7, artifacts: [{ kind: "file", path: FILE }] }] as ChatMessageRow[];
-      render(
-        <I18nProvider initial="en">
-          <ProjectProvider profileId="nan" realm="test" messages={messages}>
-            <PreviewPane target={{ kind: "file", ref: FILE }} profileId="nan" onClose={() => {}} onOpenLink={() => {}} />
-          </ProjectProvider>
-        </I18nProvider>,
-      );
-      const add = await screen.findByRole("button", { name: "Add to project" });
-      const folder = screen.getByRole("button", { name: "Show in folder" });
-      const plus = add.querySelector("svg")?.innerHTML;
-      expect(plus).toBeTruthy();
-      expect(plus).not.toBe(folder.querySelector("svg")?.innerHTML);
-      fireEvent.click(add);
-      fireEvent.click(screen.getByRole("button", { name: "Marketing" }));
-      const manage = screen.getByRole("button", { name: "Manage projects, Marketing" });
-      const checked = manage.querySelector("svg")?.innerHTML;
-      expect(checked).toBeTruthy();
-      expect(checked).not.toBe(plus);
-      expect(checked).not.toBe(folder.querySelector("svg")?.innerHTML);
-    } finally {
-      vi.unstubAllGlobals();
-      localStorage.clear();
-    }
-  });
-
   it("orders Share, Show in folder, Close for a shareable local file", () => {
     resetTauri({ preview_read_file: () => ({ base64: btoa("hello"), size: 5 }) });
     const onShare = vi.fn();
@@ -240,10 +205,8 @@ it("keeps the video editor's name and title when a narrow pane hides its label",
   resetTauri({ video_preview: () => new Promise(() => {}) });
   render(
     <I18nProvider initial="en">
-      <ProjectProvider profileId="nan" realm="ana">
         <PreviewPane target={{ kind: "video", ref: "ab".repeat(16) }} profileId="nan"
           onClose={() => {}} onOpenLink={() => {}} onOpenVideo={() => {}} />
-      </ProjectProvider>
     </I18nProvider>,
   );
   const edit = screen.getByRole("button", { name: "Edit video" });
@@ -252,20 +215,6 @@ it("keeps the video editor's name and title when a narrow pane hides its label",
   expect(edit.getAttribute("title")).toBe("Edit video");
   expect(edit.querySelector(".preview-edit-video-label")?.textContent).toBe("Edit video");
   expect(edit.querySelector("svg")).toBeTruthy();
-});
-
-it("offers Add to project for a valid video directly from the preview", () => {
-  resetTauri({ video_preview: () => new Promise(() => {}) });
-  render(
-    <I18nProvider initial="en">
-      <ProjectProvider profileId="nan" realm="ana">
-        <PreviewPane target={{ kind: "video", ref: "ab".repeat(16) }} profileId="nan"
-          onClose={() => {}} onOpenLink={() => {}} />
-      </ProjectProvider>
-    </I18nProvider>,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Add to project" }));
-  expect(screen.getByRole("dialog")).toBeTruthy();
 });
 
 describe("PreviewPane: the header's groups", () => {

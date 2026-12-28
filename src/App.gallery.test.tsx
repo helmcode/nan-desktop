@@ -64,15 +64,13 @@ it("filters results, keeps the source chat and opens its preview without reading
   expect(gallery.getByText("kit.html")).toBeTruthy();
   fireEvent.click(gallery.getByRole("button", { name: "Webs" }));
   expect(gallery.queryByText("cat.jpg")).toBeNull();
-  expect(gallery.getByRole("button", { name: "Añadir a proyecto" })).toBeTruthy();
+  expect(gallery.queryByRole("button", { name: "Añadir a proyecto" })).toBeNull();
   fireEvent.click(gallery.getByText("kit.html"));
   const pane = await screen.findByRole("complementary", { name: "Vista previa" });
-  fireEvent.click(await within(pane).findByRole("button", { name: "Añadir a proyecto" }));
-  fireEvent.change(screen.getByLabelText("Nombre del proyecto"), { target: { value: "Launch" } });
-  fireEvent.click(screen.getByRole("button", { name: "Crear y añadir" }));
+  expect(within(pane).queryByRole("button", { name: "Añadir a proyecto" })).toBeNull();
   fireEvent.click(nav);
   const reopened = within(await screen.findByRole("region", { name: "Galería" }));
-  expect(await reopened.findByRole("button", { name: /Gestionar proyectos, Launch/ })).toBeTruthy();
+  expect(await reopened.findByText("kit.html")).toBeTruthy();
   expect(reopened.getAllByText("kit.html")).toHaveLength(1);
   expect(invokedWith("messages_list")).toContainEqual({ conversationId: 7 });
 });

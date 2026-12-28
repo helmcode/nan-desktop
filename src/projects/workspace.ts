@@ -6,7 +6,7 @@ export type Choices = Record<number, Choice>;
 
 export function activeProject(rows: Project[], chat: number | null, map: Choices) {
   if (chat === null) return;
-  return rows.find(p => p.id === map[chat]?.id && p.links.some(l => l.kind === "chat" && l.id === String(chat)));
+  return rows.find(p => p.id === map[chat]?.id && p.conversationIds.includes(chat));
 }
 
 export function markProject(map: Choices, chat: number, project: Project, enabled = map[chat]?.id === project.id ? map[chat].enabled : true): Choices {

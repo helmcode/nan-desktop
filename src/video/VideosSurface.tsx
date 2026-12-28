@@ -4,7 +4,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { ProjectButton } from "../projects/ProjectButton";
 import { releaseSitePreview } from "../core";
 import { IconArrowLeft, IconFilm, IconPlus, IconSparkles, IconTrash } from "../icons";
 import {
@@ -395,7 +394,6 @@ export function VideosSurface({
                       </span>
                     </button>
                     <div className="video-card-actions">
-                      <ProjectButton kind="video" id={project.id} iconOnly />
                       <button
                         type="button"
                         className="icon-btn"

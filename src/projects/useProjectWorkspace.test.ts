@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("./api", () => api);
 
-const project: Project = { id: "p", title: "Work", folderGrantId: "g1", links: [{ kind: "chat", id: "8" }] };
+const project: Project = { id: "p", title: "Work", folderGrantId: "g1", conversationIds: [8] };
 const org = "d904d133-a4c4-48ac-9af7-10e369fbc098";
 const other = "ec72c2ff-b7bc-4fb9-abb7-83742e2712b2";
 const reportError = vi.fn();
@@ -48,7 +48,7 @@ it("links a new chat, selects it and inherits only a backend-confirmed folder", 
   await act(() => result.current.start(project, select));
   expect(api.createChat).toHaveBeenCalledWith("nan");
   expect(select).toHaveBeenCalledWith(9);
-  expect(readProjects("nan", "test")?.[0].links).toEqual([...project.links, { kind: "chat", id: "9" }]);
+  expect(readProjects("nan", "test")?.[0].conversationIds).toEqual([8, 9]);
   rerender(9);
   await waitFor(() => expect(result.current.folders(["manual"])).toEqual(["manual", "g1"]));
   expect(api.resolveFolder).toHaveBeenCalledWith("nan", project.id);
@@ -76,7 +76,7 @@ it("keeps a manual opt-out and drops the active project when its chat is unlinke
   expect(result.current.folders(["manual"])).toEqual(["manual"]);
   act(() => { expect(result.current.manual(["g1", "manual"])).toEqual(["manual"]); });
   await waitFor(() => expect(result.current.folders([])).toEqual(["g1"]));
-  const detached = { ...project, links: [] };
+  const detached = { ...project, conversationIds: [] };
   writeProjects("nan", "test", [detached]);
   act(() => result.current.changed([project], [detached]));
   expect(result.current.project).toBeUndefined();

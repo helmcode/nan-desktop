@@ -12,8 +12,6 @@ import { I18nProvider } from "../i18n";
 import { invokedWith, resetTauri } from "../test/tauriMock";
 import { VideosSurface } from "./VideosSurface";
 import { PREVIEW, PROJECT_ID, project } from "./fixtures";
-import { ProjectProvider } from "../projects/ProjectProvider";
-import { readProjects, writeProjects } from "../projects/store";
 
 const TEMPLATE = {
   id: "social-ad",
@@ -109,30 +107,6 @@ describe("VideosSurface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Todas las plantillas" }));
     await act(async () => finish(PROJECT_ID));
     expect(ask).not.toHaveBeenCalled();
-  });
-
-  it.each([null, PROJECT_ID])("links the right video from the library or editor (editor id %s)", async (projectId) => {
-    const open = vi.fn();
-    writeProjects("nan", "ana", [{ id: "p", title: "Marketing", links: [] }]);
-    resetTauri({
-      video_list: () => [{ id: PROJECT_ID, title: "Promo", duration: 12, scenes: 3, aspect: "16:9" }],
-      video_templates: () => [],
-      video_get: () => project(),
-      video_preview: () => PREVIEW,
-      video_export_quota: () => ({ included_seconds: 0, used_seconds: 0, remaining_seconds: 0, period_end: null }),
-      preview_release_site: () => null,
-    });
-    render(
-      <I18nProvider initial="en">
-        <ProjectProvider profileId="nan" realm="ana">
-          <VideosSurface profileId="nan" active projectId={projectId} onOpenProject={open} onClose={() => {}} onAskAssistant={() => {}} />
-        </ProjectProvider>
-      </I18nProvider>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Add to project" }));
-    fireEvent.click(screen.getByRole("button", { name: "Marketing" }));
-    expect(readProjects("nan", "ana")?.[0].links).toEqual([{ kind: "video", id: PROJECT_ID }]);
-    expect(open).not.toHaveBeenCalled();
   });
 
   it("moves between tabs and formats with the arrow keys", async () => {

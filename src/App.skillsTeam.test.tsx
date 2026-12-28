@@ -455,7 +455,7 @@ describe("The Team tab", () => {
 
   it("sends a folderless project scope with the selected team skill", async () => {
     const scope = "realm-ana:12345678-1234-1234-1234-123456789abc";
-    writeProjects("helmcode", scope, [{ id: "work", title: "Work", links: [{ kind: "chat", id: "7" }] }]);
+    writeProjects("helmcode", scope, [{ id: "work", title: "Work", conversationIds: [7] }]);
     localStorage.setItem("helmcode.projectContext.v1:helmcode:" + scope, JSON.stringify({ 7: { id: "work", enabled: true } }));
     setup({ rows });
     renderApp();

@@ -158,7 +158,7 @@ import {
 import { useProjectWorkspace } from "./projects/useProjectWorkspace";
 import { useWorkspace } from "./workspace";
 import { Gallery, useGalleryStrings } from "./gallery/Gallery";
-import { ProjectProvider, ProjectButton, ProjectChatTitle } from "./projects/ProjectButton";
+import { ProjectProvider } from "./projects/ProjectProvider";
 import { TurnIndicator, useTurnStarts, type ChatActivity, type TurnActivity } from "./chat/TurnIndicator";
 import { AUTO_RETRY_DELAY_MS, isContinuable, shouldAutoRetry, UnfinishedTurn } from "./chat/UnfinishedTurn";
 import {
@@ -3434,7 +3434,7 @@ function ChatShell({
   return (
     <ProjectProvider profileId={overview.active_profile} realm={realm} orgId={artifactsAccess.orgId}
       workspaceRevision={projectSpace.revision} onProjectsChanged={projectSpace.changed}
-      loading={accessLoading} messages={messages} onRetry={() => setAccessAttempt(n => n + 1)}>
+      loading={accessLoading} onRetry={() => setAccessAttempt(n => n + 1)}>
     <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
           instead of the chats, so the whole window becomes Settings. */}
@@ -3598,7 +3598,7 @@ function ChatShell({
                       aria-current={view === "chat" && c.id === activeConvId ? "page" : undefined}
                       aria-describedby={unread ? "conv-unread-hint" : undefined}
                     >
-                      <ProjectChatTitle id={c.id} title={c.title} />
+                      <span className="conv-title">{c.title}</span>
                       {awaitingIds.has(c.id) && (
                         <>
                           <span className="conv-approval-dot" aria-hidden="true" />{" "}
@@ -3716,7 +3716,6 @@ function ChatShell({
           realm={realm}
           orgId={artifactsAccess.orgId}
           chats={conversations}
-          activeChat={activeConvId}
           folders={workspace.folders} onAddFolder={workspace.pickFolder}
           initialProjectId={projectPage}
           onForgetProject={async id => {
@@ -3731,8 +3730,6 @@ function ChatShell({
             void refreshConversations();
             selectConversation(id);
           })}
-          onFile={(path, id) => openResult(id, { kind: "file", ref: path })}
-          onVideo={openVideos}
           onOpenPlugins={() => openPlugins()} onUseSkill={startChatWith}
           onClose={() => setView("chat")}
         />
@@ -3801,7 +3798,6 @@ function ChatShell({
               </div>
             )}
             <header className="chat-header">
-              {activeConvId !== null && <ProjectButton kind="chat" id={activeConvId} />}
               {preview && (
                 <button
                   type="button"
@@ -4188,7 +4184,7 @@ function ChatShell({
                     />
                   )}
                   {projectSpace.project && <button className="btn btn-ghost btn-sm" type="button"
-                    aria-label={projectStrings.type.project + " · " + projectSpace.project.title}
+                    aria-label={projectStrings.project + " · " + projectSpace.project.title}
                     onClick={() => { setProjectPage(projectSpace.project?.id); setView("projects"); }}>
                     {projectSpace.project.title}
                   </button>}

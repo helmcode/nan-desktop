@@ -22,7 +22,6 @@ import { useT } from "../i18n";
 import { IconDownload, IconExpand, IconPanel, IconExternal, IconFolder, IconGlobe, IconPencil, IconShare, IconX } from "../icons";
 import { BrandMark } from "../brand";
 import { Markdown, openExternal } from "../Markdown";
-import { FileProjectButton, ProjectButton } from "../projects/ProjectButton";
 import type { SaveImageResult } from "../components/useSaveImage";
 import { ImageActions, useImageDimensions } from "../imageEdit/ImageActions";
 import { isEditableImagePath } from "../imageEdit/imageEdit";
@@ -463,8 +462,6 @@ export default function PreviewPane({
                 {t.video.previewExport}
               </button>
             )}
-            {target.kind === "file" && <FileProjectButton path={target.ref} />}
-            {isVideo && <ProjectButton kind="video" id={target.ref} iconOnly />}
             {isVideo && onOpenVideo && (
               <button
                 type="button"

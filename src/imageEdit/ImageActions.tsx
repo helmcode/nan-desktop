@@ -2,7 +2,6 @@ import { useState, type SyntheticEvent } from "react";
 import { useSaveImage, type SaveImageResult } from "../components/useSaveImage";
 import { useT } from "../i18n";
 import { IconDownload } from "../icons";
-import { ProjectButton } from "../projects/ProjectButton";
 import "./imageActions.css";
 
 // The requested format can differ from the actual output. Read the loaded
@@ -33,7 +32,6 @@ export function ImageActions({ path, onImageSaved }: {
         <IconDownload size={15} />
         {t.imageEdit.download}
       </button>
-      <ProjectButton kind="image" path={path} iconOnly />
     </div>
   );
 }
