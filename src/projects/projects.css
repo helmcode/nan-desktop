@@ -69,5 +69,3 @@
 }
 
 .project-card:hover { background:var(--surface-2); }
-
-.projects-heading { display: flex; align-items: center; justify-content: space-between; }

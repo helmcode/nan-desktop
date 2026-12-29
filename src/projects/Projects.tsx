@@ -100,7 +100,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   };
   const cancel = () => {
     clear();
-    if (creating) navigate?.();
+    if (creating && initialProjectId === "") navigate?.();
     if (initialPanel) onClose();
   };
   const show = (next: string | null) => {
@@ -200,7 +200,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
       {!project && <>
         <button className="btn btn-ghost btn-sm" onClick={back}><IconArrowLeft size={15} />{t.settings.back}</button>
         <header className="projects-row"><h1>{s.title}</h1>
-          {!action && !navigate && <button className="btn btn-primary" onClick={() => setAction("name")}>{s.add}</button>}
+          {!action && <button className="btn btn-primary" onClick={() => setAction("name")}>{s.add}</button>}
         </header>
       </>}
       {action === "name" && <ProjectForm project={project} projects={projects} selection={selection} profile={profileId} busy={saving}

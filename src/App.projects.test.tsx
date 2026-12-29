@@ -44,6 +44,7 @@ it("opens a migrated project conversation without manual linking controls", asyn
   ]));
   for (let launch = 0; launch < 3; launch++) {
     const view = render(<I18nProvider initial="es"><App /></I18nProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
     fireEvent.click(await screen.findByRole("button", { name: "Lanzamiento" }));
     const page = within(screen.getByRole("region", { name: "Proyectos" }));
     expect(page.queryByRole("button", { name: /Vincular/ })).toBeNull();
@@ -60,30 +61,18 @@ it("opens a migrated project conversation without manual linking controls", asyn
   }
 });
 
-it.each([0,5,6,12])("folds projects independently and persists the most recent of %i", async count => {
+it.each([0,5,6,12])("opens all %i projects from one fixed shortcut", async count => {
   writeProjects("nan", "ana", Array.from({ length: count }, (_, i) => ({
     id: String(i), title: "Work " + i, conversationIds: [],
   })));
-  const view = render(<I18nProvider initial="es"><App /></I18nProvider>);
-  const toggle = await screen.findByRole("button", { name: "Proyectos" });
-  expect(screen.queryAllByRole("button", { name: /^Work / })).toHaveLength(Math.min(5, count));
-  const more = screen.queryByText("Show More");
-  expect(!!more).toBe(count > 5);
-  fireEvent.click(toggle);
+  render(<I18nProvider initial="es"><App /></I18nProvider>);
+  const link = await screen.findByRole("button", { name: "Proyectos" });
+  expect(screen.queryByText("Show More")).toBeNull();
   expect(screen.queryAllByRole("button", { name: /^Work / })).toHaveLength(0);
-  expect(screen.getByRole("button", { name: "Nuevo proyecto" })).toBeTruthy();
+  fireEvent.click(link);
+  expect(await screen.findByRole("button", { name: "Nuevo proyecto" })).toBeTruthy();
+  expect(screen.queryAllByRole("button", { name: /^Work / })).toHaveLength(count);
   expect(await screen.findByText("Marketing")).toBeTruthy();
-  fireEvent.click(toggle);
-  if (count > 5) {
-    fireEvent.click(screen.getByText("Show More"));
-    const all = screen.getAllByRole("button", { name: /^Work / });
-    expect(all).toHaveLength(count);
-    fireEvent.click(all[count-1]);
-    expect(readProjects("nan", "ana")?.[0].title).toBe("Work " + (count-1));
-    view.unmount();
-    render(<I18nProvider initial="es"><App /></I18nProvider>);
-    expect((await screen.findAllByRole("button", { name: /^Work / }))[0].textContent).toBe("Work " + (count-1));
-  }
 });
 
 it("creates one chat on submit, with the project scope and without sharing drafts", async () => {
@@ -93,13 +82,16 @@ it("creates one chat on submit, with the project scope and without sharing draft
   render(<I18nProvider initial="es"><App /></I18nProvider>);
   const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
   const box = () => screen.getByPlaceholderText("¿En qué podemos trabajar?") as HTMLTextAreaElement;
+  await click("Proyectos");
   await click("Work A");
   expect(screen.queryByRole("button", { name: /dictar|voz/i })).toBeNull();
   fireEvent.keyDown(box(), { key: "Enter" });
   expect(invokedWith("conversation_create")).toHaveLength(0);
   fireEvent.change(box(), { target: { value: "Hello" } });
+  await click("Proyectos");
   await click("Work B");
   expect(box().value).toBe("");
+  await click("Proyectos");
   await click("Work A");
   expect(box().value).toBe("Hello");
   const rail = within(screen.getByLabelText("Recursos del proyecto"));
@@ -127,6 +119,7 @@ it("creates one chat on submit, with the project scope and without sharing draft
 
 it("can cancel creation and immediately open it again", async () => {
   render(<I18nProvider initial="es"><App /></I18nProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
   for (let n = 0; n < 2; n++) {
     fireEvent.click(await screen.findByRole("button", { name: "Nuevo proyecto" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
@@ -148,18 +141,31 @@ it("never takes a different project's message attachments during slow chat creat
     await click("Adjuntar a este mensaje");
     await waitFor(() => expect(invokedWith("attachments_pick")).toHaveLength(n));
   };
+  await click("Proyectos");
   await click("Work A");
   await attach(1);
   fireEvent.keyDown(screen.getByPlaceholderText("¿En qué podemos trabajar?"), { key: "Enter" });
   await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  await click("Proyectos");
   await click("Work B");
   await attach(2);
   await act(async () => resume(10));
   expect(invokedWith("chat_send")).toHaveLength(0);
+  await click("Proyectos");
   await click("Work A");
   fireEvent.keyDown(screen.getByPlaceholderText("¿En qué podemos trabajar?"), { key: "Enter" });
   await waitFor(() => expect(invokedWith("chat_send")[0]).toMatchObject({
     attachments: [{ id: "img-1" }], projectScope: { project_id: "A" },
   }));
   expect(create).toHaveBeenCalledOnce();
+});
+
+it("can start project creation from the project home menu", async () => {
+  writeProjects("nan","ana",[{id:"p",title:"Example",conversationIds:[],folderGrantId:"g1"}]);
+  render(<I18nProvider initial="es"><App /></I18nProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Example" }));
+  fireEvent.click(screen.getByLabelText("Opciones del proyecto"));
+  fireEvent.click(screen.getByRole("button", { name: "Nuevo proyecto" }));
+  expect(await screen.findByRole("dialog", { name: "Nuevo proyecto" })).toBeTruthy();
 });

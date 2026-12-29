@@ -188,7 +188,7 @@ import { useChatModels } from "./models/useChatModels";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu";
 import { useAutoGrow } from "./composer/useAutoGrow";
 import { useComposerDrafts } from "./composer/useComposerDrafts";
-import { ProjectsSection } from "./projects/ProjectsSection";
+
 import type { Resource } from "./projects/ProjectHome";
 import { ProjectHeader } from "./projects/ProjectHeader";
 import { useProjectHome } from "./projects/useProjectHome";
@@ -3507,6 +3507,12 @@ function ChatShell({
                 <IconPlus size={16} />
                 <span className="sidebar-label">{t.sidebar.newChat}</span>
               </button>
+              {realm && <button type="button" className={`sidebar-link${view === "projects" ? " active" : ""}`}
+                aria-current={view === "projects" ? "page" : undefined}
+                aria-label={projectStrings.title} title={sidebar.collapsed ? projectStrings.title : undefined}
+                onClick={() => setView("projects", () => setProjectPage(undefined))}>
+                <IconFolder size={16} /><span className="sidebar-label">{projectStrings.title}</span>
+              </button>}
               <PluginsLink active={view === "plugins"} collapsed={sidebar.collapsed} toReview={inChat.toReview}
                 onOpen={() => openPlugins()} />
               <button type="button"
@@ -3549,8 +3555,6 @@ function ChatShell({
           </nav>
         ) : sidebar.collapsed ? null : (
           <nav className="conv-list" aria-label={t.sidebar.history}>
-            {realm && <ProjectsSection current={view === "projects" ? projectPage : view === "chat" ? projectId ?? undefined : undefined}
-              visit={id => setView("projects", () => { projectSpace.touch(id); setProjectPage(id); })} />}
             <RecentsSection open={sidebar.recentsOpen} onToggle={sidebar.toggleRecents}>
             {unsavedDrafts.map(({ key, title }) => (
               <div key={key} className="conv-item">
