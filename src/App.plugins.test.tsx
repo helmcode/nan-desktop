@@ -103,6 +103,7 @@ it("uses a skill of a plugin in a new chat", async () => {
 });
 
 async function openProject(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
   fireEvent.click(await screen.findByRole("button", { name }));
 }
 

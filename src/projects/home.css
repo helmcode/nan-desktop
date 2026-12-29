@@ -2,7 +2,7 @@
 .projects:has(.project-home) { padding:0; background:#191919; color:#efefef; --home-card:#303030; --home-muted:#aaa9ac; }
 :root[data-theme="light"] .projects:has(.project-home) { background:#fff; color:#1a1a1b; --home-card:#f7f7f8; --home-muted:#606064; }
 .projects:has(.project-home) > .projects-body { padding:clamp(38px,4.7cqw,68px) clamp(30px,4.15cqw,62px) 55px; }
-.project-home header, .home-actions, .home-options, .home-chat, .home-options > button, .projects-heading, .home-resources button, .chat-project {
+.project-home header, .home-actions, .home-options, .home-chat, .home-options > button, .home-resources button, .chat-project {
   display:flex; align-items:center; gap:10px;
 }
 .home-history header, .home-actions { justify-content:space-between; }
