@@ -375,7 +375,12 @@ it("finds a chat by title and exposes file and image actions on a blank chat", a
   fireEvent.keyDown(again, { key: "ArrowDown" });
   fireEvent.keyDown(again, { key: "Enter" });
   await screen.findByText("other chat");
+  expect(document.querySelector(".chat-empty")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /New chat/ }));
+  const box = screen.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "Hello" } });
+  expect(box.closest(".chat-empty")).toBeTruthy();
+  fireEvent.change(box, { target: { value: "" } });
   expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Create an image" }));
   expect(screen.getByRole("textbox", { name: "Image description" })).toBe(document.activeElement);

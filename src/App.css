@@ -696,7 +696,7 @@ textarea:focus-visible, [contenteditable="true"]:focus-visible {
   font-size: 0.9rem;
   color: var(--text);
   background-color: var(--surface);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--text-2);
   border-radius: 6px;
 }
 
@@ -1176,9 +1176,13 @@ textarea:focus-visible, [contenteditable="true"]:focus-visible {
   flex-direction: column;
   align-items: center;
   gap: 0.75rem;
-  margin-top: clamp(12px, 12vh, 128px);
   text-align: center;
 }
+
+.chat-empty .messages { flex: 0 1 auto; margin-top: auto; }
+.chat-empty .messages-inner { padding-block: 1rem 1.5rem; }
+.chat-empty .composer { margin-bottom: auto; }
+.chat-empty .ws-menu { max-height: 45vh; overflow-y: auto; }
 
 .empty-title {
   font-size: 1.5rem;
