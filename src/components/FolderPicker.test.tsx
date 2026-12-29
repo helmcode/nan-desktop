@@ -109,23 +109,11 @@ describe("FolderPicker", () => {
     expect(onChange).toHaveBeenLastCalledWith(["g1", "g9"]);
   });
 
-  it("offers a copy before opening a native picker and never grants folder access on attach", () => {
-    const ws = workspace({ folders: [] });
-    const onAttach = vi.fn(), onChange = vi.fn();
-    render(<I18nProvider initial="es">
-      <FolderPicker workspace={ws} selected={[]} onChange={onChange} onAttach={onAttach}
-        onAskComputerWide={vi.fn()} onOpenSettings={vi.fn()} />
-    </I18nProvider>);
-    const button = screen.getByTitle("Dónde puede trabajar el asistente");
-    fireEvent.click(button);
-    expect(screen.getByText(/sin dar acceso a la carpeta/)).toBeTruthy();
-    expect(screen.queryByText(/hasta que la desmarques/)).toBeNull();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Adjuntar una copia" }));
-    expect(onAttach).toHaveBeenCalledOnce();
-    expect(onChange).not.toHaveBeenCalled();
-    expect(ws.pickFolder).not.toHaveBeenCalled();
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.activeElement).toBe(button);
+  it("focuses the first choice without a separate attachment action", () => {
+    renderPicker(workspace(), []);
+    fireEvent.click(chip());
+    expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "None" }));
+    expect(screen.queryByText("Folders for this chat")).toBeNull();
   });
 
   it("offers a folder grant without attachments when uploading is unavailable", async () => {
@@ -134,6 +122,7 @@ describe("FolderPicker", () => {
     expect(chip().querySelector("svg")?.innerHTML).toBe(folderGlyph());
     fireEvent.click(chip());
     expect(ws.pickFolder).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Add folder…" }));
     expect(screen.queryByRole("menuitem", { name: "Attach a copy" })).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Add folder…" }));

@@ -358,8 +358,6 @@ export const en = {
     chipTitle: "Where the assistant can work",
     lockedTitle: "You can change the folders when the reply ends",
     menuLabel: "Where the assistant works",
-    attachCopy: "Attach a copy",
-    copyHint: "Use a file or ZIP without giving access to its folder. Existing permissions stay the same.",
     wideHint: "Whole computer access applies to all chats until you turn it off.",
     pickFolder: "Files and folders",
     noFolder: "No folder",

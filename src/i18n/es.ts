@@ -358,8 +358,6 @@ export const es: Strings = {
     chipTitle: "Dónde puede trabajar el asistente",
     lockedTitle: "Podrás cambiar las carpetas cuando termine la respuesta",
     menuLabel: "Dónde trabaja el asistente",
-    attachCopy: "Adjuntar una copia",
-    copyHint: "Usa un archivo o ZIP sin dar acceso a la carpeta. Se mantienen los permisos actuales.",
     wideHint: "El acceso a todo el equipo se aplica a todos los chats hasta que lo desactives.",
     pickFolder: "Archivos y carpetas",
     noFolder: "Sin carpeta",
