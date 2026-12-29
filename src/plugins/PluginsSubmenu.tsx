@@ -1,13 +1,13 @@
 // The "Plugins" entry of the composer's "+" menu: those of the chat's
-// project and those of the whole app, each with its switch, then "Create
-// plugin" and "Manage plugins". One that has to be approved has "Review"
+// project and those of the whole app, each with its switch, then a link
+// to plugin management. One that has to be approved has "Review"
 // instead of the switch.
 
 import { useState } from "react";
 import { Submenu, SubmenuAction, SubmenuLink, SubmenuNote, SubmenuSeparator, SubmenuSwitch } from "../composer/Submenu";
 import { ConnectorMark } from "../connectors/ConnectorMark";
 import { useT } from "../i18n";
-import { IconGear, IconPlug, IconPlus } from "../icons";
+import { IconGear, IconPlug } from "../icons";
 import { setSkillConnected } from "../skills/api";
 import { isTeamConnected } from "../skills/connected";
 import { TEAM_PREFIX, usableTeamSkills, type CacheView } from "../skills/team";
@@ -24,8 +24,6 @@ import type { InChat } from "./useChatPlugins";
 
 export interface PluginsMenu {
   plugins: InChat;
-  /** The project to create a plugin in, or `null` for the whole app. */
-  createIn: string | null;
   /** Open the Plugins screen, or one inside it. */
   onOpen: (route: PluginRoute | null) => void;
   /** The team's library as the chat sees it. */
@@ -45,7 +43,6 @@ export function PluginsSubmenu({ disabled, ...menu }: PluginsMenu & { disabled: 
 
 function PluginList({
   plugins,
-  createIn,
   team,
   onTeamEnabled,
   onOpen,
@@ -170,13 +167,7 @@ function PluginList({
         <SubmenuNote warning>{t.connectors.toolWarning(tools, TOOL_WARNING_LIMIT)}</SubmenuNote>
       )}
       <SubmenuSeparator />
-      <SubmenuAction
-        icon={<IconPlus size={18} />}
-        label={p.create}
-        autoFocus={focusFirst && empty}
-        onClick={() => onOpen({ kind: "create", project: createIn })}
-      />
-      <SubmenuAction icon={<IconGear size={18} />} label={m.manage} onClick={() => onOpen(null)} />
+      <SubmenuAction autoFocus={focusFirst && empty} icon={<IconGear size={18} />} label={m.manage} onClick={() => onOpen(null)} />
     </>
   );
 }

@@ -3454,7 +3454,7 @@ function ChatShell({
     <ComposerAddMenu
       projectResource={projectId ? openResource : undefined}
       imageMode={imageMode}
-      plugins={{ plugins: inChat, createIn: grantId ? projectId : null, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setTeamEnabled }}
+      plugins={{ plugins: inChat, onOpen: openPlugins, team: scopedTeam, onTeamEnabled: setTeamEnabled }}
       disabled={imageGeneratingActive}
       uploadOnly={streamingActive || !!videoAsk}
       onUpload={() => void attach.pick()}
