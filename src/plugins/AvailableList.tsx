@@ -32,7 +32,10 @@ export function AvailableList({
     <>
       <ServiceList labels={a.list}>
         {(entry) => {
-          const installed = inApp.some((plugin) => uses(plugin, entry.url));
+          if (project && plugins.some(plugin => plugin.scope === "project" && plugin.project === project && uses(plugin, entry.url))) {
+            return <span className="plugin-badge">{a.installed}</span>;
+          }
+          const installed = !project && inApp.some((plugin) => uses(plugin, entry.url));
           const toProject = project !== null || installed;
           const target: Target = toProject && other ? { kind: "project", project: other } : { kind: "app" };
           return (
@@ -56,6 +59,7 @@ export function AvailableList({
         <InstallDialog
           plugin={installing.plugin}
           initial={installing.target}
+          project={project}
           projects={projects}
           onInstalled={(plugin, authorize) => onRoute({ kind: "detail", owner: ownerOf(plugin), authorize })}
           onClose={() => setInstalling(null)}

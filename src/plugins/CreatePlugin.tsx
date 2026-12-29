@@ -62,7 +62,8 @@ function CreateForm({
   const t = useT();
   const p = usePluginStrings();
   const { details, filled, set } = useDetails(plugin);
-  const [target, setTarget] = useState<Target>(project === null ? { kind: "app" } : { kind: "project", project });
+  const [choice, setTarget] = useState<Target>({ kind: "app" });
+  const target: Target = project === null ? choice : { kind: "project", project };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const empty = pieceCount(plugin) === 0;
@@ -104,7 +105,7 @@ function CreateForm({
           </p>
         )}
         <PluginPieces plugin={plugin} plugins={plugins} refresh={draft.refresh} text={text} />
-        <Destination target={target} projects={projects} onChange={setTarget} />
+        {project === null && <Destination target={target} projects={projects} onChange={setTarget} />}
       </Editable>
       {error !== null && (
         <p className="inline-error" role="alert">
