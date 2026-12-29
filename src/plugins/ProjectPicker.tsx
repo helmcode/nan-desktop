@@ -1,5 +1,6 @@
 // The project that a plugin goes to: only one with a folder can be picked.
 
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../components/ui/select";
 import type { Project } from "../projects/store";
 import { usePluginStrings } from "./strings";
 
@@ -16,17 +17,19 @@ export function ProjectPicker({
   const d = usePluginStrings().destination;
   return (
     <>
-      <label className="artifact-field">
+      <div className="artifact-field">
         <span className="artifact-label">{d.pick}</span>
-        <select className="text-input" value={project} onChange={(e) => onChange(e.target.value)}>
-          {project === "" && <option value="">{d.choose}</option>}
-          {projects.map((one) => (
-            <option key={one.id} value={one.id} disabled={!one.folderGrantId}>
-              {one.folderGrantId ? one.title : `${one.title} · ${d.noFolder}`}
-            </option>
-          ))}
-        </select>
-      </label>
+        <Select value={project} onValueChange={onChange}>
+          <SelectTrigger aria-label={d.pick}><SelectValue placeholder={d.choose} /></SelectTrigger>
+          <SelectContent>
+            {projects.map((one) => (
+              <SelectItem key={one.id} value={one.id} disabled={!one.folderGrantId}>
+                {one.folderGrantId ? one.title : `${one.title} · ${d.noFolder}`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <p className="skill-hint">{d.shared}</p>
     </>
   );

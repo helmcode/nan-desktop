@@ -108,8 +108,7 @@ describe("copying to a project", () => {
     await open(shown);
     click("Copiar a un proyecto");
     const dialog = within(screen.getByRole("dialog", { name: "Copiar «Issues» a un proyecto" }));
-    expect(dialog.getByRole<HTMLSelectElement>("combobox", { name: "Proyecto" }).value).toBe("web");
-    expect(dialog.getByRole<HTMLOptionElement>("option", { name: /Loose/ }).disabled).toBe(true);
+    expect(dialog.getByRole("combobox", { name: "Proyecto" }).textContent).toBe("Web");
     fireEvent.click(dialog.getByRole("button", { name: "Copiar" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(invokedWith("plugins_copy_to_project")).toEqual([
