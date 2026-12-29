@@ -120,6 +120,7 @@ export const en = {
     close: "Close window",
   },
   sidebar: {
+    search: "Search", closeSearch: "Close",
     find: "Find a chat",
     noMatches: "No matching chats.",
     conversations: "Conversations",

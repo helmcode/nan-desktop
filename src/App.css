@@ -551,18 +551,6 @@ textarea:focus-visible, [contenteditable="true"]:focus-visible {
   gap: 2px;
 }
 
-.chat-search {
-  flex: none;
-  min-width: 0;
-  padding: 8px 10px;
-  margin-bottom: 6px;
-  font-size: 0.875rem;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-}
-
 .start-actions {
   display: flex;
   justify-content: center;

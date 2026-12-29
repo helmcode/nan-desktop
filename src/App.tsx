@@ -205,6 +205,7 @@ import { PLUGINS_TITLE, usePluginStrings } from "./plugins/strings";
 import { useChatPlugins } from "./plugins/useChatPlugins";
 import type { Seed } from "./plugins/types";
 import { useTellCore } from "./plugins/useTellCore";
+import { ChatSearch } from "./sidebar/ChatSearch";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SubagentActivity } from "./subagents/SubagentActivity";
 import { lastReplyId, RESULT_ROLE } from "./subagents/types";
@@ -908,9 +909,6 @@ function ChatShell({
     releaseDraft, draftKeyFor, draftText, appendToDraft, newUnsavedDraft,
     composerText, videoText, videoAsk, setComposer, setPlainComposer, clearVideoDraft, insertVideo, appendDictation,
   } = useComposerDrafts();
-  const [chatSearch, setChatSearch] = useState("");
-  const visibleChats = conversations.filter(c =>
-    (c.title || t.sidebar.newChat).toLocaleLowerCase().includes(chatSearch.trim().toLocaleLowerCase()));
   const [model, setModel] = useState(DEFAULT_MODEL);
   const models = useChatModels(setModel, DEFAULT_MODEL);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -3507,6 +3505,7 @@ function ChatShell({
                 <IconPlus size={16} />
                 <span className="sidebar-label">{t.sidebar.newChat}</span>
               </button>
+              <ChatSearch chats={conversations} select={selectConversation} collapsed={sidebar.collapsed} />
               {realm && <button type="button" className={`sidebar-link${view === "projects" ? " active" : ""}`}
                 aria-current={view === "projects" ? "page" : undefined}
                 aria-label={projectStrings.title} title={sidebar.collapsed ? projectStrings.title : undefined}
@@ -3564,19 +3563,6 @@ function ChatShell({
                 </button>
               </div>
             ))}
-            {(conversations.length > 1 || chatSearch) && (
-              <input type="search" className="chat-search" aria-label={t.sidebar.find}
-                placeholder={t.sidebar.find} value={chatSearch}
-                onChange={event => setChatSearch(event.currentTarget.value)}
-                onKeyDown={event => {
-                  if (event.key === "Escape" && chatSearch) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setChatSearch("");
-                  }
-                }} />
-            )}
-            {!!conversations.length && !visibleChats.length && <p className="conv-empty" role="status">{t.sidebar.noMatches}</p>}
             {!conversations.length && !unsavedDrafts.length && <p className="conv-empty">{t.sidebar.empty}</p>}
             {renameError && (
               <p className="inline-error conv-error" role="alert">
@@ -3587,7 +3573,7 @@ function ChatShell({
             <span id="conv-unread-hint" className="visually-hidden">
               {t.sidebar.unread}
             </span>
-            {visibleChats.map((c) => {
+            {conversations.map((c) => {
               const unread = unreadIds.has(c.id) && c.id !== activeConvId;
               const live = streamingIds.has(c.id) || imageGeneratingIds.has(c.id);
               return (

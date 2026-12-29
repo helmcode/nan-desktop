@@ -1,0 +1,10 @@
+.modal.chat-search { width:min(94vw,42rem); gap:.5rem; padding:.75rem; overflow:hidden; }
+.search-bar, .chat-search [role=option] { display:flex; gap:.75rem; align-items:center; padding:.7rem; }
+.search-bar { border-bottom:1px solid var(--border); color:var(--text-2); }
+.search-bar:focus-within { border-color:var(--text-2); }
+.search-bar input { flex:1; min-width:0; color:var(--text); font:inherit; border:none; outline:none; background:none; }
+.search-heading, .chat-search p { padding:.5rem .75rem; color:var(--text-2); font-size:.86rem; }
+.chat-search [role=listbox] { max-height:50vh; overflow-y:auto; }
+.chat-search [role=option] { width:100%; text-align:left; font:inherit; color:inherit; border:none; background:none; border-radius:8px; cursor:pointer; }
+.chat-search [role=option][aria-selected=true] { background:var(--surface-3); }
+.search-bar input:focus-visible { outline:none; }

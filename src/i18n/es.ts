@@ -121,6 +121,7 @@ export const es: Strings = {
     close: "Cerrar ventana",
   },
   sidebar: {
+    search: "Buscar", closeSearch: "Cerrar",
     find: "Buscar conversación",
     noMatches: "No hay coincidencias.",
     conversations: "Conversaciones",
