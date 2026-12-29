@@ -140,6 +140,7 @@ export function IntelligencePicker({
             onPointerCancel={settle}
             onKeyDown={onKeyDown}
           >
+            <span className="intelligence-fill" />
             {ranked.map((id, i) => (
               <span
                 key={id}
@@ -147,7 +148,6 @@ export function IntelligencePicker({
                 style={{ "--stop": fractionOf(i, count) } as CSSProperties}
               />
             ))}
-            <span className="intelligence-fill" />
             <span className="intelligence-thumb" />
           </div>
           <div className="intelligence-ends" aria-hidden="true">
