@@ -26,7 +26,7 @@ function Menu({ onOpen, team = EMPTY_VIEW, onTeamEnabled = () => undefined }: Me
   return (
     <ComposerAddMenu
       imageMode={false}
-      plugins={{ plugins, createIn: "web", onOpen, team, onTeamEnabled }}
+      plugins={{ plugins, onOpen, team, onTeamEnabled }}
       onUpload={() => undefined}
       onSavePlugin={() => undefined}
       onToggleImage={() => undefined}
@@ -42,7 +42,7 @@ async function open(onOpen = vi.fn(), rest: Omit<MenuProps, "onOpen"> = {}) {
   );
   fireEvent.click(screen.getAllByRole("button")[0]);
   fireEvent.click(await screen.findByRole("menuitem", { name: "Plugins" }));
-  await screen.findByRole("menuitem", { name: "Gestionar plugins" });
+  await screen.findByRole("menuitem", { name: "Añadir o gestionar plugins" });
   return onOpen;
 }
 
@@ -73,14 +73,12 @@ it("offers to review instead of a switch", async () => {
   expect(onOpen).toHaveBeenCalledWith({ kind: "review", project: "web", dir: "issues" });
 });
 
-it("leads to creating one and to all of them", async () => {
+it("shows a single action that opens plugin management", async () => {
   fakeCore();
   const onOpen = await open();
   expect(await screen.findByText("Aún no tienes plugins")).toBeTruthy();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Crear plugin" }));
-  expect(onOpen).toHaveBeenLastCalledWith({ kind: "create", project: "web" });
-  await open(onOpen);
-  fireEvent.click(screen.getByRole("menuitem", { name: "Gestionar plugins" }));
+  expect(screen.queryByRole("menuitem", { name: "Crear plugin" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Añadir o gestionar plugins" }));
   expect(onOpen).toHaveBeenLastCalledWith(null);
 });
 

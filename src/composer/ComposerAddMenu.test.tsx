@@ -71,7 +71,7 @@ describe("ComposerAddMenu", () => {
     expect(props.onUpload).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(within(open()).getByRole("menuitem", { name: "Plugins" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Manage plugins" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add or manage plugins" }));
     expect(props.plugins.onOpen).toHaveBeenCalledWith(null);
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(within(open()).getByRole("menuitemcheckbox", { name: "Create an image" }));

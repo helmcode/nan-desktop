@@ -43,7 +43,7 @@ const en = {
   menu: {
     project: "This project",
     app: "Whole app",
-    manage: "Manage plugins",
+    manage: "Add or manage plugins",
     taken: (project: string) => `“${project}” uses the project's own version.`,
   },
   settings: {
@@ -401,7 +401,7 @@ const es: typeof en = {
   menu: {
     project: "Este proyecto",
     app: "Toda la app",
-    manage: "Gestionar plugins",
+    manage: "Añadir o gestionar plugins",
     taken: (project) => `En «${project}» se usa la versión del proyecto.`,
   },
   settings: {
