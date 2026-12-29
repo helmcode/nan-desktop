@@ -28,7 +28,8 @@
 }
 .home-resources small, .home-chat time { color:var(--home-muted); font-size:.85rem; }
 .home-box { border-radius:18px; border:1px solid var(--border-strong); padding:12px 10px 9px; background:var(--home-card); box-shadow:0 3px 10px #0000000b; }
-.home-box:focus-within { border-color:var(--accent); }
+.home-box:focus-within { border-color:var(--home-muted); }
+.home-box textarea:focus { outline:none; }
 .home-box textarea { width:100%; background:transparent; padding:0 6px; border:none; color:inherit; font:inherit; line-height:1.5; display:block; font-size:16px; height:auto; min-height:47px; max-height:180px; margin-bottom:5px; resize:none; field-sizing:content; }
 .home-box textarea::placeholder { color:color-mix(in srgb,currentColor 70%,var(--home-muted)); }
 .home-actions summary { display:flex; }
@@ -63,7 +64,7 @@
 .home-actions .home-menu > div { left:0; right:auto; }
 .home-menu button { display:block; padding:8px 12px; width:100%; font-size:.9rem; }
 .home-menu button:hover, .home-menu summary:hover, .home-resources button:hover, .home-chat:hover { background:var(--surface-2); }
-.project-home :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.project-home :focus-visible:not(input, textarea, [contenteditable]) { outline:2px solid var(--accent); outline-offset:2px; }
 .chat-project { margin-right:auto; min-width:0; }
 .chat-project button { max-width:48%; }
 .chat-project .project-link { background:none; border:none; font:inherit; padding:0; color:inherit; cursor:pointer; }

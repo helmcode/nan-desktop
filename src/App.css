@@ -119,10 +119,15 @@ button:disabled {
   cursor: not-allowed;
 }
 
-/* One focus treatment everywhere: the indigo ring. */
+
 :focus-visible {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
+}
+
+input:not([type="checkbox"], [type="radio"]):focus-visible,
+textarea:focus-visible, [contenteditable="true"]:focus-visible {
+  outline-color: var(--text-2);
 }
 
 .visually-hidden {
@@ -2099,7 +2104,7 @@ button:disabled {
 }
 
 .composer-box:focus-within {
-  border-color: rgba(129, 140, 248, 0.55);
+  border-color: var(--text-2);
 }
 
 .composer-box.image-mode {
@@ -3208,7 +3213,7 @@ button:disabled {
 
 .text-input:focus-visible {
   outline: none;
-  border-color: rgba(129, 140, 248, 0.55);
+  border-color: var(--text-2);
 }
 
 .skill-files {
