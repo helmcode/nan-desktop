@@ -1,18 +1,19 @@
-import { createPortal } from "react-dom";
-import { useId, type ReactNode } from "react";
-import { useDialogFocus } from "../components/useDialogFocus";
-import { useEscape } from "../escapeLayers";
+import { useRef, type ReactNode } from "react";
+import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 
 export function ProjectDialog({ title, busy, close, children }: {
   title: string; busy: boolean; close: () => void; children: ReactNode;
 }) {
-  const ref = useDialogFocus<HTMLDivElement>(undefined, busy);
-  const id = useId();
-  useEscape(true, e => { e.preventDefault(); if (!busy) close(); });
-  return createPortal(<div className="modal-backdrop">
-    <div ref={ref} className="modal project-dialog" role="dialog" aria-modal="true" aria-labelledby={id}>
-      <h2 id={id}>{title}</h2>
+  const opener = useRef(document.activeElement);
+  const dismiss = () => { if (!busy) close(); };
+  return <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
+    <DialogContent className="project-dialog" dismiss={dismiss}
+      onCloseAutoFocus={e => {
+        e.preventDefault();
+        if (opener.current instanceof HTMLElement) opener.current.focus();
+      }}>
+      <DialogTitle>{title}</DialogTitle>
       <div inert={busy} aria-busy={busy}>{children}</div>
-    </div>
-  </div>, document.body);
+    </DialogContent>
+  </Dialog>;
 }
