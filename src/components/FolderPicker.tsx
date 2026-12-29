@@ -15,7 +15,7 @@ import { allFolders, isAllSelected, pruneSelection, toggleFolder } from "../chat
 import { folderName } from "../copy";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconCheck, IconChevronDown, IconComputer, IconFolder, IconGear, IconPlus, IconWarning } from "../icons";
+import { IconCheck, IconChevronDown, IconComputer, IconFolder, IconGear, IconMinus, IconPlus, IconWarning } from "../icons";
 import type { Workspace } from "../workspace";
 
 export function FolderPicker({
@@ -132,6 +132,7 @@ export function FolderPicker({
               className="ws-menu-item"
               onClick={() => onChange([])}
             >
+              <IconMinus size={15} />
               <span className="ws-menu-text">{t.workspace.none}</span>
               {noneSelected && <IconCheck size={14} />}
             </button>}
