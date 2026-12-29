@@ -52,6 +52,7 @@ it("opens a migrated project conversation without manual linking controls", asyn
     fireEvent.click(await page.findByRole("button", { name: "Marketing" }));
     const back = await screen.findByRole("button", { name: "Proyecto · Lanzamiento" });
     expect(screen.queryByRole("button", { name: "Añadir a proyecto" })).toBeNull();
+    expect(back.parentElement?.textContent).toContain("Lanzamiento / Marketing");
     fireEvent.click(back);
     expect(await screen.findByRole("heading", { name: "Lanzamiento" })).toBeTruthy();
     expect(readProjects("nan", "ana")?.[0].conversationIds).toEqual([8]);

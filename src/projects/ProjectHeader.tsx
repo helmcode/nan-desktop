@@ -2,7 +2,7 @@ import { useExistingFolder } from "./useExistingFolder";
 import { useProjectLibrary } from "./ProjectProvider";
 import { releaseFolder } from "./api";
 import type { Resource } from "./ProjectHome";
-import { IconArrowLeft, IconPanel } from "../icons";
+import { IconPanel } from "../icons";
 import type { ConversationView } from "../types";
 import { Dialog } from "../plugins/Dialog";
 import { useProjectStrings } from "./strings";
@@ -34,10 +34,10 @@ export function ProjectHeader({ refresh, open, space, chat, back }: {
       onClick={() => { space.open(chat.id, row); space.touch(row.id); }}>{row.title}</button>)}
   </Dialog> : null;
   return <div className="chat-project">
-    <button className="btn btn-ghost" aria-label={s.project + " · " + project.title} onClick={() => back(project.id)}>
-      <IconArrowLeft size={15} />{project.title}
+    <button className="project-link" aria-label={s.project + " · " + project.title} onClick={() => back(project.id)}>
+      {project.title}
     </button>
-    <strong>{chat?.title}</strong>
+    {chat?.title && <><span aria-hidden="true" className="project-slash"> / </span><span className="project-chat-title">{chat.title}</span></>}
     {(legacy.missing || space.unavailable) && <button className="btn btn-ghost" onClick={() => open("folder")}>
       {s.unavailableFolder}
     </button>}
