@@ -134,8 +134,6 @@ export function FolderPicker({
             <div className="ws-menu-sep" role="separator" />
           </>}
           {!wide && <>
-            <p className="ws-menu-heading">{t.workspace.selectionHeading}</p>
-            <p className="ws-menu-hint">{t.workspace.folderHint}</p>
             {folders.length > 0 && <button
               autoFocus={!onAttach}
               type="button"
