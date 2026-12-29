@@ -99,7 +99,7 @@
   transition: width var(--glide);
 }
 
-/* One dot per model; the fill covers the ones behind the thumb. */
+/* Stops sit above the fill and below the moving thumb. */
 .intelligence-stop {
   position: absolute;
   top: 50%;
@@ -107,7 +107,8 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background-color: var(--text-3);
+  background-color: #ababaf;
+  box-shadow: 0 0 0 1px #0003;
   transform: translate(-50%, -50%);
 }
 
