@@ -12,7 +12,6 @@ import { setSkillConnected } from "../skills/api";
 import { isTeamConnected } from "../skills/connected";
 import { TEAM_PREFIX, usableTeamSkills, type CacheView } from "../skills/team";
 import { setPluginEnabled } from "./api";
-import { TOOL_WARNING_LIMIT } from "./chat";
 import { pluginErrorText } from "./errors";
 import type { PluginRoute } from "./PluginScreen";
 import { statusText } from "./StatusText";
@@ -51,7 +50,7 @@ function PluginList({
   const t = useT();
   const p = usePluginStrings();
   const m = p.menu;
-  const { project, app, taken, projectTitle, state, tools, refresh } = plugins;
+  const { project, app, taken, projectTitle, state, refresh } = plugins;
   const [busy, setBusy] = useState<string | null>(null);
   const { working } = useTeamWork();
   const [failure, setFailure] = useState<{ error: unknown; scope: Owner["scope"] } | null>(null);
@@ -162,9 +161,6 @@ function PluginList({
             );
           })}
         </div>
-      )}
-      {tools > TOOL_WARNING_LIMIT && (
-        <SubmenuNote warning>{t.connectors.toolWarning(tools, TOOL_WARNING_LIMIT)}</SubmenuNote>
       )}
       <SubmenuSeparator />
       <SubmenuAction autoFocus={focusFirst && empty} icon={<IconGear size={18} />} label={m.manage} onClick={() => onOpen(null)} />

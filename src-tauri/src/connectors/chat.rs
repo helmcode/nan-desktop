@@ -35,6 +35,7 @@ use crate::plugins::runtime::ReplyPlugins;
 use crate::tools::audit::{self, AuditEntry};
 use crate::tools::{AppApprover, Approver};
 
+use super::defer;
 use super::history;
 use super::manager::{CallError, CallTarget, Manager};
 use super::permissions::{approval_request, audit_entry, chat_resource, host_of};
@@ -226,10 +227,26 @@ impl Host for AppHost<'_> {
     }
 }
 
+struct Resolved(Option<(String, String)>);
+
+impl Resolved {
+    fn input<'a>(&'a self, original: &CallInput<'a>) -> CallInput<'a> {
+        match &self.0 {
+            Some((name, arguments)) => CallInput {
+                name,
+                arguments,
+                ..*original
+            },
+            None => CallInput { ..*original },
+        }
+    }
+}
+
 /// The connector tools of one reply.
 #[derive(Debug, Default)]
 pub struct ChatTools {
     map: ToolMap,
+    catalog: defer::Catalog,
     unavailable: Vec<String>,
     connecting: Vec<String>,
     audit_dir: Option<PathBuf>,
@@ -257,8 +274,11 @@ impl ChatTools {
             return Self::default();
         };
         let offer = manager.reply_tools(plugins.connectors()).await;
+        let map = ToolMap::new(&offer.tools);
+        let window = crate::context::usage::useful_window(&crate::models::catalog(), model);
         Self {
-            map: ToolMap::new(&offer.tools).with_plugins(plugins.names()),
+            catalog: defer::Catalog::new(&map, &offer.hints, window),
+            map: map.with_plugins(plugins.names()),
             unavailable: offer.unavailable,
             connecting: offer.connecting,
             audit_dir: offer.audit_dir,
@@ -269,11 +289,12 @@ impl ChatTools {
     }
 
     pub fn definitions(&self) -> Vec<Value> {
-        self.map.definitions()
+        self.catalog.definitions(&self.map)
     }
 
     pub fn handles(&self, name: &str) -> bool {
-        self.map.get(name).is_some()
+        (self.catalog.active() && defer::TOOL_NAMES.contains(&name))
+            || (self.map.get(name).is_some() && !self.catalog.contains(name))
     }
 
     /// `messages` with the connector guidance appended to the leading
@@ -281,7 +302,11 @@ impl ChatTools {
     /// connectors are on but unavailable or still connecting.
     pub fn with_guidance(&self, messages: Vec<Value>) -> Vec<Value> {
         let text = guidance(!self.map.is_empty(), &self.unavailable, &self.connecting);
-        append_system(messages, text)
+        let messages = append_system(messages, text);
+        append_system(
+            messages,
+            self.catalog.active().then(|| self.catalog.prompt.clone()),
+        )
     }
 
     /// The request goes on without tools: if connector tools were on
@@ -309,17 +334,39 @@ impl ChatTools {
         format!("{message_id}-{n}")
     }
 
+    fn resolve(&self, input: &CallInput<'_>) -> Result<Resolved, String> {
+        if !self.handles(input.name) {
+            return Err(error("unknown_tool", "This connector tool is unavailable."));
+        }
+        if input.name == defer::CALL {
+            return self
+                .catalog
+                .unpack(input.arguments)
+                .map(|call| Resolved(Some(call)));
+        }
+        Ok(Resolved(None))
+    }
+
     /// Run one connector call through its permission and the server.
     pub async fn call(&self, app: &AppHandle, input: &CallInput<'_>) -> ToolRun {
         let Some(manager) = app.try_state::<Manager>() else {
             return text(error("unavailable", "Connectors are not available."));
         };
+        let resolved = match self.resolve(input) {
+            Ok(value) => value,
+            Err(message) => return text(message),
+        };
+        let input = &resolved.input(input);
         let approver = AppApprover { app: app.clone() };
         let host = AppHost {
             app,
             records: &self.records,
             reply: self.store_dir.as_deref().map(|dir| (dir, input.message_id)),
         };
+        if input.name == defer::SEARCH {
+            host.permissions().browsed.mark(input.conversation_id);
+            return text(self.catalog.search(&self.map, input.arguments));
+        }
         let slot = Mutex::new(None);
         let recorder = super::apps::Recorder::new(manager.inner(), &slot);
         let (run, call_id) = self.dispatch(&recorder, &approver, &host, input).await;
@@ -1478,6 +1525,39 @@ mod tests {
             vision,
             ..ChatTools::default()
         }
+    }
+
+    #[test]
+    fn deferred_calls_keep_real_approval_cards_guard_and_audit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut tools = chat_tools(false);
+        tools.audit_dir = Some(dir.path().into());
+        tools.catalog = super::super::defer::Catalog::new(&tools.map, &Default::default(), Some(1));
+        assert!(tools.handles("search_tools") && tools.handles("call_tool"));
+        assert!(!tools.handles("caaaaaaaa__search"));
+        let connection = FakeConnection::new(ok("done"));
+        let host = FakeHost::at(PermissionLevel::Ask);
+        let approver = FakeApprover {
+            grant: true,
+            asked: Mutex::new(Vec::new()),
+        };
+        let request = CallInput {
+            name: "call_tool",
+            ..input(r#"{"name":"caaaaaaaa__search","arguments":{"q":"value"}}"#)
+        };
+        let resolved = tools.resolve(&request)?;
+        let actual = resolved.input(&request);
+        let (run, _) =
+            tauri::async_runtime::block_on(tools.dispatch(&connection, &approver, &host, &actual));
+        assert!(run.content.contains("done"));
+        assert!(host.saw_outside_content());
+        assert_eq!(approver.asked.lock().ok().map(|a| a.len()), Some(1));
+        assert!(host.events.lock().is_ok_and(|events| !events.is_empty() && events.iter().all(|e|e.tool=="search")));
+        let audit = read_audit(dir.path());
+        assert!(audit.contains("approve") && audit.contains("execute") && audit.contains("search"));
+        assert!(!audit.contains("call_tool"));
+        Ok(())
     }
 
     fn picture() -> Result<CallToolResult, CallError> {

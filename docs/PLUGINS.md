@@ -397,8 +397,16 @@ la versión del proyecto.»
   MCP Apps and the call history do not change.
 - The model still sees the connector's name in each tool description, not the
   plugin's.
-- The warning above 40 active tools counts the tools available in the chat:
-  the app's plus the open project's.
+- When more than 15 connector tools are available or their estimated schema
+  cost exceeds 10% of the known usable context window, the system prompt lists
+  connectors and tool names. Server instructions are limited to 300 characters.
+  The model looks up schemas with `search_tools` (five results by default)
+  and runs them through `call_tool`. Both use the current reply's filtered
+  set. The underlying tool is still checked at execution time and supplies
+  the approval, audit, chat card and MCP App identity.
+- In the connector tool list, **Always load** keeps this connector's enabled
+  tool definitions on the request. This preference is stored locally with
+  the other tool switches. Large outputs are available via `read_tool_output`.
 
 **Supervisors.** The manager receives a set of connectors to keep alive:
 

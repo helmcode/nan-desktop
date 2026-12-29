@@ -47,6 +47,8 @@ pub struct ConnectorPrefs {
     pub pending_setup: bool,
     #[serde(default)]
     pub disabled_tools: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_load: bool,
 }
 
 /// The whole `connectors.json` of one realm. Files written by development
@@ -163,6 +165,7 @@ pub struct ConnectorView {
     pub header_names: Vec<String>,
     pub oauth: OAuthSettings,
     pub enabled: bool,
+    pub always_load: bool,
     pub status: Status,
     pub tools: Vec<ToolView>,
 }

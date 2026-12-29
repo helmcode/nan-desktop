@@ -97,6 +97,11 @@ export function ConnectorPiece({
       {installed && connector.tools.length > 0 && (
         <details className="connector-tools">
           <summary>{c.card.tools(connector.tools.filter((tool) => tool.enabled).length)}</summary>
+          <Switch label={c.alwaysLoad} checked={connector.always_load} disabled={!enabled || busy}
+            onChange={on => onChange({ kind: "set_always_load", id, enabled: on })}>
+            <strong>{c.alwaysLoad}</strong>
+            <span className="skill-hint">{c.alwaysLoadHint}</span>
+          </Switch>
           <ul>
             {connector.tools.map((tool) => (
               <li key={tool.name}>

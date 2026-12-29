@@ -154,6 +154,10 @@ pub enum TestResult {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    SetAlwaysLoad {
+        id: String,
+        enabled: bool,
+    },
     SetTool {
         id: String,
         tool: String,
@@ -490,6 +494,10 @@ impl Manager {
             (state.realm.clone().ok_or(SIGNED_OUT)?, state.file.clone())
         };
         let state = match change {
+            Change::SetAlwaysLoad { id, enabled } => {
+                prefs_mut(&mut next, &id)?.always_load = enabled;
+                self.inner.commit(&realm, &id, next).await?
+            }
             Change::SetTool { id, tool, enabled } => {
                 let prefs = prefs_mut(&mut next, &id)?;
                 if enabled {
@@ -1151,6 +1159,7 @@ fn view_of(state: &State, file: &ConnectorsFile, def: &ConnectorDef) -> Connecto
         header_names: def.header_names.clone(),
         oauth: def.oauth.clone(),
         enabled: prefs.enabled,
+        always_load: prefs.always_load,
         status,
         tools,
     }

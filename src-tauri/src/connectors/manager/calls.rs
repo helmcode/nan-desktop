@@ -26,6 +26,7 @@ const MAX_ERROR_CHARS: usize = 1000;
 pub struct ReplyTools {
     /// Enabled tools of the connectors that are on and connected.
     pub tools: Vec<ChatTool>,
+    pub(in crate::connectors) hints: super::super::defer::Hints,
     /// Names of the connectors that are on but cannot be used now (they
     /// need authorization or cannot connect).
     pub unavailable: Vec<String>,
@@ -89,6 +90,21 @@ impl Manager {
             };
             match live.status {
                 Status::Connected => {
+                    if state.file.prefs.get(&def.id).is_some_and(|p| p.always_load) {
+                        offer.hints.always.insert(def.id.clone());
+                    }
+                    if let Some(text) = live
+                        .peer
+                        .as_ref()
+                        .and_then(|peer| peer.peer_info())
+                        .and_then(|info| {
+                            info.instructions
+                                .as_ref()
+                                .map(|text| text.chars().take(300).collect())
+                        })
+                    {
+                        offer.hints.instructions.insert(def.id.clone(), text);
+                    }
                     let disabled = state
                         .file
                         .prefs

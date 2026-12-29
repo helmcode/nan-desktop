@@ -37,6 +37,7 @@ export interface ConnectorView {
   header_names: string[];
   oauth: OAuthView;
   enabled: boolean;
+  always_load: boolean;
   status: ConnectorStatus;
   tools: ToolView[];
 }
@@ -85,6 +86,7 @@ export interface DraftWire {
 }
 
 export type Change =
+  | { kind: "set_always_load"; id: string; enabled: boolean }
   | { kind: "set_tool"; id: string; tool: string; enabled: boolean }
   | { kind: "reconnect"; id: string }
   | { kind: "refresh_tools"; id: string }

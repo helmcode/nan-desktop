@@ -63,6 +63,8 @@ pub struct Prefs {
     pub has_secret: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_tools: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_load: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,9 +89,11 @@ impl ConnectorState {
     /// Give it a new id, for new credentials to use with `spec`. Only the
     /// tool switches stay.
     pub fn renew(&mut self, spec: &ConnectorSpec) {
+        let always_load = self.prefs.always_load;
         let disabled_tools = std::mem::take(&mut self.prefs.disabled_tools);
         *self = Self::new(spec);
         self.prefs.disabled_tools = disabled_tools;
+        self.prefs.always_load = always_load;
     }
 
     /// The connector as this person has it.

@@ -746,6 +746,13 @@ fn a_tool_switch_is_kept_in_the_plugin() {
         let plugin = store::get(&app.folder(), id(&view), 1).unwrap();
         let state = plugin.sidecar.state.connectors.into_values().next();
         assert!(state.unwrap().prefs.disabled_tools.contains("search"));
+        app.h
+            .change(Change::SetAlwaysLoad {
+                id: connector.clone(),
+                enabled: true,
+            })
+            .await;
+        assert!(app.listed().await[0].connectors[0].always_load);
         assert!(!app.listed().await[0].connectors[0].tools[0].enabled);
         app.editor()
             .set_enabled(view.owner.clone(), false)

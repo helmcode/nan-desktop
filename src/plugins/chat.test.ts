@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { connector } from "../connectors/testData";
 import { filterSkills } from "../skills/skills";
 import { chatPlugins } from "./chat";
 import { plugin, projectPlugin, skill } from "./testData";
@@ -49,18 +48,6 @@ describe("the plugins of a chat", () => {
     const { skills } = chatPlugins(installed([plugin(), plugin({ id: "p2", folder: "minutes", name: "Minutes" })]), null, false);
     expect(skills.map((one) => one.plugin?.title)).toEqual(["Issues", null]);
     expect(filterSkills(skills, "issu")).toEqual([skills[0]]);
-  });
-
-  it("counts the active tools that are connected", () => {
-    const tool = (name: string, enabled: boolean) => ({ ...connector().tools[0], name, enabled });
-    const tools = [tool("a", true), tool("b", false), tool("c", true)];
-    const lost = connector({ tools, status: { state: "error", reason: "unreachable" } });
-    const app = [
-      plugin({ id: "a", folder: "a", connectors: [connector({ tools })] }),
-      plugin({ id: "b", folder: "b", connectors: [lost] }),
-      plugin({ id: "c", folder: "c", enabled: false, connectors: [connector({ tools })] }),
-    ];
-    expect(chatPlugins(installed(app), null, false).tools).toBe(2);
   });
 
   it("has something to review only for the open project", () => {

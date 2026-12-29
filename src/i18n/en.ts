@@ -1307,8 +1307,8 @@ export const en = {
         mailchimp: "Manage audiences and track email campaigns",
       } satisfies Record<CatalogKey, string>,
     },
-    toolWarning: (count: number, limit: number) =>
-      `${count} tools are on. Above ${limit}, answers can get slower and less precise: turn off the tools you do not need.`,
+    alwaysLoad: "Always load",
+    alwaysLoadHint: "Include these tool definitions in every reply when this connector is active.",
     status: {
       off: "Off",
       connecting: "Connecting…",
