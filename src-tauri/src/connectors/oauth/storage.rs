@@ -21,7 +21,19 @@ use serde::{Deserialize, Serialize};
 use crate::credentials::{CredError, CredentialStore as Vault};
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct Registration {
+    pub issuer: String,
+    pub token_endpoint: String,
+    pub authorization_endpoint: String,
+    pub registration_endpoint: String,
+    pub scopes: Vec<String>,
+    pub port: u16,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<Registration>,
     /// The connector URL (origin and path) the tokens were granted for.
     #[serde(default)]
     pub resource: String,
@@ -127,6 +139,7 @@ pub struct VaultCredentials {
     generation: u64,
     resource: String,
     challenge: Option<String>,
+    registration: Option<Registration>,
     client_secret: Option<String>,
 }
 
@@ -139,6 +152,7 @@ impl VaultCredentials {
             generation,
             resource: entry.resource.clone(),
             challenge: entry.challenge.clone(),
+            registration: entry.registration.clone(),
             client_secret: entry.client_secret.clone(),
         }
     }
@@ -148,6 +162,7 @@ impl VaultCredentials {
             resource: self.resource.clone(),
             credentials,
             challenge: self.challenge.clone(),
+            registration: self.registration.clone(),
             client_secret: self.client_secret.clone(),
         }
     }
@@ -256,6 +271,7 @@ mod tests {
             resource: resource.into(),
             credentials: StoredCredentials::new("app".into(), None, vec!["read".into()], Some(1)),
             challenge: Some("Bearer x".into()),
+            registration: None,
             client_secret: Some("dyn-secret".into()),
         }
     }

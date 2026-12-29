@@ -14,13 +14,13 @@ use rmcp::transport::auth::{
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::loopback::{Callback, Loopback, Page, finish};
+use super::loopback::{Callback, Page, finish};
 use super::storage::{self, Entry, VaultCredentials, blocking, resource_of};
 use super::{AuthorizeOutcome, Browser, REVOKE_TIMEOUT};
 use crate::credentials::CredentialStore as Vault;
 
 /// The name the app registers with an authorization server.
-const CLIENT_NAME: &str = "Helmcode Desktop";
+pub(super) const CLIENT_NAME: &str = "Helmcode Desktop";
 /// Longest the request that asks the server for its challenge may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest the exchange of the code for tokens may take.
@@ -83,7 +83,7 @@ where
     let check = || async { current().await && stop.has_changed().is_ok() };
     let waiting = async {
         tokio::select! {
-            returned = run(http, authorization, browser, &check) => returned,
+            returned = run(http, vault, authorization, browser, &check) => returned,
             _ = stopped.changed() => Err(AuthorizeOutcome::Cancelled),
         }
     };
@@ -104,6 +104,7 @@ struct Returned {
     url: String,
     challenge: Option<String>,
     registered_secret: Option<String>,
+    registration: Option<storage::Registration>,
     account: String,
     generation: u64,
 }
@@ -127,6 +128,7 @@ impl Returned {
                         credentials,
                         challenge: self.challenge,
                         client_secret: self.registered_secret,
+                        registration: self.registration,
                     };
                     store(vault, self.account, self.generation, entry).await
                 }
@@ -147,6 +149,7 @@ impl Returned {
 
 async fn run<F, Fut>(
     http: &reqwest::Client,
+    vault: &'static dyn Vault,
     authorization: Authorization,
     browser: &Browser,
     current: &F,
@@ -161,10 +164,6 @@ where
         account,
         generation,
     } = authorization;
-    let Ok(loopback) = Loopback::bind().await else {
-        return Err(AuthorizeOutcome::Failed);
-    };
-    let redirect = loopback.redirect_uri();
     let challenge = probe(http, &url).await;
     let Ok(mut manager) = manager_for(&url).await else {
         return Err(AuthorizeOutcome::Failed);
@@ -177,40 +176,29 @@ where
     else {
         return Err(AuthorizeOutcome::Failed);
     };
-    if settings.client_id.is_none() && resolution.metadata.registration_endpoint.is_none() {
-        return Err(AuthorizeOutcome::NoRegistration);
-    }
-    manager.set_metadata(resolution.metadata);
-
-    let (client_id, client_secret, registered_secret) = match settings.client_id {
-        Some(client_id) => (client_id, settings.client_secret, None),
-        None => {
-            let scopes = if settings.scopes.is_empty() {
-                manager.select_initial_scopes(&[]).await
-            } else {
-                settings.scopes.clone()
-            };
-            let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
-            match manager
-                .register_client(CLIENT_NAME, &redirect, &scopes)
-                .await
-            {
-                Ok(client) => (
-                    client.client_id,
-                    client.client_secret.clone(),
-                    client.client_secret,
-                ),
-                Err(AuthError::RegistrationFailed(_)) => {
-                    return Err(AuthorizeOutcome::NoRegistration);
-                }
-                Err(_) => return Err(AuthorizeOutcome::Failed),
-            }
-        }
-    };
-    let mut request = AuthorizationRequest::new(redirect)
+    let super::identity::Identity {
+        loopback,
+        client_id,
+        client_secret,
+        registration,
+    } = super::identity::select(
+        &mut manager,
+        resolution.metadata,
+        &settings,
+        vault,
+        &account,
+        generation,
+        &url,
+    )
+    .await?;
+    let registered_secret = registration.as_ref().and(client_secret.clone());
+    let mut request = AuthorizationRequest::new(loopback.redirect_uri())
         .with_client_name(CLIENT_NAME)
-        .with_initial_scope_selection()
-        .with_preregistered_client(client_id);
+        .with_initial_scope_selection();
+    request = match client_id {
+        Some(id) => request.with_preregistered_client(id),
+        None => request.with_client_metadata_url(super::identity::DOCUMENT),
+    };
     if !settings.scopes.is_empty() {
         request = request.with_scopes(settings.scopes);
     }
@@ -251,6 +239,7 @@ where
             url,
             challenge,
             registered_secret,
+            registration,
             account,
             generation,
         }),

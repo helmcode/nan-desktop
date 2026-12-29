@@ -1104,3 +1104,25 @@ Everything marked **[P]** above, with what happens if it changes:
 Two choices in the mockup are written as rules because it already showed them:
 installing from Disponibles asks for the destination, and the create screen
 starts with the name.
+
+### Desktop OAuth identity
+
+A configured client ID takes priority. For bundled Google services the
+install form can prefill an editable public ID from the build variable
+`VITE_GOOGLE_DESKTOP_CLIENT_ID`. Leave it unset until the desktop client
+is approved. Never put secrets in Vite variables.
+
+Enable the Cargo feature `desktop-cimd` only after verifying that
+`https://helmcode.com/oauth/desktop.json` serves the CMS document directly
+as JSON over HTTPS. The URL itself identifies Helmcode Desktop. The
+authorization server retrieves the document only when using this flow.
+Desktop selects it when discovery advertises
+`client_id_metadata_document_supported: true` and no ID is configured.
+The browser returns to `http://127.0.0.1:<port>/callback` with an ephemeral
+port. Test with `cargo test --features desktop-cimd` in `src-tauri`.
+
+Otherwise Desktop uses dynamic registration when available. Reauthorization
+can reuse a stored registration for the same connector, resource, issuer,
+endpoints and scopes if the original callback port is free. Signing out
+clears that registration with the tokens. Existing sessions keep their own
+client ID on refresh. A browser refusal ends the attempt.

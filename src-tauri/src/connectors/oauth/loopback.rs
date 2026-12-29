@@ -40,7 +40,15 @@ pub enum Page {
 
 impl Loopback {
     pub async fn bind() -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        Self::at_port(0).await
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub async fn at_port(port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let port = listener.local_addr()?.port();
         Ok(Self { listener, port })
     }

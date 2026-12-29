@@ -76,6 +76,7 @@ enum Metadata {
 
 pub struct MockAuth {
     registration: bool,
+    cimd: bool,
     /// The metadata names a revocation endpoint.
     revocation: bool,
     /// Registration hands out a client secret, which the token endpoint
@@ -111,6 +112,7 @@ impl MockAuth {
     pub fn new() -> Self {
         Self {
             registration: true,
+            cimd: false,
             revocation: true,
             registration_secret: false,
             metadata: Metadata::WellKnown,
@@ -132,6 +134,12 @@ impl MockAuth {
     /// The metadata names no revocation endpoint.
     pub fn without_revocation(mut self) -> Self {
         self.revocation = false;
+        self
+    }
+
+    #[cfg(feature = "desktop-cimd")]
+    pub fn metadata_client(mut self) -> Self {
+        self.cimd = true;
         self
     }
 
@@ -294,6 +302,9 @@ impl MockAuth {
                     "code_challenge_methods_supported": ["S256"],
                     "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
                 });
+                if self.cimd {
+                    metadata["client_id_metadata_document_supported"] = json!(true);
+                }
                 if self.registration {
                     metadata["registration_endpoint"] = json!(format!("{origin}/register"));
                 }
@@ -455,6 +466,9 @@ impl MockAuth {
     }
 
     fn client_ok(&self, state: &State, client_id: &str, params: &HashMap<String, String>) -> bool {
+        if self.cimd && client_id == "https://helmcode.com/oauth/desktop.json" {
+            return !params.contains_key("client_secret");
+        }
         match &self.client {
             Some((id, secret)) if id == client_id => params.get("client_secret") == Some(secret),
             _ => state
