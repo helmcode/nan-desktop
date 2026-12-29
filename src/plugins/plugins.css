@@ -436,3 +436,10 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
+
+.project-custom { position:relative; }
+.project-custom > div {
+  position:absolute; right:0; top:calc(100% + 6px); z-index:5; min-width:100%;
+  width:max-content; max-width:80vw; padding:4px; background:var(--surface-2);
+  border:1px solid var(--border-strong); border-radius:10px; box-shadow:0 10px 24px #0003;
+}

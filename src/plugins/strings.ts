@@ -167,7 +167,7 @@ const en = {
   },
   project: {
     title: "Plugins in this project",
-    add: "Add plugin",
+    add: "Add custom plugin", back: "Back to project", scratch: "Create from scratch",
     open: "Open project",
     openOne: (name: string) => `Open the project ${name}`,
     failed: "The project's folder can't be read.",
@@ -525,7 +525,7 @@ const es: typeof en = {
   },
   project: {
     title: "Plugins de este proyecto",
-    add: "Añadir plugin",
+    add: "Añadir plugin personalizado", back: "Volver al proyecto", scratch: "Crear desde cero",
     open: "Abrir proyecto",
     openOne: (name) => `Abrir el proyecto ${name}`,
     failed: "No se puede leer la carpeta del proyecto.",
