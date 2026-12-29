@@ -15,8 +15,7 @@ name = "nan_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = []
-# Enable once helmcode.com serves the public OAuth document.
+default = ["desktop-cimd"]
 desktop-cimd = []
 # S24: the voice UI (mic dictation + read-aloud buttons) is parked. Default
 # OFF; `app_info().voice_ui` reports it so the renderer hides the controls.
