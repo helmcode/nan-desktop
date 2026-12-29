@@ -100,6 +100,10 @@ impl ToolMap {
         self.by_name.is_empty()
     }
 
+    pub(super) fn schemas(&self) -> &[Value] {
+        &self.definitions
+    }
+
     /// OpenAI function definitions, in offer order.
     pub fn definitions(&self) -> Vec<Value> {
         self.definitions.clone()

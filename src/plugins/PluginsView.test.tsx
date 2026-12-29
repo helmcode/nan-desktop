@@ -293,6 +293,15 @@ describe("an installed plugin", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("lets a connector keep its schemas in every reply", async () => {
+    fakeCore({ plugins: [plugin({ connectors: [connector()] })] });
+    await openDetail();
+    fireEvent.click(screen.getByRole("switch", { name: "Cargar siempre", hidden: true }));
+    expect(invokedWith("connectors_change")[0]).toEqual({
+      change: { kind: "set_always_load", id: "c1", enabled: true },
+    });
+  });
+
   it("switches a tool by name, and not while the plugin is off", async () => {
     const tool = { name: "search", title: "Search", description: null, enabled: true };
     fakeCore({ plugins: [plugin({ connectors: [connector({ tools: [tool] })] })] });

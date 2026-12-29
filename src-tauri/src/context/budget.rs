@@ -78,6 +78,8 @@ fn covered(name: &str) -> bool {
             | crate::compaction::read_attachment::TOOL_NAME
             | read_output::TOOL_NAME
     ) || crate::browser::tools::is_browser_tool(name)
+        || crate::connectors::defer::TOOL_NAMES.contains(&name)
+        || (name.starts_with('c') && name.contains("__"))
 }
 
 fn label(call: &ToolCall) -> String {

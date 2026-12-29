@@ -24,6 +24,7 @@ pub fn save(realm: &Path, id: &str, file: &ConnectorsFile) -> Result<(), String>
         let prefs = file.prefs.get(id).ok_or(PluginError::NotFound)?;
         let change = |stored: &mut Prefs| {
             stored.auth_blocked = prefs.auth_blocked;
+            stored.always_load = prefs.always_load;
             stored.disabled_tools = prefs.disabled_tools.clone();
         };
         let plugins = store::dir_in(realm);

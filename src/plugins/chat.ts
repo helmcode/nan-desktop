@@ -4,10 +4,6 @@
 import type { Skill } from "../skills/skills";
 import { keyOf, ownerOf, takenBy, workingIn, type Installed, type PluginView } from "./types";
 
-/** With more active tools than these, the model starts picking worse: the
- *  `TOOL_WARNING_LIMIT` of the core. */
-export const TOOL_WARNING_LIMIT = 40;
-
 export interface ChatPlugins {
   /** Those of the chat's project, also the ones to review. */
   project: PluginView[];
@@ -16,8 +12,6 @@ export interface ChatPlugins {
   taken: ReadonlySet<string | null>;
   /** Those that can be picked, in the order of the menu. */
   skills: Skill[];
-  /** The active tools of all of them. */
-  tools: number;
   toReview: boolean;
 }
 
@@ -41,13 +35,6 @@ function skillsOf(plugin: PluginView): Skill[] {
   );
 }
 
-/** How many tools the plugin gives to the model. */
-function toolsOf(plugin: PluginView): number {
-  return plugin.connectors
-    .filter((connector) => connector.status.state === "connected")
-    .reduce((total, connector) => total + connector.tools.filter((tool) => tool.enabled).length, 0);
-}
-
 /** The project's plugins only work in a chat that uses its folder. */
 export function chatPlugins(installed: Installed, project: string | null, usesFolder: boolean): ChatPlugins {
   const all = installed.projects.find((one) => one.project === project)?.plugins ?? [];
@@ -58,7 +45,6 @@ export function chatPlugins(installed: Installed, project: string | null, usesFo
     app: installed.plugins,
     taken: takenBy(inside),
     skills: working.flatMap(skillsOf),
-    tools: working.reduce((total, plugin) => total + toolsOf(plugin), 0),
     toReview: all.some((plugin) => plugin.approval !== "approved"),
   };
 }

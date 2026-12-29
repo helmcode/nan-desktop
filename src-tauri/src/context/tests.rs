@@ -1488,3 +1488,17 @@ fn cut_keeps_artifacts_without_text_after_oversized_trace() -> Result<(), Box<dy
 {
     check_oversized_first_round("", false)
 }
+
+#[test]
+fn direct_and_deferred_connector_output_can_be_paged() {
+    for name in ["caaaaaaaa__search", "call_tool", "search_tools"] {
+        let mut reply = Reply::new();
+        reply.append(&[call(0, name)], &["x".repeat(90_000)]);
+        assert!(
+            reply
+                .messages
+                .last()
+                .is_some_and(|result| output_id(result).is_ok())
+        );
+    }
+}

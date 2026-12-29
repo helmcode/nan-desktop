@@ -1293,8 +1293,8 @@ export const es: Strings = {
         mailchimp: "Gestiona audiencias y sigue tus campañas de correo",
       },
     },
-    toolWarning: (count: number, limit: number) =>
-      `Hay ${count} herramientas activas. Por encima de ${limit}, las respuestas pueden ser más lentas y menos precisas: desactiva las que no necesites.`,
+    alwaysLoad: "Cargar siempre",
+    alwaysLoadHint: "Incluir las definiciones de estas herramientas en cada respuesta cuando el conector esté activo.",
     status: {
       off: "Desactivado",
       connecting: "Conectando…",

@@ -12,6 +12,7 @@ export function connector(patch: Partial<ConnectorView> = {}): ConnectorView {
     header_names: [],
     oauth: {},
     enabled: true,
+    always_load: false,
     status: { state: "connected" },
     tools: [
       {

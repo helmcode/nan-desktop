@@ -14,7 +14,6 @@ const NONE: InChat = {
   app: [],
   taken: new Set(),
   skills: [],
-  tools: 0,
   toReview: false,
   projectTitle: null,
   state: "ready",

@@ -100,6 +100,7 @@ pub fn connectors_of<'a>(plugins: impl IntoIterator<Item = &'a Plugin>) -> Conne
                     enabled: is_on(plugin) && !state.prefs.auth_blocked,
                     auth_blocked: state.prefs.auth_blocked,
                     pending_setup: state.prefs.pending_setup,
+                    always_load: state.prefs.always_load,
                     disabled_tools: state.prefs.disabled_tools.clone(),
                 },
             );

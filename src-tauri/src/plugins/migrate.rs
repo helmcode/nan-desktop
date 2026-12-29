@@ -393,6 +393,7 @@ fn migrate_connector(
                 auth_blocked: prefs.auth_blocked,
                 pending_setup: false,
                 has_secret: def.oauth.has_secret,
+                always_load: prefs.always_load,
                 disabled_tools: prefs.disabled_tools,
             },
         },
