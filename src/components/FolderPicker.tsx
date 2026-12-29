@@ -15,7 +15,7 @@ import { allFolders, isAllSelected, pruneSelection, toggleFolder } from "../chat
 import { folderName } from "../copy";
 import { useEscape } from "../escapeLayers";
 import { useT } from "../i18n";
-import { IconCheck, IconChevronDown, IconComputer, IconFile, IconFolder, IconGear, IconPlus, IconWarning } from "../icons";
+import { IconCheck, IconChevronDown, IconComputer, IconFolder, IconGear, IconPlus, IconWarning } from "../icons";
 import type { Workspace } from "../workspace";
 
 export function FolderPicker({
@@ -24,7 +24,6 @@ export function FolderPicker({
   onChange,
   onAskComputerWide,
   onOpenSettings,
-  onAttach,
   locked = false,
 }: {
   workspace: Workspace;
@@ -33,7 +32,6 @@ export function FolderPicker({
   onChange: (grantIds: string[]) => void;
   onAskComputerWide: () => void;
   onOpenSettings: () => void;
-  onAttach?: () => void;
   /// The conversation is replying: the selection cannot change now.
   locked?: boolean;
 }) {
@@ -125,17 +123,9 @@ export function FolderPicker({
             const step = e.key === "ArrowDown" ? 1 : -1;
             buttons[(index + step + buttons.length) % buttons.length]?.focus();
           }}>
-          {onAttach && <>
-            <button type="button" role="menuitem" autoFocus className="ws-menu-item" onClick={() => void close(onAttach)}>
-              <IconFile size={15} />
-              <span className="ws-menu-text">{t.workspace.attachCopy}</span>
-            </button>
-            <p className="ws-menu-hint">{t.workspace.copyHint}</p>
-            <div className="ws-menu-sep" role="separator" />
-          </>}
           {!wide && <>
             {folders.length > 0 && <button
-              autoFocus={!onAttach}
+              autoFocus
               type="button"
               role="menuitemcheckbox"
               aria-checked={noneSelected}
@@ -180,7 +170,7 @@ export function FolderPicker({
               );
             })}
             {noneSelected && folders.length > 0 && <p className="ws-menu-hint">{t.workspace.noneHint}</p>}
-            <button autoFocus={!onAttach && noGrants} type="button" role="menuitem" className="ws-menu-item" onClick={() => void close(addAndSelect)}>
+            <button autoFocus={noGrants} type="button" role="menuitem" className="ws-menu-item" onClick={() => void close(addAndSelect)}>
               <IconPlus size={15} />
               <span className="ws-menu-text">{t.workspace.addFolder}</span>
             </button>
@@ -190,7 +180,7 @@ export function FolderPicker({
           <button
             type="button"
             role="menuitemcheckbox"
-            autoFocus={wide && !onAttach}
+            autoFocus={wide}
             aria-checked={wide}
             className="ws-menu-item ws-menu-item-wide"
             onClick={() => void close(() => (wide ? workspace.disableComputerWide() : onAskComputerWide()))}

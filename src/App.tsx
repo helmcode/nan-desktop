@@ -4196,7 +4196,6 @@ function ChatShell({
                 <div className="composer-under-start">
                   {!projectId && addMenu}
                   <FolderPicker
-                    onAttach={imageMode || editingImage || imageGeneratingActive ? undefined : () => void attach.pick()}
                     workspace={workspace}
                     selected={selectedFolders}
                     onChange={changeSelection}
