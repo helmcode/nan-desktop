@@ -58,6 +58,7 @@ it("filters results, keeps the source chat and opens its preview without reading
   const search = gallery.getByRole("searchbox");
   fireEvent.change(search, { target: { value: "nonexistent" } });
   expect(gallery.queryByText("kit.html")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Buscar" }));
   fireEvent.keyDown(screen.getByRole("searchbox", { name: "Buscar conversación" }), { key: "Escape" });
   expect(gallery.queryByText("kit.html")).toBeNull();
   fireEvent.keyDown(search, { key: "Escape" });
