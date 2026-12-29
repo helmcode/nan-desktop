@@ -1,7 +1,7 @@
 import { useI18n } from "../i18n";
 
 const en = {
-  title: "Projects", all: "All projects", add: "New project", create: "Create project", advanced: "Advanced options", auto: "Create automatically", name: "Project name",
+  title: "Projects", move: "Move to project", all: "All projects", add: "New project", create: "Create project", advanced: "Advanced options", auto: "Create automatically", name: "Project name",
   edit: "Edit project", folder: "Working folder", noFolder: "No folder", choose: "Choose folder…",
   unavailableFolder: "Folder unavailable", folderError: "Couldn’t open the folder. Try again.",
   forgetError: "The project was deleted. Some team skills may still reference it. Review their scope in Settings.",
@@ -21,7 +21,7 @@ const en = {
 };
 
 const es: typeof en = {
-  title: "Proyectos", all: "Todos los proyectos", add: "Nuevo proyecto", create: "Crear proyecto", advanced: "Opciones avanzadas", auto: "Crear automáticamente", name: "Nombre del proyecto",
+  title: "Proyectos", move: "Mover a proyecto", all: "Todos los proyectos", add: "Nuevo proyecto", create: "Crear proyecto", advanced: "Opciones avanzadas", auto: "Crear automáticamente", name: "Nombre del proyecto",
   edit: "Editar proyecto", folder: "Carpeta de trabajo", noFolder: "Sin carpeta", choose: "Elegir carpeta…",
   unavailableFolder: "Carpeta no disponible", folderError: "No se pudo abrir la carpeta. Inténtalo de nuevo.",
   forgetError: "Se eliminó el proyecto. Algunas skills del equipo podrían seguir vinculadas a él. Revisa su ámbito en Ajustes.",
