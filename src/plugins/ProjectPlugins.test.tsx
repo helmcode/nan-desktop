@@ -95,7 +95,7 @@ describe("the plugins of a project", () => {
     click("Añadir plugin");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Ver disponibles" }));
     fireEvent.click(await screen.findByRole("button", { name: "Instalar Linear" }));
-    expect(screen.getByLabelText<HTMLSelectElement>("Proyecto").value).toBe("web");
+    expect(screen.getByRole("combobox", { name: "Proyecto" }).textContent).toBe("Web");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Instalar" }));
     await screen.findByRole("heading", { level: 1, name: "Linear" });
     expect(invokedWith("plugins_draft_commit")).toMatchObject([{ request: { project: "web", name: "Linear" } }]);
@@ -120,7 +120,7 @@ describe("the plugins of a project", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Crear plugin" }));
     await screen.findByText("Piezas");
     expect(screen.getByRole<HTMLInputElement>("radio", { name: /En un proyecto/ }).checked).toBe(true);
-    expect(screen.getByLabelText<HTMLSelectElement>("Proyecto").value).toBe("web");
+    expect(screen.getByRole("combobox", { name: "Proyecto" }).textContent).toBe("Web");
     click("Añadir skill");
     const dialog = within(screen.getByRole("dialog"));
     fireEvent.click(dialog.getByRole("tab", { name: "Importar archivo" }));

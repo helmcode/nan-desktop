@@ -49,7 +49,17 @@ it("offers only a project for one that is in the whole app", async () => {
   await screen.findByText("Instalado");
   expect(screen.queryByRole("button", { name: "Instalar Linear" })).toBeNull();
   click("Instalar Linear en un proyecto");
-  expect(dialog().getByLabelText<HTMLSelectElement>("Proyecto").value).toBe("web");
+  const picker = dialog().getByRole("combobox", { name: "Proyecto" });
+  expect(picker.textContent).toBe("Web");
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  try {
+    fireEvent.keyDown(picker, { key: "Enter" });
+    const option = await screen.findByRole("option", { name: /Loose/ });
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(option, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  } finally { HTMLElement.prototype.scrollIntoView = scroll; }
 });
 
 it("asks for the client of a service that needs the user's own", async () => {
