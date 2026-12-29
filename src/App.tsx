@@ -1260,6 +1260,7 @@ function ChatShell({
     }
   }, []);
 
+  const [loadedChat, setLoadedChat] = useState<number>();
   const messageLoad = useRef(0);
   const loadMessages = useCallback(async (conversationId: number): Promise<void> => {
     if (activeConvRef.current !== conversationId) return;
@@ -1270,6 +1271,7 @@ function ChatShell({
       if (!isCurrent()) return;
       // A conversation still streaming (the user switched away and back)
       // shows its live draft, not the core's in-progress copy of it.
+      setLoadedChat(conversationId);
       setMessages(rowsForDisplay(rows, streamingIdsRef.current.has(conversationId)));
     } catch {
       if (isCurrent()) setMessages([]);
@@ -3298,6 +3300,8 @@ function ChatShell({
   // (the identity the core verified at login), never a cached guess.
   const accountName = overview.active_user?.email || profileLabel;
   const placed = placeCards(approvals, activeConvId, messages.length);
+  const emptyChat = !messages.length && activeDraft === undefined && !placed.tail.length &&
+    (activeConvId === null || loadedChat === activeConvId);
   const awaitingIds = pendingConversationIds(approvals);
   const chatCardsFor = (slot: number): ReactNode => (
     <>
@@ -3801,7 +3805,7 @@ function ChatShell({
           className={`chat-area${preview?.open || appsShown ? " with-preview" : ""}`}
           style={previewWidth.areaStyle}
         >
-          <section className="chat-main">
+          <section className={emptyChat ? "chat-main chat-empty" : "chat-main"}>
             {sessionExpired && (
               <div className="banner" role="alert">
                 <span>{t.chat.sessionExpired}</span>
@@ -3841,7 +3845,7 @@ function ChatShell({
               setShowLatest(!following.current);
             }}>
               <div className="messages-inner">
-                {messages.length === 0 && activeDraft === undefined && placed.tail.length === 0 && (
+                {emptyChat && (
                   <div className="empty-state">
                     <BrandMark size="xl" />
                     <p className="empty-title">{imageMode ? t.chat.placeholderImage : t.chat.emptyTitle}</p>

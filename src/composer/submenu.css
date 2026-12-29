@@ -16,6 +16,9 @@
   padding-left: 0.75rem;
 }
 
+/* An empty chat anchors its controls near the middle of the window. */
+.chat-empty .submenu-flyout { max-height:min(26rem, 42vh); }
+
 .submenu-flyout {
   display: flex;
   flex-direction: column;
