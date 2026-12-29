@@ -778,11 +778,13 @@ describe("round 17 (S4): the conversation row menu", () => {
     const menu = screen.getByRole("menu", { name: 'Options for "Report"' });
     expect(button.getAttribute("aria-expanded")).toBe("true");
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Rename", "Delete"]);
+    expect(items.map((item) => item.textContent)).toEqual(["Rename", "Move to project", "Delete"]);
     // The first item takes focus; arrows move between items and wrap.
     expect(document.activeElement).toBe(items[0]);
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[2]);
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[0]);
     fireEvent.keyDown(window, { key: "Escape" });
@@ -906,7 +908,7 @@ describe("round 17 (S4): the conversation row menu", () => {
     setupRows();
     renderApp("es");
     fireEvent.click(await screen.findByRole("button", { name: "Opciones de «Report»" }));
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Renombrar", "Eliminar"]);
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Renombrar", "Mover a proyecto", "Eliminar"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Eliminar la conversación «Report»" }));
     screen.getByRole("alertdialog", { name: "¿Eliminar la conversación?" });
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));

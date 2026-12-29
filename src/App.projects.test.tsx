@@ -164,6 +164,30 @@ it("never takes a different project's message attachments during slow chat creat
   expect(create).toHaveBeenCalledOnce();
 });
 
+it("moves one existing chat between projects without copying messages", async () => {
+  writeProjects("nan", "ana", ["Source", "Target"].map(title => ({
+    id: title, title, conversationIds: title === "Source" ? [8] : [], folderGrantId: "g1",
+  })));
+  render(<I18nProvider initial="es"><App /></I18nProvider>);
+  async function move() {
+    fireEvent.click(await screen.findByRole("button", { name: "Opciones de «Marketing»" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mover a proyecto" }));
+    return within(screen.getByRole("dialog"));
+  }
+  fireEvent.click((await move()).getByText("Cancelar"));
+  expect(readProjects("nan", "ana")?.[0].conversationIds).toEqual([8]);
+  fireEvent.click((await move()).getByText("Target"));
+  const projects = readProjects("nan", "ana");
+  expect(projects?.find(p => p.id === "Source")?.conversationIds).toEqual([]);
+  expect(projects?.find(p => p.id === "Target")?.conversationIds).toEqual([8]);
+  fireEvent.click(screen.getByRole("button", { name: "Marketing" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Proyecto · Target" }));
+  const page = within(await screen.findByRole("region", { name: "Proyectos" }));
+  fireEvent.click(await page.findByRole("button", { name: "Marketing" }));
+  expect(await screen.findByRole("button", { name: "Proyecto · Target" })).toBeTruthy();
+  expect(create).not.toHaveBeenCalled();
+});
+
 it("can start project creation from the project home menu", async () => {
   writeProjects("nan","ana",[{id:"p",title:"Example",conversationIds:[],folderGrantId:"g1"}]);
   render(<I18nProvider initial="es"><App /></I18nProvider>);

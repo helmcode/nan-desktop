@@ -205,6 +205,7 @@ import { PLUGINS_TITLE, usePluginStrings } from "./plugins/strings";
 import { useChatPlugins } from "./plugins/useChatPlugins";
 import type { Seed } from "./plugins/types";
 import { useTellCore } from "./plugins/useTellCore";
+import { MoveChat } from "./projects/MoveChat";
 import { ChatSearch } from "./sidebar/ChatSearch";
 import { RecentsSection } from "./sidebar/RecentsSection";
 import { SubagentActivity } from "./subagents/SubagentActivity";
@@ -641,6 +642,7 @@ function ConversationMenu({
   id,
   title,
   deleteLocked,
+  onMove,
   onRename,
   onDelete,
 }: {
@@ -648,11 +650,13 @@ function ConversationMenu({
   title: string;
   /// An image job (creation or edit) writes to this chat: deleting waits.
   deleteLocked: boolean;
+  onMove: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const moveLabel = useProjectStrings().move;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -719,6 +723,13 @@ function ConversationMenu({
           >
             <IconPencil size={15} />
             <span className="ws-menu-text">{t.sidebar.rename}</span>
+          </button>
+          <button type="button" role="menuitem" className="ws-menu-item" onClick={() => {
+            triggerRef.current?.focus();
+            setOpen(false);
+            onMove();
+          }}>
+            <IconFolder size={15} /><span className="ws-menu-text">{moveLabel}</span>
           </button>
           <button
             type="button"
@@ -867,6 +878,7 @@ function ChatShell({
   const projectStrings = useProjectStrings();
   const plugins = usePluginStrings();
   const [panel, setPanel] = useState<Resource>();
+  const [moving, setMoving] = useState<{ chat: number; scope: string }>();
   const [projectPage, setProjectPage] = useState<string>();
   const [view, showView] = useState<AppView>("chat");
   const returnFocus = useResourceFocus(view);
@@ -3472,6 +3484,8 @@ function ChatShell({
     <ProjectProvider profileId={overview.active_profile} realm={realm} orgId={artifactsAccess.orgId}
       workspaceRevision={projectSpace.revision} onProjectsChanged={projectSpace.changed}
       loading={accessLoading} onRetry={() => setAccessAttempt(n => n + 1)}>
+    {moving && moving.scope === projectSpace.scope && conversations.some(c => c.id === moving.chat) &&
+      <MoveChat id={moving.chat} moved={projectSpace.open} close={() => setMoving(undefined)} />}
     <main className={`shell${sidebar.collapsed ? " sidebar-collapsed" : ""}`}>
       {/* Round 14 (S2): inside Settings the same sidebar lists the sections
           instead of the chats, so the whole window becomes Settings. */}
@@ -3638,6 +3652,7 @@ function ChatShell({
                     id={c.id}
                     title={c.title}
                     deleteLocked={imageGeneratingIds.has(c.id)}
+                    onMove={() => setMoving({ chat: c.id, scope: projectSpace.scope })}
                     onRename={() => setRenaming({ id: c.id, draft: c.title })}
                     onDelete={() => setPendingDeleteId(c.id)}
                   />
