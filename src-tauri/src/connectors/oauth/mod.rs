@@ -6,6 +6,7 @@
 //! vault and only travel to the connector's own authorization server.
 
 mod flow;
+mod identity;
 mod limit;
 mod loopback;
 #[cfg(test)]

@@ -139,7 +139,13 @@ export const CATALOG: readonly CatalogEntry[] = [
 
 /** The add form for a catalog entry: its name and address, authorized automatically. */
 export function catalogForm(entry: CatalogEntry): ConnectorForm {
-  return { ...EMPTY_FORM, name: entry.name, url: entry.url };
+  const form = { ...EMPTY_FORM, name: entry.name, url: entry.url };
+  const id = import.meta.env.VITE_GOOGLE_DESKTOP_CLIENT_ID?.trim();
+  if (id && /^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(id) &&
+      CATALOG.some(item => item.publisher === "Google" && item.url === entry.url)) {
+    form.oauthClientId = id;
+  }
+  return form;
 }
 
 function sameAddress(a: string, b: string): boolean {

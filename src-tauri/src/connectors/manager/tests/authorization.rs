@@ -740,3 +740,45 @@ fn a_legacy_sse_connector_is_discovered_from_its_stream_and_refreshes_its_token(
         assert_eq!(status_of(&snapshot, 0), Some(Status::Connected));
     });
 }
+
+#[test]
+fn reauthorization_reuses_registration_and_secret() {
+    let (server, auth) = oauth_server(MockAuth::new().registration_secret());
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::Authorized
+        );
+        assert_eq!(auth.registrations(), 1);
+        assert_eq!(auth.grants(), 2);
+    });
+}
+
+#[cfg(feature = "desktop-cimd")]
+#[test]
+fn metadata_client_works_without_registration() {
+    let (server, auth) = oauth_server(MockAuth::new().without_registration().metadata_client());
+    let h = Harness::new();
+    run(async {
+        authorized(&h, automatic(&server.url)).await;
+        assert_eq!(auth.registrations(), 0);
+        let form = token_form(&auth, "authorization_code").unwrap();
+        assert_eq!(form["client_id"], "https://helmcode.com/oauth/desktop.json");
+        assert!(!form.contains_key("client_secret"));
+    });
+}
+
+#[cfg(feature = "desktop-cimd")]
+#[test]
+fn configured_client_precedes_metadata_and_dynamic_registration() {
+    let (server, auth) = oauth_server(MockAuth::new().metadata_client().client("app", "s3cret-cs"));
+    let h = Harness::new();
+    run(async {
+        authorized(&h, with_client_secret(&server.url)).await;
+        assert_eq!(auth.registrations(), 0);
+        let form = token_form(&auth, "authorization_code").unwrap();
+        assert_eq!(form["client_id"], "app");
+    });
+}
