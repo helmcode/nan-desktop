@@ -122,7 +122,11 @@ it("can cancel creation and immediately open it again", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
   for (let n = 0; n < 2; n++) {
     fireEvent.click(await screen.findByRole("button", { name: "Nuevo proyecto" }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector('[data-slot="dialog-footer"] button:disabled')).toBeTruthy();
+    fireEvent.click(within(dialog).getByText("Opciones avanzadas"));
+    fireEvent.change(within(dialog).getAllByRole("textbox")[0], { target: { value: "Sample" } });
+    expect(dialog.querySelector('[data-slot="dialog-footer"] button:disabled')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
     expect(screen.queryByRole("dialog")).toBeNull();
   }

@@ -1,3 +1,4 @@
+import { DialogFooter } from "../components/ui/dialog";
 import { useState } from "react";
 import { hasProjectTitle, type Project } from "./store";
 import { Files, type FileSelection } from "./Files";
@@ -51,10 +52,10 @@ export function ProjectForm({ project, projects, profile, busy, selection, error
         {picked && <button type="button" className="btn btn-ghost" onClick={() => setPicked(undefined)}>{s.auto}</button>}
       </details>}
       {(failed || error) && <p role="alert" className="inline-error">{failed ? s.folderError : error}</p>}
-      <div className="modal-actions">
+      <DialogFooter>
         <button className="btn btn-secondary" type="button" onClick={close}>{s.cancel}</button>
         <button className="btn btn-primary" disabled={disabled}>{project ? s.save : s.create}</button>
-      </div>
+      </DialogFooter>
     </form>
   </ProjectDialog>;
 }

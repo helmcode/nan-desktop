@@ -1,0 +1,12 @@
+.modal.ui-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  z-index: 51;
+  width: min(94vw, 32rem);
+  max-width: none;
+  max-height: 90vh;
+  overflow: auto;
+  outline: none;
+  box-shadow: 0 16px 48px #0003;
+}
