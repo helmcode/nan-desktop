@@ -119,7 +119,7 @@ describe("FolderPicker", () => {
     const button = screen.getByTitle("Dónde puede trabajar el asistente");
     fireEvent.click(button);
     expect(screen.getByText(/sin dar acceso a la carpeta/)).toBeTruthy();
-    expect(screen.getByText(/hasta que la desmarques/)).toBeTruthy();
+    expect(screen.queryByText(/hasta que la desmarques/)).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Adjuntar una copia" }));
     expect(onAttach).toHaveBeenCalledOnce();
     expect(onChange).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ describe("FolderPicker", () => {
     expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "All" }));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: "None" }));
-    expect(screen.getByText(/until you deselect/)).toBeTruthy();
+    expect(screen.queryByText(/until you deselect/)).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(document.activeElement).toBe(chip());
     expect(screen.queryByRole("menu")).toBeNull();
@@ -179,7 +179,7 @@ describe("FolderPicker", () => {
     fireEvent.click(screen.getByTitle("Dónde puede trabajar el asistente"));
     expect(screen.getByRole("menuitemcheckbox", { name: "Ninguna" })).toBeTruthy();
     expect(screen.getByRole("menuitemcheckbox", { name: "Todas" })).toBeTruthy();
-    expect(screen.getByText("Carpetas de este chat")).toBeTruthy();
+    expect(screen.queryByText("Carpetas de este chat")).toBeNull();
   });
 
   // R24: the running reply uses the selection it was sent with (the core

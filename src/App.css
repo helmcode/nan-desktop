@@ -782,12 +782,6 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.user-menu .ws-menu-heading {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
 .ws-menu-item-danger {
   color: var(--error);
 }
@@ -2384,12 +2378,6 @@ button:disabled {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-}
-
-.ws-menu-heading {
-  padding: 0.45rem 0.6rem 0.3rem;
-  font-size: 0.75rem;
-  color: var(--text-2);
 }
 
 .ws-menu-item {
