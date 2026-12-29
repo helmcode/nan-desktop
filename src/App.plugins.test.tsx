@@ -44,7 +44,7 @@ it("asks before leaving a plugin being created with pieces, from any link", asyn
   await screen.findByText("Aún no tienes plugins");
   fireEvent.click(screen.getAllByRole("button", { name: "Crear plugin" })[0]);
   await screen.findByText("Minutes");
-  click("Nuevo proyecto");
+  click("Proyectos");
   expect(screen.getByRole("alertdialog", { name: "¿Salir sin crear el plugin?" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Plugins" }).getAttribute("aria-current")).toBe("page");
   click("Salir");
@@ -120,6 +120,7 @@ it("uses a skill of a project plugin in a new chat of the project", async () => 
   show();
   await openProject("Web");
   fireEvent.click(within(screen.getByLabelText("Recursos del proyecto")).getByRole("button", { name: "Plugins del proyecto" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Instalados" }));
   fireEvent.click(await screen.findByRole("button", { name: "Issues" }));
   fireEvent.click(await screen.findByRole("button", { name: "Usar Minutes en un chat" }));
   expect(await screen.findByText("Usando: Minutes")).toBeTruthy();
@@ -155,7 +156,10 @@ it("stages only project switches and keeps pending plugins blocked", async () =>
   await openProject("Web");
   const rail = within(screen.getByLabelText("Recursos del proyecto"));
   expect(await rail.findByText("1 plugin")).toBeTruthy();
-  const open = () => fireEvent.click(rail.getByRole("button", { name: "Plugins del proyecto" }));
+  const open = () => {
+    fireEvent.click(within(screen.getByLabelText("Recursos del proyecto")).getByRole("button", { name: "Plugins del proyecto" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Instalados" }));
+  };
   open();
   fireEvent.click(await screen.findByRole("switch", { name: /Issues/ }));
   expect(screen.queryByRole("switch", { name: /Review me/ })).toBeNull();

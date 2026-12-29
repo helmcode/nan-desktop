@@ -1,32 +1,29 @@
-// The ways to add a plugin to a project.
-
-import { Dialog } from "./Dialog";
+import { useOutsideClose } from "../intelligence/useOutsideClose";
+import { useRef, useState } from "react";
+import { useEscape } from "../escapeLayers";
+import { IconPlus } from "../icons";
+import type { Project } from "../projects/store";
 import type { PluginRoute } from "./PluginScreen";
 import { usePluginStrings } from "./strings";
 
-export function AddPlugin({
-  project,
-  onRoute,
-  onClose,
-}: {
-  project: string;
-  onRoute: (route: PluginRoute) => void;
-  onClose: () => void;
-}) {
+export function AddPlugin({ project, onRoute }: { project: Project; onRoute: (route: PluginRoute) => void }) {
   const p = usePluginStrings();
-  return (
-    <Dialog title={p.project.add} busy={false} onClose={onClose}>
-      <div className="plugin-choices">
-        <button type="button" className="btn btn-secondary" onClick={() => onRoute({ kind: "available", project })}>
-          {p.available.see}
-        </button>
-        <button type="button" className="btn btn-secondary" onClick={() => onRoute({ kind: "create", project })}>
-          {p.create}
-        </button>
-        <button type="button" className="btn btn-secondary" onClick={() => onRoute({ kind: "import", project })}>
-          {p.import.title}
-        </button>
-      </div>
-    </Dialog>
-  );
+  const [open, toggle] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useOutsideClose(open, root, () => toggle(false));
+  useEscape(open, e => {
+    e.preventDefault();
+    toggle(false);
+    root.current?.querySelector("button")?.focus();
+  });
+  return <div ref={root} className="project-custom" onBlur={e => {
+    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) toggle(false);
+  }}>
+    <button className="btn btn-secondary btn-sm" aria-expanded={open} disabled={!project.folderGrantId}
+      onClick={() => toggle(!open)}><IconPlus size={14} />{p.project.add}</button>
+    {open && <div>
+      <button className="ws-menu-item" onClick={() => onRoute({ kind: "create", project: project.id })}>{p.project.scratch}</button>
+      <button className="ws-menu-item" onClick={() => onRoute({ kind: "import", project: project.id })}>{p.import.title}</button>
+    </div>}
+  </div>;
 }

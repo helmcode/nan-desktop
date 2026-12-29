@@ -7,14 +7,12 @@ import "../connectors/connectors.css";
 import "../skills/skills.css";
 import type { Project } from "../projects/store";
 import type { TeamProps } from "../skills/teamText";
-import { AvailableList } from "./AvailableList";
 import { CreatePlugin } from "./CreatePlugin";
 import { ImportPlugin } from "./ImportPlugin";
 import { LeaveGuardContext } from "./leaveGuard";
 import { PluginDetail } from "./PluginDetail";
 import "./plugins.css";
 import { ReviewPlugin } from "./ReviewPlugin";
-import { usePluginStrings } from "./strings";
 import { useOnScreen } from "./useOnScreen";
 import { TeamDetail } from "./TeamDetail";
 import { TeamWording } from "./teamWording";
@@ -29,8 +27,6 @@ export type UseSkill = (plugin: PluginView, id: string) => void;
 export type PluginRoute =
   | { kind: "create"; project: string | null; seed?: Seed }
   | { kind: "import"; project: string | null }
-  /** What can be installed in `project`. */
-  | { kind: "available"; project: string }
   | { kind: "detail"; owner: Owner; authorize: string | null }
   | { kind: "review"; project: string; dir: string }
   /** One of the team's library. */
@@ -59,7 +55,6 @@ export function PluginScreen({
   /** Go back, with the plugin that was created, if any. */
   onDone: (created?: PluginView) => void;
 }) {
-  const p = usePluginStrings();
   const guard = useContext(LeaveGuardContext);
   const leave = (): void => onDone();
   const owner = route.kind === "detail" ? route.owner : null;
@@ -91,12 +86,6 @@ export function PluginScreen({
             onCancel={leave}
             onImported={onDone}
           />
-        )}
-        {route.kind === "available" && (
-          <>
-            <h1>{p.tabs.available}</h1>
-            <AvailableList plugins={plugins} projects={projects} project={route.project} onRoute={onRoute} />
-          </>
         )}
         {route.kind === "detail" && (
           <PluginDetail

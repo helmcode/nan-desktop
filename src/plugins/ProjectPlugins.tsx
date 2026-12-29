@@ -2,14 +2,15 @@
 // which take the place of the page.
 
 import { useState, type Dispatch, type SetStateAction } from "react";
-import { IconPlus } from "../icons";
+import { IconArrowLeft } from "../icons";
 import type { Project } from "../projects/store";
 import { AddPlugin } from "./AddPlugin";
 import { PluginScreen, type PluginRoute, type UseSkill } from "./PluginScreen";
 import { ProjectRows } from "./ProjectRows";
 import { usePluginStrings } from "./strings";
 import { projectOf, usable, workingIn, type PluginView } from "./types";
-import { ProjectDialog } from "../projects/ProjectDialog";
+import { AvailableList } from "./AvailableList";
+import { Tabs } from "./Tabs";
 import { useProjectStrings } from "../projects/strings";
 import { setPluginEnabled } from "./api";
 import { keyOf, ownerOf } from "./types";
@@ -18,26 +19,25 @@ import { usePlugins } from "./usePlugins";
 /** The screen `route`, opened from the page of `project`. */
 export function ProjectPluginScreen({
   route,
-  project,
   projects,
   onRoute,
   onUse,
   onDone,
 }: {
   route: PluginRoute;
-  project: Project;
   projects: readonly Project[];
   onRoute: (route: PluginRoute) => void;
   onUse: UseSkill;
   onDone: (created?: PluginView) => void;
 }) {
   const { value: installed } = usePlugins(projects);
+  const p = usePluginStrings();
   return (
     <PluginScreen
       route={route}
       plugins={installed ? usable(installed) : []}
       projects={projects}
-      back={project.title}
+      back={p.project.back}
       onRoute={onRoute}
       onUse={onUse}
       onDone={onDone}
@@ -73,11 +73,10 @@ export function ProjectPlugins({
   const strings = useProjectStrings();
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const [tab, pick] = useState<"available" | "installed">(created || Object.keys(pending).length ? "installed" : "available");
   const { value: installed, failed, refresh } = library;
   const listed = installed?.projects.find((one) => one.project === project.id);
   const working = installed ? workingIn(installed.plugins, listed?.plugins ?? []).length : 0;
-  if (adding) return <AddPlugin project={project.id} onRoute={onRoute} onClose={() => setAdding(false)} />;
   const save = async () => {
     if (!listed || busy) return;
     setBusy(true);
@@ -99,53 +98,52 @@ export function ProjectPlugins({
     } finally { setBusy(false); }
   };
   return (
-    <ProjectDialog title={s.title} close={close} busy={busy}>
-    <section className="plugin-section" aria-label={s.title}>
-      <div className="plugin-head">
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={!project.folderGrantId}
-          onClick={() => setAdding(true)}
-        >
-          <IconPlus size={14} />
-          {s.add}
-        </button>
-      </div>
-      {!project.folderGrantId && <p>{p.destination.noFolder}</p>}
-      {created && (
-        <p className="skills-notice" role="status">
-          {p.created(created.name, projectOf(created, projects))}
-        </p>
-      )}
-      {failed && (
-        <>
-          <p className="inline-error" role="alert">
-            {p.loadFailed}
+    <section className="plugins" aria-label={s.title} inert={busy} aria-busy={busy}>
+      <div className="plugins-body">
+        <div className="plugin-head">
+          <button className="btn btn-ghost btn-sm" onClick={close}><IconArrowLeft size={15} />{s.back}</button>
+          <AddPlugin project={project} onRoute={onRoute} />
+        </div>
+        {!project.folderGrantId && <p>{p.destination.noFolder}</p>}
+        {created && (
+          <p className="skills-notice" role="status">
+            {p.created(created.name, projectOf(created, projects))}
           </p>
-          <div className="plugin-actions">
-            <button type="button" className="btn btn-secondary" onClick={() => void refresh()}>
-              {p.tryAgain}
-            </button>
-          </div>
-        </>
-      )}
-      {!installed && !failed && <p role="status">{p.loading}</p>}
-      {listed && <ProjectRows label={s.title} listed={{ ...listed,
-        plugins: listed.plugins.map(plugin => ({ ...plugin, enabled: pending[keyOf(plugin)] ?? plugin.enabled })) }}
-        stage={(plugin, enabled) => set(prev => ({ ...prev, [keyOf(plugin)]: enabled }))}
-        refresh={refresh} onRoute={onRoute} />}
-      {working > 0 && (
-        <button type="button" className="plugin-everywhere" onClick={onOpenAll}>
-          {s.everywhere(working)}
-        </button>
-      )}
-      {error && <p role="alert">{strings.pluginError}</p>}
-      <div className="modal-actions">
-        <button className="btn btn-secondary" onClick={close}>{strings.cancel}</button>
-        <button className="btn btn-primary" disabled={!listed || !!listed.error || failed} onClick={save}>{strings.save}</button>
+        )}
+        {project.folderGrantId && <Tabs label={s.title} active={tab} onPick={pick}
+          tabs={[{ key: "available", text: p.tabs.available }, { key: "installed", text: p.tabs.installed }]}>
+          {tab === "available" ? <AvailableList plugins={installed ? usable(installed) : []} projects={projects}
+            project={project.id} onRoute={onRoute} /> : <div className="plugin-section">
+              {failed && (
+                <>
+                  <p className="inline-error" role="alert">
+                    {p.loadFailed}
+                  </p>
+                  <div className="plugin-actions">
+                    <button type="button" className="btn btn-secondary" onClick={() => void refresh()}>
+                      {p.tryAgain}
+                    </button>
+                  </div>
+                </>
+              )}
+              {!installed && !failed && <p role="status">{p.loading}</p>}
+              {listed && <ProjectRows label={s.title} listed={{ ...listed,
+                plugins: listed.plugins.map(plugin => ({ ...plugin, enabled: pending[keyOf(plugin)] ?? plugin.enabled })) }}
+                stage={(plugin, enabled) => set(prev => ({ ...prev, [keyOf(plugin)]: enabled }))}
+                refresh={refresh} onRoute={onRoute} />}
+              {working > 0 && (
+                <button type="button" className="plugin-everywhere" onClick={onOpenAll}>
+                  {s.everywhere(working)}
+                </button>
+              )}
+              {error && <p role="alert">{strings.pluginError}</p>}
+              <div className="modal-actions">
+                <button className="btn btn-secondary" onClick={close}>{strings.cancel}</button>
+                <button className="btn btn-primary" disabled={!listed || !!listed.error || failed} onClick={save}>{strings.save}</button>
+              </div>
+          </div>}
+        </Tabs>}
       </div>
     </section>
-    </ProjectDialog>
   );
 }

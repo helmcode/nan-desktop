@@ -21,7 +21,7 @@ const click = (name: string) => fireEvent.click(button(name));
 const section = () => screen.findByRole("region", { name: "Plugins de este proyecto" });
 const confirm = (name: string) => fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name }));
 
-function show(core: Partial<FakeCore>, project = "web") {
+function show(core: Partial<FakeCore>, project = "web", catalog = false) {
   const fake = fakeCore(core, { messages_list: () => [], video_list: () => [] });
   const onOpenPlugins = vi.fn();
   render(
@@ -39,6 +39,7 @@ function show(core: Partial<FakeCore>, project = "web") {
     </I18nProvider>,
   );
   click("Plugins del proyecto");
+  if (!catalog && project !== "loose") fireEvent.click(screen.getByRole("tab", { name: "Instalados" }));
   return { fake, onOpenPlugins };
 }
 
@@ -56,7 +57,7 @@ describe("the plugins of a project", () => {
   it("asks for a folder before adding any", async () => {
     show({}, "loose");
     expect(within(await section()).getByText("Elige una carpeta para añadir plugins")).toBeTruthy();
-    expect(button("Añadir plugin").disabled).toBe(true);
+    expect(button("Añadir plugin personalizado").disabled).toBe(true);
     expect(invokedWith("plugins_in_projects")).toEqual([]);
   });
 
@@ -85,15 +86,16 @@ describe("the plugins of a project", () => {
     await screen.findByRole("heading", { level: 1, name: "Revisar «Issues»" });
     click("Aprobar plugin");
     await screen.findByRole("heading", { level: 1, name: "Issues" });
-    click("Web");
+    click("Volver al proyecto");
+    click("Plugins del proyecto");
+    fireEvent.click(screen.getByRole("tab", { name: "Instalados" }));
     expect(await screen.findByRole("switch", { name: "Usar Issues" })).toBeTruthy();
   });
 
   it("installs an available one in the project it was opened from", async () => {
-    show({});
-    await section();
-    click("Añadir plugin");
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Ver disponibles" }));
+    show({}, "web", true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("searchbox")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Instalar Linear" }));
     expect(screen.queryByRole("combobox", { name: "Proyecto" })).toBeNull();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Instalar" }));
@@ -102,10 +104,9 @@ describe("the plugins of a project", () => {
   });
 
   it("imports a plugin into the project it was opened from", async () => {
-    show({});
-    await section();
-    click("Añadir plugin");
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Importar plugin" }));
+    show({}, "web", true);
+    click("Añadir plugin personalizado");
+    click("Importar plugin");
     click("Elegir carpeta");
     await screen.findByRole("heading", { name: /Importar «/ });
     expect(screen.queryByRole("radio")).toBeNull();
@@ -115,10 +116,9 @@ describe("the plugins of a project", () => {
   });
 
   it("creates a plugin in the project it was opened from", async () => {
-    show({});
-    await section();
-    click("Añadir plugin");
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Crear plugin" }));
+    show({}, "web", true);
+    click("Añadir plugin personalizado");
+    click("Crear desde cero");
     await screen.findByText("Piezas");
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Proyecto" })).toBeNull();
@@ -155,7 +155,7 @@ describe("the plugins of a project", () => {
       "Se borrará de la carpeta del proyecto, también para quien la comparta.",
     );
     confirm("Eliminar");
-    await section();
+    await screen.findByRole("heading", { name: "Web" });
     expect(fake.plugins).toEqual([]);
   });
 
@@ -204,7 +204,10 @@ describe("the plugins of a project", () => {
     await screen.findByRole("heading", { level: 1, name: "Issues" });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByRole("heading", { level: 1, name: "Issues" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: PROJECTS[0].title }));
+    click("Volver al proyecto");
+    expect(screen.getByRole("heading", { name: "Web" })).toBeTruthy();
+    click("Plugins del proyecto");
+    fireEvent.click(screen.getByRole("tab", { name: "Instalados" }));
     await screen.findByRole("button", { name: "Issues" });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("button", { name: "Issues" })).toBeNull();

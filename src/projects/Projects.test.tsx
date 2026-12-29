@@ -61,8 +61,9 @@ const create = async (name: string) => {
 
 it("opens from the NaN sidebar in Spanish and returns to chat", async () => {
   render(<I18nProvider initial="es"><App /></I18nProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Nuevo proyecto" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Proyectos" }));
   expect(await screen.findByRole("heading", { name: "Proyectos" })).toBeTruthy();
+  click("Nuevo proyecto");
   expect(pageFor("projects", null)).toBe("/projects");
   click("Cancelar");
   click("Volver al chat");
@@ -157,6 +158,7 @@ it("separates the same Helmcode account's projects by current organization even 
     return render(<I18nProvider initial="en"><App /></I18nProvider>);
   }
   const first = signIn("d904d133-a4c4-48ac-9af7-10e369fbc098");
+  fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
   await screen.findByRole("button", { name: "New project" });
   click("New project");
   nameProject("Private campaign");
@@ -164,6 +166,7 @@ it("separates the same Helmcode account's projects by current organization even 
   await screen.findByRole("heading", { name: "Private campaign" });
   first.unmount();
   const second = signIn("ec72c2ff-b7bc-4fb9-abb7-83742e2712b2");
+  fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
   await screen.findByRole("button", { name: "New project" });
   expect(screen.queryByText("Private campaign")).toBeNull();
   second.unmount();

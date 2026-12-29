@@ -94,6 +94,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
     !saving && !plugin && (creating || action === "files" || (!!project && !action)), () => setAction("files"));
   const clear = () => {
     setPending({});
+    setCreatedPlugin(null);
     selection.reset();
     setSaveError("");
     setAction(null);
@@ -105,7 +106,6 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   };
   const show = (next: string | null) => {
     clear();
-    setCreatedPlugin(null);
     setId(next);
     if (initialPanel) onClose();
     else navigate?.(next ?? undefined);
@@ -192,8 +192,11 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
   const update = (item: Project) => persist(projects.map(p => p.id === item.id ? item : p));
   const conversations = chats.filter(chat => project?.conversationIds.includes(chat.id));
 
-  if (project && plugin) return <ProjectPluginScreen route={plugin} project={project} projects={projects}
-    onRoute={setPlugin} onUse={(_, skill) => onUseSkill(skill, project)} onDone={created => { setPlugin(null); setCreatedPlugin(created ?? null); }} />;
+  if (project && plugin) return <ProjectPluginScreen route={plugin} projects={projects}
+    onRoute={setPlugin} onUse={(_, skill) => onUseSkill(skill, project)} onDone={created => { setPlugin(null); if (created) setCreatedPlugin(created); else cancel(); }} />;
+
+  if (project && action === "plugins") return <ProjectPlugins pending={pending} set={setPending} library={library} close={cancel} project={project} projects={projects} created={createdPlugin}
+            onRoute={setPlugin} onOpenAll={onOpenPlugins} />;
 
   return <section className="projects" aria-label={s.title} aria-busy={saving} inert={saving}>
     <div className="projects-body">
@@ -271,8 +274,7 @@ function ProjectLibrary({ profileId, chats, onChat, onClose,
             </div>
           </form>
         </ProjectDialog>}
-        {action === "plugins" && <ProjectPlugins pending={pending} set={setPending} library={library} close={cancel} project={project} projects={projects} created={createdPlugin}
-            onRoute={setPlugin} onOpenAll={onOpenPlugins} />}
+
       </>}
     </div>
   </section>;
