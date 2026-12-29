@@ -101,7 +101,8 @@ function ImportForm({
   const s = p.import;
   const [details, setDetails] = useState({ name: preview.name, description: preview.description ?? "" });
   const [when, setWhen] = useState<Record<string, string>>({});
-  const [target, setTarget] = useState<Target>(project === null ? { kind: "app" } : { kind: "project", project });
+  const [choice, setTarget] = useState<Target>({ kind: "app" });
+  const target: Target = project === null ? choice : { kind: "project", project };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const { id, undescribed } = preview;
@@ -171,7 +172,7 @@ function ImportForm({
       <ImportedPieces preview={preview} plugins={plugins} />
       {id !== null && (
         <Editable disabled={saving}>
-          <Destination target={target} projects={projects} onChange={setTarget} />
+          {project === null && <Destination target={target} projects={projects} onChange={setTarget} />}
         </Editable>
       )}
       {error !== null && (

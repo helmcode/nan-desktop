@@ -22,6 +22,7 @@ type Failure =
 export function InstallDialog({
   plugin,
   initial,
+  project,
   projects,
   onInstalled,
   onClose,
@@ -29,6 +30,7 @@ export function InstallDialog({
   plugin: AvailablePlugin;
   /** The destination that is picked at first. */
   initial: Target;
+  project: string | null;
   projects: readonly Project[];
   /** `authorize` is the connector that waits for the user's permission. */
   onInstalled: (plugin: PluginView, authorize: string | null) => void;
@@ -37,7 +39,8 @@ export function InstallDialog({
   const t = useT();
   const c = t.connectors;
   const p = usePluginStrings();
-  const [target, setTarget] = useState(initial);
+  const [choice, setTarget] = useState(initial);
+  const target: Target = project === null ? choice : { kind: "project", project };
   const [untouched] = useState(() => formsOf(plugin));
   const [forms, setForms] = useState(untouched);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -100,7 +103,7 @@ export function InstallDialog({
                 </div>
               ),
           )}
-          <Destination target={target} projects={projects} onChange={setTarget} />
+          {project === null && <Destination target={target} projects={projects} onChange={setTarget} />}
         </Editable>
         {saving && (
           <p className="skills-notice" role="status">
