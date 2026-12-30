@@ -2,7 +2,8 @@
 //! next request reaches [`PREPARE_AT_PERCENT`] of the usable window, with
 //! no child running or waiting to be delivered, no other summary of the
 //! conversation in flight and the conversation grown by
-//! [`HYSTERESIS_PERCENT`] of the window since the last preparation, the
+//! [`HYSTERESIS_PERCENT`] of the window since the last preparation (and
+//! since the last failure, after failures in a row: [`breaker`]), the
 //! same model gets the chat's own prefix and the synced messages before
 //! the literal tail, with every attachment reduced to its name and id,
 //! then [`prompt::PROMPT`]. The request runs for the account of the
@@ -23,7 +24,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
 use super::project::{self, TAIL_TURNS};
-use super::{attachments, percent, prompt, reaches, store, sync};
+use super::{attachments, breaker, percent, prompt, reaches, store, sync};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::context::{estimate, usage};
 
@@ -207,7 +208,9 @@ pub fn tail_start(rows: &[ChatMessageRow]) -> Option<usize> {
 }
 
 /// `rows` with every attachment reduced to a line with its name and id:
-/// what a summary request carries of documents and images.
+/// what a summary request carries of documents and images. The name is
+/// quoted on one line: control characters become spaces, and quotes and
+/// backslashes are escaped.
 fn names_only<'a>(rows: impl Iterator<Item = &'a ChatMessageRow>) -> Vec<ChatMessageRow> {
     rows.cloned()
         .map(|mut row| {
@@ -217,8 +220,14 @@ fn names_only<'a>(rows: impl Iterator<Item = &'a ChatMessageRow>) -> Vec<ChatMes
                 } else {
                     "Document"
                 };
+                let name: String = record
+                    .name
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                let name = name.replace('\\', "\\\\").replace('"', "\\\"");
                 row.content
-                    .push_str(&format!("\n[{kind} \"{}\", id {}]", record.name, record.id));
+                    .push_str(&format!("\n[{kind} \"{name}\", id {}]", record.id));
             }
             row
         })
@@ -272,6 +281,15 @@ pub(super) fn plan_within(
     let prepared = entry.map_or(0, |entry| entry.prepared_tokens);
     let invalidations = entry.map_or(0, |entry| entry.invalidations);
     if prepared > 0 && !reaches(full.saturating_sub(prepared), window, HYSTERESIS_PERCENT) {
+        return None;
+    }
+    let attempt = breaker::Attempt {
+        dir: reply.dir,
+        conversation_id: reply.conversation_id,
+        model: reply.model,
+        invalidations,
+    };
+    if !breaker::allows(&attempt, full, window) {
         return None;
     }
     let projected = if reaches(full, window, project::APPLY_AT_PERCENT) {
@@ -398,8 +416,9 @@ impl Job {
     }
 
     /// Send the request (once more without optional fields when the server
-    /// refuses it) while `owns` holds, and store a good answer. `None` when
-    /// `owns` stopped holding or the conversation can no longer be read.
+    /// refuses it) while `owns` holds, store a good answer and count the
+    /// outcome in the [`breaker`]. `None` when `owns` stopped holding or
+    /// the conversation can no longer be read.
     pub(super) async fn complete(
         self,
         client: &reqwest::Client,
@@ -423,8 +442,22 @@ impl Job {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .ok()?;
+        let (dir, model) = (self.dir.clone(), self.model.clone());
+        let (conversation_id, invalidations, full) =
+            (self.conversation_id, self.invalidations, self.full);
         let settled = self.settle(&tx, answer)?;
         tx.commit().ok()?;
+        let attempt = breaker::Attempt {
+            dir: &dir,
+            conversation_id,
+            model: &model,
+            invalidations,
+        };
+        match settled {
+            Settled::Prepared(_) => breaker::succeeded(&attempt),
+            Settled::Discarded("stale") => {}
+            Settled::Discarded(_) => breaker::failed(&attempt, full),
+        }
         Some(settled)
     }
 

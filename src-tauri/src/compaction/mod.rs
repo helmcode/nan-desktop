@@ -13,6 +13,7 @@
 
 pub mod attachments;
 pub mod boundary;
+pub mod breaker;
 pub mod project;
 pub mod prompt;
 pub mod read_attachment;
