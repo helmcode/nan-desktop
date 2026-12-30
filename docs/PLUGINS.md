@@ -1115,10 +1115,18 @@ starts with the name.
 
 ### Desktop OAuth identity
 
-A configured client ID takes priority. For bundled Google services the
-install form can prefill an editable public ID from the build variable
-`VITE_GOOGLE_DESKTOP_CLIENT_ID`. Leave it unset until the desktop client
-is approved. Never put secrets in Vite variables.
+A client ID set in Advanced takes priority. Next come the clients in
+`src-tauri/src/connectors/oauth/clients.rs`, for services that only accept
+clients registered in advance. Each entry has the client ID, the servers it
+is for and the scopes to request. Its secret comes from an environment
+variable when the app is compiled (`GOOGLE_OAUTH_CLIENT_SECRET` for the
+Google services); without it, Desktop asks the user for a client ID.
+Never write a secret in the code or in a Vite variable. Secrets in a desktop
+app can be extracted, so add one only if the service allows it.
+
+A connector with a client ID, or listed in that file, asks for
+authorization before it connects: some servers list their tools to anyone
+and refuse every call.
 
 The Cargo feature `desktop-cimd` is enabled by default.
 `https://helmcode.com/oauth/desktop.json` identifies Helmcode Desktop and
