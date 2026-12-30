@@ -22,8 +22,8 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-use super::project::{self, TAIL_TURNS, percent};
-use super::{attachments, prompt, reaches, store, sync};
+use super::project::{self, TAIL_TURNS};
+use super::{attachments, percent, prompt, reaches, store, sync};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::context::{estimate, usage};
 
@@ -144,8 +144,9 @@ pub struct Reply<'a> {
     pub model: &'a str,
     /// The tools the chat declared.
     pub tools: &'a [Value],
-    /// Children are running or waiting ([`busy`]).
-    pub busy: bool,
+    /// Whether children are running or waiting ([`busy`]), asked only
+    /// once the model's window and the turn's owner are known.
+    pub busy: &'a dyn Fn() -> bool,
     /// The owner read when the turn started ([`Owner::for_turn`]).
     pub owner: Option<&'a Owner>,
 }
@@ -197,9 +198,7 @@ pub fn tail_start(rows: &[ChatMessageRow]) -> Option<usize> {
 
 /// `rows` with every attachment reduced to a line with its name and id:
 /// what a summary request carries of documents and images.
-pub(super) fn names_only<'a>(
-    rows: impl Iterator<Item = &'a ChatMessageRow>,
-) -> Vec<ChatMessageRow> {
+fn names_only<'a>(rows: impl Iterator<Item = &'a ChatMessageRow>) -> Vec<ChatMessageRow> {
     rows.cloned()
         .map(|mut row| {
             for record in std::mem::take(&mut row.attachments) {
@@ -217,8 +216,8 @@ pub(super) fn names_only<'a>(
 }
 
 /// The summary request for `reply`, or `None` when none is due or the
-/// turn had no owner. `compose` builds the chat's messages
-/// for a set of rows, with or without replayed tool traces.
+/// turn had no owner. `compose` builds the chat's messages for a set of
+/// rows, with or without replayed tool traces.
 pub fn plan(
     reply: Reply<'_>,
     compose: impl Fn(&[ChatMessageRow], bool) -> Vec<Value>,
@@ -235,7 +234,7 @@ pub(super) fn plan_within(
     owner: Owner,
     compose: impl Fn(&[ChatMessageRow], bool) -> Vec<Value>,
 ) -> Option<Job> {
-    if reply.busy {
+    if (reply.busy)() {
         return None;
     }
     // One read of the history; the job's body, hash and generation all
@@ -432,15 +431,14 @@ impl Job {
         {
             return Some(Settled::Discarded("stale"));
         }
-        let text = match answer {
-            Ok(text) => text,
-            Err(Some(_)) => {
-                store::note_attempt(conn, id, self.full).ok()?;
-                return Some(Settled::Discarded("failed"));
-            }
-            Err(None) => return Some(Settled::Discarded("failed")),
+        // An answer or a refusal counts as an attempt; no answer at all
+        // does not.
+        if !matches!(answer, Err(None)) {
+            store::note_attempt(conn, id, self.full).ok()?;
+        }
+        let Ok(text) = answer else {
+            return Some(Settled::Discarded("failed"));
         };
-        store::note_attempt(conn, id, self.full).ok()?;
         let summary = match prompt::parse(&text) {
             Ok(summary) => summary,
             Err(prompt::Rejected::Empty) => return Some(Settled::Discarded("empty")),

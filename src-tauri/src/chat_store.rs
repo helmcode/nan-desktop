@@ -1534,8 +1534,9 @@ pub struct RemoteWrite<'a> {
     pub replying: &'a dyn Fn(i64) -> bool,
 }
 
-/// [`write_remote_conversation`] that runs `then` with the written local
-/// id inside the same transaction, after the messages are in place.
+/// Inserts or merges a remote snapshot as `write_remote_conversation`
+/// describes, and runs `then` with the written local id inside the same
+/// transaction, after the messages are in place.
 pub fn write_remote_conversation_then(
     conn: &Connection,
     write: RemoteWrite<'_>,

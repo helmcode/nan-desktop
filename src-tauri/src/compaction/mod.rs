@@ -39,6 +39,14 @@ pub fn exceeds(tokens: u64, window: u64, percent: u64) -> bool {
     against(tokens, window, percent).is_gt()
 }
 
+/// `part` as a percentage of `window`, rounded down.
+pub fn percent(part: u64, window: u64) -> u64 {
+    if window == 0 {
+        return 0;
+    }
+    u64::try_from(u128::from(part) * 100 / u128::from(window)).unwrap_or(u64::MAX)
+}
+
 /// Position in `rows` of the `n`-th newest user message, counting the
 /// newest as the first. `None` when there are fewer, or when `n` is zero.
 pub fn nth_newest_user(rows: &[ChatMessageRow], n: usize) -> Option<usize> {

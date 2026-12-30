@@ -66,7 +66,7 @@ fn reply<'a>(conn: &'a Connection, dir: &'a TempDir, conv: i64, busy: bool) -> R
         conversation_id: conv,
         model: MODEL,
         tools: &[],
-        busy,
+        busy: if busy { &|| true } else { &|| false },
         owner: Some(&OWNER),
     }
 }
@@ -1322,7 +1322,7 @@ fn a_turn_paused_across_an_account_change_never_sends_its_summary() {
         conversation_id: conv,
         model: MODEL,
         tools: &[],
-        busy: false,
+        busy: &|| false,
         owner: Some(&owner_a),
     };
     let job = summarize::plan_within(turn, window, owner_a.clone(), compose).expect("job");

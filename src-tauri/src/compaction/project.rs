@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use super::{attachments, prompt, reaches, store, sync};
+use super::{attachments, percent, prompt, reaches, store, sync};
 use crate::chat_store::{self, ChatMessageRow, MessageRecord};
 
 /// Share of the usable window, in percent, from which a summary applies.
@@ -38,14 +38,6 @@ pub enum Outcome {
     /// it would drop a message it does not cover or part of the protected
     /// tail: the request goes out whole and the summary stays.
     Unusable,
-}
-
-/// `part` as a percentage of `window`, rounded down.
-pub fn percent(part: u64, window: u64) -> u64 {
-    if window == 0 {
-        return 0;
-    }
-    u64::try_from(u128::from(part) * 100 / u128::from(window)).unwrap_or(u64::MAX)
 }
 
 /// Position in `rows` of the first message kept with a summary covering

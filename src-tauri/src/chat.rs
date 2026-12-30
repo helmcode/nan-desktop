@@ -1894,19 +1894,20 @@ impl TurnHost {
                 use compaction::summarize;
                 use skills::chat::{Owner, Turn};
                 if reason == TurnEndReason::Completed {
-                    let reply = summarize::Reply {
-                        conn: &self.conn,
-                        dir: &self.dir,
-                        profile_id: &self.profile_id,
-                        conversation_id: self.conversation_id,
-                        model: &self.model,
-                        tools: &self.tools,
-                        busy: summarize::busy(&self.app, &self.conn, self.conversation_id),
-                        owner: self.owner.as_ref(),
-                    };
-                    if let Some(job) = summarize::plan(reply, |rows, traces| {
-                        self.compose(request_history(rows, traces, None))
-                    }) {
+                    // Its borrows end with this `if let`, before the await below.
+                    if let Some(job) = summarize::plan(
+                        summarize::Reply {
+                            conn: &self.conn,
+                            dir: &self.dir,
+                            profile_id: &self.profile_id,
+                            conversation_id: self.conversation_id,
+                            model: &self.model,
+                            tools: &self.tools,
+                            busy: &|| summarize::busy(&self.app, &self.conn, self.conversation_id),
+                            owner: self.owner.as_ref(),
+                        },
+                        |rows, traces| self.compose(request_history(rows, traces, None)),
+                    ) {
                         summarize::spawn(job);
                     }
                     if let Some(message_id) = self.row {
