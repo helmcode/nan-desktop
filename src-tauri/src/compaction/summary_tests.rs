@@ -340,6 +340,34 @@ fn small_turns_join_the_tail_up_to_its_token_budget() {
     assert_eq!(summarize::tail_start(&rows(&conn, conv)), None);
 }
 
+#[test]
+fn the_next_summary_starts_from_the_summary_already_applied() {
+    let (dir, conn, conv) = db(NAN);
+    let covered = format!("{CANARY} {}", "x".repeat(20_000));
+    chat_store::insert_user_message(&conn, conv, &covered, &[]).expect("user");
+    chat_store::insert_message(&conn, conv, "assistant", &covered, Some(MODEL)).expect("reply");
+    talk(&conn, conv, 2, 20_000);
+    let prepared = measure(&rows(&conn, conv));
+    let earlier = summary_through(&conn, conv, 2, "Goal: earlier");
+    store::save(&conn, conv, &earlier, prepared).expect("save");
+    // Past 80 % of the window and grown well past the last preparation.
+    talk(&conn, conv, 3, 20_000);
+    talk(&conn, conv, 2, 50);
+    let window = window_at(measure(&rows(&conn, conv)), 90);
+
+    let job = plan(&conn, &dir, conv, window).expect("job");
+    let sent = job.body["messages"].as_array().cloned().unwrap_or_default();
+    let first = sent
+        .iter()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .expect("first user message");
+    assert!(first.starts_with(prompt::OPEN), "{first:.80}");
+    assert!(first.contains("Goal: earlier"));
+    assert!(!job.body.to_string().contains(CANARY), "covered messages");
+    assert!(job.current < job.full);
+}
+
 // ---- the summary request ----------------------------------------------------
 
 #[test]
@@ -504,10 +532,11 @@ fn a_good_answer_is_stored_for_upload() {
 }
 
 #[test]
-fn empty_cut_or_small_answers_are_discarded() {
+fn empty_cut_malformed_or_small_answers_are_discarded() {
     for (reply, reason, (old, recent)) in [
         (answer("", "stop"), "empty", (40_000, 50)),
         (answer("Goal", "length"), "cut", (40_000, 50)),
+        ("not a chat answer".into(), "failed", (40_000, 50)),
         // The covered turns are a small part of the request.
         (answer("Goal", "stop"), "small", (100, 40_000)),
     ] {

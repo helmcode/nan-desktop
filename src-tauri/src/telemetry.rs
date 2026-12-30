@@ -2,13 +2,14 @@
 //! not user-disableable).
 //!
 //! What it is: a handful of fixed events (`app_start`, `context_request`,
-//! `context_overflow`, `context_compaction`, `subagent_run`, `error_shown`, `crash`, the
-//! `update_*` pair and `update_install`) whose properties are built ONLY
-//! from enums, counters, durations and ids drawn from fixed sets. It never
-//! carries user content: no message text, prompts, file names, paths, URLs,
-//! command lines, search queries, emails, nor free-form error or panic
-//! messages. Every builder below is pinned by tests against the backend's
-//! validation rules and against content canaries.
+//! `context_overflow`, `context_compaction`, `subagent_run`,
+//! `error_shown`, `crash`, the `update_*` pair and `update_install`) whose
+//! properties are built ONLY from enums, counters, durations and ids drawn
+//! from fixed sets. It never carries user content: no message text,
+//! prompts, file names, paths, URLs, command lines, search queries, emails,
+//! nor free-form error or panic messages. Every builder below is pinned by
+//! tests against the backend's validation rules and against content
+//! canaries.
 //!
 //! Volume: the four per-reply events (`turn_end`, `tool_call`,
 //! `attachment_added`, `vision_routed`) were removed (owner decision

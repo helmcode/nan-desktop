@@ -88,28 +88,31 @@ impl<'de> Deserialize<'de> for Field {
 /// `until` inclusive, each as `uuid 0x1f role 0x1f content 0x1e` with the
 /// lowercase hyphenated UUID and the synced content. `None` when `until`
 /// is not among the messages.
-pub fn covers_hash(messages: &[MessageRecord], until: uuid::Uuid) -> Option<String> {
-    let end = messages.iter().position(|message| message.uuid == until)?;
+pub fn covers_hash<'a>(
+    messages: impl IntoIterator<Item = &'a MessageRecord>,
+    until: uuid::Uuid,
+) -> Option<String> {
     let mut hasher = Sha256::new();
-    for message in &messages[..=end] {
+    for message in messages {
         hasher.update(message.uuid.hyphenated().to_string().as_bytes());
         hasher.update([0x1f]);
         hasher.update(message.role.as_bytes());
         hasher.update([0x1f]);
         hasher.update(message.content.as_bytes());
         hasher.update([0x1e]);
+        if message.uuid == until {
+            let digest = hasher.finalize();
+            return Some(digest.iter().map(|byte| format!("{byte:02x}")).collect());
+        }
     }
-    Some(
-        hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    )
+    None
 }
 
 /// Whether `summary` still stands for the start of `messages`.
-pub fn matches(summary: &Summary, messages: &[MessageRecord]) -> bool {
+pub fn matches<'a>(
+    summary: &Summary,
+    messages: impl IntoIterator<Item = &'a MessageRecord>,
+) -> bool {
     covers_hash(messages, summary.covers_until_uuid)
         .is_some_and(|hash| hash.eq_ignore_ascii_case(&summary.covers_hash))
 }
@@ -245,10 +248,13 @@ pub fn reconcile(conn: &Connection, profile_id: &str, conversation_id: i64, fiel
 /// the local messages. [`store::adopt`] refuses it when this device owes
 /// the account something.
 pub fn adopt(conn: &Connection, profile_id: &str, conversation_id: i64, field: &Field) {
-    adopt_after(conn, profile_id, conversation_id, field, |_| ());
+    if let Some(summary) = adoptable(conn, profile_id, conversation_id, field) {
+        let _ = store::adopt(conn, conversation_id, &summary);
+    }
 }
 
 /// [`adopt`], running `before_write` between the checks and the write.
+#[cfg(test)]
 pub(super) fn adopt_after(
     conn: &Connection,
     profile_id: &str,
@@ -256,11 +262,26 @@ pub(super) fn adopt_after(
     field: &Field,
     before_write: impl FnOnce(&Connection),
 ) {
+    if let Some(summary) = adoptable(conn, profile_id, conversation_id, field) {
+        before_write(conn);
+        let _ = store::adopt(conn, conversation_id, &summary);
+    }
+}
+
+/// The account's summary in `field` when [`adopt`] should write it: the
+/// profile syncs summaries, it differs from the stored one and it matches
+/// the local messages.
+fn adoptable(
+    conn: &Connection,
+    profile_id: &str,
+    conversation_id: i64,
+    field: &Field,
+) -> Option<Summary> {
     let Field::Set(wire) = field else {
-        return;
+        return None;
     };
     if !synced(profile_id) {
-        return;
+        return None;
     }
     let summary = Summary {
         covers_until_uuid: wire.covers_until_uuid,
@@ -270,13 +291,8 @@ pub(super) fn adopt_after(
         created_at: chat_store::normalize_timestamp(&wire.created_at),
     };
     if store::summary(conn, conversation_id).as_ref() == Some(&summary) {
-        return;
+        return None;
     }
-    let Ok(messages) = chat_store::export_messages(conn, conversation_id) else {
-        return;
-    };
-    if matches(&summary, &messages) {
-        before_write(conn);
-        let _ = store::adopt(conn, conversation_id, &summary);
-    }
+    let messages = chat_store::export_messages(conn, conversation_id).ok()?;
+    matches(&summary, &messages).then_some(summary)
 }

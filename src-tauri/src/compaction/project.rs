@@ -2,21 +2,23 @@
 //! window, the messages a matching summary covers leave the request: it
 //! starts at the first user message after them, which carries the summary
 //! before its own text and the small documents of the dropped messages
-//! that the attachment projection keeps whole ([`attachments::reattached`]). Every later
-//! message stays literal, and the summary only applies when that keeps the
-//! last [`TAIL_TURNS`] complete turns and the new message. A summary whose
-//! covered messages changed is dropped and the request goes out whole.
+//! that the attachment projection keeps whole
+//! ([`attachments::reattached`]). Every later message stays literal, and
+//! the summary only applies when that keeps the last [`TAIL_TURNS`]
+//! complete turns and the new message. A summary whose covered messages
+//! changed is dropped and the request goes out whole.
 
 use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use super::summarize::TAIL_TURNS;
-use super::{attachments, prompt, store, sync};
+use super::{attachments, prompt, reaches, store, sync};
 use crate::chat_store::{self, ChatMessageRow, MessageRecord};
 
 /// Share of the usable window, in percent, from which a summary applies.
 pub const APPLY_AT_PERCENT: u64 = 80;
+/// Turns the literal tail always keeps.
+pub const TAIL_TURNS: usize = 2;
 
 /// What happened to the stored summary for one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,11 +38,6 @@ pub enum Outcome {
     /// it would drop a message it does not cover or part of the protected
     /// tail: the request goes out whole and the summary stays.
     Unusable,
-}
-
-/// Whether `tokens` reach `percent` of `window`.
-pub fn reaches(tokens: u64, window: u64, percent: u64) -> bool {
-    u128::from(tokens) * 100 >= u128::from(window) * u128::from(percent)
 }
 
 /// `part` as a percentage of `window`, rounded down.
@@ -70,13 +67,7 @@ pub fn cut(rows: &[ChatMessageRow], covered: i64, synced: &HashSet<i64>) -> Opti
         Some((last, before)) if last.role == "user" => before,
         _ => rows,
     };
-    let protected = complete
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, row)| row.role == "user")
-        .nth(TAIL_TURNS.checked_sub(1)?)
-        .map(|(index, _)| index)?;
+    let protected = super::nth_newest_user(complete, TAIL_TURNS)?;
     (start <= protected).then_some(start)
 }
 
@@ -151,11 +142,8 @@ impl Snapshot {
     }
 
     /// The synced messages, in sync order.
-    pub fn messages(&self) -> Vec<MessageRecord> {
-        self.exported
-            .iter()
-            .map(|(_, message)| message.clone())
-            .collect()
+    pub fn messages(&self) -> impl Iterator<Item = &MessageRecord> {
+        self.exported.iter().map(|(_, message)| message)
     }
 
     /// The row ids of the synced messages.
@@ -181,7 +169,7 @@ pub fn usable(
         .iter()
         .find(|(_, message)| message.uuid == summary.covers_until_uuid)
         .map(|(id, _)| *id);
-    let Some(covered) = covered.filter(|_| sync::matches(&summary, &snapshot.messages())) else {
+    let Some(covered) = covered.filter(|_| sync::matches(&summary, snapshot.messages())) else {
         return Err(Outcome::Stale);
     };
     let start = cut(rows, covered, &snapshot.synced()).ok_or(Outcome::Unusable)?;
@@ -209,36 +197,38 @@ pub fn apply(
     let Some(snapshot) = Snapshot::read(conn, conversation_id) else {
         return (rows, Outcome::Missing);
     };
-    let (rows, outcome) = apply_to(&snapshot, rows, window, full, measure);
-    if outcome == Outcome::Stale {
-        let _ = store::invalidate(conn, conversation_id, store::Cause::Sync);
+    match apply_to(&snapshot, &rows, measure) {
+        Ok((projected, after)) => {
+            let freed = percent(full.saturating_sub(after), window);
+            (projected, Outcome::Applied { freed })
+        }
+        Err(outcome) => {
+            if outcome == Outcome::Stale {
+                let _ = store::invalidate(conn, conversation_id, store::Cause::Sync);
+            }
+            (rows, outcome)
+        }
     }
-    (rows, outcome)
 }
 
-/// [`apply`] over `snapshot` for rows of `full` tokens that reach the
-/// threshold. Writes nothing: a `Stale` summary is left to the caller.
+/// [`apply`] over `snapshot` for rows that reach the threshold: the rows
+/// with the summary applied and their request tokens, or why it does not
+/// apply. Writes nothing: a `Stale` summary is left to the caller.
 pub fn apply_to(
     snapshot: &Snapshot,
-    rows: Vec<ChatMessageRow>,
-    window: u64,
-    full: u64,
+    rows: &[ChatMessageRow],
     mut measure: impl FnMut(&[ChatMessageRow]) -> u64,
-) -> (Vec<ChatMessageRow>, Outcome) {
-    let (summary, start) = match usable(snapshot, &rows) {
-        Ok(usable) => usable,
-        Err(outcome) => return (rows, outcome),
-    };
+) -> Result<(Vec<ChatMessageRow>, u64), Outcome> {
+    let (summary, start) = usable(snapshot, rows)?;
     let projected = project_rows(
         &snapshot.stored,
-        &rows,
+        rows,
         start,
         snapshot.before,
         &summary.summary,
     );
     let after = measure(&projected);
-    let freed = percent(full.saturating_sub(after), window);
-    (projected, Outcome::Applied { freed })
+    Ok((projected, after))
 }
 
 /// [`apply`] for a chat request, recording what happened.

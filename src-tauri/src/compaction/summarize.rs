@@ -7,10 +7,10 @@
 //! the literal tail, with every attachment reduced to its name and id,
 //! then [`prompt::PROMPT`]. The request runs for the account of the
 //! turn's realm folder, read when the turn started ([`Owner::for_turn`]),
-//! and stops when that account signs out or changes ([`abort_all`]). An empty, cut or too small answer is
-//! dropped, and so is one the conversation changed under; a good one is
-//! stored and uploaded by the next sync. Nothing waits for it and nothing
-//! of it reaches the window.
+//! and stops when that account signs out or changes ([`abort_all`]). An
+//! empty, cut or too small answer is dropped, and so is one the
+//! conversation changed under; a good one is stored and uploaded by the
+//! next sync. Nothing waits for it and nothing of it reaches the window.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -22,8 +22,8 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-use super::project::{self, percent, reaches};
-use super::{attachments, prompt, store, sync};
+use super::project::{self, TAIL_TURNS, percent};
+use super::{attachments, prompt, reaches, store, sync};
 use crate::chat_store::{self, ChatMessageRow};
 use crate::context::{estimate, usage};
 
@@ -34,8 +34,6 @@ pub const PREPARE_AT_PERCENT: u64 = 65;
 pub const HYSTERESIS_PERCENT: u64 = 15;
 /// Least a summary must free, in percent of the usable window.
 pub const MIN_FREED_PERCENT: u64 = 10;
-/// Turns the literal tail always keeps.
-pub const TAIL_TURNS: usize = 2;
 /// Older turns join the tail while it stays within this many tokens.
 pub const TAIL_MAX_TOKENS: u64 = 15_000;
 /// Overall timeout of one summary request.
@@ -101,14 +99,9 @@ impl Owner {
     /// `None` when `dir` is not the bound user's realm.
     pub fn for_turn(dir: &Path, profile_id: &str) -> Option<Self> {
         let session = SESSION.load(Ordering::SeqCst);
-        let root = crate::realm::root_of(dir);
-        let store = crate::profile::load_or_seed(root).ok()?;
-        let user = store.binding(profile_id)?;
-        if crate::realm::realm_dir(root, &user.realm) != dir {
-            return None;
-        }
-        Some(Owner {
-            account: crate::profile::key_account(&user.realm_key(profile_id)),
+        let (realm, key) = crate::realm::binding_in(crate::realm::root_of(dir), profile_id)?;
+        (realm == dir).then(|| Owner {
+            account: crate::profile::key_account(&key),
             session,
         })
     }
@@ -185,24 +178,21 @@ pub struct Job {
 /// while the tail stays within [`TAIL_MAX_TOKENS`]. `None` when the
 /// conversation has no turn before it.
 pub fn tail_start(rows: &[ChatMessageRow]) -> Option<usize> {
-    let starts: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.role == "user")
-        .map(|(index, _)| index)
-        .collect();
-    let mut at = starts.len().checked_sub(TAIL_TURNS)?;
-    while at > 1 {
+    let previous = |end: usize| rows[..end].iter().rposition(|row| row.role == "user");
+    let mut start = super::nth_newest_user(rows, TAIL_TURNS)?;
+    let mut earlier = previous(start)?;
+    // The oldest turn never joins the tail: something stays to summarize.
+    while let Some(before) = previous(earlier) {
         let tail = usage::request(
-            &crate::turn::history_messages(&rows[starts[at - 1]..], false, None),
+            &crate::turn::history_messages(&rows[earlier..], false, None),
             &[],
         );
         if tail > TAIL_MAX_TOKENS {
             break;
         }
-        at -= 1;
+        (start, earlier) = (earlier, before);
     }
-    (at > 0).then(|| starts[at])
+    Some(start)
 }
 
 /// `rows` with every attachment reduced to a line with its name and id:
@@ -275,17 +265,20 @@ pub(super) fn plan_within(
     if prepared > 0 && !reaches(full.saturating_sub(prepared), window, HYSTERESIS_PERCENT) {
         return None;
     }
-    let (sent, outcome) = if reaches(full, window, project::APPLY_AT_PERCENT) {
-        project::apply_to(&snapshot, rows.clone(), window, full, &mut measure)
+    let projected = if reaches(full, window, project::APPLY_AT_PERCENT) {
+        project::apply_to(&snapshot, &rows, &mut measure).ok()
     } else {
-        (rows.clone(), project::Outcome::Below)
+        None
     };
-    let applied = matches!(outcome, project::Outcome::Applied { .. });
-    let current = if applied { measure(&sent) } else { full };
+    let (sent, current) = match &projected {
+        Some((projected, after)) => (projected.as_slice(), *after),
+        None => (rows.as_slice(), full),
+    };
+    let applied = projected.is_some();
     if !reaches(current, window, PREPARE_AT_PERCENT) {
         return None;
     }
-    let tail = tail_start(&sent)?;
+    let tail = tail_start(sent)?;
     let tail_id = sent[tail].id;
     let tail_in_rows = rows.iter().position(|row| row.id == tail_id)?;
     let covered_ids: HashSet<i64> = rows[..tail_in_rows].iter().map(|row| row.id).collect();
@@ -296,7 +289,7 @@ pub(super) fn plan_within(
         .take_while(|(id, _)| covered_ids.contains(id))
         .last()?;
     let (covered_row, covers_until_uuid) = (last.0, last.1.uuid);
-    let covers_hash = sync::covers_hash(&snapshot.messages(), covers_until_uuid)?;
+    let covers_hash = sync::covers_hash(snapshot.messages(), covers_until_uuid)?;
     let start = project::cut(&rows, covered_row, &synced)?;
     let rest = measure(&project::project_rows(
         stored,
@@ -362,11 +355,7 @@ impl Job {
         let profile_id = self.profile_id.clone();
         let bound = || Owner::now(&profile_id);
         let key = |account: &str| {
-            crate::credentials::store()
-                .and_then(|store| store.get(account))
-                .ok()
-                .flatten()
-                .filter(|key| !key.is_empty())
+            crate::chat::non_empty_secret(crate::credentials::store().ok()?, account)
         };
         let (stage, reason, freed) = match self.send(&client, &base, bound, key).await {
             Some(Settled::Prepared(freed)) => ("prepared", None, Some(freed)),
@@ -455,7 +444,8 @@ impl Job {
         let summary = match prompt::parse(&text) {
             Ok(summary) => summary,
             Err(prompt::Rejected::Empty) => return Some(Settled::Discarded("empty")),
-            Err(_) => return Some(Settled::Discarded("cut")),
+            Err(prompt::Rejected::Cut) => return Some(Settled::Discarded("cut")),
+            Err(prompt::Rejected::Malformed) => return Some(Settled::Discarded("failed")),
         };
         let inline = estimate::tokens(prompt::inline(&summary, "").chars().count()) as u64;
         let freed = self

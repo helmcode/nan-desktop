@@ -1017,11 +1017,11 @@ pub(crate) fn read_profile_key(profile_id: &str) -> Result<String, ErrorKind> {
 pub(crate) fn read_session_token(profile_id: &str) -> Option<String> {
     let store = crate::credentials::store().ok()?;
     let (_, account) = crate::realm::accounts(profile_id)?;
-    session_token_from(store, &account)
+    non_empty_secret(store, &account)
 }
 
-/// The non-empty session JWT stored under `account`.
-pub(crate) fn session_token_from(
+/// The non-empty secret (session JWT or API key) stored under `account`.
+pub(crate) fn non_empty_secret(
     store: &dyn crate::credentials::CredentialStore,
     account: &str,
 ) -> Option<String> {
@@ -1891,40 +1891,39 @@ impl TurnHost {
                 report_error(&self.window, &self.profile_id, self.conversation_id, kind);
             }
             Ok((reason, error_kind)) => {
+                use compaction::summarize;
                 use skills::chat::{Owner, Turn};
-                let reply = compaction::summarize::Reply {
-                    conn: &self.conn,
-                    dir: &self.dir,
-                    profile_id: &self.profile_id,
-                    conversation_id: self.conversation_id,
-                    model: &self.model,
-                    tools: &self.tools,
-                    busy: compaction::summarize::busy(&self.app, &self.conn, self.conversation_id),
-                    owner: self.owner.as_ref(),
-                };
-                if reason == TurnEndReason::Completed
-                    && let Some(job) = compaction::summarize::plan(reply, |rows, traces| {
+                if reason == TurnEndReason::Completed {
+                    let reply = summarize::Reply {
+                        conn: &self.conn,
+                        dir: &self.dir,
+                        profile_id: &self.profile_id,
+                        conversation_id: self.conversation_id,
+                        model: &self.model,
+                        tools: &self.tools,
+                        busy: summarize::busy(&self.app, &self.conn, self.conversation_id),
+                        owner: self.owner.as_ref(),
+                    };
+                    if let Some(job) = summarize::plan(reply, |rows, traces| {
                         self.compose(request_history(rows, traces, None))
-                    })
-                {
-                    compaction::summarize::spawn(job);
-                }
-                if reason == TurnEndReason::Completed
-                    && let Some(message_id) = self.row
-                {
-                    Turn {
-                        owner: Owner {
-                            dir: self.dir,
-                            profile: self.profile_id.clone(),
-                            conversation_id: self.conversation_id,
-                            message_id,
-                        },
-                        generation: self.draft_generation,
-                        artifacts: self.artifacts,
-                        writes: self.writes,
+                    }) {
+                        summarize::spawn(job);
                     }
-                    .remember(&self.app)
-                    .await;
+                    if let Some(message_id) = self.row {
+                        Turn {
+                            owner: Owner {
+                                dir: self.dir,
+                                profile: self.profile_id.clone(),
+                                conversation_id: self.conversation_id,
+                                message_id,
+                            },
+                            generation: self.draft_generation,
+                            artifacts: self.artifacts,
+                            writes: self.writes,
+                        }
+                        .remember(&self.app)
+                        .await;
+                    }
                 }
                 let _ = self.window.emit(
                     "chat://done",

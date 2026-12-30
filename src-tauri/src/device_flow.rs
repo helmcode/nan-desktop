@@ -1044,7 +1044,7 @@ mod tests {
         /// The session token the platform calls would use right now.
         fn active_session(root: &Path, vault: &Vault) -> Option<String> {
             let (_, session) = realm::accounts_in(root, "nan")?;
-            crate::chat::session_token_from(vault, &session)
+            crate::chat::non_empty_secret(vault, &session)
         }
 
         fn titles(dir: &Path) -> Vec<String> {

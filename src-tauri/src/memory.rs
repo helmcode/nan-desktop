@@ -742,7 +742,7 @@ impl RemoteMemory {
         let account = profile::session_account(&user.realm_key(profile_id));
         let store = crate::credentials::store().map_err(|_| MemoryError::Unavailable)?;
         let token =
-            crate::chat::session_token_from(store, &account).ok_or(MemoryError::Unavailable)?;
+            crate::chat::non_empty_secret(store, &account).ok_or(MemoryError::Unavailable)?;
         Self::new(&base, token, device_id)
     }
 

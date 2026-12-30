@@ -20,6 +20,36 @@ pub mod store;
 pub mod summarize;
 pub mod sync;
 
+use std::cmp::Ordering;
+
+use crate::chat_store::ChatMessageRow;
+
+/// How `tokens` compare with `percent` of `window`.
+fn against(tokens: u64, window: u64, percent: u64) -> Ordering {
+    (u128::from(tokens) * 100).cmp(&(u128::from(window) * u128::from(percent)))
+}
+
+/// Whether `tokens` reach `percent` of `window`: at it or past it.
+pub fn reaches(tokens: u64, window: u64, percent: u64) -> bool {
+    against(tokens, window, percent).is_ge()
+}
+
+/// Whether `tokens` go strictly past `percent` of `window`.
+pub fn exceeds(tokens: u64, window: u64, percent: u64) -> bool {
+    against(tokens, window, percent).is_gt()
+}
+
+/// Position in `rows` of the `n`-th newest user message, counting the
+/// newest as the first. `None` when there are fewer, or when `n` is zero.
+pub fn nth_newest_user(rows: &[ChatMessageRow], n: usize) -> Option<usize> {
+    rows.iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, row)| row.role == "user")
+        .nth(n.checked_sub(1)?)
+        .map(|(index, _)| index)
+}
+
 #[cfg(test)]
 mod summary_tests;
 #[cfg(test)]

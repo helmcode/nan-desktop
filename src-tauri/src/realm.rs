@@ -170,10 +170,16 @@ pub fn dir_for_in(root: &Path, profile_id: &str) -> Result<PathBuf, RealmError> 
 /// `None` when the profile has no bound user (= signed out: the legacy
 /// profile-keyed accounts are never read as credentials).
 pub fn accounts_in(root: &Path, profile_id: &str) -> Option<(String, String)> {
+    let (_, key) = binding_in(root, profile_id)?;
+    Some((profile::key_account(&key), profile::session_account(&key)))
+}
+
+/// The realm folder and the realm key of the user bound to `profile_id`;
+/// `None` when the profile has no bound user.
+pub fn binding_in(root: &Path, profile_id: &str) -> Option<(PathBuf, String)> {
     let store = profile::load_or_seed(root).ok()?;
     let user = store.binding(profile_id)?;
-    let key = user.realm_key(profile_id);
-    Some((profile::key_account(&key), profile::session_account(&key)))
+    Some((realm_dir(root, &user.realm), user.realm_key(profile_id)))
 }
 
 // ---------------------------------------------------------------------------
