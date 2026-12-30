@@ -271,9 +271,13 @@ jobs:
             "mode=unsigned" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           }
 
-      - name: Build (Windows / Linux, no secrets)
+      # GOOGLE_OAUTH_CLIENT_SECRET is compiled into the app (see
+      # src-tauri/src/connectors/oauth/clients.rs). No signing secrets here.
+      - name: Build (Windows / Linux, no signing secrets)
         if: runner.os != 'macOS'
         shell: bash
+        env:
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -362,7 +366,7 @@ jobs:
           done
 
       # --------------------------------------------------------- macOS ----
-      # Build only (no upload, no secrets): the dmg must be repacked with the
+      # Build only (no upload, no signing secrets): the dmg must be repacked with the
       # signed app before it is published, so signing happens in the next
       # steps. tauri-action never creates a latest.json here
       # (uploadUpdaterJson: false); rename-assets builds it after the
@@ -370,6 +374,8 @@ jobs:
       - name: Build (macOS)
         if: runner.os == 'macOS'
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        env:
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         with:
           args: ${{ matrix.args }}
           uploadUpdaterJson: false
