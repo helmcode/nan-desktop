@@ -203,7 +203,8 @@ fn removed_ids(
 /// Replace `message_id` with the edited user message and remove every
 /// later message of the conversation, in one transaction that also keeps
 /// the removed replies' image and file references, marks discarded subagent
-/// results as delivered and bumps the conversation's `updated_at` for sync.
+/// results as delivered, drops the history summary and bumps the
+/// conversation's `updated_at` for sync.
 /// The transaction rejects a missing or revised user message with
 /// [`NOT_FOUND`]. Returns the new row's id. On any other
 /// failure nothing changes and the error is [`SAVE_FAILED`].
@@ -238,6 +239,12 @@ pub fn replace_from(
     .map_err(save_failed)?;
     let row = chat_store::insert_user_row(&tx, conversation_id, content, records, Some(&uuid))
         .map_err(save_failed)?;
+    crate::compaction::store::invalidate(
+        &tx,
+        conversation_id,
+        crate::compaction::store::Cause::Edit,
+    )
+    .map_err(save_failed)?;
     chat_store::touch_conversation(&tx, conversation_id).map_err(save_failed)?;
     tx.commit().map_err(save_failed)?;
     Ok(row)

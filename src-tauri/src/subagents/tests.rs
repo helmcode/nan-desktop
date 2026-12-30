@@ -2865,3 +2865,24 @@ fn evaluation_dispatch_refuses_unoffered_tools_before_reaching_io() -> Result<()
     assert!(log.lock().map_err(|e| e.to_string())?.actions.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_running_or_undelivered_child_keeps_the_conversation_busy() -> Result<(), String> {
+    use crate::compaction::summarize::children_busy;
+    let db = db()?;
+    let state = SubagentState::default();
+    let conv = db.conversation_id;
+    assert!(!children_busy(Some(&state), &db.conn, conv));
+    assert!(!children_busy(None, &db.conn, conv));
+    let run_id = admit(&state, &db)?;
+    assert!(children_busy(Some(&state), &db.conn, conv), "running");
+    settle_run(&state, run_id, &completed("Config is in load().")).ok_or("in flight")?;
+    assert!(!state.has_runs(conv));
+    assert!(
+        children_busy(None, &db.conn, conv),
+        "result not yet carried"
+    );
+    deliver(&state, &db.conn, conv, &history(&db)?);
+    assert!(!children_busy(Some(&state), &db.conn, conv), "delivered");
+    Ok(())
+}

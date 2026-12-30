@@ -610,6 +610,7 @@ fn a_put_reply_may_refuse_every_conversation_of_the_batch() -> Test {
             device_id: None,
             messages: Vec::new(),
             generated: std::collections::HashSet::new(),
+            compaction: Default::default(),
         })
         .collect();
     let refused: Vec<String> = records.iter().map(|record| record.id.clone()).collect();

@@ -64,21 +64,6 @@ pub(crate) fn replace(
     Ok(())
 }
 
-/// Transcript position of the third-newest user message.
-fn tail_start(rows: &[ChatMessageRow]) -> Option<usize> {
-    rows.iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, row)| row.role == "user")
-        .nth(TAIL_USER_MESSAGES - 1)
-        .map(|(index, _)| index)
-}
-
-/// Whether `measured` tokens go past [`TRIM_AT_PERCENT`] of `window`.
-fn over_threshold(measured: u64, window: u64) -> bool {
-    u128::from(measured) * 100 > u128::from(window) * u128::from(TRIM_AT_PERCENT)
-}
-
 /// Apply the stored boundary, clamping it to the tail. Only measure the
 /// projection when the window is known and attachments remain before the
 /// tail. Above the threshold, the boundary moves to the tail and applies
@@ -91,7 +76,7 @@ pub fn project(
     mut measure: impl FnMut(&[ChatMessageRow]) -> u64,
 ) -> Vec<ChatMessageRow> {
     attachments::explain_synced_documents(&mut rows);
-    let Some(tail) = tail_start(&rows) else {
+    let Some(tail) = super::nth_newest_user(&rows, TAIL_USER_MESSAGES) else {
         return rows;
     };
     let tail_id = rows[tail].id;
@@ -114,7 +99,7 @@ pub fn project(
     let pending = rows[start..tail]
         .iter()
         .any(|row| row.role == "user" && !row.attachments.is_empty());
-    if !pending || !over_threshold(measure(&projected), window) {
+    if !pending || !super::exceeds(measure(&projected), window, TRIM_AT_PERCENT) {
         return projected;
     }
     let _ = match stored {

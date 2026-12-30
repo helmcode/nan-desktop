@@ -232,6 +232,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     crate::skills::session::migrate(conn)?;
     ensure_column(conn, "messages", "connector_calls", "TEXT")?;
     crate::compaction::boundary::migrate(conn)?;
+    crate::compaction::store::migrate(conn)?;
     ensure_column(conn, "conversations", "remote_id", "TEXT")?;
     ensure_column(conn, "conversations", "synced_at", "TEXT")?;
     crate::message_uuid::migrate(conn)?;
@@ -1492,7 +1493,11 @@ pub fn export_messages_with_ids(
 /// Returns the local id when the snapshot was written, `None` when nothing
 /// was written (the copy or the turn state changed after the caller looked):
 /// the caller must not count that as a merge.
+///
+/// Tests call it with positional arguments; the sync merge goes through
+/// [`write_remote_conversation_then`].
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn write_remote_conversation(
     conn: &Connection,
     local: Option<(i64, &str)>,
@@ -1504,6 +1509,49 @@ pub fn write_remote_conversation(
     messages: &[MessageRecord],
     replying: &dyn Fn(i64) -> bool,
 ) -> Result<Option<i64>, rusqlite::Error> {
+    let write = RemoteWrite {
+        local,
+        profile_id,
+        remote_id,
+        title,
+        created_at,
+        updated_at,
+        messages,
+        replying,
+    };
+    write_remote_conversation_then(conn, write, |_, _| ())
+}
+
+/// The arguments of [`write_remote_conversation_then`].
+pub struct RemoteWrite<'a> {
+    pub local: Option<(i64, &'a str)>,
+    pub profile_id: &'a str,
+    pub remote_id: &'a str,
+    pub title: &'a str,
+    pub created_at: &'a str,
+    pub updated_at: &'a str,
+    pub messages: &'a [MessageRecord],
+    pub replying: &'a dyn Fn(i64) -> bool,
+}
+
+/// Inserts or merges a remote snapshot as `write_remote_conversation`
+/// describes, and runs `then` with the written local id inside the same
+/// transaction, after the messages are in place.
+pub fn write_remote_conversation_then(
+    conn: &Connection,
+    write: RemoteWrite<'_>,
+    then: impl FnOnce(&Connection, i64),
+) -> Result<Option<i64>, rusqlite::Error> {
+    let RemoteWrite {
+        local,
+        profile_id,
+        remote_id,
+        title,
+        created_at,
+        updated_at,
+        messages,
+        replying,
+    } = write;
     let tx = conn.unchecked_transaction()?;
     let id = match local {
         Some((id, seen_updated_at)) => {
@@ -1530,6 +1578,7 @@ pub fn write_remote_conversation(
         }
     };
     crate::message_uuid::reconcile(&tx, id, messages)?;
+    then(&tx, id);
     tx.commit()?;
     Ok(Some(id))
 }

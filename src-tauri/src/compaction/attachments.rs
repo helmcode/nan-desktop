@@ -116,7 +116,7 @@ fn small(record: &AttachmentRecord) -> bool {
 /// `(message id, attachment id)` of the documents in the prefix that
 /// travel whole: the [`REATTACH_MAX`] newest small ones. A large document
 /// never counts toward them.
-fn reattached(rows: &[ChatMessageRow]) -> HashSet<(i64, &str)> {
+pub(super) fn reattached(rows: &[ChatMessageRow]) -> HashSet<(i64, &str)> {
     rows.iter()
         .rev()
         .filter(|row| row.role == "user")

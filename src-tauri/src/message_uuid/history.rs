@@ -166,5 +166,6 @@ fn decode_record(profile_id: &str, item: &str) -> Option<ConversationRecord> {
         device_id: record.device_id,
         messages,
         generated,
+        compaction: Default::default(),
     })
 }

@@ -372,6 +372,8 @@ fn stop_realm_tasks(app: &AppHandle) {
     crate::projects::org::update(None);
     crate::subagents::abort_all(app);
     crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
+    // History summaries in flight belong to the previous account.
+    crate::compaction::summarize::abort_all();
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();
@@ -1042,7 +1044,7 @@ mod tests {
         /// The session token the platform calls would use right now.
         fn active_session(root: &Path, vault: &Vault) -> Option<String> {
             let (_, session) = realm::accounts_in(root, "nan")?;
-            crate::chat::session_token_from(vault, &session)
+            crate::chat::non_empty_secret(vault, &session)
         }
 
         fn titles(dir: &Path) -> Vec<String> {
