@@ -3,8 +3,8 @@
 //! it still matches, an object replaces it and `null` deletes it. Both
 //! sides identify the covered messages with [`covers_hash`]. The field is
 //! read leniently (a malformed value counts as absent and never drops the
-//! conversation) and is never sent to an enterprise account, whose API has
-//! no such field.
+//! conversation) and is sent to and taken from a NaN account only: the
+//! enterprise API has no such field, and an unknown profile gets none.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -18,6 +18,8 @@ use crate::profile;
 pub const MAX_SUMMARY_BYTES: usize = 65_536;
 /// Largest model id the account stores, in bytes.
 pub const MAX_MODEL_BYTES: usize = 256;
+/// Longest `created_at` read from the account, in bytes.
+pub const MAX_TIMESTAMP_BYTES: usize = 64;
 
 /// The `compaction` object of a synced conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +35,8 @@ impl Wire {
     /// The account's own rules, so an upload is never refused for its
     /// summary: a real UUID, a hex SHA-256, a non-blank summary without NUL
     /// within [`MAX_SUMMARY_BYTES`], a non-blank model within
-    /// [`MAX_MODEL_BYTES`] and a timestamp.
+    /// [`MAX_MODEL_BYTES`] and a UTC timestamp within
+    /// [`MAX_TIMESTAMP_BYTES`] that normalizes to the account's form.
     pub fn valid(&self) -> bool {
         !self.covers_until_uuid.is_nil()
             && self.covers_hash.len() == 64
@@ -44,7 +47,8 @@ impl Wire {
             && !self.model.trim().is_empty()
             && self.model.len() <= MAX_MODEL_BYTES
             && !self.model.contains('\0')
-            && !self.created_at.trim().is_empty()
+            && self.created_at.len() <= MAX_TIMESTAMP_BYTES
+            && crate::telemetry::valid_ts(&chat_store::normalize_timestamp(&self.created_at))
     }
 }
 
@@ -118,7 +122,7 @@ pub fn matches<'a>(
 }
 
 fn synced(profile_id: &str) -> bool {
-    profile_id != profile::HELMCODE_ID
+    profile_id == profile::NAN_ID
 }
 
 /// The local ids of conversations whose summary change must be uploaded

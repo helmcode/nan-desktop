@@ -248,10 +248,35 @@ fn wire_validation_follows_the_account_rules() {
     assert!(
         !Wire {
             model: "m".repeat(sync::MAX_MODEL_BYTES + 1),
-            ..wire
+            ..wire.clone()
         }
         .valid()
     );
+    assert!(
+        Wire {
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            ..wire.clone()
+        }
+        .valid(),
+        "a timestamp the store normalizes"
+    );
+    for created_at in [
+        "yesterday".to_string(),
+        "2026-01-01".to_string(),
+        format!(
+            "2026-01-01T00:00:00.000{}Z",
+            "0".repeat(sync::MAX_TIMESTAMP_BYTES)
+        ),
+    ] {
+        assert!(
+            !Wire {
+                created_at: created_at.clone(),
+                ..wire.clone()
+            }
+            .valid(),
+            "{created_at:.40}"
+        );
+    }
 }
 
 // ---- when a summary is prepared --------------------------------------------
@@ -939,6 +964,13 @@ fn an_enterprise_account_never_gets_or_takes_the_field() {
     store::uploaded(&conn, conv, None).expect("uploaded");
     sync::adopt(&conn, ENTERPRISE, conv, &wire);
     assert_eq!(store::summary(&conn, conv), None);
+
+    // A profile the app does not know fails closed too.
+    let (_dir, conn, conv) = db("unknown-profile");
+    talk(&conn, conv, 3, 10);
+    let made = summary_through(&conn, conv, 2, "Goal");
+    store::save(&conn, conv, &made, 1).expect("save");
+    assert!(sync::pending(&conn, "unknown-profile").is_empty());
 }
 
 // ---- the renderer ------------------------------------------------------------

@@ -130,8 +130,18 @@ pub fn abort_all() {
 /// Whether children of the conversation are running or hold a result no
 /// request has carried yet.
 pub fn busy(app: &AppHandle, conn: &Connection, conversation_id: i64) -> bool {
-    app.try_state::<crate::subagents::SubagentState>()
-        .is_some_and(|state| state.has_runs(conversation_id))
+    let state = app.try_state::<crate::subagents::SubagentState>();
+    children_busy(state.as_deref(), conn, conversation_id)
+}
+
+/// [`busy`] over the app's subagent registry, when it has one. A result
+/// that cannot be checked counts as waiting.
+pub fn children_busy(
+    state: Option<&crate::subagents::SubagentState>,
+    conn: &Connection,
+    conversation_id: i64,
+) -> bool {
+    state.is_some_and(|state| state.has_runs(conversation_id))
         || crate::subagents::store::pending(conn, conversation_id).unwrap_or(true)
 }
 
