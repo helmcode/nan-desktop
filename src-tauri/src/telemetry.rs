@@ -2,7 +2,7 @@
 //! not user-disableable).
 //!
 //! What it is: a handful of fixed events (`app_start`, `context_request`,
-//! `context_overflow`, `subagent_run`, `error_shown`, `crash`, the
+//! `context_overflow`, `context_compaction`, `subagent_run`, `error_shown`, `crash`, the
 //! `update_*` pair and `update_install`) whose properties are built ONLY
 //! from enums, counters, durations and ids drawn from fixed sets. It never
 //! carries user content: no message text, prompts, file names, paths, URLs,
@@ -284,6 +284,28 @@ pub fn context_overflow(recovered: bool) -> EventSpec {
     spec("context_overflow", json!({"stage":stage}))
 }
 
+/// The fixed values of `context_compaction`'s `stage` and `reason`.
+const COMPACTION_STAGES: &[&str] = &["prepared", "applied", "discarded", "fallback"];
+const COMPACTION_REASONS: &[&str] = &[
+    "empty", "cut", "small", "failed", "stale", "missing", "unusable",
+];
+
+/// `context_compaction`: a history summary was prepared, applied or
+/// discarded, or a request past the apply threshold had no usable one
+/// (`fallback`). `reason` says why it was discarded or missing and
+/// `freed_pct` the share of the usable window it frees, in percent; each is
+/// `null` when it does not apply. Never any text.
+pub fn context_compaction(stage: &str, reason: Option<&str>, freed: Option<u64>) -> EventSpec {
+    spec(
+        "context_compaction",
+        json!({
+            "stage": fixed(stage, COMPACTION_STAGES),
+            "reason": reason.map(|reason| fixed(reason, COMPACTION_REASONS)),
+            "freed_pct": freed.map(|freed| freed.min(100)),
+        }),
+    )
+}
+
 /// `app_start {}`.
 pub fn app_start() -> EventSpec {
     spec("app_start", Value::Object(Map::new()))
@@ -455,6 +477,7 @@ pub fn catalogue_keys(name: &str) -> Option<&'static [&'static str]> {
         "app_start" => &[],
         "context_request" => &["bucket"],
         "context_overflow" => &["stage"],
+        "context_compaction" => &["stage", "reason", "freed_pct"],
         "subagent_run" => &[
             "agent",
             "status",
@@ -1692,6 +1715,14 @@ mod tests {
         out.push(context_request(1, None));
         out.push(context_overflow(false));
         out.push(context_overflow(true));
+        out.push(context_compaction("prepared", None, Some(35)));
+        out.push(context_compaction("applied", None, Some(140)));
+        for reason in ["empty", "cut", "small", "failed", "made_up"] {
+            out.push(context_compaction("discarded", Some(reason), None));
+        }
+        out.push(context_compaction("fallback", Some("missing"), None));
+        out.push(context_compaction("fallback", Some("stale"), None));
+        out.push(context_compaction("fallback", Some("unusable"), None));
         out.push(update_install("0.2.19", "0.2.20"));
         out.push(update_applied("0.2.19", "0.2.20", 45));
         out.push(update_not_applied("0.2.19", "0.2.20", "0.2.19"));
@@ -1715,6 +1746,29 @@ mod tests {
                 Some("lt50" | "50_65" | "65_80" | "80_100" | "gt100" | "unknown")
             ),
             ("context_overflow", "stage") => matches!(s, Some("received" | "recovered")),
+            ("context_compaction", "stage") => matches!(
+                s,
+                Some("prepared" | "applied" | "discarded" | "fallback" | "unknown")
+            ),
+            ("context_compaction", "reason") => {
+                value.is_null()
+                    || matches!(
+                        s,
+                        Some(
+                            "empty"
+                                | "cut"
+                                | "small"
+                                | "failed"
+                                | "stale"
+                                | "missing"
+                                | "unusable"
+                                | "unknown"
+                        )
+                    )
+            }
+            ("context_compaction", "freed_pct") => {
+                value.is_null() || value.as_u64().is_some_and(|n| n <= 100)
+            }
             ("error_shown", "surface") => {
                 matches!(s, Some("chat" | "images" | "sign_in" | "memory"))
             }
@@ -1781,6 +1835,7 @@ mod tests {
                 "app_start",
                 "context_request",
                 "context_overflow",
+                "context_compaction",
                 "error_shown",
                 "crash",
                 "update_install",
@@ -1816,6 +1871,7 @@ mod tests {
             events.push(subagent_run(canary, canary, canary, 1, 1, 1));
             events.push(error_shown(Surface::Chat, canary));
             events.push(crash_renderer(canary));
+            events.push(context_compaction(canary, Some(canary), None));
         }
         let meta = Meta::new(&uuid::Uuid::new_v4().to_string(), "0.2.13", "15.1");
         let stamped: Vec<Event> = events
