@@ -6,7 +6,7 @@ use rmcp::model::{CallToolResult, JsonObject};
 
 use super::*;
 use crate::connectors::manager::calls::CallError;
-use crate::connectors::oauth::Login;
+use crate::connectors::oauth::{ClientSettings, Login};
 use rmcp::transport::auth::AuthError;
 
 pub(crate) use crate::connectors::oauth::AuthorizeOutcome;
@@ -63,6 +63,7 @@ pub(crate) async fn refresh_in_background(
         vault: h.vault,
         account: account(id, "oauth"),
         secret_account: None,
+        built_in: None,
     };
     let http = client::http_client().unwrap();
     let refreshing = login.client(&http, url).await.unwrap().unwrap();
@@ -780,5 +781,106 @@ fn configured_client_precedes_metadata_and_dynamic_registration() {
         assert_eq!(auth.registrations(), 0);
         let form = token_form(&auth, "authorization_code").unwrap();
         assert_eq!(form["client_id"], "app");
+    });
+}
+
+/// Settings the app comes with: client `app`, with its secret or without a
+/// client when `secret` is `None`.
+fn built_in(h: &Harness, secret: Option<&str>) {
+    *h.built_in.lock().unwrap() = Some(ClientSettings {
+        client_id: secret.map(|_| "app".into()),
+        client_secret: secret.map(Into::into),
+        scopes: vec!["mail".into(), "labels".into()],
+    });
+}
+
+#[test]
+fn a_built_in_client_authorizes_refreshes_and_revokes() {
+    let mock = MockAuth::new()
+        .without_registration()
+        .open_listing()
+        .client("app", "built-in-secret");
+    let (server, auth) = oauth_server(mock);
+    let h = Harness::new();
+    built_in(&h, Some("built-in-secret"));
+    run(async {
+        let id = authorized(&h, automatic(&server.url)).await;
+        assert_eq!(requested_scope(&auth).as_deref(), Some("mail labels"));
+        auth.revoke_tokens();
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.refreshes(), 1);
+        for grant in ["authorization_code", "refresh_token"] {
+            let form = token_form(&auth, grant).unwrap();
+            assert_eq!(form["client_id"], "app");
+            assert_eq!(form["client_secret"], "built-in-secret");
+        }
+
+        let file = std::fs::read_to_string(h.realm_a.path().join("connectors.json")).unwrap();
+        let snapshot = serde_json::to_string(&h.all().await).unwrap();
+        for text in [file, snapshot, tokens(&h, &id).unwrap()] {
+            assert!(!text.contains("built-in-secret"));
+        }
+
+        h.change(Change::SignOut { id: id.clone() }).await;
+        let revoked = auth.revocations();
+        assert!(!revoked.is_empty());
+        assert!(
+            revoked
+                .iter()
+                .all(|form| form["client_secret"] == "built-in-secret")
+        );
+        h.wait_for(|s| status_of(s, 0) == Some(Status::NeedsAuthorization))
+            .await;
+    });
+}
+
+#[test]
+fn the_client_and_scopes_from_advanced_precede_the_built_in_ones() {
+    let mock = MockAuth::new()
+        .without_registration()
+        .client("app", "s3cret-cs");
+    let (server, auth) = oauth_server(mock);
+    let h = Harness::new();
+    *h.built_in.lock().unwrap() = Some(ClientSettings {
+        client_id: Some("other".into()),
+        client_secret: Some("other-secret".into()),
+        scopes: vec!["mail".into()],
+    });
+    run(async {
+        let draft = Draft {
+            scopes: Some("own".into()),
+            ..with_client_secret(&server.url)
+        };
+        let id = authorized(&h, draft).await;
+        assert_eq!(requested_scope(&auth).as_deref(), Some("own"));
+        auth.revoke_tokens();
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.refreshes(), 1);
+    });
+}
+
+#[test]
+fn a_build_without_the_secret_asks_for_a_client_id() {
+    let (server, _auth) = oauth_server(MockAuth::new().without_registration().open_listing());
+    let h = Harness::new();
+    built_in(&h, None);
+    run(async {
+        let id = added(&h, automatic(&server.url)).await;
+        assert_eq!(
+            h.manager.authorize(&id).await.unwrap(),
+            AuthorizeOutcome::NoRegistration
+        );
+    });
+}
+
+#[test]
+fn a_connector_with_a_client_id_authorizes_even_if_the_server_lists_to_anyone() {
+    let mock = MockAuth::new().open_listing().client("app", "s3cret-cs");
+    let (server, auth) = oauth_server(mock);
+    let h = Harness::new();
+    run(async {
+        let id = authorized(&h, with_client_secret(&server.url)).await;
+        assert!(call_echo(&h.manager, &id).await.is_ok());
+        assert_eq!(auth.grants(), 1);
     });
 }

@@ -1,6 +1,8 @@
 // Known services that publish a remote MCP server, with its address ready.
-// `setup` says whether the server registers the app by itself ("automatic")
-// or needs an OAuth client ID that the user creates with the service.
+// `setup` says whether it connects without more data ("automatic": the server
+// registers the app, or the app comes with a client for it, see
+// src-tauri/src/connectors/oauth/clients.rs) or needs an OAuth client ID that
+// the user creates with the service.
 
 import { EMPTY_FORM, type ConnectorForm, type ConnectorView } from "./types";
 
@@ -96,41 +98,41 @@ export const CATALOG: readonly CatalogEntry[] = [
     url: "https://api.elevenlabs.io/v1/mcp",
     setup: "own_client",
   },
-  { key: "gmail", name: "Gmail", publisher: "Google", url: "https://gmailmcp.googleapis.com/mcp/v1", setup: "own_client" },
+  { key: "gmail", name: "Gmail", publisher: "Google", url: "https://gmailmcp.googleapis.com/mcp/v1", setup: "automatic" },
   {
     key: "drive",
     name: "Google Drive",
     publisher: "Google",
     url: "https://drivemcp.googleapis.com/mcp/v1",
-    setup: "own_client",
+    setup: "automatic",
   },
   {
     key: "calendar",
     name: "Google Calendar",
     publisher: "Google",
     url: "https://calendarmcp.googleapis.com/mcp/v1",
-    setup: "own_client",
+    setup: "automatic",
   },
   {
     key: "sheets",
     name: "Google Sheets",
     publisher: "Google",
     url: "https://sheetsmcp.googleapis.com/mcp/v1",
-    setup: "own_client",
+    setup: "automatic",
   },
   {
     key: "docs",
     name: "Google Docs",
     publisher: "Google",
     url: "https://docsmcp.googleapis.com/mcp/v1",
-    setup: "own_client",
+    setup: "automatic",
   },
   {
     key: "google_analytics",
     name: "Google Analytics",
     publisher: "Google",
     url: "https://analyticsdata.googleapis.com/mcp/v1",
-    setup: "own_client",
+    setup: "automatic",
   },
   { key: "slack", name: "Slack", publisher: "Slack", url: "https://mcp.slack.com/mcp", setup: "own_client" },
   { key: "hubspot", name: "HubSpot", publisher: "HubSpot", url: "https://mcp.hubspot.com", setup: "own_client" },
@@ -139,13 +141,7 @@ export const CATALOG: readonly CatalogEntry[] = [
 
 /** The add form for a catalog entry: its name and address, authorized automatically. */
 export function catalogForm(entry: CatalogEntry): ConnectorForm {
-  const form = { ...EMPTY_FORM, name: entry.name, url: entry.url };
-  const id = import.meta.env.VITE_GOOGLE_DESKTOP_CLIENT_ID?.trim();
-  if (id && /^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(id) &&
-      CATALOG.some(item => item.publisher === "Google" && item.url === entry.url)) {
-    form.oauthClientId = id;
-  }
-  return form;
+  return { ...EMPTY_FORM, name: entry.name, url: entry.url };
 }
 
 function sameAddress(a: string, b: string): boolean {

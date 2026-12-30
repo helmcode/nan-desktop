@@ -91,6 +91,8 @@ pub struct MockAuth {
     /// `POST /sse` is left to the MCP server unchecked, so only the `GET`
     /// of the event stream challenges.
     post_without_challenge: bool,
+    /// Without a token, `/mcp` refuses only `tools/call`.
+    open_listing: bool,
     /// The pre-registered client the server accepts besides registered ones.
     client: Option<(String, String)>,
     expires_in: u64,
@@ -121,6 +123,7 @@ impl MockAuth {
             resource_scopes: Vec::new(),
             challenge_scope: None,
             post_without_challenge: false,
+            open_listing: false,
             client: None,
             expires_in: 3600,
             deny: None,
@@ -188,6 +191,11 @@ impl MockAuth {
 
     pub fn post_without_challenge(mut self) -> Self {
         self.post_without_challenge = true;
+        self
+    }
+
+    pub fn open_listing(mut self) -> Self {
+        self.open_listing = true;
         self
     }
 
@@ -323,6 +331,13 @@ impl MockAuth {
             ("GET", "/authorize") => self.authorize(query),
             ("POST", "/token") => self.token(headers, body),
             ("POST", "/revoke") if self.revocation => self.revoke(body),
+            (_, "/mcp")
+                if self.open_listing
+                    && !headers.contains_key("authorization")
+                    && !String::from_utf8_lossy(body).contains("tools/call") =>
+            {
+                return None;
+            }
             (_, "/mcp") => self.check_bearer(headers, &origin, "/mcp")?,
             ("POST", "/sse") if self.post_without_challenge => return None,
             (_, "/sse" | "/messages") => self.check_bearer(headers, &origin, "/sse")?,

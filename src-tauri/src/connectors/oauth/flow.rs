@@ -29,12 +29,31 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Refreshing never redirects, so no listener answers it.
 const REFRESH_REDIRECT: &str = "http://127.0.0.1/callback";
 
-/// The OAuth client from Advanced. `Debug` never prints the secret.
+/// The OAuth client from Advanced, or one that comes with the app. `Debug`
+/// never prints the secret.
 #[derive(Clone, Default)]
 pub struct ClientSettings {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub scopes: Vec<String>,
+}
+
+impl ClientSettings {
+    /// These settings, completed with the ones `built_in` to the app: its
+    /// client when no client ID is set, its scopes when there are none.
+    pub fn or_built_in(mut self, built_in: Option<Self>) -> Self {
+        let Some(built_in) = built_in else {
+            return self;
+        };
+        if self.client_id.is_none() {
+            self.client_id = built_in.client_id;
+            self.client_secret = built_in.client_secret;
+        }
+        if self.scopes.is_empty() {
+            self.scopes = built_in.scopes;
+        }
+        self
+    }
 }
 
 impl std::fmt::Debug for ClientSettings {
@@ -401,6 +420,8 @@ pub struct Login {
     pub account: String,
     /// The vault account of the OAuth client secret, when there is one.
     pub secret_account: Option<String>,
+    /// What the app comes with for this server.
+    pub built_in: Option<ClientSettings>,
 }
 
 impl std::fmt::Debug for Login {
@@ -444,10 +465,7 @@ impl Login {
         if !manager.initialize_from_store().await? {
             return Ok(None);
         }
-        let secret = match entry.client_secret {
-            Some(secret) => Some(secret),
-            None => self.client_secret().await?,
-        };
+        let secret = self.secret_of(&entry).await?;
         if let Some(secret) = secret {
             let config = OAuthClientConfig::new(entry.credentials.client_id, REFRESH_REDIRECT)
                 .with_client_secret(secret);
@@ -475,10 +493,7 @@ impl Login {
         let (vault, account) = (self.vault, self.account.clone());
         let read = blocking(move || storage::read(vault, &account, &resource, generation));
         let entry = read.await.ok()??;
-        let secret = match &entry.client_secret {
-            Some(secret) => Some(secret.clone()),
-            None => self.client_secret().await.ok().flatten(),
-        };
+        let secret = self.secret_of(&entry).await.ok().flatten();
         Some(Revocation {
             url: url.to_owned(),
             entry,
@@ -486,7 +501,17 @@ impl Login {
         })
     }
 
-    async fn client_secret(&self) -> Result<Option<String>, AuthError> {
+    /// The secret of the client that got the tokens of `entry`: the one it
+    /// registered with, the built-in client's or the one from Advanced.
+    async fn secret_of(&self, entry: &Entry) -> Result<Option<String>, AuthError> {
+        if let Some(secret) = &entry.client_secret {
+            return Ok(Some(secret.clone()));
+        }
+        if let Some(built_in) = &self.built_in
+            && built_in.client_id.as_ref() == Some(&entry.credentials.client_id)
+        {
+            return Ok(built_in.client_secret.clone());
+        }
         let Some(account) = self.secret_account.clone() else {
             return Ok(None);
         };

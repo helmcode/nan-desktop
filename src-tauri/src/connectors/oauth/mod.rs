@@ -5,6 +5,7 @@
 //! limit on failed attempts. Tokens and client secrets live only in the
 //! vault and only travel to the connector's own authorization server.
 
+mod clients;
 mod flow;
 mod identity;
 mod limit;
@@ -18,6 +19,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+pub use clients::built_in;
 pub use flow::{Authorization, ClientSettings, Login, Revocation, authorize};
 pub use limit::Limiter;
 pub use storage::{forget, generation};

@@ -88,6 +88,7 @@ type LoadFn = Box<dyn Fn(&RealmRef) -> ConnectorsFile + Send + Sync>;
 type MigrateFn = Box<dyn Fn(&RealmRef, ConnectorsFile) -> ConnectorsFile + Send + Sync>;
 type SaveFn = Box<dyn Fn(&RealmRef, &str, &ConnectorsFile) -> Result<(), String> + Send + Sync>;
 type NotifyFn = Box<dyn Fn() + Send + Sync>;
+type BuiltInFn = Box<dyn Fn(&str) -> Option<oauth::ClientSettings> + Send + Sync>;
 
 /// Who needs a set of connectors running.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -125,6 +126,8 @@ pub struct Deps {
     pub notify: NotifyFn,
     pub backoff: Backoff,
     pub browser: oauth::Browser,
+    /// The OAuth client and scopes the app comes with for a server URL.
+    pub built_in: BuiltInFn,
 }
 
 /// The Add/Edit dialog's request. `force` is "Save anyway": skip the test.
@@ -828,6 +831,7 @@ impl Inner {
                         auth: sup.def.auth,
                         credentials,
                         oauth: self.login(&sup.realm, &sup.def),
+                        must_authorize: self.must_authorize(&sup.def),
                     };
                     let connect = client::connect(&http, &target, sup.changed.clone());
                     let attempt = tokio::select! {
@@ -952,6 +956,7 @@ impl Inner {
             auth: def.auth,
             credentials,
             oauth,
+            must_authorize: self.must_authorize(def),
         };
         let listed = match client::connect(http, &target, changed).await {
             Ok(session) => {
@@ -1196,6 +1201,7 @@ pub fn init(app: &AppHandle) {
         }),
         backoff: Backoff::DEFAULT,
         browser: oauth::Browser::system(app.clone()),
+        built_in: Box::new(oauth::built_in),
     });
     app.manage(manager.clone());
     tauri::async_runtime::spawn(async move { manager.sync().await });

@@ -98,6 +98,9 @@ pub struct Target {
     pub credentials: Credentials,
     /// The stored OAuth authorization of an automatic connector.
     pub oauth: Option<Login>,
+    /// Without a stored authorization, ask for one instead of connecting:
+    /// some servers list their tools to anyone and refuse every call.
+    pub must_authorize: bool,
 }
 
 /// Why a connect did not produce a session.
@@ -147,6 +150,9 @@ async fn connect_inner(
             .map_err(|e| ConnectError::Failed(login_failure(&e)))?,
         None => None,
     };
+    if target.must_authorize && authorized.is_none() {
+        return Err(ConnectError::NeedsAuthorization);
+    }
     let handler = ConnectorHandler::new(changed.clone());
     let served = match &authorized {
         Some(client) => {
@@ -370,6 +376,7 @@ mod tests {
             auth,
             credentials,
             oauth: None,
+            must_authorize: false,
         }
     }
 
