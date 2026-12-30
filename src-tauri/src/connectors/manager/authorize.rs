@@ -204,7 +204,8 @@ impl Manager {
                 client_id: def.oauth.client_id.clone(),
                 client_secret,
                 scopes: def.oauth.scopes.clone(),
-            },
+            }
+            .or_built_in((self.inner.deps.built_in)(&def.url)),
             account,
             generation,
         };
@@ -266,6 +267,14 @@ impl Inner {
             vault,
             account: secrets.oauth_account(&def.id),
             secret_account: secrets.secret_account(def),
+            built_in: (self.deps.built_in)(&def.url),
         })
+    }
+
+    /// Whether `def` is known to need OAuth before its server says so: it
+    /// has a client ID, or the app comes with settings for its server.
+    pub(super) fn must_authorize(&self, def: &ConnectorDef) -> bool {
+        def.auth == AuthKind::Automatic
+            && (def.oauth.client_id.is_some() || (self.deps.built_in)(&def.url).is_some())
     }
 }

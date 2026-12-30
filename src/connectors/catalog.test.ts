@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { en } from "../i18n/en";
 import { es } from "../i18n/es";
 import { CATALOG, catalogEntryFor, catalogForm, matches, notAdded } from "./catalog";
@@ -15,13 +15,17 @@ describe("the connector catalog", () => {
     }
   });
 
-  it("requires an OAuth client for GitHub and registers automatically for Mailchimp", () => {
+  it("requires an OAuth client for GitHub and asks for nothing else for Mailchimp and Gmail", () => {
     expect(catalogEntryFor("https://api.githubcopilot.com/mcp/")).toMatchObject({
       key: "github",
       setup: "own_client",
     });
     expect(catalogEntryFor("https://mcp.mailchimp.com/mcp")).toMatchObject({
       key: "mailchimp",
+      setup: "automatic",
+    });
+    expect(catalogEntryFor("https://gmailmcp.googleapis.com/mcp/v1")).toMatchObject({
+      key: "gmail",
       setup: "automatic",
     });
   });
@@ -61,15 +65,4 @@ describe("the connector catalog", () => {
     expect(matches(notion, "trabajó", "trabajo")).toBe(true);
     expect(matches(notion, "slack", "workspace")).toBe(false);
   });
-});
-
-it("prefills a public Google desktop ID only for bundled Google services", () => {
-  vi.stubEnv("VITE_GOOGLE_DESKTOP_CLIENT_ID", "123-test.apps.googleusercontent.com");
-  try {
-    const gmail = CATALOG.find(entry => entry.key === "gmail")!;
-    expect(catalogForm(gmail).oauthClientId).toBe("123-test.apps.googleusercontent.com");
-    expect(catalogForm({ ...gmail, url: "https://example.org" }).oauthClientId).toBe("");
-  } finally {
-    vi.unstubAllEnvs();
-  }
 });

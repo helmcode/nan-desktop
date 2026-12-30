@@ -48,6 +48,8 @@ pub(crate) struct Harness {
     after_realm: Hook,
     /// What turns the connectors into plugins. Nothing until it is set.
     pub(crate) migrate: Migration,
+    /// The OAuth settings the app comes with, for every server.
+    built_in: Arc<StdMutex<Option<crate::connectors::oauth::ClientSettings>>>,
     pub(crate) realm_a: tempfile::TempDir,
     realm_b: tempfile::TempDir,
 }
@@ -73,6 +75,8 @@ impl Harness {
         let hook = Arc::clone(&after_realm);
         let migrate: Migration = Arc::default();
         let moving = Arc::clone(&migrate);
+        let built_in = Arc::new(StdMutex::new(None));
+        let settings = Arc::clone(&built_in);
         let manager = Manager::new(Deps {
             http,
             vault: Box::new(move || Ok(vault as &'static dyn CredentialStore)),
@@ -96,6 +100,7 @@ impl Harness {
             }),
             backoff: FAST,
             browser: browser.browser(Duration::from_secs(3)),
+            built_in: Box::new(move |_| settings.lock().unwrap().clone()),
         });
         Self {
             manager,
@@ -105,6 +110,7 @@ impl Harness {
             browser,
             after_realm,
             migrate,
+            built_in,
             realm_a,
             realm_b,
         }
