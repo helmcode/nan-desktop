@@ -372,6 +372,8 @@ fn stop_realm_tasks(app: &AppHandle) {
     crate::projects::org::update(None);
     crate::subagents::abort_all(app);
     crate::chat::abort_all_streams(&app.state::<crate::chat::ChatState>());
+    // History summaries in flight belong to the previous account.
+    crate::compaction::summarize::abort_all();
     crate::images::abort_all_images(&app.state::<crate::images::ImagesState>());
     app.state::<crate::tools::ToolsState>()
         .reset_for_realm_switch();

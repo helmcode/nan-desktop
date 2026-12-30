@@ -1371,6 +1371,8 @@ pub(crate) async fn run_chat_stream(
     video_note: Option<crate::video::context::Note>,
 ) {
     let state = app.state::<ChatState>();
+    // The account a history summary of this turn may run for.
+    let owner = compaction::summarize::Owner::for_turn(&dir, &profile_id);
     let ticket = crate::subagents::wake::turn_ticket(&app, &dir, conversation_id);
     // An aborted task (Stop, a new send, a realm switch) ends the command
     // its tool call was running instead of leaving it to its timeout.
@@ -1505,6 +1507,8 @@ pub(crate) async fn run_chat_stream(
         share_offer,
         video_note,
         row: None,
+        tools: Vec::new(),
+        owner,
         sources: Vec::new(),
         artifacts: Vec::new(),
         writes: tools::Writes::new(),
@@ -1572,6 +1576,9 @@ struct TurnHost {
     /// The `in_progress` assistant row, once the first request was
     /// accepted.
     row: Option<i64>,
+    /// The tools this reply declared; a summary request declares the same.
+    tools: Vec<serde_json::Value>,
+    owner: Option<compaction::summarize::Owner>,
     sources: Vec<WebSource>,
     artifacts: Vec<chat_store::Artifact>,
     /// This reply's shares: the links created (cards under the reply) and
@@ -1606,23 +1613,35 @@ impl TurnHost {
         }
         offered_tools.extend(self.connector_tools.definitions());
         self.has_documents = read_attachment::offer(&rows, &mut offered_tools);
+        self.tools = offered_tools.clone();
         let mut meter = usage::Meter::new(
             &self.dir,
             &self.profile_id,
             self.conversation_id,
             &self.model,
         );
+        let window = meter.window;
+        let mut measure = |rows: &[ChatMessageRow]| {
+            let messages = self.compose(request_history(rows, true, image_url));
+            meter.measure(&request_body(&self.model, &messages, &offered_tools))
+        };
         // Past the threshold, older documents travel as references. All
         // projections share the same guidance, including image retries.
         let rows = compaction::boundary::project(
             &self.conn,
             self.conversation_id,
             rows,
-            meter.window,
-            |rows| {
-                let messages = self.compose(request_history(rows, true, image_url));
-                meter.measure(&request_body(&self.model, &messages, &offered_tools))
-            },
+            window,
+            &mut measure,
+        );
+        // Further on, a matching summary stands in for the oldest messages.
+        let rows = compaction::project::for_request(
+            &self.conn,
+            &self.profile_id,
+            self.conversation_id,
+            rows,
+            window,
+            &mut measure,
         );
         let mut session = Session::for_route(
             meter,
@@ -1873,6 +1892,23 @@ impl TurnHost {
             }
             Ok((reason, error_kind)) => {
                 use skills::chat::{Owner, Turn};
+                let reply = compaction::summarize::Reply {
+                    conn: &self.conn,
+                    dir: &self.dir,
+                    profile_id: &self.profile_id,
+                    conversation_id: self.conversation_id,
+                    model: &self.model,
+                    tools: &self.tools,
+                    busy: compaction::summarize::busy(&self.app, &self.conn, self.conversation_id),
+                    owner: self.owner.as_ref(),
+                };
+                if reason == TurnEndReason::Completed
+                    && let Some(job) = compaction::summarize::plan(reply, |rows, traces| {
+                        self.compose(request_history(rows, traces, None))
+                    })
+                {
+                    compaction::summarize::spawn(job);
+                }
                 if reason == TurnEndReason::Completed
                     && let Some(message_id) = self.row
                 {

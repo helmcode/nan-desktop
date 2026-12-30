@@ -206,6 +206,12 @@ pub struct ConversationRecord {
     pub messages: Vec<MessageRecord>,
     #[serde(skip)]
     pub(crate) generated: HashSet<uuid::Uuid>,
+    /// The history summary ([`crate::compaction::sync`]).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::compaction::sync::Field::is_absent"
+    )]
+    pub compaction: crate::compaction::sync::Field,
 }
 
 /// Why a memory operation failed. Never shown to the user.
@@ -363,6 +369,7 @@ impl LocalMemory {
                 .map(|message| message.uuid.to_string())
                 .collect();
             chat_store::mark_synced(&conn, *id, &record.updated_at, &uuids, rows)?;
+            crate::compaction::sync::uploaded(&conn, *id, &record.compaction);
         }
         Ok(())
     }
@@ -477,15 +484,25 @@ pub fn export_records(
     only_dirty: bool,
 ) -> Result<Vec<ExportedConversation>, MemoryError> {
     let mut out = Vec::new();
+    let summaries = crate::compaction::sync::pending(conn, profile_id);
     for conv in chat_store::list_sync_conversations(conn, profile_id)? {
-        if conv.has_in_progress || (only_dirty && !conv.is_dirty()) {
+        let changed = conv.is_dirty() || summaries.contains(&conv.id);
+        if conv.has_in_progress || (only_dirty && !changed) {
             continue;
         }
         let exported = chat_store::export_messages_with_ids(conn, conv.id)?;
         if exported.is_empty() {
             continue;
         }
-        let (rows, messages) = exported.into_iter().unzip();
+        let (rows, messages): (_, Vec<_>) = exported.into_iter().unzip();
+        let compaction = crate::compaction::sync::outgoing(
+            conn,
+            profile_id,
+            conv.id,
+            &messages,
+            &conv.updated_at,
+            !only_dirty,
+        );
         out.push(ExportedConversation {
             id: conv.id,
             record: ConversationRecord {
@@ -496,6 +513,7 @@ pub fn export_records(
                 device_id: Some(device_id.to_string()),
                 generated: HashSet::new(),
                 messages,
+                compaction,
             },
             rows,
         });
@@ -594,6 +612,17 @@ pub fn merge_page(
                             &record.messages,
                         )?;
                     }
+                    if !crate::compaction::sync::reconcile(
+                        conn,
+                        profile_id,
+                        local.id,
+                        &record.compaction,
+                    ) {
+                        // Not reconciled (the database stayed busy): the
+                        // pull keeps this record ahead of its boundary and
+                        // reads it again next time.
+                        deferred.push(record.id.clone());
+                    }
                     continue;
                 }
                 Some((local.id, local.updated_at.as_str()))
@@ -630,17 +659,21 @@ pub fn merge_page(
         // a send writes to SQLite while holding it. No caller of this
         // function holds it (a plain `Mutex`, not reentrant).
         let _turn = crate::chat::lock_turn_gate();
-        let written = chat_store::write_remote_conversation(
-            conn,
-            local_id,
+        let write = chat_store::RemoteWrite {
+            local: local_id,
             profile_id,
-            &record.id,
-            &record.title,
-            &created_at,
-            &updated_at,
-            &messages,
+            remote_id: &record.id,
+            title: &record.title,
+            created_at: &created_at,
+            updated_at: &updated_at,
+            messages: &messages,
             replying,
-        )?;
+        };
+        // The summary is reconciled in the transaction that writes the
+        // messages it is checked against.
+        let written = chat_store::write_remote_conversation_then(conn, write, |tx, id| {
+            crate::compaction::sync::merged(tx, profile_id, id, &record.compaction);
+        })?;
         drop(_turn);
         if written.is_none() {
             // Nothing was written (the copy or a turn changed after the
@@ -1131,11 +1164,16 @@ async fn sync_cycle<R: MemoryBackend>(
         plan_batches(&local.device_id, dirty).into();
     while let Some(mut batch) = queue.pop_front() {
         // One conversation over the body cap on its own would be rejected
-        // every time: skip it (and keep it dirty) before spending a request.
+        // every time: it goes up without its summary when that is enough,
+        // otherwise it is skipped (and kept dirty) before spending a request.
         if batch.ids.len() == 1
             && serialized_len(&upsert_body(&local.device_id, &batch.records)) > MAX_BATCH_BYTES
         {
-            skipped += 1;
+            if batch.leave_out_summary() {
+                queue.push_front(batch);
+            } else {
+                skipped += 1;
+            }
             continue;
         }
         match remote.upsert(profile_id, &batch.records, gate).await {
@@ -1175,12 +1213,14 @@ async fn sync_cycle<R: MemoryBackend>(
                 }
             }
             // The server measured the body differently: halve it until a
-            // single conversation, which is then skipped.
+            // single conversation, which then goes up without its summary
+            // or is skipped.
             Err(MemoryError::TooLarge) if batch.ids.len() > 1 => {
                 let rest = batch.split();
                 queue.push_front(rest);
                 queue.push_front(batch);
             }
+            Err(MemoryError::TooLarge) if batch.leave_out_summary() => queue.push_front(batch),
             Err(MemoryError::TooLarge) => skipped += 1,
             // Rate limit or a full account: stop uploading this cycle and
             // leave the rest dirty. The profile stays available.
@@ -1230,6 +1270,15 @@ struct UploadBatch {
 }
 
 impl UploadBatch {
+    /// Send a single conversation without its history summary, which
+    /// stays pending; `false` when there is none to leave out.
+    fn leave_out_summary(&mut self) -> bool {
+        match self.records.as_mut_slice() {
+            [record] => crate::compaction::sync::leave_out(&mut record.compaction),
+            _ => false,
+        }
+    }
+
     /// The second half, leaving the first in place.
     fn split(&mut self) -> UploadBatch {
         let half = self.ids.len() / 2;
@@ -1689,6 +1738,7 @@ mod tests {
             device_id: Some("other-device".into()),
             generated: HashSet::new(),
             messages,
+            compaction: Default::default(),
         }
     }
 
@@ -3417,6 +3467,82 @@ mod tests {
         assert_eq!(dirty.len(), 1, "the oversized one stays dirty");
         assert_eq!(dirty[0].id, huge);
         Ok(())
+    }
+
+    /// A history summary of all of `id`'s messages, `bytes` long, waiting
+    /// for upload.
+    fn pending_summary(dir: &TempDir, id: i64, bytes: usize) {
+        let db = conn(dir);
+        let messages = chat_store::export_messages(&db, id).expect("messages");
+        let until = messages.last().expect("a message").uuid;
+        let summary = crate::compaction::store::Summary {
+            covers_until_uuid: until,
+            covers_hash: crate::compaction::sync::covers_hash(&messages, until).expect("hash"),
+            summary: "s".repeat(bytes),
+            model: "test-model".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        crate::compaction::store::save(&db, id, &summary, 1).expect("save");
+    }
+
+    /// The conversation's messages went up and its summary still waits.
+    fn uploaded_without_summary(dir: &TempDir, id: i64) -> SyncTest {
+        let unmarked: i64 = conn(dir).query_row(
+            "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND uploaded = 0",
+            [id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(unmarked, 0, "every message was marked uploaded");
+        let dirty = local(dir).dirty("nan").map_err(memory_error)?;
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].id, id);
+        assert!(matches!(
+            dirty[0].record.compaction,
+            crate::compaction::sync::Field::Set(_)
+        ));
+        let entry = crate::compaction::store::load(&conn(dir), id).ok_or("entry")?;
+        assert_eq!(entry.upload, crate::compaction::store::Upload::Put);
+        Ok(())
+    }
+
+    #[test]
+    fn a_summary_that_takes_a_conversation_over_the_body_cap_stays_behind() -> SyncTest {
+        let dir = TempDir::new()?;
+        let id = chat_with_text(&dir, "nan", "big", MAX_BATCH_BYTES - 40_000);
+        pending_summary(&dir, id, 60_000);
+        let remote = FakeRemote::default();
+        tauri::async_runtime::block_on(sync_remote("nan", &local(&dir), &remote))
+            .map_err(memory_error)?;
+        let puts = remote.puts.lock().map_err(|_| "puts")?;
+        assert_eq!(puts.len(), 1, "one PUT, without the summary");
+        assert_eq!(puts[0].len(), 1);
+        assert!(puts[0][0].compaction.is_absent());
+        assert_eq!(puts[0][0].messages.len(), 1);
+        drop(puts);
+        uploaded_without_summary(&dir, id)
+    }
+
+    #[test]
+    fn a_413_retries_one_conversation_without_its_summary() -> SyncTest {
+        let dir = TempDir::new()?;
+        let id = chat_with_text(&dir, "nan", "one", 10);
+        pending_summary(&dir, id, 100);
+        let remote = FakeRemote {
+            put_script: Arc::new(Mutex::new([Some(MemoryError::TooLarge)].into())),
+            ..FakeRemote::default()
+        };
+        tauri::async_runtime::block_on(sync_remote("nan", &local(&dir), &remote))
+            .map_err(memory_error)?;
+        let puts = remote.puts.lock().map_err(|_| "puts")?;
+        assert_eq!(puts.len(), 2, "refused, then sent without the summary");
+        assert!(matches!(
+            puts[0][0].compaction,
+            crate::compaction::sync::Field::Set(_)
+        ));
+        assert!(puts[1][0].compaction.is_absent());
+        assert_eq!(puts[1][0].messages.len(), 1);
+        drop(puts);
+        uploaded_without_summary(&dir, id)
     }
 
     #[test]
