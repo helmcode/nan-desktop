@@ -58,6 +58,8 @@ tokio = { version = "1", features = ["time", "sync", "net", "io-util", "rt", "io
 # dependency is pulled in. `playback` is the cpal output stream itself.
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
 futures-util = "0.3.34"
+# The event type in rmcp's HTTP client trait; the version rmcp uses.
+sse-stream = { version = "0.2.6", default-features = false }
 keyring = { version = "4.2.0", features = ["apple-native-keyring-store"] }
 # Credential vault (round 5): every secret lives in ONE AES-256-GCM encrypted
 # file; only its 32-byte master key touches the OS keychain (release builds).

@@ -123,6 +123,7 @@ import { useChatSkills } from "./chat/useChatSkills";
 import { reviewHintFor, type SkillFormDraft } from "./skills/chatDraft";
 import { ConnectorCallCards } from "./connectors/ConnectorCallCards";
 import { useConnectorCalls } from "./connectors/useConnectorCalls";
+import { useConnectorLanguage } from "./connectors/useConnectorLanguage";
 import { McpAppPanel } from "./connectors/apps/McpAppPanel";
 import { useMcpApps } from "./connectors/apps/useMcpApps";
 import { fetchAccess, shareSourceFor, type ArtifactsAccess, type ShareSource } from "./artifacts/artifacts";
@@ -4411,6 +4412,7 @@ function PreloginUpdateBanner({ updates }: { updates: AppUpdates }) {
 
 function App() {
   const { t, firstRun } = useI18n();
+  useConnectorLanguage();
   // Updates never depend on a session: the schedule starts with the window,
   // before the sign-in state resolves (an expired session still learns about
   // a new version on the sign-in screen).

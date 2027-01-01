@@ -38,3 +38,13 @@ pub async fn connectors_authorize_cancel(
     manager.cancel_authorization(&request.id).await;
     Ok(())
 }
+
+/// The chat window's language, so that servers can write in it.
+#[tauri::command]
+pub async fn connectors_set_language(
+    manager: State<'_, Manager>,
+    language: String,
+) -> Result<(), String> {
+    manager.set_language(&language);
+    Ok(())
+}

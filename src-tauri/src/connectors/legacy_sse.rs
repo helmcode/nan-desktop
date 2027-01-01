@@ -17,6 +17,8 @@ use rmcp::transport::auth::{AuthClient, AuthError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use super::language::Language;
+
 /// How long the server has to announce its POST endpoint.
 const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest single event accepted from the stream.
@@ -75,6 +77,7 @@ pub struct LegacySseTransport {
     http: reqwest::Client,
     endpoint: Url,
     headers: HeaderMap,
+    language: Language,
     oauth: Option<AuthClient<reqwest::Client>>,
     incoming: mpsc::Receiver<RxJsonRpcMessage<RoleClient>>,
     reader: JoinHandle<()>,
@@ -82,19 +85,20 @@ pub struct LegacySseTransport {
 
 impl LegacySseTransport {
     /// Open the event stream at `url` and wait for the endpoint event.
-    /// `headers` (credentials included) and the access token of `oauth`
+    /// `headers` (credentials included), `language` and the access token of `oauth`
     /// go on every request.
     pub async fn connect(
         http: &reqwest::Client,
         url: &str,
         headers: HeaderMap,
+        language: Language,
         oauth: Option<AuthClient<reqwest::Client>>,
     ) -> Result<Self, LegacySseError> {
         let base =
             Url::parse(url).map_err(|_| LegacySseError::new(LegacyFailure::NotMcp, "URL"))?;
         let request = http
             .get(base.clone())
-            .headers(headers.clone())
+            .headers(language.in_headers(headers.clone()))
             .header(ACCEPT, "text/event-stream");
         let response = send_authorized(request, oauth.clone()).await?;
         let status = response.status();
@@ -140,6 +144,7 @@ impl LegacySseTransport {
             http: http.clone(),
             endpoint,
             headers,
+            language,
             oauth,
             incoming,
             reader,
@@ -163,7 +168,7 @@ impl Transport<RoleClient> for LegacySseTransport {
         let request = self
             .http
             .post(self.endpoint.clone())
-            .headers(self.headers.clone())
+            .headers(self.language.in_headers(self.headers.clone()))
             .json(&item);
         let oauth = self.oauth.clone();
         async move {

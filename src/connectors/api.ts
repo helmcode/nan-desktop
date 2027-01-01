@@ -40,6 +40,11 @@ export function cancelAuthorization(id: string): Promise<void> {
   return invoke<void>("connectors_authorize_cancel", { request: { id } });
 }
 
+/** The app's language, which the core sends to every server. */
+export function setConnectorsLanguage(language: string): Promise<void> {
+  return invoke<void>("connectors_set_language", { language });
+}
+
 /** The stored connector calls of a conversation's replies. */
 export async function connectorCallHistory(conversationId: number): Promise<HistoryEntry[]> {
   const entries = await invoke<unknown>("connectors_call_history", { request: { conversation_id: conversationId } });

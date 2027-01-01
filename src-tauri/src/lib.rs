@@ -571,6 +571,7 @@ pub fn run() {
             connectors::commands::connectors_change,
             connectors::commands::connectors_authorize,
             connectors::commands::connectors_authorize_cancel,
+            connectors::commands::connectors_set_language,
             connectors::history::connectors_call_history,
             connectors::apps::connectors_app_open,
             connectors::apps::connectors_app_call,
