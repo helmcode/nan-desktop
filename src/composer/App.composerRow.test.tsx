@@ -87,4 +87,9 @@ describe("one-row composer", () => {
     const under = readFileSync("src/composer/composer.css", "utf8");
     expect(under).toMatch(/\.composer-under \{[^}]*justify-content: space-between/);
   });
+
+  it("keeps the same border on the writing box whether or not it has focus", () => {
+    expect(readFileSync("src/App.css", "utf8")).not.toMatch(/\.composer-box:focus/);
+    expect(readFileSync("src/projects/home.css", "utf8")).not.toMatch(/\.home-box:focus/);
+  });
 });
