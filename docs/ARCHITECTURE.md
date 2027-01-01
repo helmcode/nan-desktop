@@ -530,28 +530,42 @@ The window's side is `src/plugins/`: `PluginsView.tsx` for the app,
 
 ### Questions from a connector's server
 
-An MCP server can answer a tool call with a question for the user (form
-elicitation, `input_required`) instead of a result.
+An MCP server can ask the user something during a tool call (elicitation): a
+form to fill in or a page to open in the browser.
 
 - **Connection** (`connectors/client.rs`). `server/discover` with protocol
   2026-07-28 is tried first, for 5 seconds at most. If it fails for any
-  reason the app opens the session with `initialize`, as before. Only a
-  session opened with `server/discover` says the app can show forms. Its tool
-  list changes arrive through `subscriptions/listen`.
-- **What is understood** (`connectors/confirm.rs`). One form with one
-  required field picked from a list. Anything else, or a message too long to
-  show whole, fails the call as `unsupported` and nobody is asked.
-- **The card** (`connector_confirm`). It shows the server's text and exactly
-  its options, plus "Cancel the call". The core accepts only an option it
-  offered (`tools_approval_choose`). No permission level, chat permission or
-  model answers it.
-- **The answer.** The app repeats the same call with the option and the
-  server's `requestState`, if the connector still has the same address. An
-  option that says no is sent like any other: the server decides what it
-  means. Canceling, or no answer within 5 minutes, sends nothing. A call can
-  ask 5 questions at most.
-- **Audit.** It records that the user picked option N, never the server's
-  text or the option's.
+  reason the app opens the session with `initialize`. Both say the app can
+  show forms and pages. With the current protocol, tool list changes arrive
+  through `subscriptions/listen`.
+- **How a server asks.** With the current protocol it answers the call with
+  `input_required`: the app repeats the call with the answers and the
+  server's `requestState`, if the connector still has the same address. After
+  `initialize` it sends `elicitation/create` while the call runs, or refuses
+  the call with error `-32042` and the pages to visit. `elicitation/create`
+  does not name its call, so it is shown only when a single call runs on that
+  session; otherwise it is canceled.
+- **What is understood** (`connectors/confirm.rs`). Every field of the
+  standard: text (email, address, date, date and time), numbers, yes or no,
+  and lists of one or several. A page must be `https` (or `http` on this
+  computer) and carry no user or password. What the card cannot show whole
+  fails as `unsupported` and nobody is asked. `pattern` is left to the server.
+- **The card** (`connector_confirm`, `ServerQuestion.tsx`). A single short
+  list shows as buttons; any other form shows its fields. Nothing the server
+  writes is a link. A page shows its whole address, and a warning when its
+  name is an internationalized one. It opens only when the user says so, and
+  the core opens the address it kept, not one from the window. No permission
+  level, chat permission or model answers a question.
+- **The answer** (`tools_approval_answer`, `tools/question.rs`). The core
+  takes only values that fit the question. "Decline" tells the server no.
+  "Cancel the call" sends nothing with the current protocol and `cancel` with
+  the earlier one. After a page, the user says when they are done; the app
+  does not use `notifications/elicitation/complete`.
+- **Limits.** 5 minutes for an answer, 15 to finish on a page, 10 questions
+  and 10 repetitions per call. The time the user takes does not count towards
+  the time of the call.
+- **Audit.** It records that the user answered, said no, opened the page or
+  did not answer; never what the server or the user wrote.
 
 ## Send feedback (FEEDBACK.md F3)
 
