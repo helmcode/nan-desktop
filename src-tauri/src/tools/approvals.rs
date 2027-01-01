@@ -83,6 +83,10 @@ pub struct ApprovalRequest {
     /// extension backend), so the card points at a Chrome tab, not at the
     /// app's browser window. `false` on every other card.
     pub in_chrome: bool,
+    /// `connector_confirm`: the question an MCP server asks the user.
+    /// Absent on every other action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<ConfirmAsk>,
     /// What "Allow in this chat" would allow, when the card offers it.
     /// Core-only: the renderer sees just `allow_in_chat: bool`.
     #[serde(rename = "allow_in_chat", serialize_with = "offered")]
@@ -118,6 +122,22 @@ pub struct ShareAsk {
     pub risk: Option<String>,
 }
 
+/// A question from an MCP server, shown as it came: its text is the
+/// server's, never the app's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfirmAsk {
+    /// Markdown.
+    pub message: String,
+    pub choices: Vec<ConfirmChoice>,
+}
+
+/// One option of a [`ConfirmAsk`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfirmChoice {
+    pub value: String,
+    pub label: String,
+}
+
 /// `tools://approval-resolved` payload: the request is closed (answered,
 /// expired or abandoned) and its card must stop accepting input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -128,8 +148,18 @@ pub struct ApprovalResolved {
 
 /// One pending inline approval.
 struct Pending {
-    sender: oneshot::Sender<bool>,
+    sender: oneshot::Sender<Answer>,
     chat_offer: Option<ChatOffer>,
+    /// The values the user can pick; empty on a yes-or-no request.
+    choices: Vec<String>,
+}
+
+/// How the user answered a request.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Denied,
+    Granted,
+    Picked(String),
 }
 
 /// Pending inline approvals keyed by approval id.
@@ -142,19 +172,37 @@ pub struct ApprovalBroker {
 pub struct ApprovalTicket<'a> {
     broker: &'a ApprovalBroker,
     pub id: String,
-    receiver: Option<oneshot::Receiver<bool>>,
+    receiver: Option<oneshot::Receiver<Answer>>,
 }
 
 impl ApprovalBroker {
     /// Create a pending request with a fresh unguessable id; `chat_offer`
     /// is what "Allow in this chat" would allow, when the card offers it.
     pub fn register(&self, chat_offer: Option<ChatOffer>) -> Result<ApprovalTicket<'_>, Rejection> {
+        self.insert(chat_offer, Vec::new())
+    }
+
+    /// Create a pending request answered by picking one of `choices`.
+    pub fn register_choice(&self, choices: Vec<String>) -> Result<ApprovalTicket<'_>, Rejection> {
+        self.insert(None, choices)
+    }
+
+    fn insert(
+        &self,
+        chat_offer: Option<ChatOffer>,
+        choices: Vec<String>,
+    ) -> Result<ApprovalTicket<'_>, Rejection> {
         let (sender, receiver) = oneshot::channel();
         let id = uuid::Uuid::new_v4().to_string();
+        let pending = Pending {
+            sender,
+            chat_offer,
+            choices,
+        };
         self.pending
             .lock()
             .map_err(|_| poisoned())?
-            .insert(id.clone(), Pending { sender, chat_offer });
+            .insert(id.clone(), pending);
         Ok(ApprovalTicket {
             broker: self,
             id,
@@ -163,18 +211,46 @@ impl ApprovalBroker {
     }
 
     /// Answer a pending request (single-use). Unknown, already answered or
-    /// withdrawn ids are rejected with `unknown_approval`.
+    /// withdrawn ids are rejected with `unknown_approval`. A request with
+    /// choices can only be denied this way: a plain "yes" picks none of
+    /// them, so it is refused and the request stays answerable.
     pub fn respond(&self, approval_id: &str, granted: bool) -> Result<(), Rejection> {
-        let pending = self
-            .pending
-            .lock()
-            .map_err(|_| poisoned())?
-            .remove(approval_id)
-            .ok_or_else(unknown_approval)?;
-        pending
-            .sender
-            .send(granted)
-            .map_err(|_| no_longer_waiting())
+        if granted {
+            self.answer(approval_id, Answer::Granted, |choices| choices.is_empty())
+        } else {
+            self.answer(approval_id, Answer::Denied, |_| true)
+        }
+    }
+
+    /// Answer a pending request by picking `value` (single-use). A value the
+    /// request did not offer is refused and the request stays answerable.
+    pub fn choose(&self, approval_id: &str, value: &str) -> Result<(), Rejection> {
+        let picked = Answer::Picked(value.to_owned());
+        self.answer(approval_id, picked, |choices| {
+            choices.iter().any(|choice| choice == value)
+        })
+    }
+
+    fn answer(
+        &self,
+        approval_id: &str,
+        answer: Answer,
+        fits: impl Fn(&[String]) -> bool,
+    ) -> Result<(), Rejection> {
+        let sender = {
+            let mut map = self.pending.lock().map_err(|_| poisoned())?;
+            let Entry::Occupied(entry) = map.entry(approval_id.to_string()) else {
+                return Err(unknown_approval());
+            };
+            if !fits(&entry.get().choices) {
+                return Err(Rejection::new(
+                    "not_offered",
+                    "this request does not offer that answer",
+                ));
+            }
+            entry.remove().sender
+        };
+        sender.send(answer).map_err(|_| no_longer_waiting())
     }
 
     /// What "Allow in this chat" would allow on a pending request, without
@@ -210,7 +286,7 @@ impl ApprovalBroker {
             (offer, entry.remove().sender)
         };
         allows
-            .commit(offer, move || sender.send(true).is_ok())
+            .commit(offer, move || sender.send(Answer::Granted).is_ok())
             .map_err(|err| match err {
                 CommitError::Stale => Rejection::new(
                     "stale_approval",
@@ -262,11 +338,27 @@ impl ApprovalTicket<'_> {
     /// Wait for the user's answer. Anything but an explicit grant within
     /// `timeout` (deny, timeout, withdrawn) is `false`. The request is
     /// withdrawn when this returns.
-    pub async fn wait(mut self, timeout: Duration) -> bool {
+    pub async fn wait(self, timeout: Duration) -> bool {
+        self.answer(timeout).await == Answer::Granted
+    }
+
+    /// Wait for the user's pick. Anything but one of the choices within
+    /// `timeout` is `None`.
+    pub async fn wait_choice(self, timeout: Duration) -> Option<String> {
+        match self.answer(timeout).await {
+            Answer::Picked(value) => Some(value),
+            Answer::Denied | Answer::Granted => None,
+        }
+    }
+
+    async fn answer(mut self, timeout: Duration) -> Answer {
         let Some(receiver) = self.receiver.take() else {
-            return false;
+            return Answer::Denied;
         };
-        matches!(tokio::time::timeout(timeout, receiver).await, Ok(Ok(true)))
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) | Err(_) => Answer::Denied,
+        }
     }
 }
 
@@ -325,6 +417,11 @@ pub(crate) trait Approver {
     /// Inline card: `request.approval_id` is empty, the approver registers
     /// the pending request and fills it in.
     fn inline(&self, request: ApprovalRequest) -> impl Future<Output = bool> + Send;
+    /// Inline card with the choices of `request.confirm`: the value the user
+    /// picked, or `None` when they picked none.
+    fn choose(&self, _request: ApprovalRequest) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
 }
 
 /// Decide and, when it asks, obtain approval for a stored proposal. A run
@@ -433,28 +530,51 @@ impl Approver for AppApprover {
         }
     }
 
-    fn inline(&self, mut request: ApprovalRequest) -> impl Future<Output = bool> + Send {
+    fn inline(&self, request: ApprovalRequest) -> impl Future<Output = bool> + Send {
         let app = self.app.clone();
         async move {
             let state = app.state::<ToolsState>();
             let Ok(ticket) = state.approvals.register(request.chat_allow.clone()) else {
                 return false;
             };
-            request.approval_id = ticket.id.clone();
-            if app.emit("tools://approval-request", &request).is_err() {
+            let Some(mut resolved) = show(&app, request, &ticket) else {
                 return false;
-            }
-            // Resolved when answered or expired, and also when this wait is
-            // abandoned (its task was stopped): the card closes either way.
-            let mut resolved = ResolvedOnDrop {
-                app: app.clone(),
-                approval_id: ticket.id.clone(),
-                granted: false,
             };
             resolved.granted = ticket.wait(PROPOSAL_TTL).await;
             resolved.granted
         }
     }
+
+    fn choose(&self, request: ApprovalRequest) -> impl Future<Output = Option<String>> + Send {
+        let app = self.app.clone();
+        async move {
+            let state = app.state::<ToolsState>();
+            let choices = &request.confirm.as_ref()?.choices;
+            let values = choices.iter().map(|choice| choice.value.clone()).collect();
+            let ticket = state.approvals.register_choice(values).ok()?;
+            let mut resolved = show(&app, request, &ticket)?;
+            let picked = ticket.wait_choice(PROPOSAL_TTL).await;
+            resolved.granted = picked.is_some();
+            picked
+        }
+    }
+}
+
+/// Show the card of `request`, answered through `ticket`. The card closes
+/// when the returned value drops: answered, expired, or its wait abandoned
+/// (its task was stopped). `None` when it could not be shown.
+fn show(
+    app: &AppHandle,
+    mut request: ApprovalRequest,
+    ticket: &ApprovalTicket<'_>,
+) -> Option<ResolvedOnDrop> {
+    request.approval_id = ticket.id.clone();
+    app.emit("tools://approval-request", &request).ok()?;
+    Some(ResolvedOnDrop {
+        app: app.clone(),
+        approval_id: ticket.id.clone(),
+        granted: false,
+    })
 }
 
 #[cfg(test)]
@@ -616,6 +736,44 @@ mod tests {
     }
 
     #[test]
+    fn a_request_with_choices_takes_only_one_of_them() {
+        let broker = ApprovalBroker::default();
+        let wait = Duration::from_secs(1);
+        let ask = || {
+            let choices = vec!["ONCE".to_string(), "DENY".to_string()];
+            broker.register_choice(choices).expect("register")
+        };
+
+        let ticket = ask();
+        let id = ticket.id.clone();
+        for refused in [broker.choose(&id, "ALWAYS"), broker.respond(&id, true)] {
+            assert_eq!(refused.expect_err("not offered").kind, "not_offered");
+        }
+        let allows = crate::permissions::ChatAllows::default();
+        let chat = broker.allow_in_chat(&id, &allows);
+        assert_eq!(chat.expect_err("no chat offer").kind, "not_offered");
+        // None of those closed the card.
+        broker.choose(&id, "ONCE").expect("offered");
+        assert_eq!(block_on(ticket.wait_choice(wait)).as_deref(), Some("ONCE"));
+        let again = broker.choose(&id, "ONCE");
+        assert_eq!(again.expect_err("single use").kind, "unknown_approval");
+
+        let ticket = ask();
+        broker.respond(&ticket.id, false).expect("close");
+        assert_eq!(block_on(ticket.wait_choice(wait)), None);
+        assert_eq!(
+            block_on(ask().wait_choice(Duration::from_millis(1))),
+            None,
+            "expired"
+        );
+
+        // A yes-or-no request has nothing to pick.
+        let plain = broker.register(None).expect("register");
+        let picked = broker.choose(&plain.id, "ONCE");
+        assert_eq!(picked.expect_err("no choices").kind, "not_offered");
+    }
+
+    #[test]
     fn the_card_sees_only_whether_allow_in_chat_is_offered() {
         use crate::permissions::{ChatAllowKey, ChatAllows, Risk};
         let mut request = ApprovalRequest {
@@ -635,6 +793,7 @@ mod tests {
             share: None,
             action_summary: None,
             in_chrome: false,
+            confirm: None,
             chat_allow: None,
         };
         let json = serde_json::to_value(&request).expect("json");

@@ -64,6 +64,7 @@ pub fn approval_request(
         share: None,
         action_summary: None,
         in_chrome: false,
+        confirm: None,
         chat_allow,
     }
 }
