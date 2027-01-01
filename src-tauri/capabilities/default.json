@@ -129,6 +129,7 @@
     "allow-connectors-change",
     "allow-connectors-authorize",
     "allow-connectors-authorize-cancel",
+    "allow-connectors-set-language",
     "allow-connectors-call-history",
     "allow-connectors-app-open",
     "allow-connectors-app-call",

@@ -25,6 +25,7 @@ use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::mpsc;
 
 use super::confirm::{Asked, Calls};
+use super::language::{Language, Localized};
 use super::legacy_sse::{LegacyFailure, LegacySseError, LegacySseTransport};
 use super::model::{AuthKind, FailReason, ToolInfo};
 use super::oauth::Login;
@@ -147,6 +148,8 @@ pub struct Target {
     /// Without a stored authorization, ask for one instead of connecting:
     /// some servers list their tools to anyone and refuse every call.
     pub must_authorize: bool,
+    /// Sent on every request, as it is at that moment.
+    pub language: Language,
 }
 
 /// Why a connect did not produce a session.
@@ -203,10 +206,23 @@ async fn connect_inner(
         config = config.auth_header(token.clone());
     }
     let serve = async |lifecycle| {
+        let language = target.language.clone();
         let handler = ConnectorHandler::new(changed.clone());
         match &authorized {
-            Some(client) => serve_http(client.clone(), config.clone(), handler, lifecycle).await,
-            None => serve_http(http.clone(), config.clone(), handler, lifecycle).await,
+            Some(client) => {
+                let client = Localized {
+                    client: client.clone(),
+                    language,
+                };
+                serve_http(client, config.clone(), handler, lifecycle).await
+            }
+            None => {
+                let client = Localized {
+                    client: http.clone(),
+                    language,
+                };
+                serve_http(client, config.clone(), handler, lifecycle).await
+            }
         }
     };
     // Whatever goes wrong here, `initialize` decides: it reaches the servers
@@ -231,9 +247,10 @@ async fn connect_inner(
         Next::Done(error) => Err(error),
         Next::TryLegacy => {
             let headers = legacy_headers(&target.credentials)?;
-            let transport = LegacySseTransport::connect(http, &target.url, headers, authorized)
-                .await
-                .map_err(|e| from_legacy(&e, target.auth))?;
+            let language = target.language.clone();
+            let connected =
+                LegacySseTransport::connect(http, &target.url, headers, language, authorized);
+            let transport = connected.await.map_err(|e| from_legacy(&e, target.auth))?;
             ConnectorHandler::new(changed)
                 .serve(transport)
                 .await
@@ -245,8 +262,8 @@ async fn connect_inner(
     }
 }
 
-async fn serve_http<C: StreamableHttpClient>(
-    client: C,
+async fn serve_http<C: StreamableHttpClient + Sync>(
+    client: Localized<C>,
     config: StreamableHttpClientTransportConfig,
     handler: ConnectorHandler,
     lifecycle: ClientLifecycleMode,
@@ -481,6 +498,7 @@ mod tests {
             credentials,
             oauth: None,
             must_authorize: false,
+            language: Language::default(),
         }
     }
 
@@ -754,6 +772,68 @@ mod tests {
         assert_eq!(server.received("initialize"), 1);
         let elicitation = &server.client_capabilities()["elicitation"];
         assert!(elicitation["form"].is_object() && elicitation["url"].is_object());
+    }
+
+    /// The `Accept-Language` of every request of a session that lists its
+    /// tools once in Spanish and once in English.
+    fn languages_sent(server: &MockServer, url: &str, credentials: Credentials) -> Vec<String> {
+        run(async {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let target = target(url, AuthKind::Headers, credentials);
+            target.language.set("es");
+            let session = connect(&http_client().unwrap(), &target, tx).await.unwrap();
+            list_tools(session.peer(), target.auth).await.unwrap();
+            target.language.set("en");
+            list_tools(session.peer(), target.auth).await.unwrap();
+            let _ = session.cancel().await;
+        });
+        server.header_values("accept-language")
+    }
+
+    #[test]
+    fn the_language_goes_on_every_request_and_follows_a_change() {
+        for (config, legacy) in [
+            (MockConfig::new(MockMode::Streamable).modern(), false),
+            (MockConfig::new(MockMode::Streamable), false),
+            (MockConfig::new(MockMode::LegacySse), true),
+        ] {
+            let server = MockServer::start(config);
+            let url = if legacy {
+                server.sse_url()
+            } else {
+                server.url.clone()
+            };
+            let sent = languages_sent(&server, &url, Credentials::default());
+            assert_eq!(sent.first().map(String::as_str), Some("es"));
+            assert!(sent.iter().any(|language| language == "en"), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_language_the_user_gave_the_connector_wins() {
+        for mode in [MockMode::Streamable, MockMode::LegacySse] {
+            let legacy = matches!(mode, MockMode::LegacySse);
+            let server = MockServer::start(MockConfig::new(mode));
+            let url = if legacy {
+                server.sse_url()
+            } else {
+                server.url.clone()
+            };
+            let own = Credentials {
+                bearer: None,
+                headers: vec![("Accept-Language".into(), "fr".into())],
+            };
+            let sent = languages_sent(&server, &url, own);
+            assert!(!sent.is_empty() && sent.iter().all(|language| language == "fr"));
+        }
+    }
+
+    #[test]
+    fn no_language_is_sent_before_it_is_known() {
+        let server = MockServer::start(MockConfig::new(MockMode::Streamable));
+        let target = target(&server.url, AuthKind::None, Credentials::default());
+        run(tool_names(&target)).unwrap();
+        assert!(server.header_values("accept-language").is_empty());
     }
 
     #[test]

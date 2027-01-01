@@ -127,6 +127,7 @@ const APP_COMMANDS: &[&str] = &[
     "connectors_change",
     "connectors_authorize",
     "connectors_authorize_cancel",
+    "connectors_set_language",
     "connectors_call_history",
     "connectors_app_open",
     "connectors_app_call",

@@ -35,6 +35,7 @@ use crate::plugins::live;
 
 use super::client::{self, ConnectError, Target};
 use super::confirm::Calls;
+use super::language::Language;
 use super::model::{
     AuthKind, ConnectorDef, ConnectorPrefs, ConnectorView, ConnectorsFile, FailReason, Origin,
     Status, ToolInfo, ToolView,
@@ -185,6 +186,7 @@ pub struct Manager {
 
 struct Inner {
     deps: Deps,
+    language: Language,
     state: Mutex<State>,
     /// Held while the realm or its connectors change.
     writing: Mutex<()>,
@@ -303,12 +305,18 @@ impl Manager {
         Self {
             inner: Arc::new(Inner {
                 deps,
+                language: Language::default(),
                 state: Mutex::new(State::default()),
                 writing: Mutex::new(()),
                 account: RwLock::new(()),
                 interrupt: watch::channel(()).0,
             }),
         }
+    }
+
+    /// The app's language, for what the servers write for the user.
+    pub fn set_language(&self, tag: &str) {
+        self.inner.language.set(tag);
     }
 
     /// Hold through the login or logout write. Queue the writer first so
@@ -836,6 +844,7 @@ impl Inner {
                         credentials,
                         oauth: self.login(&sup.realm, &sup.def),
                         must_authorize: self.must_authorize(&sup.def),
+                        language: self.language.clone(),
                     };
                     let connect = client::connect(&http, &target, sup.changed.clone());
                     let attempt = tokio::select! {
@@ -966,6 +975,7 @@ impl Inner {
             credentials,
             oauth,
             must_authorize: self.must_authorize(def),
+            language: self.language.clone(),
         };
         let listed = match client::connect(http, &target, changed).await {
             Ok(session) => {

@@ -13,6 +13,7 @@ pub mod commands;
 mod confirm;
 pub(crate) mod defer;
 pub mod history;
+mod language;
 mod legacy_sse;
 pub(crate) mod manager;
 pub(crate) mod model;
