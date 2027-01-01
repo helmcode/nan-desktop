@@ -3,11 +3,13 @@
 //! its host, the tool and its risk class: never arguments, results or
 //! credentials.
 
-use crate::permissions::{ChatOffer, Risk};
-use crate::tools::audit::{self, AuditEntry};
-use crate::tools::{ApprovalRequest, ConfirmAsk};
+use std::time::Duration;
 
-use super::confirm::Question;
+use crate::permissions::{ChatOffer, Risk};
+use crate::tools::ApprovalRequest;
+use crate::tools::audit::{self, AuditEntry};
+use crate::tools::question::Question;
+
 use super::tools::Offered;
 
 /// Card action of a call that asks, and audit `action` of every connector
@@ -17,6 +19,8 @@ const ACTION: &str = "connector_tool";
 const ACTION_DESTRUCTIVE: &str = "connector_destructive";
 /// Card action of a question the server asks.
 const ACTION_CONFIRM: &str = "connector_confirm";
+/// How long a card waits for the user to finish in the browser.
+const OPENED_TTL: Duration = Duration::from_secs(900);
 
 /// The "Allow in this chat" resource of a connector tool: the connector id,
 /// the host of its server (`host_of` its URL) and the tool name. Connector
@@ -79,19 +83,21 @@ pub fn confirm_request(
     conversation_id: i64,
     offered: &Offered,
     arguments: &str,
-    question: &Question,
+    question: Question,
 ) -> ApprovalRequest {
+    let wait = match question {
+        Question::Opened { .. } => OPENED_TTL,
+        Question::Form { .. } | Question::Link { .. } => crate::tools::PROPOSAL_TTL,
+    };
     ApprovalRequest {
+        expires_in_secs: wait.as_secs(),
         action: ACTION_CONFIRM.into(),
         title: format!("{} pide tu confirmación", offered.connector),
         text: format!(
             "El servidor del conector {} pide confirmación para usar «{}».",
             offered.connector, offered.tool
         ),
-        confirm: Some(ConfirmAsk {
-            message: question.message.clone(),
-            choices: question.choices.clone(),
-        }),
+        confirm: Some(question),
         ..approval_request(conversation_id, offered, arguments, false, None)
     }
 }

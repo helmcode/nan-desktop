@@ -323,6 +323,8 @@ struct Shared {
     streams_closed: AtomicUsize,
     /// The capabilities of the last `initialize`.
     capabilities: Mutex<Value>,
+    /// The call of `asking` that waits for the user.
+    asking: Mutex<Option<Value>>,
     /// Every message received, in order.
     messages: Mutex<Vec<Value>>,
 }
@@ -353,6 +355,7 @@ impl MockServer {
             abandoned: AtomicUsize::new(0),
             streams_closed: AtomicUsize::new(0),
             capabilities: Mutex::new(Value::Null),
+            asking: Mutex::new(None),
             messages: Mutex::new(Vec::new()),
         });
         let accept = Arc::clone(&shared);
@@ -641,6 +644,29 @@ fn handle(stream: TcpStream, shared: Arc<Shared>) {
         (MockMode::LegacySse, "GET", "/sse") => open_stream(stream, &shared),
         (MockMode::LegacySse, "POST", "/messages") => {
             respond(stream, "202 Accepted", &[], "");
+            if message.get("method").is_none() {
+                // The app's answer to the question of `asking` ends its call.
+                if let Some(call) = shared.asking.lock().unwrap().take()
+                    && let Some(sink) = shared.stream.lock().unwrap().as_ref()
+                {
+                    let text = json!({"result": message["result"], "error": message["error"]});
+                    let result = json!({"content": [{"type": "text", "text": text.to_string()}]});
+                    let done = json!({"jsonrpc": "2.0", "id": call, "result": result});
+                    let _ = sink.send((done.to_string(), false));
+                }
+                return;
+            }
+            if method == Some("tools/call") && message["params"]["name"] == "asking" {
+                *shared.asking.lock().unwrap() = Some(message["id"].clone());
+                let params = json!({"mode": "url", "message": "Sign in",
+                    "url": "https://example.com/", "elicitationId": "e-1"});
+                let ask = json!({"jsonrpc": "2.0", "id": "ask-1",
+                    "method": "elicitation/create", "params": params});
+                if let Some(sink) = shared.stream.lock().unwrap().as_ref() {
+                    let _ = sink.send((ask.to_string(), false));
+                }
+                return;
+            }
             if let Some(answer) = reply(&shared, &message)
                 && let Some(sink) = shared.stream.lock().unwrap().as_ref()
             {
@@ -808,6 +834,17 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
                         "jsonrpc": "2.0",
                         "id": id,
                         "error": {"code": -32000, "message": "boom: the server failed"}
+                    }));
+                }
+                // Needs the user to visit a page first.
+                "login" => {
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32042, "message": "Sign in first", "data": {
+                            "elicitations": [{"mode": "url", "message": "Sign in",
+                                "url": "https://example.com/", "elicitationId": "e-1"}]
+                        }}
                     }));
                 }
                 "fail" => json!({

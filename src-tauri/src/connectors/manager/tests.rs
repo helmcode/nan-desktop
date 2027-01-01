@@ -1,8 +1,12 @@
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rmcp::model::{ElicitRequestParams, ElicitResult, ElicitationAction};
+use serde_json::json;
+
+use super::calls::Nobody;
 use super::*;
-use crate::connectors::confirm::{CallAnswer, Question};
+use crate::connectors::confirm::{Asked, Asker, CallAnswer};
 use crate::connectors::model::AuthKind;
 use crate::connectors::oauth::mock::{FakeBrowser, Follow};
 use crate::connectors::test_support::{MemoryStore, MockConfig, MockMode, MockServer, run};
@@ -1017,14 +1021,14 @@ fn a_call_the_server_asks_about_is_repeated_with_the_answer() {
         let call = |reply| {
             let timeout = Duration::from_secs(5);
             h.manager
-                .call_once(&id, "confirmed", arguments.clone(), reply, timeout)
+                .call_once(&id, "confirmed", arguments.clone(), reply, &Nobody, timeout)
         };
 
         let Ok(CallAnswer::Asks(asked)) = call(None).await else {
             panic!("the server asks first");
         };
-        let question = Question::read(*asked).expect("a question the card can show");
-        let (reply, _) = question.pick("ONCE").expect("offered");
+        let accepted = json!({"action": "accept", "content": {"choice": "ONCE"}});
+        let reply = asked.reply([("approval".to_owned(), accepted)].into());
         let Ok(CallAnswer::Done(result)) = call(Some(reply)).await else {
             panic!("the server accepts the answer");
         };
@@ -1032,5 +1036,82 @@ fn a_call_the_server_asks_about_is_repeated_with_the_answer() {
         for part in ["{\"id\":\"7\"}", "opaque-state", "\"choice\":\"ONCE\""] {
             assert!(text.contains(part), "{part} in {text}");
         }
+    });
+}
+
+/// Answers every question with the same action, after a while.
+struct Answers {
+    action: Option<ElicitationAction>,
+    after: Duration,
+    asked: StdMutex<Vec<ElicitRequestParams>>,
+}
+
+impl Answers {
+    fn new(action: Option<ElicitationAction>, after: u64) -> Self {
+        Self {
+            action,
+            after: Duration::from_millis(after),
+            asked: StdMutex::default(),
+        }
+    }
+}
+
+impl Asker for Answers {
+    async fn ask(&self, asked: ElicitRequestParams) -> Asked {
+        self.asked.lock().unwrap().push(asked);
+        tokio::time::sleep(self.after).await;
+        match &self.action {
+            Some(action) => Asked::Answered(ElicitResult::new(action.clone())),
+            None => Asked::Unsupported,
+        }
+    }
+}
+
+#[test]
+fn a_server_with_the_earlier_protocol_asks_while_the_call_runs() {
+    let config = MockConfig::new(MockMode::LegacySse).tools(&["asking", "echo"]);
+    let server = MockServer::start(config);
+    let h = Harness::new();
+    run(async {
+        let id = h.add(draft("Mail", &server.sse_url())).await;
+        h.wait_for(|s| s.enabled_tools() == 2).await;
+        let call = async |asker: &Answers, timeout: u64| {
+            let timeout = Duration::from_millis(timeout);
+            let call = h
+                .manager
+                .call_once(&id, "asking", Default::default(), None, asker, timeout);
+            match call.await {
+                Ok(CallAnswer::Done(result)) => result.content[0].as_text().unwrap().text.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+
+        // The user may take longer than the call is given.
+        let accepts = Answers::new(Some(ElicitationAction::Accept), 900);
+        let text = call(&accepts, 600).await;
+        assert!(text.contains("\"action\":\"accept\""), "{text}");
+        assert_eq!(accepts.asked.lock().unwrap().len(), 1);
+
+        let text = call(&Answers::new(None, 0), 5000).await;
+        assert!(text.contains("-32602"), "{text}");
+    });
+}
+
+#[test]
+fn a_call_refused_until_a_page_is_visited_asks_for_it() {
+    let server = MockServer::start(MockConfig::new(MockMode::Streamable).tools(&["login"]));
+    let h = Harness::new();
+    run(async {
+        let id = h.add(draft("Mail", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 1).await;
+        let timeout = Duration::from_secs(5);
+        let call = h
+            .manager
+            .call_once(&id, "login", Default::default(), None, &Nobody, timeout);
+        let Ok(CallAnswer::Asks(pending)) = call.await else {
+            panic!("the server asks for a page");
+        };
+        assert!(!pending.answers);
+        assert_eq!(pending.requests.len(), 1);
     });
 }

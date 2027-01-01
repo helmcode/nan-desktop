@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager as _};
 
 use super::chat::{CallInput, Connection, run_app_call};
-use super::confirm::{CallAnswer, Reply};
+use super::confirm::{Asker, CallAnswer, Reply};
 use super::manager::{CallError, CallTarget, Listed, Manager};
 use super::tools::{Offered, risk_of};
 use crate::site_preview::{SiteRegistry, site_url};
@@ -368,8 +368,9 @@ impl<C: Connection + Sync> Connection for Recorder<'_, C> {
         tool: &str,
         arguments: JsonObject,
         reply: Option<Reply>,
+        asker: &impl Asker,
     ) -> impl Future<Output = Result<CallAnswer, CallError>> + Send {
-        let call = self.inner.call(id, tool, arguments, reply);
+        let call = self.inner.call(id, tool, arguments, reply, asker);
         let slot = self.slot;
         async move {
             let outcome = call.await;

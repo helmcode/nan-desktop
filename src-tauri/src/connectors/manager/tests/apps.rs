@@ -109,7 +109,9 @@ fn the_recorder_keeps_the_raw_result_of_an_app_only_tool() {
         let recorder = Recorder::new(&h.manager, &slot);
         let mut arguments = rmcp::model::JsonObject::new();
         arguments.insert("range".into(), "week".into());
-        let answer = recorder.call(&id, "refresh_chart", arguments, None).await;
+        let answer = recorder
+            .call(&id, "refresh_chart", arguments, None, &Nobody)
+            .await;
         assert!(answer.is_ok());
         let kept = slot.lock().unwrap().clone().unwrap();
         let text = kept
@@ -119,7 +121,9 @@ fn the_recorder_keeps_the_raw_result_of_an_app_only_tool() {
             .map(|t| t.text.clone());
         assert_eq!(text.as_deref(), Some("refresh_chart: {\"range\":\"week\"}"));
 
-        let failed = recorder.call(&id, "nope", Default::default(), None).await;
+        let failed = recorder
+            .call(&id, "nope", Default::default(), None, &Nobody)
+            .await;
         assert_eq!(failed.err(), Some(CallError::Unavailable));
     });
 }

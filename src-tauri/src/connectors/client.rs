@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use rmcp::model::{
-    ClientCapabilities, ClientConfig, ElicitationCapability, ErrorCode, FormElicitationCapability,
-    Implementation, ProtocolVersion, SubscriptionFilter, Tool,
+    ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ElicitationCapability, ErrorCode, ErrorData, FormElicitationCapability, Implementation,
+    ProtocolVersion, SubscriptionFilter, Tool, UrlElicitationCapability,
 };
 use rmcp::service::{
     ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt,
-    NotificationContext, Peer, RoleClient, RunningService, ServiceError,
+    NotificationContext, Peer, RequestContext, RoleClient, RunningService, ServiceError,
 };
 use rmcp::transport::auth::AuthError;
 use rmcp::transport::streamable_http_client::{
@@ -23,6 +24,7 @@ use rmcp::transport::streamable_http_client::{
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::mpsc;
 
+use super::confirm::{Asked, Calls};
 use super::legacy_sse::{LegacyFailure, LegacySseError, LegacySseTransport};
 use super::model::{AuthKind, FailReason, ToolInfo};
 use super::oauth::Login;
@@ -62,27 +64,17 @@ pub fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// How a session is opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Handshake {
-    /// `server/discover`: no session, and a server asks the user something
-    /// by answering a call with what it needs (`input_required`).
-    Discover,
-    /// `initialize`, for servers without the current protocol.
-    Initialize,
-}
-
-/// What the app announces: the MCP Apps extension, and form elicitation
-/// only where the app can answer it. After `initialize` a server would ask
-/// with a request of its own, which the app does not serve. The version is
-/// the one for `initialize`; `server/discover` names its own.
-fn client_info(handshake: Handshake) -> ClientConfig {
+/// What the app announces: the MCP Apps extension, and that it can show the
+/// user forms and pages (elicitation). The version is the one for
+/// `initialize`; `server/discover` names its own.
+fn client_info() -> ClientConfig {
     let mut capabilities = ClientCapabilities::default();
     capabilities.extensions = Some(super::apps::capabilities());
-    if handshake == Handshake::Discover {
-        let form = FormElicitationCapability::new();
-        capabilities.elicitation = Some(ElicitationCapability::new().with_form(form));
-    }
+    capabilities.elicitation = Some(
+        ElicitationCapability::new()
+            .with_form(FormElicitationCapability::new())
+            .with_url(UrlElicitationCapability::new()),
+    );
     ClientConfig::new(
         capabilities,
         Implementation::new("helmcode-desktop", env!("CARGO_PKG_VERSION")),
@@ -91,16 +83,25 @@ fn client_info(handshake: Handshake) -> ClientConfig {
 }
 
 /// Receives server notifications; a tool list change is forwarded to the
-/// supervisor so it can list the tools again.
+/// supervisor so it can list the tools again. What the server asks the user
+/// with a request of its own goes to the call that is running.
 #[derive(Clone)]
 pub struct ConnectorHandler {
     changed: mpsc::UnboundedSender<()>,
-    handshake: Handshake,
+    calls: Calls,
 }
 
 impl ConnectorHandler {
-    fn new(changed: mpsc::UnboundedSender<()>, handshake: Handshake) -> Self {
-        Self { changed, handshake }
+    fn new(changed: mpsc::UnboundedSender<()>) -> Self {
+        Self {
+            changed,
+            calls: Calls::default(),
+        }
+    }
+
+    /// The calls running on this session.
+    pub fn calls(&self) -> &Calls {
+        &self.calls
     }
 }
 
@@ -109,8 +110,29 @@ impl ClientHandler for ConnectorHandler {
         let _ = self.changed.send(());
     }
 
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        let asked = tokio::select! {
+            asked = self.calls.ask(request) => asked,
+            () = context.ct.cancelled() => Asked::Unanswered,
+        };
+        match asked {
+            Asked::Answered(result) => Ok(result),
+            Asked::Unanswered | Asked::Unaudited => {
+                Ok(ElicitResult::new(ElicitationAction::Cancel))
+            }
+            Asked::Unsupported => Err(ErrorData::invalid_params(
+                "this client cannot show that request to the user",
+                None,
+            )),
+        }
+    }
+
     fn get_info(&self) -> ClientConfig {
-        client_info(self.handshake)
+        client_info()
     }
 }
 
@@ -180,17 +202,20 @@ async fn connect_inner(
     if let (None, Some(token)) = (&authorized, &target.credentials.bearer) {
         config = config.auth_header(token.clone());
     }
-    let serve = async |handshake| {
-        let handler = ConnectorHandler::new(changed.clone(), handshake);
+    let serve = async |lifecycle| {
+        let handler = ConnectorHandler::new(changed.clone());
         match &authorized {
-            Some(client) => serve_http(client.clone(), config.clone(), handler).await,
-            None => serve_http(http.clone(), config.clone(), handler).await,
+            Some(client) => serve_http(client.clone(), config.clone(), handler, lifecycle).await,
+            None => serve_http(http.clone(), config.clone(), handler, lifecycle).await,
         }
     };
     // Whatever goes wrong here, `initialize` decides: it reaches the servers
     // that answer an unknown method in their own way, and its failure is
     // the one shown.
-    let discovered = tokio::time::timeout(DISCOVER_TIMEOUT, serve(Handshake::Discover)).await;
+    let discover = ClientLifecycleMode::Discover {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+    };
+    let discovered = tokio::time::timeout(DISCOVER_TIMEOUT, serve(discover)).await;
     if let Ok(Ok(session)) = discovered {
         // The tool list is asked for only when it may have changed, so an
         // answer kept from before would be the wrong one.
@@ -198,7 +223,7 @@ async fn connect_inner(
         session.peer().set_response_cache_config(uncached).await;
         return Ok(session);
     }
-    let error = match serve(Handshake::Initialize).await {
+    let error = match serve(ClientLifecycleMode::Initialize).await {
         Ok(session) => return Ok(session),
         Err(error) => error,
     };
@@ -209,7 +234,7 @@ async fn connect_inner(
             let transport = LegacySseTransport::connect(http, &target.url, headers, authorized)
                 .await
                 .map_err(|e| from_legacy(&e, target.auth))?;
-            ConnectorHandler::new(changed, Handshake::Initialize)
+            ConnectorHandler::new(changed)
                 .serve(transport)
                 .await
                 .map_err(|e| match classify_init(&e, target.auth) {
@@ -224,13 +249,8 @@ async fn serve_http<C: StreamableHttpClient>(
     client: C,
     config: StreamableHttpClientTransportConfig,
     handler: ConnectorHandler,
+    lifecycle: ClientLifecycleMode,
 ) -> Result<Session, Box<ClientInitializeError>> {
-    let lifecycle = match handler.handshake {
-        Handshake::Discover => ClientLifecycleMode::Discover {
-            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-        },
-        Handshake::Initialize => ClientLifecycleMode::Initialize,
-    };
     let transport = StreamableHttpClientTransport::with_client(client, config);
     let served = handler.serve_with_lifecycle(transport, lifecycle).await;
     served.map_err(Box::new)
@@ -712,7 +732,7 @@ mod tests {
         let target = target(&server.url, AuthKind::None, Credentials::default());
         assert_eq!(run(tool_names(&target)), Ok(vec!["search".to_string()]));
         assert_eq!(server.received("initialize"), 0);
-        // Every request says the app can ask the user with a form.
+        // Every request says the app can show the user forms and pages.
         let params = server.params_of("tools/list");
         let meta = &params[0]["_meta"];
         assert_eq!(
@@ -721,18 +741,19 @@ mod tests {
         );
         let capabilities = &meta["io.modelcontextprotocol/clientCapabilities"];
         assert!(capabilities["elicitation"]["form"].is_object());
-        assert!(capabilities["elicitation"].get("url").is_none());
+        assert!(capabilities["elicitation"]["url"].is_object());
         assert!(capabilities["extensions"].is_object());
     }
 
     #[test]
-    fn a_server_that_only_knows_initialize_is_not_told_about_forms() {
+    fn a_server_that_only_knows_initialize_is_told_the_same() {
         let server = MockServer::start(MockConfig::new(MockMode::Streamable));
         let target = target(&server.url, AuthKind::None, Credentials::default());
         assert!(run(tool_names(&target)).is_ok());
         assert_eq!(server.received("server/discover"), 1);
         assert_eq!(server.received("initialize"), 1);
-        assert!(server.client_capabilities().get("elicitation").is_none());
+        let elicitation = &server.client_capabilities()["elicitation"];
+        assert!(elicitation["form"].is_object() && elicitation["url"].is_object());
     }
 
     #[test]

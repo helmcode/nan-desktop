@@ -39,6 +39,7 @@ pub mod approvals;
 pub mod audit;
 pub mod diff;
 pub mod grants;
+pub mod question;
 pub use crate::skills::save_tool as save_skill;
 pub mod share_artifact;
 pub mod show_files;
@@ -57,7 +58,7 @@ use tauri::{AppHandle, Manager};
 use crate::permissions::PermissionsState;
 use crate::profile;
 pub(crate) use approvals::{AppApprover, Approver, approve_proposal};
-pub use approvals::{ApprovalBroker, ApprovalRequest, ConfirmAsk, ConfirmChoice, ShareAsk};
+pub use approvals::{ApprovalBroker, ApprovalRequest, ShareAsk};
 use audit::AuditEntry;
 use grants::{GrantScope, GrantsStore};
 
@@ -2886,16 +2887,16 @@ pub fn tools_approval_respond(
     audit_refused_answer(&app, state.approvals.respond(&approval_id, granted))
 }
 
-/// Answer a pending inline approval with one of the options it offers. An
-/// option the card did not offer is rejected (`not_offered`).
+/// Answer the question of a pending card. An answer the question cannot
+/// have is rejected (`not_offered`).
 #[tauri::command(async)]
-pub fn tools_approval_choose(
+pub fn tools_approval_answer(
     app: AppHandle,
     approval_id: String,
-    choice: String,
+    answer: question::QuestionAnswer,
 ) -> Result<(), Rejection> {
     let state = app.state::<ToolsState>();
-    audit_refused_answer(&app, state.approvals.choose(&approval_id, &choice))
+    audit_refused_answer(&app, state.approvals.answer_question(&approval_id, answer))
 }
 
 /// Record an answer the core refused, and pass it on.
