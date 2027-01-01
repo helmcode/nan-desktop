@@ -110,6 +110,16 @@ pub fn decide_keyed(
     )
 }
 
+/// Whether the level allows, once, the call a connector's server asks
+/// permission for while it runs, so the user is not asked. Pure.
+pub fn answers_server(level: PermissionLevel, risk: Risk) -> bool {
+    match level {
+        PermissionLevel::Ask => false,
+        PermissionLevel::Automatic => risk == Risk::ConnectorRead,
+        PermissionLevel::Full => risk != Risk::AlwaysAsk,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +170,22 @@ mod tests {
             "browser_payment" => Risk::for_browser(BrowserStep::Payment, false),
             "browser_local_site" => Risk::for_browser(BrowserStep::Site, true),
             _ => Risk::from_kind(kind),
+        }
+    }
+
+    #[test]
+    fn a_server_is_answered_for_reads_in_automatic_and_for_every_tool_in_full() {
+        let risks = [
+            Risk::ConnectorRead,
+            Risk::ConnectorWrite,
+            Risk::ConnectorDestructive,
+        ];
+        for (level, expected) in [
+            (Ask, [false, false, false]),
+            (Automatic, [true, false, false]),
+            (Full, [true, true, true]),
+        ] {
+            assert_eq!(risks.map(|risk| answers_server(level, risk)), expected);
         }
     }
 
