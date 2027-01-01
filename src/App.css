@@ -2095,10 +2095,6 @@ textarea:focus-visible, [contenteditable="true"]:focus-visible {
   transition: border-color 0.15s ease;
 }
 
-.composer-box:focus-within {
-  border-color: var(--text-2);
-}
-
 .composer-box.image-mode {
   border-style: dashed;
   border-color: rgba(129, 140, 248, 0.55);
