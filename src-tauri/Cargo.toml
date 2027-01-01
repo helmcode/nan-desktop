@@ -42,7 +42,7 @@ reqwest = { version = "0.13.5", features = ["json", "stream", "multipart"] }
 # MCP connectors (issue #99): the official Rust SDK, client side only, over
 # our own reqwest client (no extra TLS stack, no server code). `auth`: OAuth
 # discovery, registration, PKCE and token refresh for connectors.
-rmcp = { version = "=3.12.1", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.17.1", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
 # rmcp's `CredentialStore` is an `async_trait`; the connector vault store
 # implements it. Already in the tree transitively.
 async-trait = "0.1"
