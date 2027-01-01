@@ -329,7 +329,7 @@ describe("Allow in this chat", () => {
 });
 
 describe("a question from an MCP server", () => {
-  const confirm = { message: "Sure?", choices: [{ value: "Y", label: "Yes" }] };
+  const confirm = { kind: "form" as const, message: "Sure?", fields: [] };
   const asked = () =>
     approvalsReducer([], {
       type: "request",
@@ -344,10 +344,17 @@ describe("a question from an MCP server", () => {
 
   it("keeps the option picked whichever event closes the card first", () => {
     const sending = approvalsReducer(asked(), { type: "sending", id: "q" });
-    const chosen = { type: "chosen", id: "q", label: "Yes" } as const;
+    const chosen = { type: "answered", id: "q", label: "Yes" } as const;
     const resolved = { type: "resolved", id: "q", granted: true } as const;
     for (const order of [[chosen, resolved], [resolved, chosen]]) {
       expect(order.reduce(approvalsReducer, sending)[0]).toMatchObject({ status: "granted", chosen: "Yes" });
     }
+  });
+
+  it("remembers that the user said no", () => {
+    const sending = approvalsReducer(asked(), { type: "sending", id: "q" });
+    const [card] = approvalsReducer(sending, { type: "answered", id: "q", declined: true });
+    expect(card).toMatchObject({ status: "granted", declined: true });
+    expect(card).not.toHaveProperty("chosen");
   });
 });

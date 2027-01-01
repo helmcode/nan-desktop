@@ -14,6 +14,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AttachmentKind, BrowserBackend, GrantView, MemoryMode, MemorySettingsView } from "./types";
+import type { ServerQuestion } from "./permissions/serverQuestion";
 
 export function changeMemoryMode(profileId: string, mode: MemoryMode) {
   return invoke<MemorySettingsView & { changed: boolean }>("memory_set_mode", { profileId, mode });
@@ -74,17 +75,9 @@ export interface ApprovalRequest {
   /// knows the backend), so the card points at a Chrome tab.
   in_chrome?: boolean;
   /// `connector_confirm` only: the question an MCP server asks the user.
-  confirm?: ConfirmAsk;
+  confirm?: ServerQuestion;
   /// The card can offer "Allow in this chat".
   allow_in_chat?: boolean;
-}
-
-/// A question from an MCP server (`ConfirmAsk` in the core). The text and
-/// the options are the server's, never the app's.
-export interface ConfirmAsk {
-  /// Markdown.
-  message: string;
-  choices: { value: string; label: string }[];
 }
 
 /// The share a `share_artifact` card asks about (`ShareAsk` in the core).
@@ -235,11 +228,6 @@ export function sendChat(args: ChatSendArgs): Promise<void> {
 
 export function respondToApproval(approvalId: string, granted: boolean): Promise<void> {
   return invoke("tools_approval_respond", { approvalId, granted });
-}
-
-/// Answer a card that carries `confirm` with one of its options.
-export function chooseApproval(approvalId: string, choice: string): Promise<void> {
-  return invoke("tools_approval_choose", { approvalId, choice });
 }
 
 export function onApprovalRequest(handler: (req: ApprovalRequest) => void): Promise<UnlistenFn> {

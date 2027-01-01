@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ServerAnswer } from "./serverQuestion";
 import { resetTauri } from "../test/tauriMock";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../test/tauriMock")).coreModule());
 vi.mock("@tauri-apps/api/event", async () => (await import("../test/tauriMock")).eventModule());
 
 import type { ApprovalEvent } from "../chat/approvals";
-import { answerAllowInChat, answerApproval, answerChoice } from "./answerApproval";
+import { answerAllowInChat, answerApproval, answerServer } from "./answerApproval";
 
 beforeEach(() => resetTauri());
 
@@ -67,26 +68,34 @@ describe("answerAllowInChat", () => {
   });
 });
 
-describe("answerChoice", () => {
-  const choice = { value: "ONCE", label: "Allow once" };
-  async function choose(result: (args?: unknown) => unknown): Promise<ApprovalEvent[]> {
-    resetTauri({ tools_approval_choose: result });
+describe("answerServer", () => {
+  const accept = { action: "accept", content: { choice: "ONCE" } } as const;
+  async function send(
+    result: (args?: unknown) => unknown,
+    answer: ServerAnswer = accept,
+    label?: string,
+  ): Promise<ApprovalEvent[]> {
+    resetTauri({ tools_approval_answer: result });
     const events: ApprovalEvent[] = [];
-    await answerChoice("c-1", choice, (event) => events.push(event));
+    await answerServer("c-1", answer, label, (event) => events.push(event));
     return events;
   }
 
-  it("sends the value and keeps the label for the card", async () => {
+  it("sends the answer and keeps the label for the card", async () => {
     const sent = vi.fn();
-    expect(await choose(sent)).toEqual([
+    expect(await send(sent, accept, "Allow once")).toEqual([
       { type: "sending", id: "c-1" },
-      { type: "chosen", id: "c-1", label: "Allow once" },
+      { type: "answered", id: "c-1", label: "Allow once" },
     ]);
-    expect(sent.mock.calls[0]?.[0]).toEqual({ approvalId: "c-1", choice: "ONCE" });
+    expect(sent.mock.calls[0]?.[0]).toEqual({ approvalId: "c-1", answer: accept });
+  });
+
+  it("tells a no apart from an answer", async () => {
+    expect((await send(vi.fn(), { action: "decline" }))[1]).toEqual({ type: "answered", id: "c-1", declined: true });
   });
 
   it("closes an expired question and lets any other failure be retried", async () => {
-    expect((await choose(reject("unknown_approval")))[1]).toEqual({ type: "gone", id: "c-1" });
-    expect((await choose(reject("io")))[1]).toEqual({ type: "failed", id: "c-1" });
+    expect((await send(reject("unknown_approval")))[1]).toEqual({ type: "gone", id: "c-1" });
+    expect((await send(reject("io")))[1]).toEqual({ type: "failed", id: "c-1" });
   });
 });

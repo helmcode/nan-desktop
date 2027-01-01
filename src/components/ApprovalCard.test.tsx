@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nProvider } from "../i18n";
+import type { ServerField, ServerQuestion } from "../permissions/serverQuestion";
 import type { ApprovalCardState } from "../chat/approvals";
 import { ApprovalCard } from "./ApprovalCard";
 import { readFileSync } from "node:fs";
@@ -22,10 +23,10 @@ const base: ApprovalCardState = {
   failed: false,
 };
 
-function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn(), onChoose = vi.fn()) {
+function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn(), onAnswer = vi.fn()) {
   render(
     <I18nProvider initial="en">
-      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} onChoose={onChoose} />
+      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} onAnswer={onAnswer} />
     </I18nProvider>,
   );
   return onRespond;
@@ -439,43 +440,121 @@ describe("scope and duration before approving", () => {
 });
 
 describe("ApprovalCard: a question from an MCP server", () => {
-  const confirm = {
-    message: "Read a message from **someone@example.com**?",
-    choices: [
+  const pick: ServerField = {
+    name: "choice",
+    title: null,
+    description: null,
+    required: true,
+    input: "one",
+    default: null,
+    options: [
       { value: "ONCE", label: "Allow once" },
       { value: "DENY", label: "Deny once" },
     ],
   };
-  const question = { action: "connector_confirm", target: "Mail: get_thread", confirm };
+  const ask = (confirm: ServerQuestion) => ({ action: "connector_confirm", target: "Mail: get_thread", confirm });
+  const form = (fields: ServerField[], message = "Read a message from **someone@example.com**?") =>
+    ask({ kind: "form", message, fields });
+  const names = () => within(permissionCard()).getAllByRole("button").map((button) => button.textContent);
 
   it("shows the server's text and exactly its options, without the app's Allow", () => {
-    renderCard(question);
+    renderCard(form([pick]));
     const message = within(permissionCard()).getByRole("region", { name: "Message from the server" });
     expect(within(message).getByText("someone@example.com").closest("strong")).toBeTruthy();
-    const names = within(permissionCard()).getAllByRole("button").map((button) => button.textContent);
-    expect(names).toEqual(["Cancel the call", "Allow once", "Deny once"]);
+    expect(names()).toEqual(["Cancel the call", "Allow once", "Deny once"]);
   });
 
   it("sends the option picked, or cancels the call", () => {
     const onRespond = vi.fn();
-    const onChoose = vi.fn();
-    renderCard(question, onRespond, vi.fn(), onChoose);
+    const onAnswer = vi.fn();
+    renderCard(form([pick]), onRespond, vi.fn(), onAnswer);
     fireEvent.click(screen.getByRole("button", { name: "Deny once" }));
-    expect(onChoose.mock.calls).toEqual([["act-1", confirm.choices[1]]]);
+    expect(onAnswer.mock.calls).toEqual([
+      ["act-1", { action: "accept", content: { choice: "DENY" } }, "Deny once"],
+    ]);
     expect(onRespond).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel the call" }));
     expect(onRespond.mock.calls).toEqual([["act-1", false]]);
   });
 
+  it("sends a form only once it is right", () => {
+    const onAnswer = vi.fn();
+    const plain = { title: null, description: null, required: false };
+    renderCard(
+      form([
+        { ...plain, name: "mail", title: "Your email", required: true, input: "text", format: "email", min: null, max: null, default: null },
+        { ...plain, name: "nights", input: "number", integer: true, min: 1, max: 9, default: 2 },
+        { ...plain, name: "pets", input: "toggle", default: null },
+        { ...plain, name: "extras", input: "many", options: pick.options, min: null, max: null, default: [] },
+        { ...pick, name: "room", required: false },
+      ]),
+      vi.fn(),
+      vi.fn(),
+      onAnswer,
+    );
+    expect(names()).toEqual(["Cancel the call", "Decline", "Send"]);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe("Fill in this field.");
+
+    fireEvent.change(screen.getByLabelText("Your email"), { target: { value: "ana@example.com" } });
+    fireEvent.click(screen.getByLabelText("pets"));
+    fireEvent.click(screen.getByLabelText("Deny once"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const content = { mail: "ana@example.com", nights: 2, pets: true, extras: ["DENY"] };
+    expect(onAnswer.mock.calls[0]?.slice(0, 2)).toEqual(["act-1", { action: "accept", content }]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(onAnswer.mock.calls[1]?.slice(0, 2)).toEqual(["act-1", { action: "decline" }]);
+  });
+
+  it("asks only for a yes when the form has no fields", () => {
+    const onAnswer = vi.fn();
+    renderCard(form([]), vi.fn(), vi.fn(), onAnswer);
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(onAnswer.mock.calls[0]?.[1]).toEqual({ action: "accept", content: {} });
+  });
+
+  it("makes no link of what the server writes, and shows where it points", () => {
+    renderCard(form([], "See [your bank](https://evil.example/x)"));
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByRole("region", { name: "Message from the server" }).textContent).toContain("https://evil.example/x");
+  });
+
+  it("shows the whole address of a page, its site and a warning when it can imitate another", () => {
+    const onAnswer = vi.fn();
+    const url = "https://xn--pple-43d.com/login?next=1";
+    const page = { kind: "link", message: "Sign in", url, host: "xn--pple-43d.com" } as const;
+    renderCard(ask({ ...page, encoded_host: true }), vi.fn(), vi.fn(), onAnswer);
+    const site = screen.getByText("xn--pple-43d.com");
+    expect(site.tagName).toBe("STRONG");
+    expect(site.parentElement?.textContent).toBe(url);
+    expect(screen.getByRole("note").textContent).toContain("can imitate another site");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(names()).toEqual(["Cancel the call", "Decline", "Open in the browser"]);
+    fireEvent.click(screen.getByRole("button", { name: "Open in the browser" }));
+    expect(onAnswer.mock.calls[0]?.[1]).toEqual({ action: "accept", content: {} });
+    cleanup();
+    renderCard(ask({ ...page, encoded_host: false }));
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("waits for the user to finish on the page", () => {
+    renderCard(ask({ kind: "opened", url: "https://example.com/a", host: "example.com" }));
+    expect(names()).toEqual(["Cancel the call", "I'm done"]);
+    expect(permissionCard().textContent).toContain("https://example.com/a");
+  });
+
   it("names the answer once resolved and never calls it allowed", () => {
-    renderCard({ ...question, status: "granted", chosen: "Deny once" });
-    expect(screen.getByRole("status").textContent).toContain("You answered “Deny once”");
-    cleanup();
-    renderCard({ ...question, status: "granted" });
-    expect(screen.getByRole("status").textContent).toContain("Answered");
+    const line = (card: Partial<ApprovalCardState>): string | null => {
+      cleanup();
+      renderCard({ ...form([pick]), ...card });
+      return screen.getByRole("status").textContent;
+    };
+    expect(line({ status: "granted", chosen: "Deny once" })).toContain("You answered “Deny once”");
+    expect(line({ status: "granted" })).toContain("Answered");
     expect(screen.queryByText(/Allowed/)).toBeNull();
-    cleanup();
-    renderCard({ ...question, status: "denied" });
-    expect(screen.getByRole("status").textContent).toContain("Canceled");
+    expect(line({ status: "granted", declined: true })).toContain("You said no");
+    expect(line({ status: "denied" })).toContain("Canceled");
   });
 });
