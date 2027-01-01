@@ -550,12 +550,24 @@ form to fill in or a page to open in the browser.
   and lists of one or several. A page must be `https` (or `http` on this
   computer) and carry no user or password. What the card cannot show whole
   fails as `unsupported` and nobody is asked. `pattern` is left to the server.
+- **Language** (`connectors/language.rs`). Every request to a server carries
+  the app's language in `Accept-Language`, unless the connector has that
+  header of its own. A change applies to the next request. What the server
+  writes is shown as it comes: the app translates none of it.
 - **The card** (`connector_confirm`, `ServerQuestion.tsx`). A single short
   list shows as buttons; any other form shows its fields. Nothing the server
   writes is a link. A page shows its whole address, and a warning when its
   name is an internationalized one. It opens only when the user says so, and
-  the core opens the address it kept, not one from the window. No permission
-  level, chat permission or model answers a question.
+  the core opens the address it kept, not one from the window.
+- **Who answers** (`permissions::answers_server`, `Question::allow_once`).
+  When the server only asks whether to allow the call, the permission level
+  can answer: "Full access" for every tool, "Automatic" for read-only ones,
+  "Ask" never. The answer is always the option that allows it once, never a
+  lasting one, and the audit log records it. The standard does not mark these
+  questions, so one counts only if it is a single list whose values include
+  one "allow once" (`ALLOW_ONCE`, `approve-once`…) and a refusal. Any other
+  form, every page and every question in doubt go to the user. "Allow in this
+  chat" and the model never answer.
 - **The answer** (`tools_approval_answer`, `tools/question.rs`). The core
   takes only values that fit the question. "Decline" tells the server no.
   "Cancel the call" sends nothing with the current protocol and `cancel` with

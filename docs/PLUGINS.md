@@ -430,8 +430,9 @@ from `ReplyPlugins`. They do not receive connector tools, as today.
 - "Allow in this chat" keeps its resource, `<connector_id>@<host>/<tool>`.
   Changing the server's host or reinstalling the plugin asks again.
 - A connector result still marks the conversation in `BrowsingGuard`.
-- A server can ask the user something during a call. Only the user answers: no
-  permission level and no "Allow in this chat" does it for them. See
+- A server can ask the user something during a call. When it only asks whether
+  to allow the call, "Full access" allows it once, and so does "Automatic" for
+  a read-only tool. Everything else is for the user to answer. See
   "Questions from a connector's server" in [ARCHITECTURE.md](ARCHITECTURE.md).
 - A skill's scripts run only through `run_command`, under its own rules.
 - Permission cards name the plugin when it differs from the connector: «Linear
