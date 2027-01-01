@@ -105,7 +105,7 @@ import { Markdown } from "./Markdown";
 import { targetKey, type PreviewTarget } from "./preview/kind";
 import { Settings } from "./Settings";
 import { LevelChip } from "./permissions/LevelChip";
-import { answerAllowInChat, answerApproval } from "./permissions/answerApproval";
+import { answerAllowInChat, answerApproval, answerChoice } from "./permissions/answerApproval";
 import { usePermissionLevel } from "./permissions/usePermissionLevel";
 import type {
   ChatMessageRow,
@@ -838,16 +838,18 @@ function ApprovalCards({
   cards,
   onRespond,
   onAllowInChat,
+  onChoose,
 }: {
   cards: ApprovalCardState[] | undefined;
   onRespond: (id: string, granted: boolean) => void;
   onAllowInChat: (id: string) => void;
+  onChoose: (id: string, choice: { value: string; label: string }) => void;
 }) {
   if (!cards || cards.length === 0) return null;
   return (
     <>
       {cards.map((card) => (
-        <ApprovalCard key={card.id} card={card} onRespond={onRespond} onAllowInChat={onAllowInChat} />
+        <ApprovalCard key={card.id} card={card} onRespond={onRespond} onAllowInChat={onAllowInChat} onChoose={onChoose} />
       ))}
     </>
   );
@@ -1936,6 +1938,10 @@ function ChatShell({
 
   const allowApprovalInChat = useCallback((id: string): void => {
     void answerAllowInChat(id, dispatchApproval);
+  }, []);
+
+  const chooseApprovalOption = useCallback((id: string, choice: { value: string; label: string }): void => {
+    void answerChoice(id, choice, dispatchApproval);
   }, []);
 
   // Image event transport: the core persists the row before `done`.
@@ -3883,6 +3889,7 @@ function ChatShell({
                   cards={placed.after.get(0)}
                   onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
+                  onChoose={chooseApprovalOption}
                 />
                 {messages.length > 0 && chatCardsFor(0)}
                 {messages.map((m, index) => (
@@ -3901,6 +3908,7 @@ function ChatShell({
                       cards={placed.after.get(index + 1)}
                       onRespond={respondApproval}
                       onAllowInChat={allowApprovalInChat}
+                      onChoose={chooseApprovalOption}
                     />
                     {index + 1 < messages.length && chatCardsFor(index + 1)}
                   </Fragment>
@@ -3914,6 +3922,7 @@ function ChatShell({
                   cards={placed.tail}
                   onRespond={respondApproval}
                   onAllowInChat={allowApprovalInChat}
+                  onChoose={chooseApprovalOption}
                 />
                 {chatCardsFor(messages.length)}
                 {messageEdit.orphan && <EditBox draft={messageEdit.orphan} edit={messageEdit} />}

@@ -327,3 +327,27 @@ describe("Allow in this chat", () => {
     expect(state[0]?.allowedInChat).toBe(true);
   });
 });
+
+describe("a question from an MCP server", () => {
+  const confirm = { message: "Sure?", choices: [{ value: "Y", label: "Yes" }] };
+  const asked = () =>
+    approvalsReducer([], {
+      type: "request",
+      request: { ...req("q"), action: "connector_confirm", confirm },
+      anchorIndex: 1,
+    });
+
+  it("reaches the card, and only that card", () => {
+    expect(asked()[0]?.confirm).toEqual(confirm);
+    expect(cardFromRequest(req("x"), 1)).not.toHaveProperty("confirm");
+  });
+
+  it("keeps the option picked whichever event closes the card first", () => {
+    const sending = approvalsReducer(asked(), { type: "sending", id: "q" });
+    const chosen = { type: "chosen", id: "q", label: "Yes" } as const;
+    const resolved = { type: "resolved", id: "q", granted: true } as const;
+    for (const order of [[chosen, resolved], [resolved, chosen]]) {
+      expect(order.reduce(approvalsReducer, sending)[0]).toMatchObject({ status: "granted", chosen: "Yes" });
+    }
+  });
+});

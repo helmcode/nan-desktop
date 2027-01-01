@@ -5,10 +5,11 @@
 
 import { useId, type ReactNode } from "react";
 import type { ApprovalCardState } from "../chat/approvals";
-import type { ShareAsk } from "../core";
+import type { ConfirmAsk, ShareAsk } from "../core";
 import { isOpen } from "../chat/approvals";
 import { useT } from "../i18n";
 import { isConnectorAction } from "../connectors/types";
+import { Markdown } from "../Markdown";
 import "./ApprovalShare.css";
 import {
   IconCheck,
@@ -39,6 +40,7 @@ function actionIcon(action: string): ReactNode {
       return <IconShare size={16} />;
     case "connector_tool":
     case "connector_destructive":
+    case "connector_confirm":
       return <IconPlug size={16} />;
     case "write_website":
     case "browser_site":
@@ -98,15 +100,28 @@ function ShareDetails({ share }: { share: ShareAsk }) {
   );
 }
 
+/// The server's question, as it wrote it: the app names who asks above it.
+function ConfirmQuestion({ confirm }: { confirm: ConfirmAsk }) {
+  const t = useT();
+  return (
+    <div className="approval-confirm-message" role="region" aria-label={t.approval.serverMessage} tabIndex={0}>
+      <Markdown text={confirm.message} />
+    </div>
+  );
+}
+
 export function ApprovalCard({
   card,
   onRespond,
   onAllowInChat,
+  onChoose,
 }: {
   card: ApprovalCardState;
   onRespond: (id: string, granted: boolean) => void;
   /// "Allow in this chat"; the button shows only when the card offers it.
   onAllowInChat: (id: string) => void;
+  /// One of the options of a server's question (`card.confirm`).
+  onChoose: (id: string, choice: ConfirmAsk["choices"][number]) => void;
 }) {
   const t = useT();
   const durationId = useId();
@@ -136,11 +151,15 @@ export function ApprovalCard({
 
   if (!isOpen(card)) {
     const granted = card.status === "granted";
+    const outcome = !granted
+      ? card.confirm ? t.approval.notAnswered : t.approval.denied
+      : card.confirm ? (card.chosen ? t.approval.answered(card.chosen) : t.approval.answeredPlain)
+      : card.allowedInChat ? t.approval.allowedInChat : t.approval.allowed;
     return (
       <div className={`approval-line${granted ? " granted" : " denied"}`} role="status">
         {granted ? <IconCheck size={14} /> : <IconX size={14} />}
         <span className="approval-line-text">
-          {granted ? (card.allowedInChat ? t.approval.allowedInChat : t.approval.allowed) : t.approval.denied}: {summary}
+          {outcome}: {summary}
         </span>
         <code className="approval-line-target" title={card.target}>
           {card.target}
@@ -187,6 +206,7 @@ export function ApprovalCard({
           <span className="approval-detail approval-action-summary">{t.approval.actionSummary(card.actionSummary)}</span>
         )}
         {detail && <span className="approval-detail">{detail}</span>}
+        {card.confirm && <ConfirmQuestion confirm={card.confirm} />}
         {card.share && <ShareDetails share={card.share} />}
         {card.afterBrowsing && <span className="approval-detail">{t.approval.afterBrowsing}</span>}
         {card.permanent && <span className="approval-permanent">{t.approval.permanent}</span>}
@@ -196,9 +216,11 @@ export function ApprovalCard({
             <pre>{card.diffPreview}</pre>
           </details>
         )}
-        <span className="approval-duration" id={durationId}>
-          {site ? t.approval.siteDuration : t.approval.once}
-        </span>
+        {!card.confirm && (
+          <span className="approval-duration" id={durationId}>
+            {site ? t.approval.siteDuration : t.approval.once}
+          </span>
+        )}
         {card.allowInChat && <span className="approval-duration" id={chatScopeId}>{scope}</span>}
         {card.failed && (
           <span className="approval-error" role="alert">
@@ -211,6 +233,22 @@ export function ApprovalCard({
           <span className="approval-sending" role="status">
             {t.approval.sending}
           </span>
+        ) : card.confirm ? (
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
+              {t.approval.cancelCall}
+            </button>
+            {card.confirm.choices.map((choice) => (
+              <button
+                key={choice.value}
+                type="button"
+                className="btn btn-secondary btn-sm approval-choice"
+                onClick={() => onChoose(card.id, choice)}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </>
         ) : (
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
