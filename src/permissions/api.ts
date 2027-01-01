@@ -2,6 +2,7 @@
 // setting for the whole app: Ask, Automatic (the default) or Full access.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { ServerAnswer } from "./serverQuestion";
 
 export const PERMISSION_LEVELS = ["ask", "automatic", "full"] as const;
 
@@ -32,4 +33,9 @@ export async function setPermissionLevel(level: PermissionLevel): Promise<Permis
 /// core's typed `{ kind, message }`.
 export function allowInChat(approvalId: string): Promise<void> {
   return invoke<void>("permissions_allow_in_chat", { approvalId });
+}
+
+/// Answer a card that carries `confirm`.
+export function answerQuestion(approvalId: string, answer: ServerAnswer): Promise<void> {
+  return invoke("tools_approval_answer", { approvalId, answer });
 }

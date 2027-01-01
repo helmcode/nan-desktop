@@ -139,7 +139,7 @@
 }
 
 /* A question from an MCP server: its text, apart from the app's own. */
-.approval-confirm-message {
+.server-question-message {
   max-height: 16rem;
   overflow: auto;
   padding: 8px 12px;
@@ -151,4 +151,71 @@
   max-width: 100%;
   white-space: normal;
   text-align: left;
+}
+
+/* The card's own column, so the actions sit under the fields. */
+.server-question,
+.server-question-fields,
+.server-question-field,
+.server-question-options {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.server-question {
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.server-question-fields {
+  gap: 12px;
+}
+
+.server-question-field {
+  gap: 4px;
+}
+
+.server-question-field > label,
+.server-question-field > legend,
+.server-question-title {
+  padding: 0;
+  font-size: .88rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.server-question-field .text-input {
+  width: 100%;
+}
+
+.server-question-options {
+  gap: 4px;
+  max-height: 14rem;
+  overflow: auto;
+}
+
+.server-question-field .server-question-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: .88rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.server-question-address {
+  max-height: 10rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.server-question-warning {
+  font-size: .85rem;
+  color: var(--warn);
 }

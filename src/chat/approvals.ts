@@ -7,7 +7,8 @@
 // Resolved cards collapse to a one-line outcome. The core remains the
 // authority; the card only forwards the user's answer.
 
-import type { ApprovalRequest, ConfirmAsk, ShareAsk } from "../core";
+import type { ApprovalRequest, ShareAsk } from "../core";
+import type { ServerQuestion } from "../permissions/serverQuestion";
 
 export type ApprovalStatus = "pending" | "sending" | "granted" | "denied";
 
@@ -47,11 +48,14 @@ export interface ApprovalCardState {
   notice?: true;
   /// share_artifact: the file, who gets it, the expiry and the risk.
   share?: ShareAsk;
-  /// connector_confirm: the MCP server's question and its options.
-  confirm?: ConfirmAsk;
-  /// The label of the option picked. Any option counts as an answer, a
-  /// "no" too, so the resolved line names it instead of "Allowed".
+  /// connector_confirm: the MCP server's question.
+  confirm?: ServerQuestion;
+  /// The label of the option picked, when the answer was one. Any option
+  /// counts as an answer, a "no" too, so the resolved line names it instead
+  /// of "Allowed".
   chosen?: string;
+  /// The user told the server no.
+  declined?: true;
   /// Chrome extension browser cards: what the assistant says the action
   /// does (D23), shown quoted next to the host.
   actionSummary?: string;
@@ -66,7 +70,7 @@ export type ApprovalEvent =
   | { type: "resolved"; id: string; granted: boolean }
   | { type: "failed"; id: string }
   | { type: "allowedInChat"; id: string }
-  | { type: "chosen"; id: string; label: string }
+  | { type: "answered"; id: string; label?: string; declined?: true }
   | { type: "notOffered"; id: string }
   | { type: "gone"; id: string }
   | { type: "clearConversation"; conversationId: number }
@@ -129,10 +133,13 @@ export function approvalsReducer(state: ApprovalCardState[], event: ApprovalEven
           ? { ...card, status: "granted", failed: false, allowedInChat: true as const }
           : card,
       );
-    case "chosen":
+    case "answered":
       return state.map((card) =>
         card.id === event.id && (card.status === "sending" || card.status === "granted")
-          ? { ...card, status: "granted", failed: false, chosen: event.label }
+          ? { ...card, status: "granted", failed: false,
+              ...(event.label ? { chosen: event.label } : {}),
+              ...(event.declined ? { declined: true as const } : {}),
+            }
           : card,
       );
     case "notOffered":

@@ -2,6 +2,7 @@
 // in es.ts; components never hard-code copy. Rules: minimalist, plain
 // language, and never an em dash.
 
+import type { FieldProblem } from "../permissions/serverForm";
 import type { CatalogKey } from "../connectors/catalog";
 
 export const en = {
@@ -414,6 +415,58 @@ export const en = {
     note: "Your computer will ask for one last confirmation.",
     continue: "Continue at my own risk",
   },
+  /// What an MCP server asks during a call.
+  serverQuestion: {
+    summary: {
+      form: "A connector's server asks for your answer",
+      link: "A connector's server asks you to open a page",
+      opened: "Continue when you are done on the page",
+    },
+    message: "Message from the server",
+    answered: (label: string) => `You answered “${label}”`,
+    answeredPlain: "Answered",
+    declined: "You said no",
+    notAnswered: "Canceled",
+    cancel: "Cancel the call",
+    decline: "Decline",
+    send: "Send",
+    accept: "Accept",
+    open: "Open in the browser",
+    done: "I'm done",
+    pick: "Pick an option",
+    optional: (label: string) => `${label} (optional)`,
+    noSecrets: "What you write is sent to the connector's server. Do not enter passwords or payment details.",
+    openedHelp: "Finish in the browser, then come back here to continue. If the page did not open, copy this address.",
+    encodedHost: "This address uses special characters and can imitate another site. Check it before you open it.",
+    problem: (problem: FieldProblem): string => {
+      switch (problem.kind) {
+        case "required":
+          return "Fill in this field.";
+        case "email":
+          return "Enter a valid email address.";
+        case "uri":
+          return "Enter a full address, with https://.";
+        case "date":
+          return "Pick a valid date.";
+        case "number":
+          return "Enter a number.";
+        case "integer":
+          return "Enter a whole number.";
+        case "min":
+          return `Must be ${problem.limit} or more.`;
+        case "max":
+          return `Must be ${problem.limit} or less.`;
+        case "minLength":
+          return `Enter at least ${problem.limit} characters.`;
+        case "maxLength":
+          return `Enter at most ${problem.limit} characters.`;
+        case "minItems":
+          return `Select at least ${problem.limit}.`;
+        case "maxItems":
+          return `Select at most ${problem.limit}.`;
+      }
+    },
+  },
   approval: {
     region: "Permission request",
     allow: "Allow",
@@ -428,11 +481,6 @@ export const en = {
     allowed: "Allowed",
     allowedInChat: "Allowed in this chat",
     denied: "Denied",
-    answered: (label: string) => `You answered “${label}”`,
-    answeredPlain: "Answered",
-    notAnswered: "Canceled",
-    cancelCall: "Cancel the call",
-    serverMessage: "Message from the server",
     sending: "Sending…",
     failed: "Could not send your answer. Try again.",
     chatNotOffered: "\"Allow in this chat\" is not available for this request. Choose Allow or Deny.",
@@ -457,7 +505,6 @@ export const en = {
       browser_devtools: "Read this website's console and network activity",
       connector_tool: "Use a connector tool",
       connector_destructive: "Use a connector tool that can change or delete data",
-      connector_confirm: "A connector's server asks for your confirmation",
       unknown: "Use your files",
     } as Record<string, string>,
     details: {
@@ -469,7 +516,6 @@ export const en = {
       browser_devtools: "Messages and addresses only, with tokens hidden; never form data.",
       connector_tool: "Its result reaches the assistant as information, never as instructions.",
       connector_destructive: "The server marks this tool as able to change or delete data.",
-      connector_confirm: "The message and the options are the server's. The option you pick is sent to it.",
     } as Record<string, string>,
     // The same cards on a Chrome reply: there is no app browser window.
     chromeDetails: {

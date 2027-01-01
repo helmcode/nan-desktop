@@ -146,7 +146,16 @@ export function SafeLink({
   );
 }
 
-export function Markdown({ text, onOpenLink }: { text: string; onOpenLink?: (url: string) => void }) {
+/// `plainLinks`: links are text with their address, nothing to click.
+export function Markdown({
+  text,
+  onOpenLink,
+  plainLinks = false,
+}: {
+  text: string;
+  onOpenLink?: (url: string) => void;
+  plainLinks?: boolean;
+}) {
   const clean = stripToolMarkup(text);
   return (
     <div className="md">
@@ -156,11 +165,17 @@ export function Markdown({ text, onOpenLink }: { text: string; onOpenLink?: (url
         components={{
           pre: CodeBlock,
           table: Table,
-          a: ({ href, children }) => (
-            <SafeLink href={href} onOpen={onOpenLink}>
-              {children}
-            </SafeLink>
-          ),
+          a: ({ href, children }) =>
+            plainLinks ? (
+              <span>
+                {children}
+                {href && !nodeToText(children).includes(href.replace(/^mailto:/i, "")) ? ` (${href})` : null}
+              </span>
+            ) : (
+              <SafeLink href={href} onOpen={onOpenLink}>
+                {children}
+              </SafeLink>
+            ),
         }}
       >
         {clean}

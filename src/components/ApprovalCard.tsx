@@ -5,11 +5,12 @@
 
 import { useId, type ReactNode } from "react";
 import type { ApprovalCardState } from "../chat/approvals";
-import type { ConfirmAsk, ShareAsk } from "../core";
+import type { ShareAsk } from "../core";
+import type { ServerAnswer } from "../permissions/serverQuestion";
 import { isOpen } from "../chat/approvals";
 import { useT } from "../i18n";
 import { isConnectorAction } from "../connectors/types";
-import { Markdown } from "../Markdown";
+import { ServerQuestion } from "./ServerQuestion";
 import "./ApprovalShare.css";
 import {
   IconCheck,
@@ -100,34 +101,27 @@ function ShareDetails({ share }: { share: ShareAsk }) {
   );
 }
 
-/// The server's question, as it wrote it: the app names who asks above it.
-function ConfirmQuestion({ confirm }: { confirm: ConfirmAsk }) {
-  const t = useT();
-  return (
-    <div className="approval-confirm-message" role="region" aria-label={t.approval.serverMessage} tabIndex={0}>
-      <Markdown text={confirm.message} />
-    </div>
-  );
-}
-
 export function ApprovalCard({
   card,
   onRespond,
   onAllowInChat,
-  onChoose,
+  onAnswer,
 }: {
   card: ApprovalCardState;
   onRespond: (id: string, granted: boolean) => void;
   /// "Allow in this chat"; the button shows only when the card offers it.
   onAllowInChat: (id: string) => void;
-  /// One of the options of a server's question (`card.confirm`).
-  onChoose: (id: string, choice: ConfirmAsk["choices"][number]) => void;
+  /// The answer to a server's question (`card.confirm`); `label` is the
+  /// option picked, when the answer was one.
+  onAnswer: (id: string, answer: ServerAnswer, label?: string) => void;
 }) {
   const t = useT();
   const durationId = useId();
   const chatScopeId = useId();
   const summary = card.share
     ? t.shareTool.ask
+    : card.confirm
+    ? t.serverQuestion.summary[card.confirm.kind]
     : (t.approval.actions[card.action] ?? t.approval.actions.unknown);
   const danger =
     card.action === "delete_path" ||
@@ -135,7 +129,7 @@ export function ApprovalCard({
     card.action === "browser_payment" ||
     card.action === "browser_irreversible" ||
     card.action === "connector_destructive";
-  const detail = (card.inChrome ? t.approval.chromeDetails[card.action] : undefined) ?? t.approval.details[card.action];
+  const detail = card.confirm ? undefined : (card.inChrome ? t.approval.chromeDetails[card.action] : undefined) ?? t.approval.details[card.action];
 
   if (card.notice) {
     return (
@@ -150,10 +144,11 @@ export function ApprovalCard({
   }
 
   if (!isOpen(card)) {
-    const granted = card.status === "granted";
-    const outcome = !granted
-      ? card.confirm ? t.approval.notAnswered : t.approval.denied
-      : card.confirm ? (card.chosen ? t.approval.answered(card.chosen) : t.approval.answeredPlain)
+    const granted = card.status === "granted" && !card.declined;
+    const outcome = card.status !== "granted"
+      ? card.confirm ? t.serverQuestion.notAnswered : t.approval.denied
+      : card.confirm ? (card.declined ? t.serverQuestion.declined
+        : card.chosen ? t.serverQuestion.answered(card.chosen) : t.serverQuestion.answeredPlain)
       : card.allowedInChat ? t.approval.allowedInChat : t.approval.allowed;
     return (
       <div className={`approval-line${granted ? " granted" : " denied"}`} role="status">
@@ -206,7 +201,14 @@ export function ApprovalCard({
           <span className="approval-detail approval-action-summary">{t.approval.actionSummary(card.actionSummary)}</span>
         )}
         {detail && <span className="approval-detail">{detail}</span>}
-        {card.confirm && <ConfirmQuestion confirm={card.confirm} />}
+        {card.confirm && (
+          <ServerQuestion
+            question={card.confirm}
+            sending={sending}
+            onAnswer={(answer, label) => onAnswer(card.id, answer, label)}
+            onCancel={() => onRespond(card.id, false)}
+          />
+        )}
         {card.share && <ShareDetails share={card.share} />}
         {card.afterBrowsing && <span className="approval-detail">{t.approval.afterBrowsing}</span>}
         {card.permanent && <span className="approval-permanent">{t.approval.permanent}</span>}
@@ -228,27 +230,11 @@ export function ApprovalCard({
           </span>
         )}
       </div>
-      <div className="approval-actions">
+      {!card.confirm && <div className="approval-actions">
         {sending ? (
           <span className="approval-sending" role="status">
             {t.approval.sending}
           </span>
-        ) : card.confirm ? (
-          <>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
-              {t.approval.cancelCall}
-            </button>
-            {card.confirm.choices.map((choice) => (
-              <button
-                key={choice.value}
-                type="button"
-                className="btn btn-secondary btn-sm approval-choice"
-                onClick={() => onChoose(card.id, choice)}
-              >
-                {choice.label}
-              </button>
-            ))}
-          </>
         ) : (
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRespond(card.id, false)}>
@@ -269,7 +255,7 @@ export function ApprovalCard({
             </button>
           </>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

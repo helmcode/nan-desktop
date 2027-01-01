@@ -1,6 +1,7 @@
 // Spanish strings. Must mirror en.ts key by key (the type enforces it and
 // i18n.test.ts checks completeness). Never an em dash.
 
+import type { FieldProblem } from "../permissions/serverForm";
 import type { Strings } from "./en";
 
 export const es: Strings = {
@@ -414,6 +415,58 @@ export const es: Strings = {
     note: "Tu equipo te pedirá una última confirmación.",
     continue: "Continuar bajo mi responsabilidad",
   },
+  /// Lo que un servidor MCP pregunta durante una llamada.
+  serverQuestion: {
+    summary: {
+      form: "El servidor de un conector te pide una respuesta",
+      link: "El servidor de un conector te pide abrir una página",
+      opened: "Continúa cuando hayas terminado en la página",
+    },
+    message: "Mensaje del servidor",
+    answered: (label: string) => `Has respondido «${label}»`,
+    answeredPlain: "Respondido",
+    declined: "Has dicho que no",
+    notAnswered: "Cancelado",
+    cancel: "Cancelar la llamada",
+    decline: "Rechazar",
+    send: "Enviar",
+    accept: "Aceptar",
+    open: "Abrir en el navegador",
+    done: "Ya he terminado",
+    pick: "Elige una opción",
+    optional: (label: string) => `${label} (opcional)`,
+    noSecrets: "Lo que escribas se envía al servidor del conector. No pongas contraseñas ni datos de pago.",
+    openedHelp: "Termina en el navegador y vuelve aquí para continuar. Si la página no se ha abierto, copia esta dirección.",
+    encodedHost: "Esta dirección usa caracteres especiales y puede imitar a otra web. Compruébala antes de abrirla.",
+    problem: (problem: FieldProblem): string => {
+      switch (problem.kind) {
+        case "required":
+          return "Rellena este campo.";
+        case "email":
+          return "Escribe un correo válido.";
+        case "uri":
+          return "Escribe una dirección completa, con https://.";
+        case "date":
+          return "Elige una fecha válida.";
+        case "number":
+          return "Escribe un número.";
+        case "integer":
+          return "Escribe un número entero.";
+        case "min":
+          return `Debe ser ${problem.limit} o más.`;
+        case "max":
+          return `Debe ser ${problem.limit} o menos.`;
+        case "minLength":
+          return `Escribe al menos ${problem.limit} caracteres.`;
+        case "maxLength":
+          return `Escribe como mucho ${problem.limit} caracteres.`;
+        case "minItems":
+          return `Marca al menos ${problem.limit}.`;
+        case "maxItems":
+          return `Marca como mucho ${problem.limit}.`;
+      }
+    },
+  },
   approval: {
     region: "Petición de permiso",
     allow: "Permitir",
@@ -428,11 +481,6 @@ export const es: Strings = {
     allowed: "Permitido",
     allowedInChat: "Permitido en este chat",
     denied: "Denegado",
-    answered: (label: string) => `Has respondido «${label}»`,
-    answeredPlain: "Respondido",
-    notAnswered: "Cancelado",
-    cancelCall: "Cancelar la llamada",
-    serverMessage: "Mensaje del servidor",
     sending: "Enviando…",
     failed: "No se ha podido enviar tu respuesta. Vuelve a intentarlo.",
     chatNotOffered: "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
@@ -456,7 +504,6 @@ export const es: Strings = {
       browser_devtools: "Leer la consola y la actividad de red de esta web",
       connector_tool: "Usar una herramienta de un conector",
       connector_destructive: "Usar una herramienta de un conector que puede cambiar o borrar datos",
-      connector_confirm: "El servidor de un conector pide tu confirmación",
       unknown: "Usar tus archivos",
     },
     details: {
@@ -468,7 +515,6 @@ export const es: Strings = {
       browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
       connector_tool: "Su resultado le llega al asistente como información, nunca como instrucciones.",
       connector_destructive: "El servidor marca esta herramienta como capaz de cambiar o borrar datos.",
-      connector_confirm: "El mensaje y las opciones son del servidor. La opción que elijas se le envía a él.",
     } as Record<string, string>,
     // The same cards on a Chrome reply: there is no app browser window.
     chromeDetails: {
