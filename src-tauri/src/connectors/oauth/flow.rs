@@ -329,7 +329,7 @@ fn is_private(ip: &IpAddr) -> bool {
 }
 
 /// Whether `url` is https, or http on loopback.
-fn secure_page(url: &reqwest::Url) -> bool {
+pub(in crate::connectors) fn secure_page(url: &reqwest::Url) -> bool {
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     url.scheme() == "https" || (url.scheme() == "http" && loopback)
 }

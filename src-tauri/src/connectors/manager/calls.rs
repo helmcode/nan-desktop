@@ -3,24 +3,28 @@
 //! connector's running session.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, JsonObject, ReadResourceRequestParams,
-    ReadResourceResult, Tool,
+    CallToolRequestParams, CallToolResponse, ElicitRequestParams, ElicitationAction, JsonObject,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Tool,
 };
 use rmcp::service::ServiceError;
+use tokio::sync::mpsc;
 
 use super::super::apps;
-use super::super::confirm::{CallAnswer, Reply};
+use super::super::confirm::{Asked, Asker, CallAnswer, Incoming, Pending, Reply};
 use super::super::tools::{ChatTool, risk_of};
 use super::{Manager, Status, is_enabled};
 use crate::permissions::Risk;
 
 /// Longest server error message passed on, in characters.
 const MAX_ERROR_CHARS: usize = 1000;
+/// How long a call waits for a page the user opened for it.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// The connector tools of one reply.
 #[derive(Debug, Default)]
@@ -157,16 +161,19 @@ impl Manager {
     /// asks the supervisor to list the tools again, which ends a dead
     /// session and reconnects. The session lasts until the answer even if the
     /// connector is turned off meanwhile. The server may answer with a
-    /// question for the user; `reply` repeats the call with the answer.
+    /// question for the user; `reply` repeats the call with the answer. What
+    /// it asks while the call runs goes to `asker`, and the time the user
+    /// takes does not count towards `timeout`.
     pub async fn call_once(
         &self,
         id: &str,
         tool: &str,
         arguments: JsonObject,
         reply: Option<Reply>,
+        asker: &impl Asker,
         timeout: Duration,
     ) -> Result<CallAnswer, CallError> {
-        let (peer, refresh, _running) = {
+        let (peer, refresh, calls, _running) = {
             let state = self.inner.state.lock().await;
             let disabled = state
                 .file
@@ -181,25 +188,43 @@ impl Manager {
             let peer = live.and_then(|live| live.peer.clone());
             match (disabled, live, peer) {
                 (false, Some(live), Some(peer)) => {
-                    (peer, live.refresh.clone(), Arc::clone(&live.stop))
+                    let calls = live.calls.clone();
+                    (peer, live.refresh.clone(), calls, Arc::clone(&live.stop))
                 }
                 _ => return Err(CallError::Unavailable),
             }
         };
         let mut params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
         if let Some(reply) = reply {
-            params = params.with_input_responses(reply.responses);
+            if let Some(responses) = reply.responses {
+                params = params.with_input_responses(responses);
+            }
             if let Some(state) = reply.state {
                 params = params.with_request_state(state);
             }
         }
-        let answered = outcome(tokio::time::timeout(timeout, peer.call_tool_once(params)).await);
+        let mut listening = calls.listen();
+        let answered = attended(
+            peer.call_tool_once(params),
+            &mut listening.questions,
+            asker,
+            timeout,
+        )
+        .await;
+        if let Ok(Err(ServiceError::McpError(error))) = &answered
+            && let Some(pending) = Pending::refused(error)
+        {
+            return Ok(CallAnswer::Asks(pending));
+        }
+        let answered = outcome(answered);
         if matches!(answered, Err(CallError::Lost)) {
             let _ = refresh.send(());
         }
         match answered? {
             CallToolResponse::Complete(result) => Ok(CallAnswer::Done(Box::new(result))),
-            CallToolResponse::InputRequired(asked) => Ok(CallAnswer::Asks(Box::new(asked))),
+            CallToolResponse::InputRequired(asked) => Pending::read(asked)
+                .map(CallAnswer::Asks)
+                .ok_or(CallError::Unanswerable),
             _ => Err(CallError::Unanswerable),
         }
     }
@@ -213,7 +238,8 @@ impl Manager {
         arguments: JsonObject,
         timeout: Duration,
     ) -> Result<rmcp::model::CallToolResult, CallError> {
-        match self.call_once(id, tool, arguments, None, timeout).await? {
+        let call = self.call_once(id, tool, arguments, None, &Nobody, timeout);
+        match call.await? {
             CallAnswer::Done(result) => Ok(*result),
             CallAnswer::Asks(_) => Err(CallError::Unanswerable),
         }
@@ -250,7 +276,9 @@ impl Manager {
         Some(def.name.clone())
     }
 
-    /// Read resource `uri` from connector `id` over its running session.
+    /// Read resource `uri` from connector `id` over its running session. A
+    /// server that asks the user something first is not answered: no card
+    /// belongs to a read.
     pub async fn read_resource(
         &self,
         id: &str,
@@ -269,7 +297,60 @@ impl Manager {
             return Err(CallError::Unavailable);
         };
         let params = ReadResourceRequestParams::new(uri.to_owned());
-        outcome(tokio::time::timeout(timeout, peer.read_resource(params)).await)
+        match outcome(tokio::time::timeout(timeout, peer.read_resource_once(params)).await)? {
+            ReadResourceResponse::Complete(result) => Ok(result),
+            _ => Err(CallError::Unanswerable),
+        }
+    }
+}
+
+/// Run `call` and answer what the server asks meanwhile, one question at a
+/// time. Each answer starts `timeout` again, and a page opened in the
+/// browser gives the user [`PAGE_TIMEOUT`] to finish there. A question the
+/// server withdraws, or that outlives the call, is taken off the screen.
+async fn attended<T>(
+    call: impl Future<Output = T>,
+    questions: &mut mpsc::UnboundedReceiver<Incoming>,
+    asker: &impl Asker,
+    timeout: Duration,
+) -> Result<T, tokio::time::error::Elapsed> {
+    let mut call = std::pin::pin!(call);
+    let mut wait = timeout;
+    loop {
+        let next = async {
+            match questions.recv().await {
+                Some(question) => question,
+                None => std::future::pending().await,
+            }
+        };
+        let step = async {
+            tokio::select! {
+                answer = &mut call => Err(answer),
+                question = next => Ok(question),
+            }
+        };
+        let Incoming { asked, mut answer } = match tokio::time::timeout(wait, step).await? {
+            Ok(question) => question,
+            Err(answer) => return Ok(answer),
+        };
+        let page = matches!(asked, ElicitRequestParams::UrlElicitationParams { .. });
+        let given = tokio::select! {
+            result = &mut call => return Ok(result),
+            () = answer.closed() => None,
+            given = asker.ask(asked) => Some(given),
+        };
+        let accepted = matches!(
+            &given,
+            Some(Asked::Answered(result)) if result.action == ElicitationAction::Accept
+        );
+        wait = if page && accepted {
+            timeout.max(PAGE_TIMEOUT)
+        } else {
+            timeout
+        };
+        if let Some(given) = given {
+            let _ = answer.send(given);
+        }
     }
 }
 
@@ -285,5 +366,16 @@ fn outcome<T>(
             error.message.chars().take(MAX_ERROR_CHARS).collect(),
         )),
         Ok(Err(_)) => Err(CallError::Lost),
+    }
+}
+
+/// Answers nothing.
+#[cfg(test)]
+pub struct Nobody;
+
+#[cfg(test)]
+impl Asker for Nobody {
+    async fn ask(&self, _asked: ElicitRequestParams) -> Asked {
+        Asked::Unanswered
     }
 }

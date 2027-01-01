@@ -79,7 +79,7 @@
     "allow-tools-grant-list",
     "allow-tools-grant-revoke",
     "allow-tools-approval-respond",
-    "allow-tools-approval-choose",
+    "allow-tools-approval-answer",
     "allow-tools-settings-get",
     "allow-tools-set-run-command-enabled",
     "allow-permissions-get-level",

@@ -34,6 +34,7 @@ use crate::plugins::editor::Plugins;
 use crate::plugins::live;
 
 use super::client::{self, ConnectError, Target};
+use super::confirm::Calls;
 use super::model::{
     AuthKind, ConnectorDef, ConnectorPrefs, ConnectorView, ConnectorsFile, FailReason, Origin,
     Status, ToolInfo, ToolView,
@@ -280,6 +281,8 @@ struct Live {
     tools: Vec<Tool>,
     /// The connected session, for tool calls.
     peer: Option<Peer<RoleClient>>,
+    /// The calls running on the session.
+    calls: Calls,
     /// Asks the supervisor to list the tools again.
     refresh: mpsc::UnboundedSender<()>,
     stop: Arc<watch::Sender<()>>,
@@ -784,6 +787,7 @@ impl Inner {
                 status: Status::Connecting,
                 tools: Vec::new(),
                 peer: None,
+                calls: Calls::default(),
                 refresh: refresh.clone(),
                 stop: Arc::new(stop),
             },
@@ -894,6 +898,7 @@ impl Inner {
     /// listing the tools again means the connection is gone.
     async fn run_session(&self, sup: &mut Supervisor, session: client::Session) -> SessionEnd {
         let peer = session.peer().clone();
+        let calls = session.service().calls().clone();
         let auth = sup.def.auth;
         let waiting = session.waiting();
         tokio::pin!(waiting);
@@ -901,7 +906,7 @@ impl Inner {
             Ok(tools) => tools,
             Err(end) => return end,
         };
-        let connected = self.set_connected(&sup.def.id, sup.generation, tools, peer.clone());
+        let connected = self.set_connected(&sup.def.id, sup.generation, tools, peer.clone(), calls);
         if !connected.await {
             return SessionEnd::Stopped;
         }
@@ -1033,11 +1038,13 @@ impl Inner {
         generation: u64,
         tools: Vec<Tool>,
         peer: Peer<RoleClient>,
+        calls: Calls,
     ) -> bool {
         self.update_live(id, generation, |live| {
             live.status = Status::Connected;
             live.tools = tools;
             live.peer = Some(peer);
+            live.calls = calls;
             true
         })
         .await

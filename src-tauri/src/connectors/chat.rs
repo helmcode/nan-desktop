@@ -18,10 +18,10 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rmcp::model::JsonObject;
+use rmcp::model::{ElicitRequestParams, ElicitationAction, InputResponses, JsonObject};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager as _};
@@ -33,9 +33,10 @@ use crate::permissions::{
 };
 use crate::plugins::runtime::ReplyPlugins;
 use crate::tools::audit::{self, AuditEntry};
+use crate::tools::question::{Question, QuestionAnswer};
 use crate::tools::{AppApprover, Approver};
 
-use super::confirm::{CallAnswer, Question, Reply as Answer};
+use super::confirm::{Asked, Asker, CallAnswer, Pending, Reply as Answer, question, result_of};
 use super::defer;
 use super::history;
 use super::manager::{CallError, CallTarget, Manager};
@@ -49,7 +50,11 @@ pub const NOTICE_EVENT: &str = "connectors://notice";
 /// Longest a tool call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Most questions a server may ask the user during one call.
-const MAX_QUESTIONS: usize = 5;
+const MAX_QUESTIONS: usize = 10;
+/// Most times a call is repeated because the server asked for it.
+const MAX_REPEATS: usize = 10;
+/// How long a call waits before it is repeated with nothing new to say.
+const REPEAT_AFTER: Duration = Duration::from_secs(1);
 /// What the model is told when a call is refused because its audit line
 /// cannot be written.
 const AUDIT_FAILED: &str = "The call was not made: the audit log cannot be written.";
@@ -134,6 +139,7 @@ pub(crate) trait Connection {
         tool: &str,
         arguments: JsonObject,
         reply: Option<Answer>,
+        asker: &impl Asker,
     ) -> impl Future<Output = Result<CallAnswer, CallError>> + Send;
 }
 
@@ -148,15 +154,16 @@ impl Connection for Manager {
         tool: &str,
         arguments: JsonObject,
         reply: Option<Answer>,
+        asker: &impl Asker,
     ) -> impl Future<Output = Result<CallAnswer, CallError>> + Send {
-        self.call_once(id, tool, arguments, reply, CALL_TIMEOUT)
+        self.call_once(id, tool, arguments, reply, asker, CALL_TIMEOUT)
     }
 }
 
 /// Where a call reports (its card, the chat's notices and activity) and
 /// what the permission level needs: the level and the in-memory permission
 /// state (the outside-content guard and "Allow in this chat").
-pub(crate) trait Host {
+pub(crate) trait Host: Sync {
     fn emit(&self, event: &CallEvent);
     fn notice(&self, conversation_id: i64);
     fn activity(&self, conversation_id: i64);
@@ -164,6 +171,8 @@ pub(crate) trait Host {
     fn level(&self) -> PermissionLevel;
     /// The outside-content guard and "Allow in this chat" answers.
     fn permissions(&self) -> &PermissionsState;
+    /// Open a page in the system browser; whether it could.
+    fn open(&self, url: &str) -> bool;
 }
 
 /// The chat database folder and the reply's message row.
@@ -236,6 +245,11 @@ impl Host for AppHost<'_> {
             .state::<crate::tools::ToolsState>()
             .inner()
             .permissions
+    }
+
+    fn open(&self, url: &str) -> bool {
+        use tauri_plugin_opener::OpenerExt;
+        self.app.opener().open_url(url, None::<String>).is_ok()
     }
 }
 
@@ -447,6 +461,126 @@ impl<H: Host> Drop for Unfinished<'_, H> {
     }
 }
 
+/// Puts the questions of the server to the user during one call, whatever
+/// the permission level: on a card, with each answer audited without what
+/// the server or the user wrote.
+struct Desk<'a, A, H> {
+    approver: &'a A,
+    host: &'a H,
+    dir: &'a Path,
+    offered: &'a Offered,
+    conversation_id: i64,
+    arguments: &'a str,
+    card: &'a (dyn Fn(CallStatus) -> CallEvent + Sync),
+    entry: &'a (dyn Fn(&str, &str, &str) -> AuditEntry + Sync),
+    /// Questions so far.
+    asked: AtomicUsize,
+}
+
+/// The card of a call that waits for the user. Dropped, the call runs on.
+struct Waiting<'a, H: Host> {
+    host: &'a H,
+    running: Option<CallEvent>,
+}
+
+impl<H: Host> Drop for Waiting<'_, H> {
+    fn drop(&mut self) {
+        if let Some(running) = self.running.take() {
+            self.host.emit(&running);
+        }
+    }
+}
+
+impl<A: Approver, H: Host> Desk<'_, A, H> {
+    fn audit(&self, event: &str, how: &str) -> bool {
+        audit::append(self.dir, &(self.entry)(event, "ok", how)).is_ok()
+    }
+
+    async fn answer(&self, question: Question) -> Option<QuestionAnswer> {
+        let request = confirm_request(self.conversation_id, self.offered, self.arguments, question);
+        let answer = self.approver.question(request).await;
+        if answer.is_none() {
+            self.audit("deny", "the user did not answer the server's question");
+        }
+        answer
+    }
+
+    /// Show what the server asks. `repeats` when the call ended with the
+    /// question and is repeated with the answer: it then waits for the user
+    /// to finish on a page, and a closed question ends it.
+    async fn show(&self, asked: ElicitRequestParams, repeats: bool) -> Asked {
+        if self.asked.fetch_add(1, Ordering::Relaxed) >= MAX_QUESTIONS {
+            return Asked::Unsupported;
+        }
+        let Some(question) = question(asked) else {
+            return Asked::Unsupported;
+        };
+        self.host.emit(&(self.card)(CallStatus::Approval));
+        let mut waiting = Waiting {
+            host: self.host,
+            running: Some((self.card)(CallStatus::Running)),
+        };
+        let Some(answer) = self.answer(question.clone()).await else {
+            if repeats {
+                waiting.running = None;
+            }
+            return Asked::Unanswered;
+        };
+        if answer == QuestionAnswer::Decline {
+            self.audit("deny", "the user said no to the server's question");
+            return Asked::Answered(result_of(&question, answer));
+        }
+        let how = match question {
+            Question::Link { .. } => "the user opened the page the server asked for",
+            _ => "the user answered the server's question",
+        };
+        if !self.audit("approve", how) {
+            return Asked::Unaudited;
+        }
+        if let Question::Link { url, host, .. } = &question {
+            let opened = self.host.open(url);
+            if repeats {
+                // The card shows the address, so a browser that did not open
+                // does not end the call.
+                let (url, host) = (url.clone(), host.clone());
+                let done = self.answer(Question::Opened { url, host }).await;
+                if done.is_none() {
+                    waiting.running = None;
+                    return Asked::Unanswered;
+                }
+            } else if !opened {
+                return Asked::Unanswered;
+            }
+        }
+        Asked::Answered(result_of(&question, answer))
+    }
+
+    /// The results of every question in `pending`, or how the first one
+    /// without an answer ended.
+    async fn settle(&self, pending: &Pending) -> Result<InputResponses, Asked> {
+        let mut results = InputResponses::new();
+        for (key, asked) in &pending.requests {
+            let result = match self.show(asked.clone(), true).await {
+                Asked::Answered(result) => result,
+                other => return Err(other),
+            };
+            // Nothing would tell the server about the refusal.
+            if !pending.answers && result.action != ElicitationAction::Accept {
+                return Err(Asked::Unanswered);
+            }
+            let result = serde_json::to_value(result).map_err(|_| Asked::Unsupported)?;
+            results.insert(key.clone(), result);
+        }
+        Ok(results)
+    }
+}
+
+impl<A: Approver, H: Host> Asker for Desk<'_, A, H> {
+    fn ask(&self, asked: ElicitRequestParams) -> impl Future<Output = Asked> + Send {
+        self.show(asked, false)
+    }
+}
+
 /// One call: the permission level decides for the tool's risk class, read
 /// from the connector's listing at call time, with the outside-content
 /// guard on when the conversation read outside content or a view made the
@@ -567,46 +701,50 @@ pub(crate) async fn run_call<C: Connection, A: Approver, H: Host>(
     unfinished.card = Some(running);
     unfinished.audit = Some((dir, entry("execute", "interrupted", &how)));
     let (id, tool) = (&offered.connector_id, &offered.tool);
+    let desk = Desk {
+        approver,
+        host,
+        dir,
+        offered,
+        conversation_id: input.conversation_id,
+        arguments: &shown,
+        card: &|status| card(status, None, false),
+        entry: &entry,
+        asked: AtomicUsize::new(0),
+    };
     let mut reply = None;
-    let mut questions = 0;
+    let mut repeats = 0;
     let outcome = loop {
-        let call = connection.call(id, tool, arguments.clone(), reply.take());
-        let asked = match call.await {
-            Ok(CallAnswer::Asks(asked)) if questions < MAX_QUESTIONS => asked,
+        let call = connection.call(id, tool, arguments.clone(), reply.take(), &desk);
+        let pending = match call.await {
+            Ok(CallAnswer::Asks(pending)) if repeats < MAX_REPEATS => pending,
             Ok(CallAnswer::Asks(_)) => break Err(CallError::Unanswerable),
             Ok(CallAnswer::Done(result)) => break Ok(result),
             Err(error) => break Err(error),
         };
-        questions += 1;
-        let Some(question) = Question::read(*asked) else {
-            break Err(CallError::Unanswerable);
-        };
-        let asking = card(CallStatus::Approval, None, false);
-        host.emit(&asking);
-        unfinished.card = Some(asking);
-        let request = confirm_request(input.conversation_id, offered, &shown, &question);
-        let picked = approver.choose(request).await;
-        let Some((answer, place)) = picked.and_then(|value| question.pick(&value)) else {
-            unfinished.finish();
-            let refused = "the user did not answer the server's question";
-            let _ = audit::append(dir, &entry("deny", "ok", refused));
-            host.emit(&card(CallStatus::Denied, None, false));
-            return text(error("declined", NOT_CONFIRMED));
-        };
-        let picked = format!("the user picked option {place} of the server's question");
-        if audit::append(dir, &entry("approve", "ok", &picked)).is_err() {
-            unfinished.finish();
-            return unaudited();
+        repeats += 1;
+        if pending.requests.is_empty() {
+            tokio::time::sleep(REPEAT_AFTER).await;
         }
-        // The answer is for the server that asked.
+        let results = match desk.settle(&pending).await {
+            Ok(results) => results,
+            Err(Asked::Unaudited) => {
+                unfinished.finish();
+                return unaudited();
+            }
+            Err(Asked::Unsupported) => break Err(CallError::Unanswerable),
+            Err(Asked::Unanswered | Asked::Answered(_)) => {
+                unfinished.finish();
+                host.emit(&card(CallStatus::Denied, None, false));
+                return text(error("declined", NOT_CONFIRMED));
+            }
+        };
+        // The answers are for the server that asked.
         let now = connection.target(id, tool).await;
         if now.is_none_or(|now| now.url != target.url) {
             break Err(CallError::Unavailable);
         }
-        let running = card(CallStatus::Running, None, false);
-        host.emit(&running);
-        unfinished.card = Some(running);
-        reply = Some(answer);
+        reply = Some(pending.reply(results));
     };
     unfinished.finish();
     if matches!(outcome, Ok(_) | Err(CallError::Server(_))) {
@@ -756,6 +894,14 @@ mod tests {
     use crate::permissions::{PermissionLevel, PermissionsState, Risk};
     use crate::tools::ApprovalRequest;
 
+    fn accept(content: Value) -> QuestionAnswer {
+        serde_json::from_value(json!({"action": "accept", "content": content})).unwrap()
+    }
+
+    fn pending(asked: Value) -> Pending {
+        Pending::read(serde_json::from_value(asked).unwrap()).unwrap()
+    }
+
     struct FakeConnection {
         target: Option<CallTarget>,
         /// `None`: the server never answers.
@@ -764,6 +910,9 @@ mod tests {
         /// What the server asks ahead of its answer, in reverse order.
         questions: Mutex<Vec<Value>>,
         replies: Mutex<Vec<Answer>>,
+        /// What the server asks while the call runs, and what it is told.
+        during: Mutex<Vec<Value>>,
+        told: Mutex<Vec<Asked>>,
     }
 
     impl FakeConnection {
@@ -777,6 +926,8 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 questions: Mutex::new(Vec::new()),
                 replies: Mutex::new(Vec::new()),
+                during: Mutex::new(Vec::new()),
+                told: Mutex::new(Vec::new()),
             }
         }
 
@@ -803,6 +954,7 @@ mod tests {
             tool: &str,
             arguments: JsonObject,
             reply: Option<Answer>,
+            asker: &impl Asker,
         ) -> impl Future<Output = Result<CallAnswer, CallError>> + Send {
             self.replies.lock().unwrap().extend(reply);
             let question = self.questions.lock().unwrap().pop();
@@ -811,9 +963,13 @@ mod tests {
             }
             let answer = self.answer.clone();
             async move {
+                let during = std::mem::take(&mut *self.during.lock().unwrap());
+                for asked in during {
+                    let told = asker.ask(serde_json::from_value(asked).unwrap()).await;
+                    self.told.lock().unwrap().push(told);
+                }
                 if let Some(question) = question {
-                    let asked = serde_json::from_value(question).unwrap();
-                    return Ok(CallAnswer::Asks(Box::new(asked)));
+                    return Ok(CallAnswer::Asks(pending(question)));
                 }
                 match answer {
                     Some(answer) => answer.map(|result| CallAnswer::Done(Box::new(result))),
@@ -827,7 +983,7 @@ mod tests {
         grant: bool,
         asked: Mutex<Vec<ApprovalRequest>>,
         /// What the user picks on a server's question; none closes it.
-        pick: Option<&'static str>,
+        pick: Option<QuestionAnswer>,
     }
 
     impl Approver for FakeApprover {
@@ -842,9 +998,16 @@ mod tests {
             std::future::ready(self.grant)
         }
 
-        fn choose(&self, request: ApprovalRequest) -> impl Future<Output = Option<String>> + Send {
+        fn question(
+            &self,
+            request: ApprovalRequest,
+        ) -> impl Future<Output = Option<QuestionAnswer>> + Send {
+            let form = matches!(request.confirm, Some(Question::Form { .. }));
             self.asked.lock().unwrap().push(request);
-            std::future::ready(self.pick.map(str::to_owned))
+            std::future::ready(self.pick.clone().map(|answer| match answer {
+                QuestionAnswer::Accept { .. } if !form => accept(json!({})),
+                answer => answer,
+            }))
         }
     }
 
@@ -855,6 +1018,7 @@ mod tests {
         permissions: PermissionsState,
         notices: Mutex<usize>,
         activity: Mutex<usize>,
+        opened: Mutex<Vec<String>>,
     }
 
     impl FakeHost {
@@ -903,6 +1067,11 @@ mod tests {
 
         fn permissions(&self) -> &PermissionsState {
             &self.permissions
+        }
+
+        fn open(&self, url: &str) -> bool {
+            self.opened.lock().unwrap().push(url.to_owned());
+            true
         }
     }
 
@@ -964,7 +1133,7 @@ mod tests {
 
     /// A read at Automatic, which the app itself does not ask about: the
     /// user answers the server's questions with `pick`.
-    fn run_picking(connection: &FakeConnection, pick: Option<&'static str>) -> Run {
+    fn run_picking(connection: &FakeConnection, pick: Option<QuestionAnswer>) -> Run {
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),
@@ -1384,6 +1553,9 @@ mod tests {
         fn permissions(&self) -> &PermissionsState {
             &self.permissions
         }
+        fn open(&self, _url: &str) -> bool {
+            false
+        }
     }
 
     #[test]
@@ -1533,6 +1705,9 @@ mod tests {
         }
         fn permissions(&self) -> &PermissionsState {
             &self.0.permissions
+        }
+        fn open(&self, _url: &str) -> bool {
+            false
         }
     }
 
@@ -1798,10 +1973,24 @@ mod tests {
         );
     }
 
+    fn page(url: &str) -> Value {
+        json!({"mode": "url", "message": "Sign in", "url": url})
+    }
+
+    fn asks_for_page(url: &str) -> Value {
+        json!({"resultType": "input_required", "requestState": "s", "inputRequests": {
+            "login": {"method": "elicitation/create", "params": page(url)}
+        }})
+    }
+
+    fn once() -> Option<QuestionAnswer> {
+        Some(accept(json!({"choice": "ONCE"})))
+    }
+
     #[test]
     fn a_server_question_reaches_the_user_and_the_call_repeats_with_the_answer() {
         let connection = FakeConnection::new(ok("the message")).asking(vec![confirmation()]);
-        let out = run_picking(&connection, Some("ONCE"));
+        let out = run_picking(&connection, once());
         assert_eq!(out.result.content, "the message");
 
         let [asked] = &out.asked[..] else {
@@ -1809,9 +1998,11 @@ mod tests {
         };
         assert_eq!(asked.action, "connector_confirm");
         assert!(asked.chat_allow.is_none());
-        let confirm = asked.confirm.as_ref().unwrap();
-        assert!(confirm.message.contains("someone@example.com"));
-        assert_eq!(confirm.choices.len(), 3);
+        let Some(Question::Form { message, fields }) = &asked.confirm else {
+            panic!("a form");
+        };
+        assert!(message.contains("someone@example.com"));
+        assert_eq!(fields.len(), 1);
 
         // The same call, now with the answer and the server's state.
         let calls = connection.calls.lock().unwrap();
@@ -1833,8 +2024,11 @@ mod tests {
                 CallStatus::Done
             ]
         );
-        // The audit says which option, never what the server wrote.
-        assert!(out.audit.contains("option 1 of the server's question"));
+        // The audit says it was answered, never what anyone wrote.
+        assert!(
+            out.audit
+                .contains("the user answered the server's question")
+        );
         for private in ["someone@example.com", "ONCE", "Allow once", "opaque-state"] {
             assert!(!out.audit.contains(private), "{private}");
         }
@@ -1868,9 +2062,9 @@ mod tests {
     fn a_question_the_app_cannot_show_fails_without_asking() {
         let mut odd = confirmation();
         odd["inputRequests"]["approval"]["params"]["requestedSchema"]["properties"]["choice"] =
-            json!({"type": "string"});
+            json!({"type": "string", "title": "x".repeat(1000)});
         let connection = FakeConnection::new(ok("the message")).asking(vec![odd]);
-        let out = run_picking(&connection, Some("ONCE"));
+        let out = run_picking(&connection, once());
         assert!(out.result.content.contains("unsupported"));
         assert_eq!((out.asked.len(), out.calls), (0, 1));
         assert_eq!(out.host.statuses().last(), Some(&CallStatus::Error));
@@ -1880,8 +2074,115 @@ mod tests {
     fn a_server_cannot_keep_asking_for_ever() {
         let endless = vec![confirmation(); MAX_QUESTIONS + 3];
         let connection = FakeConnection::new(ok("the message")).asking(endless);
-        let out = run_picking(&connection, Some("ONCE"));
+        let out = run_picking(&connection, once());
         assert!(out.result.content.contains("unsupported"));
         assert_eq!(out.asked.len(), MAX_QUESTIONS);
+    }
+
+    #[test]
+    fn saying_no_is_told_to_the_server() {
+        let connection = FakeConnection::new(ok("not sent")).asking(vec![confirmation()]);
+        let out = run_picking(&connection, Some(QuestionAnswer::Decline));
+        assert_eq!(out.result.content, "not sent");
+        assert_eq!(
+            json!(connection.replies.lock().unwrap()[0].responses),
+            json!({"approval": {"action": "decline"}})
+        );
+        assert!(out.audit.contains("the user said no"));
+    }
+
+    #[test]
+    fn several_questions_are_answered_together() {
+        let mut both = confirmation();
+        let first = both["inputRequests"]["approval"].clone();
+        both["inputRequests"]["second"] = first;
+        let connection = FakeConnection::new(ok("done")).asking(vec![both]);
+        let out = run_picking(&connection, once());
+        assert_eq!((out.asked.len(), out.calls), (2, 2));
+        let replies = connection.replies.lock().unwrap();
+        let keys: Vec<&String> = replies[0].responses.as_ref().unwrap().keys().collect();
+        assert_eq!(keys, ["approval", "second"]);
+    }
+
+    #[test]
+    fn a_state_without_questions_repeats_the_call() {
+        let again = json!({"resultType": "input_required", "requestState": "s"});
+        let connection = FakeConnection::new(ok("done")).asking(vec![again]);
+        let out = run_picking(&connection, None);
+        assert_eq!((out.asked.len(), out.calls), (0, 2));
+        let replies = connection.replies.lock().unwrap();
+        assert_eq!(replies[0].state.as_deref(), Some("s"));
+        assert!(replies[0].responses.is_none());
+    }
+
+    #[test]
+    fn a_page_opens_only_when_accepted_and_the_call_waits_for_the_user() {
+        let url = "https://example.com/login?token=private";
+        let asking = || FakeConnection::new(ok("done")).asking(vec![asks_for_page(url)]);
+
+        let connection = asking();
+        let out = run_picking(&connection, once());
+        assert_eq!(*out.host.opened.lock().unwrap(), [url]);
+        let asked: Vec<_> = out.asked.iter().map(|a| a.confirm.as_ref()).collect();
+        assert!(matches!(
+            asked[..],
+            [Some(Question::Link { .. }), Some(Question::Opened { .. })]
+        ));
+        assert_eq!(
+            json!(connection.replies.lock().unwrap()[0].responses),
+            json!({"login": {"action": "accept"}})
+        );
+        assert_eq!(out.result.content, "done");
+        assert!(!out.audit.contains("private"));
+
+        for answer in [None, Some(QuestionAnswer::Decline)] {
+            let out = run_picking(&asking(), answer);
+            assert!(out.host.opened.lock().unwrap().is_empty());
+            assert_eq!(out.asked.len(), 1);
+        }
+        let unsafe_page = asks_for_page("http://example.com/");
+        let connection = FakeConnection::new(ok("done")).asking(vec![unsafe_page]);
+        let out = run_picking(&connection, once());
+        assert!(out.result.content.contains("unsupported"));
+        assert!(out.host.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn questions_asked_while_the_call_runs_are_answered_and_it_goes_on() {
+        let form = confirmation()["inputRequests"]["approval"]["params"].clone();
+        let asking = || {
+            let connection = FakeConnection::new(ok("done"));
+            let during = vec![form.clone(), page("https://example.com/")];
+            *connection.during.lock().unwrap() = during;
+            connection
+        };
+        let actions = |connection: &FakeConnection| -> Vec<Option<ElicitationAction>> {
+            let told = connection.told.lock().unwrap();
+            let action = |asked: &Asked| match asked {
+                Asked::Answered(result) => Some(result.action.clone()),
+                _ => None,
+            };
+            told.iter().map(action).collect()
+        };
+
+        let connection = asking();
+        let out = run_picking(&connection, once());
+        assert_eq!((out.calls, out.asked.len()), (1, 2));
+        assert_eq!(
+            actions(&connection),
+            [
+                Some(ElicitationAction::Accept),
+                Some(ElicitationAction::Accept)
+            ]
+        );
+        assert_eq!(*out.host.opened.lock().unwrap(), ["https://example.com/"]);
+        assert_eq!(out.result.content, "done");
+
+        // Closing them leaves the end of the call to the server.
+        let connection = asking();
+        let out = run_picking(&connection, None);
+        assert_eq!(actions(&connection), [None, None]);
+        assert_eq!(out.result.content, "done");
+        assert_eq!(out.host.statuses().last(), Some(&CallStatus::Done));
     }
 }

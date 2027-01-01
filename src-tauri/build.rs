@@ -77,7 +77,7 @@ const APP_COMMANDS: &[&str] = &[
     "tools_grant_list",
     "tools_grant_revoke",
     "tools_approval_respond",
-    "tools_approval_choose",
+    "tools_approval_answer",
     "tools_settings_get",
     "tools_set_run_command_enabled",
     "permissions_get_level",

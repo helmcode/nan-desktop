@@ -20,6 +20,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use clients::built_in;
+pub(super) use flow::secure_page;
 pub use flow::{Authorization, ClientSettings, Login, Revocation, authorize};
 pub use limit::Limiter;
 pub use storage::{forget, generation};

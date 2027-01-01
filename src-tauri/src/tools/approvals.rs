@@ -38,6 +38,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::audit::{self, AuditEntry};
 use super::grants::{GrantScope, GrantsStore};
+use super::question::{Question, QuestionAnswer};
 use super::{
     PROPOSAL_TTL, PendingProposal, Rejection, ToolsState, approval_request, audit_event,
     confirmation_text, deny, load_store, native_confirm, off_main_thread,
@@ -48,7 +49,7 @@ use crate::permissions::{self, ChatAllowKey, ChatAllows, ChatOffer, CommitError,
 /// the core from the STORED proposal (never from renderer input). `title`
 /// and `text` are ready-made Spanish copy (the native dialog wording); the
 /// structured fields let the renderer localize.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ApprovalRequest {
     pub approval_id: String,
     pub conversation_id: Option<i64>,
@@ -86,7 +87,7 @@ pub struct ApprovalRequest {
     /// `connector_confirm`: the question an MCP server asks the user.
     /// Absent on every other action.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub confirm: Option<ConfirmAsk>,
+    pub confirm: Option<Question>,
     /// What "Allow in this chat" would allow, when the card offers it.
     /// Core-only: the renderer sees just `allow_in_chat: bool`.
     #[serde(rename = "allow_in_chat", serialize_with = "offered")]
@@ -122,22 +123,6 @@ pub struct ShareAsk {
     pub risk: Option<String>,
 }
 
-/// A question from an MCP server, shown as it came: its text is the
-/// server's, never the app's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ConfirmAsk {
-    /// Markdown.
-    pub message: String,
-    pub choices: Vec<ConfirmChoice>,
-}
-
-/// One option of a [`ConfirmAsk`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ConfirmChoice {
-    pub value: String,
-    pub label: String,
-}
-
 /// `tools://approval-resolved` payload: the request is closed (answered,
 /// expired or abandoned) and its card must stop accepting input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -150,16 +135,16 @@ pub struct ApprovalResolved {
 struct Pending {
     sender: oneshot::Sender<Answer>,
     chat_offer: Option<ChatOffer>,
-    /// The values the user can pick; empty on a yes-or-no request.
-    choices: Vec<String>,
+    /// What the card asks; `None` on a yes-or-no request.
+    question: Option<Question>,
 }
 
 /// How the user answered a request.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Answer {
     Denied,
     Granted,
-    Picked(String),
+    Question(QuestionAnswer),
 }
 
 /// Pending inline approvals keyed by approval id.
@@ -179,25 +164,25 @@ impl ApprovalBroker {
     /// Create a pending request with a fresh unguessable id; `chat_offer`
     /// is what "Allow in this chat" would allow, when the card offers it.
     pub fn register(&self, chat_offer: Option<ChatOffer>) -> Result<ApprovalTicket<'_>, Rejection> {
-        self.insert(chat_offer, Vec::new())
+        self.insert(chat_offer, None)
     }
 
-    /// Create a pending request answered by picking one of `choices`.
-    pub fn register_choice(&self, choices: Vec<String>) -> Result<ApprovalTicket<'_>, Rejection> {
-        self.insert(None, choices)
+    /// Create a pending request answered with what `question` asks.
+    pub fn register_question(&self, question: Question) -> Result<ApprovalTicket<'_>, Rejection> {
+        self.insert(None, Some(question))
     }
 
     fn insert(
         &self,
         chat_offer: Option<ChatOffer>,
-        choices: Vec<String>,
+        question: Option<Question>,
     ) -> Result<ApprovalTicket<'_>, Rejection> {
         let (sender, receiver) = oneshot::channel();
         let id = uuid::Uuid::new_v4().to_string();
         let pending = Pending {
             sender,
             chat_offer,
-            choices,
+            question,
         };
         self.pending
             .lock()
@@ -211,23 +196,27 @@ impl ApprovalBroker {
     }
 
     /// Answer a pending request (single-use). Unknown, already answered or
-    /// withdrawn ids are rejected with `unknown_approval`. A request with
-    /// choices can only be denied this way: a plain "yes" picks none of
-    /// them, so it is refused and the request stays answerable.
+    /// withdrawn ids are rejected with `unknown_approval`. A question can
+    /// only be closed this way: a plain "yes" answers nothing, so it is
+    /// refused and the request stays answerable.
     pub fn respond(&self, approval_id: &str, granted: bool) -> Result<(), Rejection> {
         if granted {
-            self.answer(approval_id, Answer::Granted, |choices| choices.is_empty())
+            self.answer(approval_id, Answer::Granted, |question| question.is_none())
         } else {
             self.answer(approval_id, Answer::Denied, |_| true)
         }
     }
 
-    /// Answer a pending request by picking `value` (single-use). A value the
-    /// request did not offer is refused and the request stays answerable.
-    pub fn choose(&self, approval_id: &str, value: &str) -> Result<(), Rejection> {
-        let picked = Answer::Picked(value.to_owned());
-        self.answer(approval_id, picked, |choices| {
-            choices.iter().any(|choice| choice == value)
+    /// Answer a pending question (single-use). An answer it cannot have is
+    /// refused and the request stays answerable.
+    pub fn answer_question(
+        &self,
+        approval_id: &str,
+        answer: QuestionAnswer,
+    ) -> Result<(), Rejection> {
+        let given = Answer::Question(answer.clone());
+        self.answer(approval_id, given, |question| {
+            question.is_some_and(|question| question.takes(&answer))
         })
     }
 
@@ -235,14 +224,14 @@ impl ApprovalBroker {
         &self,
         approval_id: &str,
         answer: Answer,
-        fits: impl Fn(&[String]) -> bool,
+        fits: impl Fn(Option<&Question>) -> bool,
     ) -> Result<(), Rejection> {
         let sender = {
             let mut map = self.pending.lock().map_err(|_| poisoned())?;
             let Entry::Occupied(entry) = map.entry(approval_id.to_string()) else {
                 return Err(unknown_approval());
             };
-            if !fits(&entry.get().choices) {
+            if !fits(entry.get().question.as_ref()) {
                 return Err(Rejection::new(
                     "not_offered",
                     "this request does not offer that answer",
@@ -342,11 +331,11 @@ impl ApprovalTicket<'_> {
         self.answer(timeout).await == Answer::Granted
     }
 
-    /// Wait for the user's pick. Anything but one of the choices within
-    /// `timeout` is `None`.
-    pub async fn wait_choice(self, timeout: Duration) -> Option<String> {
+    /// Wait for the user's answer to a question. `None` when they closed it
+    /// or `timeout` passed.
+    pub async fn wait_question(self, timeout: Duration) -> Option<QuestionAnswer> {
         match self.answer(timeout).await {
-            Answer::Picked(value) => Some(value),
+            Answer::Question(answer) => Some(answer),
             Answer::Denied | Answer::Granted => None,
         }
     }
@@ -411,15 +400,18 @@ pub const AFTER_BROWSING_NOTE: &str = "Se pregunta porque el asistente ha leído
 
 /// The two user-facing approval affordances. Production: native dialog +
 /// inline card over IPC ([`AppApprover`]); tests: a recording fake.
-pub(crate) trait Approver {
+pub(crate) trait Approver: Sync {
     /// Native per-action dialog (computer-wide).
     fn native(&self, title: String, text: String) -> impl Future<Output = bool> + Send;
     /// Inline card: `request.approval_id` is empty, the approver registers
     /// the pending request and fills it in.
     fn inline(&self, request: ApprovalRequest) -> impl Future<Output = bool> + Send;
-    /// Inline card with the choices of `request.confirm`: the value the user
-    /// picked, or `None` when they picked none.
-    fn choose(&self, _request: ApprovalRequest) -> impl Future<Output = Option<String>> + Send {
+    /// Inline card with the question in `request.confirm`: the user's
+    /// answer, or `None` when they gave none.
+    fn question(
+        &self,
+        _request: ApprovalRequest,
+    ) -> impl Future<Output = Option<QuestionAnswer>> + Send {
         std::future::ready(None)
     }
 }
@@ -545,17 +537,20 @@ impl Approver for AppApprover {
         }
     }
 
-    fn choose(&self, request: ApprovalRequest) -> impl Future<Output = Option<String>> + Send {
+    fn question(
+        &self,
+        request: ApprovalRequest,
+    ) -> impl Future<Output = Option<QuestionAnswer>> + Send {
         let app = self.app.clone();
         async move {
             let state = app.state::<ToolsState>();
-            let choices = &request.confirm.as_ref()?.choices;
-            let values = choices.iter().map(|choice| choice.value.clone()).collect();
-            let ticket = state.approvals.register_choice(values).ok()?;
+            let question = request.confirm.clone()?;
+            let wait = Duration::from_secs(request.expires_in_secs);
+            let ticket = state.approvals.register_question(question).ok()?;
             let mut resolved = show(&app, request, &ticket)?;
-            let picked = ticket.wait_choice(PROPOSAL_TTL).await;
-            resolved.granted = picked.is_some();
-            picked
+            let answer = ticket.wait_question(wait).await;
+            resolved.granted = matches!(answer, Some(QuestionAnswer::Accept { .. }));
+            answer
         }
     }
 }
@@ -579,6 +574,7 @@ fn show(
 
 #[cfg(test)]
 mod tests {
+    use super::super::question::{Choice, Field, Input};
     use super::*;
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -736,41 +732,68 @@ mod tests {
     }
 
     #[test]
-    fn a_request_with_choices_takes_only_one_of_them() {
+    fn a_question_takes_only_an_answer_it_can_have() {
         let broker = ApprovalBroker::default();
         let wait = Duration::from_secs(1);
+        let accept = |value: &str| QuestionAnswer::Accept {
+            content: serde_json::Map::from_iter([("choice".to_owned(), value.into())]),
+        };
         let ask = || {
-            let choices = vec!["ONCE".to_string(), "DENY".to_string()];
-            broker.register_choice(choices).expect("register")
+            let options = ["ONCE", "DENY"].map(|value| Choice {
+                value: value.into(),
+                label: value.into(),
+            });
+            let question = Question::Form {
+                message: "m".into(),
+                fields: vec![Field {
+                    name: "choice".into(),
+                    title: None,
+                    description: None,
+                    required: true,
+                    input: Input::One {
+                        options: options.into(),
+                        default: None,
+                    },
+                }],
+            };
+            broker.register_question(question).expect("register")
         };
 
         let ticket = ask();
         let id = ticket.id.clone();
-        for refused in [broker.choose(&id, "ALWAYS"), broker.respond(&id, true)] {
+        for refused in [
+            broker.answer_question(&id, accept("ALWAYS")),
+            broker.respond(&id, true),
+        ] {
             assert_eq!(refused.expect_err("not offered").kind, "not_offered");
         }
         let allows = crate::permissions::ChatAllows::default();
         let chat = broker.allow_in_chat(&id, &allows);
         assert_eq!(chat.expect_err("no chat offer").kind, "not_offered");
         // None of those closed the card.
-        broker.choose(&id, "ONCE").expect("offered");
-        assert_eq!(block_on(ticket.wait_choice(wait)).as_deref(), Some("ONCE"));
-        let again = broker.choose(&id, "ONCE");
+        broker.answer_question(&id, accept("ONCE")).expect("fits");
+        assert_eq!(block_on(ticket.wait_question(wait)), Some(accept("ONCE")));
+        let again = broker.answer_question(&id, accept("ONCE"));
         assert_eq!(again.expect_err("single use").kind, "unknown_approval");
 
         let ticket = ask();
-        broker.respond(&ticket.id, false).expect("close");
-        assert_eq!(block_on(ticket.wait_choice(wait)), None);
+        let declined = broker.answer_question(&ticket.id, QuestionAnswer::Decline);
+        declined.expect("a question can be declined");
         assert_eq!(
-            block_on(ask().wait_choice(Duration::from_millis(1))),
-            None,
-            "expired"
+            block_on(ticket.wait_question(wait)),
+            Some(QuestionAnswer::Decline)
         );
 
-        // A yes-or-no request has nothing to pick.
+        let ticket = ask();
+        broker.respond(&ticket.id, false).expect("close");
+        assert_eq!(block_on(ticket.wait_question(wait)), None);
+        let expired = block_on(ask().wait_question(Duration::from_millis(1)));
+        assert_eq!(expired, None);
+
+        // A yes-or-no request asks no question.
         let plain = broker.register(None).expect("register");
-        let picked = broker.choose(&plain.id, "ONCE");
-        assert_eq!(picked.expect_err("no choices").kind, "not_offered");
+        let answered = broker.answer_question(&plain.id, QuestionAnswer::Decline);
+        assert_eq!(answered.expect_err("no question").kind, "not_offered");
     }
 
     #[test]
