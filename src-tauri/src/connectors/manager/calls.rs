@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, JsonObject, ReadResourceRequestParams,
+    CallToolRequestParams, CallToolResponse, JsonObject, ReadResourceRequestParams,
     ReadResourceResult, Tool,
 };
 use rmcp::service::ServiceError;
 
 use super::super::apps;
+use super::super::confirm::{CallAnswer, Reply};
 use super::super::tools::{ChatTool, risk_of};
 use super::{Manager, Status, is_enabled};
 use crate::permissions::Risk;
@@ -57,6 +58,8 @@ pub enum CallError {
     Lost,
     /// The server answered with a JSON-RPC error.
     Server(String),
+    /// The server asked for something the app cannot answer.
+    Unanswerable,
 }
 
 /// An enabled tool in a connected connector's current listing.
@@ -153,14 +156,16 @@ impl Manager {
     /// be enabled and listed by a connected session. A transport failure
     /// asks the supervisor to list the tools again, which ends a dead
     /// session and reconnects. The session lasts until the answer even if the
-    /// connector is turned off meanwhile.
-    pub async fn call_tool(
+    /// connector is turned off meanwhile. The server may answer with a
+    /// question for the user; `reply` repeats the call with the answer.
+    pub async fn call_once(
         &self,
         id: &str,
         tool: &str,
         arguments: JsonObject,
+        reply: Option<Reply>,
         timeout: Duration,
-    ) -> Result<CallToolResult, CallError> {
+    ) -> Result<CallAnswer, CallError> {
         let (peer, refresh, _running) = {
             let state = self.inner.state.lock().await;
             let disabled = state
@@ -181,12 +186,37 @@ impl Manager {
                 _ => return Err(CallError::Unavailable),
             }
         };
-        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
-        let answered = outcome(tokio::time::timeout(timeout, peer.call_tool(params)).await);
+        let mut params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        if let Some(reply) = reply {
+            params = params.with_input_responses(reply.responses);
+            if let Some(state) = reply.state {
+                params = params.with_request_state(state);
+            }
+        }
+        let answered = outcome(tokio::time::timeout(timeout, peer.call_tool_once(params)).await);
         if matches!(answered, Err(CallError::Lost)) {
             let _ = refresh.send(());
         }
-        answered
+        match answered? {
+            CallToolResponse::Complete(result) => Ok(CallAnswer::Done(Box::new(result))),
+            CallToolResponse::InputRequired(asked) => Ok(CallAnswer::Asks(Box::new(asked))),
+            _ => Err(CallError::Unanswerable),
+        }
+    }
+
+    /// [`Manager::call_once`] for a tool that asks nothing.
+    #[cfg(test)]
+    pub async fn call_tool(
+        &self,
+        id: &str,
+        tool: &str,
+        arguments: JsonObject,
+        timeout: Duration,
+    ) -> Result<rmcp::model::CallToolResult, CallError> {
+        match self.call_once(id, tool, arguments, None, timeout).await? {
+            CallAnswer::Done(result) => Ok(*result),
+            CallAnswer::Asks(_) => Err(CallError::Unanswerable),
+        }
     }
 
     /// Tool `tool` of connector `id`, when the connector is on and

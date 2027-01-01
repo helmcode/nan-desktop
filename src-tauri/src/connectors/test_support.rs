@@ -206,6 +206,7 @@ pub struct MockConfig {
     list_delay: Duration,
     hang_up_after_lists: bool,
     oauth: Option<Arc<MockAuth>>,
+    modern: bool,
 }
 
 impl MockConfig {
@@ -220,7 +221,15 @@ impl MockConfig {
             list_delay: Duration::ZERO,
             hang_up_after_lists: false,
             oauth: None,
+            modern: false,
         }
+    }
+
+    /// Speak only the current protocol: `server/discover` instead of
+    /// `initialize`, and tool list changes through a subscription.
+    pub fn modern(mut self) -> Self {
+        self.modern = true;
+        self
     }
 
     /// Serve the OAuth authorization server `auth` too, and require its
@@ -314,6 +323,8 @@ struct Shared {
     streams_closed: AtomicUsize,
     /// The capabilities of the last `initialize`.
     capabilities: Mutex<Value>,
+    /// Every message received, in order.
+    messages: Mutex<Vec<Value>>,
 }
 
 pub struct MockServer {
@@ -342,6 +353,7 @@ impl MockServer {
             abandoned: AtomicUsize::new(0),
             streams_closed: AtomicUsize::new(0),
             capabilities: Mutex::new(Value::Null),
+            messages: Mutex::new(Vec::new()),
         });
         let accept = Arc::clone(&shared);
         thread::spawn(move || {
@@ -370,7 +382,7 @@ impl MockServer {
         *self.shared.tools.lock().unwrap() = names.iter().map(|n| n.to_string()).collect();
     }
 
-    /// Push `notifications/tools/list_changed` down the legacy stream.
+    /// Push `notifications/tools/list_changed` down the open stream.
     pub fn notify_tools_changed(&self) {
         let message = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
         if let Some(stream) = self.shared.stream.lock().unwrap().as_ref() {
@@ -434,6 +446,13 @@ impl MockServer {
     /// The capabilities the client announced in its last `initialize`.
     pub fn client_capabilities(&self) -> Value {
         self.shared.capabilities.lock().unwrap().clone()
+    }
+
+    /// The `params` of every message with `method`, in order.
+    pub fn params_of(&self, method: &str) -> Vec<Value> {
+        let messages = self.shared.messages.lock().unwrap();
+        let with_method = messages.iter().filter(|m| m["method"] == method);
+        with_method.map(|m| m["params"].clone()).collect()
     }
 
     /// How many POSTs reached `path`.
@@ -520,6 +539,7 @@ fn handle(stream: TcpStream, shared: Arc<Shared>) {
             .map(|(name, value)| (name.clone(), value.clone())),
     );
     let message: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    shared.messages.lock().unwrap().push(message.clone());
     let method = message.get("method").and_then(Value::as_str);
     shared
         .methods
@@ -604,6 +624,11 @@ fn handle(stream: TcpStream, shared: Arc<Shared>) {
 
     let path = request.path.split('?').next().unwrap_or("");
     match (shared.config.mode, request.method.as_str(), path) {
+        (MockMode::Streamable, "POST", "/mcp")
+            if shared.config.modern && method == Some("subscriptions/listen") =>
+        {
+            open_subscription(stream, &shared, &message);
+        }
         (MockMode::Streamable, "POST", "/mcp") => match reply(&shared, &message) {
             Some(answer) => respond(
                 stream,
@@ -650,18 +675,50 @@ fn open_stream(mut stream: TcpStream, shared: &Shared) {
         .endpoint
         .clone()
         .unwrap_or_else(|| "/messages?session=1".into());
-    if stream
-        .write_all(format!("{head}event: endpoint\ndata: {endpoint}\n\n").as_bytes())
-        .is_err()
-    {
+    let opening = format!("{head}event: endpoint\ndata: {endpoint}\n\n");
+    if stream.write_all(opening.as_bytes()).is_err() {
         return;
     }
+    serve_events(stream, shared, |message| message);
+}
+
+/// Serve a `subscriptions/listen` stream: the acknowledgment, then every
+/// message pushed, each marked with the subscription's id.
+fn open_subscription(mut stream: TcpStream, shared: &Shared, request: &Value) {
+    let id = request["id"].clone();
+    let mark = move |message: String| {
+        let mut message: Value = serde_json::from_str(&message).unwrap();
+        message["params"]["_meta"] = json!({"io.modelcontextprotocol/subscriptionId": id});
+        message.to_string()
+    };
+    let acknowledged = mark(
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/subscriptions/acknowledged",
+            "params": {"notifications": request["params"]["notifications"]}
+        })
+        .to_string(),
+    );
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    let opening = format!("{head}event: message\ndata: {acknowledged}\n\n");
+    if stream.write_all(opening.as_bytes()).is_err() {
+        return;
+    }
+    serve_events(stream, shared, mark);
+}
+
+/// Write every message pushed to the server down `stream`, as `shape`
+/// makes it, until the client goes away.
+fn serve_events(mut stream: TcpStream, shared: &Shared, shape: impl Fn(String) -> String) {
     let _ = stream.flush();
     let (tx, rx) = channel::<(String, bool)>();
     *shared.stream.lock().unwrap() = Some(tx);
     loop {
         let (event, hang_up) = match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok((message, hang_up)) => (format!("event: message\ndata: {message}\n\n"), hang_up),
+            Ok((message, hang_up)) => {
+                let message = shape(message);
+                (format!("event: message\ndata: {message}\n\n"), hang_up)
+            }
             Err(RecvTimeoutError::Timeout) => (": keepalive\n\n".to_owned(), false),
             Err(RecvTimeoutError::Disconnected) => {
                 thread::sleep(Duration::from_millis(50));
@@ -683,7 +740,15 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str)?;
     let result = match method {
-        "initialize" => {
+        "server/discover" if shared.config.modern => json!({
+            "resultType": "complete",
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {"tools": {"listChanged": true}, "resources": {}},
+            "ttlMs": 60_000,
+            "cacheScope": "private",
+            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "mock", "version": "1.0.0"}}
+        }),
+        "initialize" if !shared.config.modern => {
             *shared.capabilities.lock().unwrap() = message["params"]["capabilities"].clone();
             json!({
             "protocolVersion": message["params"]["protocolVersion"],
@@ -714,7 +779,16 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
                     tool
                 })
                 .collect();
-            json!({ "tools": tools })
+            if shared.config.modern {
+                json!({
+                    "tools": tools,
+                    "resultType": "complete",
+                    "ttlMs": 60_000,
+                    "cacheScope": "private"
+                })
+            } else {
+                json!({ "tools": tools })
+            }
         }
         "tools/list" if shared.config.lists == Lists::Internal => {
             return Some(json!({
@@ -740,6 +814,15 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
                     "content": [{"type": "text", "text": "no such item"}],
                     "isError": true
                 }),
+                // Asks the user first, and says what the answer was.
+                "confirmed" => match message["params"].get("inputResponses") {
+                    None => confirmation(),
+                    Some(answers) => {
+                        let state = &message["params"]["requestState"];
+                        let text = format!("{arguments} {state} {answers}");
+                        json!({"resultType": "complete", "content": [{"type": "text", "text": text}]})
+                    }
+                },
                 _ => {
                     while name == "held" && !shared.released.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(5));
@@ -769,6 +852,32 @@ fn reply(shared: &Shared, message: &Value) -> Option<Value> {
         }
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+/// What the tool `confirmed` answers before it runs: a question with the
+/// options the user can pick.
+pub fn confirmation() -> Value {
+    json!({
+        "resultType": "input_required",
+        "requestState": "opaque-state",
+        "inputRequests": {"approval": {
+            "method": "elicitation/create",
+            "params": {
+                "mode": "form",
+                "message": "Read a message from **someone@example.com**?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"choice": {
+                        "type": "string",
+                        "title": "Approval",
+                        "enum": ["ONCE", "ALWAYS", "DENY"],
+                        "enumNames": ["Allow once", "Always allow", "Deny"]
+                    }},
+                    "required": ["choice"]
+                }
+            }
+        }}
+    })
 }
 
 /// MCP App metadata: `show_chart` has a view at [`APP_URI`] and

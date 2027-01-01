@@ -10,6 +10,7 @@ pub mod apps;
 pub mod chat;
 mod client;
 pub mod commands;
+mod confirm;
 pub(crate) mod defer;
 pub mod history;
 mod legacy_sse;

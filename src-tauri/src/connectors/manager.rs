@@ -905,10 +905,14 @@ impl Inner {
         if !connected.await {
             return SessionEnd::Stopped;
         }
+        let forward = sup.changed.clone();
+        let following = client::follow_tool_changes(&peer, &forward);
+        tokio::pin!(following);
         loop {
             tokio::select! {
                 _ = waiting.as_mut() => return SessionEnd::Lost,
                 _ = sup.stopped.changed() => return SessionEnd::Stopped,
+                () = following.as_mut() => {}
                 Some(()) = sup.changes.recv() => {
                     match list_or_end(&peer, auth, waiting.as_mut(), &mut sup.stopped).await {
                         Ok(tools) => self.set_tools(&sup.def.id, sup.generation, tools).await,
