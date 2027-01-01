@@ -528,6 +528,31 @@ The window's side is `src/plugins/`: `PluginsView.tsx` for the app,
 `ProjectPlugins.tsx` for a project, `PluginsSubmenu.tsx` in the composer's
 "+" menu, and `api.ts` for the calls to the core.
 
+### Questions from a connector's server
+
+An MCP server can answer a tool call with a question for the user (form
+elicitation, `input_required`) instead of a result.
+
+- **Connection** (`connectors/client.rs`). `server/discover` with protocol
+  2026-07-28 is tried first, for 5 seconds at most. If it fails for any
+  reason the app opens the session with `initialize`, as before. Only a
+  session opened with `server/discover` says the app can show forms. Its tool
+  list changes arrive through `subscriptions/listen`.
+- **What is understood** (`connectors/confirm.rs`). One form with one
+  required field picked from a list. Anything else, or a message too long to
+  show whole, fails the call as `unsupported` and nobody is asked.
+- **The card** (`connector_confirm`). It shows the server's text and exactly
+  its options, plus "Cancel the call". The core accepts only an option it
+  offered (`tools_approval_choose`). No permission level, chat permission or
+  model answers it.
+- **The answer.** The app repeats the same call with the option and the
+  server's `requestState`, if the connector still has the same address. An
+  option that says no is sent like any other: the server decides what it
+  means. Canceling, or no answer within 5 minutes, sends nothing. A call can
+  ask 5 questions at most.
+- **Audit.** It records that the user picked option N, never the server's
+  text or the option's.
+
 ## Send feedback (FEEDBACK.md F3)
 
 - **Renderer:** `src/feedback/FeedbackModal.tsx` (type, message with
