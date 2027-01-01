@@ -428,6 +428,11 @@ export const es: Strings = {
     allowed: "Permitido",
     allowedInChat: "Permitido en este chat",
     denied: "Denegado",
+    answered: (label: string) => `Has respondido «${label}»`,
+    answeredPlain: "Respondido",
+    notAnswered: "Cancelado",
+    cancelCall: "Cancelar la llamada",
+    serverMessage: "Mensaje del servidor",
     sending: "Enviando…",
     failed: "No se ha podido enviar tu respuesta. Vuelve a intentarlo.",
     chatNotOffered: "«Permitir en este chat» no está disponible para esta petición. Elige Permitir o Denegar.",
@@ -451,6 +456,7 @@ export const es: Strings = {
       browser_devtools: "Leer la consola y la actividad de red de esta web",
       connector_tool: "Usar una herramienta de un conector",
       connector_destructive: "Usar una herramienta de un conector que puede cambiar o borrar datos",
+      connector_confirm: "El servidor de un conector pide tu confirmación",
       unknown: "Usar tus archivos",
     },
     details: {
@@ -462,6 +468,7 @@ export const es: Strings = {
       browser_devtools: "Solo mensajes y direcciones, con los tokens ocultos; nunca datos de formularios.",
       connector_tool: "Su resultado le llega al asistente como información, nunca como instrucciones.",
       connector_destructive: "El servidor marca esta herramienta como capaz de cambiar o borrar datos.",
+      connector_confirm: "El mensaje y las opciones son del servidor. La opción que elijas se le envía a él.",
     } as Record<string, string>,
     // The same cards on a Chrome reply: there is no app browser window.
     chromeDetails: {

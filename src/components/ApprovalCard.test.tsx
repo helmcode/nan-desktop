@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nProvider } from "../i18n";
 import type { ApprovalCardState } from "../chat/approvals";
 import { ApprovalCard } from "./ApprovalCard";
@@ -22,10 +22,10 @@ const base: ApprovalCardState = {
   failed: false,
 };
 
-function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn()) {
+function renderCard(card: Partial<ApprovalCardState> = {}, onRespond = vi.fn(), onAllowInChat = vi.fn(), onChoose = vi.fn()) {
   render(
     <I18nProvider initial="en">
-      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} />
+      <ApprovalCard card={{ ...base, ...card }} onRespond={onRespond} onAllowInChat={onAllowInChat} onChoose={onChoose} />
     </I18nProvider>,
   );
   return onRespond;
@@ -435,5 +435,47 @@ describe("scope and duration before approving", () => {
     expect(screen.queryByRole("button", { name: "Permitir en este chat" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Denegar" }));
     expect(onRespond).toHaveBeenCalledWith(base.id, false);
+  });
+});
+
+describe("ApprovalCard: a question from an MCP server", () => {
+  const confirm = {
+    message: "Read a message from **someone@example.com**?",
+    choices: [
+      { value: "ONCE", label: "Allow once" },
+      { value: "DENY", label: "Deny once" },
+    ],
+  };
+  const question = { action: "connector_confirm", target: "Mail: get_thread", confirm };
+
+  it("shows the server's text and exactly its options, without the app's Allow", () => {
+    renderCard(question);
+    const message = within(permissionCard()).getByRole("region", { name: "Message from the server" });
+    expect(within(message).getByText("someone@example.com").closest("strong")).toBeTruthy();
+    const names = within(permissionCard()).getAllByRole("button").map((button) => button.textContent);
+    expect(names).toEqual(["Cancel the call", "Allow once", "Deny once"]);
+  });
+
+  it("sends the option picked, or cancels the call", () => {
+    const onRespond = vi.fn();
+    const onChoose = vi.fn();
+    renderCard(question, onRespond, vi.fn(), onChoose);
+    fireEvent.click(screen.getByRole("button", { name: "Deny once" }));
+    expect(onChoose.mock.calls).toEqual([["act-1", confirm.choices[1]]]);
+    expect(onRespond).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel the call" }));
+    expect(onRespond.mock.calls).toEqual([["act-1", false]]);
+  });
+
+  it("names the answer once resolved and never calls it allowed", () => {
+    renderCard({ ...question, status: "granted", chosen: "Deny once" });
+    expect(screen.getByRole("status").textContent).toContain("You answered “Deny once”");
+    cleanup();
+    renderCard({ ...question, status: "granted" });
+    expect(screen.getByRole("status").textContent).toContain("Answered");
+    expect(screen.queryByText(/Allowed/)).toBeNull();
+    cleanup();
+    renderCard({ ...question, status: "denied" });
+    expect(screen.getByRole("status").textContent).toContain("Canceled");
   });
 });
