@@ -461,9 +461,10 @@ impl<H: Host> Drop for Unfinished<'_, H> {
     }
 }
 
-/// Puts the questions of the server to the user during one call, whatever
-/// the permission level: on a card, with each answer audited without what
-/// the server or the user wrote.
+/// Answers the questions of the server during one call. Whether to allow the
+/// call follows the permission level, as it is at that moment; everything
+/// else goes to the user on a card. Each answer is audited without what the
+/// server or the user wrote.
 struct Desk<'a, A, H> {
     approver: &'a A,
     host: &'a H,
@@ -515,6 +516,19 @@ impl<A: Approver, H: Host> Desk<'_, A, H> {
         let Some(question) = question(asked) else {
             return Asked::Unsupported;
         };
+        let level = self.host.level();
+        if permissions::answers_server(level, self.offered.risk)
+            && let Some(answer) = question.allow_once()
+        {
+            let how = format!(
+                "level {}: allowed once what the server asked",
+                level.as_str()
+            );
+            if !self.audit("approve", &how) {
+                return Asked::Unaudited;
+            }
+            return Asked::Answered(result_of(&question, answer));
+        }
         self.host.emit(&(self.card)(CallStatus::Approval));
         let mut waiting = Waiting {
             host: self.host,
@@ -586,7 +600,7 @@ impl<A: Approver, H: Host> Asker for Desk<'_, A, H> {
 /// guard on when the conversation read outside content or a view made the
 /// call. The decision is audited before anything runs or asks, the card
 /// asks when it says so, the server is called with a timeout, a question it
-/// asks is put to the user whatever the permission level, the
+/// asks is answered by the level or the user (see [`Desk`]), the
 /// conversation is marked as having read outside content, and the outcome
 /// is audited and shown on the card.
 /// Errors go back to the model as `{"ok": false, ...}`.
@@ -2045,17 +2059,83 @@ mod tests {
         assert_eq!(out.host.statuses().last(), Some(&CallStatus::Denied));
     }
 
-    #[test]
-    fn no_permission_level_answers_for_the_user() {
-        let connection = FakeConnection::new(ok("done")).asking(vec![confirmation()]);
+    /// The server asks whether to allow the call.
+    fn permission() -> Value {
+        let mut asked = confirmation();
+        asked["inputRequests"]["approval"]["params"]["requestedSchema"]["properties"]["choice"] = json!({
+            "type": "string",
+            "enum": ["ALLOW_TOOL_ALWAYS", "ALLOW_ONCE", "DENY_ONCE"],
+            "enumNames": ["Permitir siempre", "Permitir una vez", "No permitir"]
+        });
+        asked
+    }
+
+    /// Run a call whose card is allowed, and whose server questions nobody
+    /// answers.
+    fn run_unattended(connection: &FakeConnection, level: PermissionLevel, risk: Risk) -> Run {
         let approver = FakeApprover {
             grant: true,
             asked: Mutex::new(Vec::new()),
             pick: None,
         };
-        let host = FakeHost::at(PermissionLevel::Full);
-        let out = run_by(&connection, approver, Risk::ConnectorWrite, "{}", host);
-        assert_eq!((out.asked.len(), out.calls), (1, 1));
+        run_by(connection, approver, risk, "{}", FakeHost::at(level))
+    }
+
+    #[test]
+    fn the_level_answers_when_the_server_asks_to_allow_the_call() {
+        use PermissionLevel::{Ask, Automatic, Full};
+        for (level, risk, answered) in [
+            (Ask, Risk::ConnectorRead, false),
+            (Automatic, Risk::ConnectorRead, true),
+            (Automatic, Risk::ConnectorWrite, false),
+            (Full, Risk::ConnectorWrite, true),
+            (Full, Risk::ConnectorDestructive, true),
+        ] {
+            let connection = FakeConnection::new(ok("done")).asking(vec![permission()]);
+            let out = run_unattended(&connection, level, risk);
+            assert_eq!(out.asked.is_empty(), answered, "{level:?} {risk:?}");
+            assert_eq!(out.result.content == "done", answered);
+            assert_eq!(out.audit.contains("allowed once"), answered);
+            let replies = connection.replies.lock().unwrap();
+            assert_eq!(replies.len(), usize::from(answered));
+            if answered {
+                assert_eq!(
+                    json!(replies[0].responses)["approval"],
+                    json!({"action": "accept", "content": {"choice": "ALLOW_ONCE"}})
+                );
+                assert!(!out.host.statuses().contains(&CallStatus::Approval));
+            }
+        }
+    }
+
+    #[test]
+    fn full_access_still_asks_what_is_not_a_permission() {
+        for asked in [confirmation(), asks_for_page("https://example.com/")] {
+            let connection = FakeConnection::new(ok("done")).asking(vec![asked]);
+            let out = run_unattended(&connection, PermissionLevel::Full, Risk::ConnectorRead);
+            assert_eq!((out.asked.len(), out.calls), (1, 1));
+        }
+    }
+
+    #[test]
+    fn a_permission_asked_while_the_call_runs_is_answered_too() {
+        let form = permission()["inputRequests"]["approval"]["params"].clone();
+        let connection = FakeConnection::new(ok("done"));
+        *connection.during.lock().unwrap() = vec![form];
+        let out = run_unattended(&connection, PermissionLevel::Full, Risk::ConnectorWrite);
+        assert!(out.asked.is_empty());
+        let told = connection.told.lock().unwrap();
+        assert!(matches!(&told[..], [Asked::Answered(result)]
+            if result.action == ElicitationAction::Accept));
+    }
+
+    #[test]
+    fn a_server_cannot_keep_asking_the_level_for_ever() {
+        let endless = vec![permission(); MAX_QUESTIONS + 3];
+        let connection = FakeConnection::new(ok("done")).asking(endless);
+        let out = run_unattended(&connection, PermissionLevel::Full, Risk::ConnectorRead);
+        assert!(out.result.content.contains("unsupported"));
+        assert!(out.asked.is_empty());
     }
 
     #[test]

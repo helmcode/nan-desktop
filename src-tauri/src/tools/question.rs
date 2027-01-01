@@ -100,6 +100,31 @@ pub enum QuestionAnswer {
 }
 
 impl Question {
+    /// The answer that allows the call once, when the question is only
+    /// whether to allow it: one list with one such option and another that
+    /// refuses. The options are known by their values, which do not change
+    /// with the language. `None` for any other question, and when in doubt.
+    pub fn allow_once(&self) -> Option<QuestionAnswer> {
+        let Self::Form { fields, .. } = self else {
+            return None;
+        };
+        let [field] = &fields[..] else {
+            return None;
+        };
+        let Input::One { options, .. } = &field.input else {
+            return None;
+        };
+        if !options.iter().any(|option| refuses(&option.value)) {
+            return None;
+        }
+        let mut once = options.iter().filter(|option| allows_once(&option.value));
+        let (Some(option), None) = (once.next(), once.next()) else {
+            return None;
+        };
+        let content = Map::from_iter([(field.name.clone(), option.value.clone().into())]);
+        Some(QuestionAnswer::Accept { content })
+    }
+
     /// Whether `answer` is one this question can have.
     pub fn takes(&self, answer: &QuestionAnswer) -> bool {
         let QuestionAnswer::Accept { content } = answer else {
@@ -116,6 +141,37 @@ impl Question {
                 None => !field.required,
             })
     }
+}
+
+/// The words of an option's value, in lowercase: `ALLOW_ONCE`, `allow-once`
+/// and `allowOnce` have the same ones.
+fn words(value: &str) -> Vec<String> {
+    let mut split = String::new();
+    let mut after_lower = false;
+    for c in value.chars() {
+        if after_lower && c.is_uppercase() {
+            split.push(' ');
+        }
+        split.push(c);
+        after_lower = c.is_lowercase();
+    }
+    let words = split.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.map(str::to_lowercase).collect()
+}
+
+fn allows_once(value: &str) -> bool {
+    let words = words(value);
+    let [verb, once] = &words[..] else {
+        return false;
+    };
+    matches!(verb.as_str(), "allow" | "approve" | "accept") && once == "once"
+}
+
+fn refuses(value: &str) -> bool {
+    words(value)
+        .first()
+        .is_some_and(|verb| matches!(verb.as_str(), "deny" | "decline" | "reject"))
 }
 
 impl Input {
@@ -272,6 +328,82 @@ mod tests {
             label: value.into(),
         };
         vec![choice("a"), choice("b"), choice("c")]
+    }
+
+    fn one_of(values: &[&str]) -> Input {
+        let choice = |value: &&str| Choice {
+            value: (*value).into(),
+            label: "Permitir siempre".into(),
+        };
+        Input::One {
+            options: values.iter().map(choice).collect(),
+            default: None,
+        }
+    }
+
+    #[test]
+    fn a_permission_question_is_allowed_once_and_never_for_longer() {
+        for (values, once) in [
+            (
+                &["ALLOW_TOOL_ALWAYS", "ALLOW_ONCE", "DENY_ONCE"][..],
+                "ALLOW_ONCE",
+            ),
+            (&["approve-once", "reject"], "approve-once"),
+            (&["allowOnce", "allowAlways", "decline"], "allowOnce"),
+        ] {
+            let question = form(true, one_of(values));
+            let answer = question.allow_once().unwrap();
+            assert_eq!(answer, accept(json!({ "f": once })));
+            assert!(question.takes(&answer));
+        }
+    }
+
+    #[test]
+    fn any_other_question_is_left_to_the_user() {
+        for values in [
+            &["ALLOW_ALWAYS", "DENY"][..],
+            &["ALLOW_ONCE", "ALLOW_ALWAYS"],
+            &["ALLOW_ONCE", "approve_once", "DENY"],
+            &["ALLOW_ONCE_AND_REMEMBER", "DENY"],
+            &["DISALLOW_ONCE", "DENY"],
+            &["once", "daily", "deny"],
+            &["yes", "no"],
+        ] {
+            let question = form(true, one_of(values));
+            assert_eq!(question.allow_once(), None, "{values:?}");
+        }
+        assert_eq!(form(true, text(None)).allow_once(), None);
+        assert_eq!(
+            form(true, Input::Toggle { default: None }).allow_once(),
+            None
+        );
+
+        // Something else to fill in.
+        let Question::Form {
+            message,
+            mut fields,
+        } = form(true, one_of(&["ALLOW_ONCE", "DENY"]))
+        else {
+            unreachable!()
+        };
+        let mut note = fields[0].clone();
+        note.name = "note".into();
+        note.required = false;
+        note.input = text(None);
+        fields.push(note);
+        assert_eq!(Question::Form { message, fields }.allow_once(), None);
+
+        let nothing = Question::Form {
+            message: "m".into(),
+            fields: Vec::new(),
+        };
+        let link = Question::Link {
+            message: "m".into(),
+            url: "https://example.com/".into(),
+            host: "example.com".into(),
+            encoded_host: false,
+        };
+        assert_eq!((nothing.allow_once(), link.allow_once()), (None, None));
     }
 
     #[test]
