@@ -890,6 +890,7 @@ fn approval_request(
         share: Some(ask),
         action_summary: None,
         in_chrome: false,
+        confirm: None,
         chat_allow: None,
     }
 }

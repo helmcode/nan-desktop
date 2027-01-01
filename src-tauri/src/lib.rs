@@ -524,6 +524,7 @@ pub fn run() {
             projects::projects_resolve_folder,
             tools::tools_grant_revoke,
             tools::tools_approval_respond,
+            tools::tools_approval_choose,
             tools::tools_settings_get,
             tools::tools_set_run_command_enabled,
             permissions::commands::permissions_get_level,

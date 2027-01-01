@@ -57,7 +57,7 @@ use tauri::{AppHandle, Manager};
 use crate::permissions::PermissionsState;
 use crate::profile;
 pub(crate) use approvals::{AppApprover, Approver, approve_proposal};
-pub use approvals::{ApprovalBroker, ApprovalRequest, ShareAsk};
+pub use approvals::{ApprovalBroker, ApprovalRequest, ConfirmAsk, ConfirmChoice, ShareAsk};
 use audit::AuditEntry;
 use grants::{GrantScope, GrantsStore};
 
@@ -2868,6 +2868,7 @@ pub fn approval_request(proposal: &PendingProposal) -> ApprovalRequest {
         share: None,
         action_summary: None,
         in_chrome: false,
+        confirm: None,
         chat_allow: None,
     }
 }
@@ -2882,9 +2883,25 @@ pub fn tools_approval_respond(
     granted: bool,
 ) -> Result<(), Rejection> {
     let state = app.state::<ToolsState>();
-    let result = state.approvals.respond(&approval_id, granted);
+    audit_refused_answer(&app, state.approvals.respond(&approval_id, granted))
+}
+
+/// Answer a pending inline approval with one of the options it offers. An
+/// option the card did not offer is rejected (`not_offered`).
+#[tauri::command(async)]
+pub fn tools_approval_choose(
+    app: AppHandle,
+    approval_id: String,
+    choice: String,
+) -> Result<(), Rejection> {
+    let state = app.state::<ToolsState>();
+    audit_refused_answer(&app, state.approvals.choose(&approval_id, &choice))
+}
+
+/// Record an answer the core refused, and pass it on.
+fn audit_refused_answer(app: &AppHandle, result: Result<(), Rejection>) -> Result<(), Rejection> {
     if let Err(rejection) = &result {
-        let dir = data_dir(&app).map_err(|err| Rejection::new("io", err))?;
+        let dir = data_dir(app).map_err(|err| Rejection::new("io", err))?;
         audit_event(
             &dir,
             AuditEntry {

@@ -1316,6 +1316,7 @@ fn browser_approval_request(
         share: None,
         action_summary: action_summary.map(str::to_string),
         in_chrome,
+        confirm: None,
         chat_allow,
     }
 }
