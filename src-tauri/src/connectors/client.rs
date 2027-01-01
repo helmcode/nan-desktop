@@ -1,20 +1,24 @@
-//! One MCP session to a connector: Streamable HTTP first, the legacy
-//! HTTP+SSE transport when the server does not speak it, and a failure
-//! classified into what the card shows.
+//! One MCP session to a connector: the current protocol (`server/discover`)
+//! first, then the `initialize` handshake over Streamable HTTP, then the
+//! legacy HTTP+SSE transport, and a failure classified into what the card
+//! shows.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use rmcp::model::{
-    ClientCapabilities, ClientConfig, ErrorCode, Implementation, ProtocolVersion, Tool,
+    ClientCapabilities, ClientConfig, ElicitationCapability, ErrorCode, FormElicitationCapability,
+    Implementation, ProtocolVersion, SubscriptionFilter, Tool,
 };
 use rmcp::service::{
-    ClientInitializeError, NotificationContext, Peer, RoleClient, RunningService, ServiceError,
+    ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt,
+    NotificationContext, Peer, RoleClient, RunningService, ServiceError,
 };
 use rmcp::transport::auth::AuthError;
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClientTransport, StreamableHttpClientTransportConfig, StreamableHttpError,
+    StreamableHttpClient, StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+    StreamableHttpError,
 };
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::mpsc;
@@ -26,6 +30,10 @@ use super::secrets::Credentials;
 
 /// Longest a whole connect (both transports and the handshake) may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest the `server/discover` attempt may take before `initialize`.
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Wait before subscribing again after a subscription ended.
+const RESUBSCRIBE_AFTER: Duration = Duration::from_secs(60);
 /// Redirects followed within the connector's own origin.
 const MAX_REDIRECTS: usize = 5;
 
@@ -54,12 +62,27 @@ pub fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// What the app announces in `initialize`: the MCP Apps extension, and
-/// the version pinned to the newest one that still has the `initialize`
-/// handshake.
-fn client_info() -> ClientConfig {
+/// How a session is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Handshake {
+    /// `server/discover`: no session, and a server asks the user something
+    /// by answering a call with what it needs (`input_required`).
+    Discover,
+    /// `initialize`, for servers without the current protocol.
+    Initialize,
+}
+
+/// What the app announces: the MCP Apps extension, and form elicitation
+/// only where the app can answer it. After `initialize` a server would ask
+/// with a request of its own, which the app does not serve. The version is
+/// the one for `initialize`; `server/discover` names its own.
+fn client_info(handshake: Handshake) -> ClientConfig {
     let mut capabilities = ClientCapabilities::default();
     capabilities.extensions = Some(super::apps::capabilities());
+    if handshake == Handshake::Discover {
+        let form = FormElicitationCapability::new();
+        capabilities.elicitation = Some(ElicitationCapability::new().with_form(form));
+    }
     ClientConfig::new(
         capabilities,
         Implementation::new("helmcode-desktop", env!("CARGO_PKG_VERSION")),
@@ -72,11 +95,12 @@ fn client_info() -> ClientConfig {
 #[derive(Clone)]
 pub struct ConnectorHandler {
     changed: mpsc::UnboundedSender<()>,
+    handshake: Handshake,
 }
 
 impl ConnectorHandler {
-    pub fn new(changed: mpsc::UnboundedSender<()>) -> Self {
-        Self { changed }
+    fn new(changed: mpsc::UnboundedSender<()>, handshake: Handshake) -> Self {
+        Self { changed, handshake }
     }
 }
 
@@ -86,7 +110,7 @@ impl ClientHandler for ConnectorHandler {
     }
 
     fn get_info(&self) -> ClientConfig {
-        client_info()
+        client_info(self.handshake)
     }
 }
 
@@ -153,21 +177,28 @@ async fn connect_inner(
     if target.must_authorize && authorized.is_none() {
         return Err(ConnectError::NeedsAuthorization);
     }
-    let handler = ConnectorHandler::new(changed.clone());
-    let served = match &authorized {
-        Some(client) => {
-            let transport = StreamableHttpClientTransport::with_client(client.clone(), config);
-            handler.serve(transport).await
-        }
-        None => {
-            if let Some(token) = &target.credentials.bearer {
-                config = config.auth_header(token.clone());
-            }
-            let transport = StreamableHttpClientTransport::with_client(http.clone(), config);
-            handler.serve(transport).await
+    if let (None, Some(token)) = (&authorized, &target.credentials.bearer) {
+        config = config.auth_header(token.clone());
+    }
+    let serve = async |handshake| {
+        let handler = ConnectorHandler::new(changed.clone(), handshake);
+        match &authorized {
+            Some(client) => serve_http(client.clone(), config.clone(), handler).await,
+            None => serve_http(http.clone(), config.clone(), handler).await,
         }
     };
-    let error = match served {
+    // Whatever goes wrong here, `initialize` decides: it reaches the servers
+    // that answer an unknown method in their own way, and its failure is
+    // the one shown.
+    let discovered = tokio::time::timeout(DISCOVER_TIMEOUT, serve(Handshake::Discover)).await;
+    if let Ok(Ok(session)) = discovered {
+        // The tool list is asked for only when it may have changed, so an
+        // answer kept from before would be the wrong one.
+        let uncached = ClientCacheConfig::disabled();
+        session.peer().set_response_cache_config(uncached).await;
+        return Ok(session);
+    }
+    let error = match serve(Handshake::Initialize).await {
         Ok(session) => return Ok(session),
         Err(error) => error,
     };
@@ -178,7 +209,7 @@ async fn connect_inner(
             let transport = LegacySseTransport::connect(http, &target.url, headers, authorized)
                 .await
                 .map_err(|e| from_legacy(&e, target.auth))?;
-            ConnectorHandler::new(changed)
+            ConnectorHandler::new(changed, Handshake::Initialize)
                 .serve(transport)
                 .await
                 .map_err(|e| match classify_init(&e, target.auth) {
@@ -186,6 +217,59 @@ async fn connect_inner(
                     Next::TryLegacy => ConnectError::Failed(FailReason::NotMcp),
                 })
         }
+    }
+}
+
+async fn serve_http<C: StreamableHttpClient>(
+    client: C,
+    config: StreamableHttpClientTransportConfig,
+    handler: ConnectorHandler,
+) -> Result<Session, Box<ClientInitializeError>> {
+    let lifecycle = match handler.handshake {
+        Handshake::Discover => ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+        Handshake::Initialize => ClientLifecycleMode::Initialize,
+    };
+    let transport = StreamableHttpClientTransport::with_client(client, config);
+    let served = handler.serve_with_lifecycle(transport, lifecycle).await;
+    served.map_err(Box::new)
+}
+
+/// Forward tool list changes to `changed` for as long as it is polled. A
+/// server with the current protocol sends them only to a subscription; the
+/// others reach [`ConnectorHandler`]. Changes made between two
+/// subscriptions are not announced, so each new one counts as a change.
+pub async fn follow_tool_changes(peer: &Peer<RoleClient>, changed: &mpsc::UnboundedSender<()>) {
+    let announced = peer.peer_info().is_some_and(|info| {
+        !info.protocol_version.has_initialize()
+            && info
+                .capabilities
+                .tools
+                .as_ref()
+                .is_some_and(|tools| tools.list_changed == Some(true))
+    });
+    let mut resumed = false;
+    if !announced {
+        return std::future::pending().await;
+    }
+    loop {
+        let filter = SubscriptionFilter::builder().tools_list_changed().build();
+        match peer.listen(filter).await {
+            Ok(mut subscription) => {
+                if resumed {
+                    let _ = changed.send(());
+                }
+                while let Ok(Some(_)) = subscription.next().await {
+                    let _ = changed.send(());
+                }
+            }
+            // The server refuses subscriptions.
+            Err(ServiceError::McpError(_)) => return std::future::pending().await,
+            Err(_) => {}
+        }
+        resumed = true;
+        tokio::time::sleep(RESUBSCRIBE_AFTER).await;
     }
 }
 
@@ -619,5 +703,50 @@ mod tests {
             Err(ConnectError::Failed(FailReason::NotMcp))
         );
         assert_eq!(server.posts_to("/messages"), 0);
+    }
+
+    #[test]
+    fn the_current_protocol_is_used_when_the_server_speaks_it() {
+        let config = MockConfig::new(MockMode::Streamable).tools(&["search"]);
+        let server = MockServer::start(config.modern());
+        let target = target(&server.url, AuthKind::None, Credentials::default());
+        assert_eq!(run(tool_names(&target)), Ok(vec!["search".to_string()]));
+        assert_eq!(server.received("initialize"), 0);
+        // Every request says the app can ask the user with a form.
+        let params = server.params_of("tools/list");
+        let meta = &params[0]["_meta"];
+        assert_eq!(
+            meta["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        let capabilities = &meta["io.modelcontextprotocol/clientCapabilities"];
+        assert!(capabilities["elicitation"]["form"].is_object());
+        assert!(capabilities["elicitation"].get("url").is_none());
+        assert!(capabilities["extensions"].is_object());
+    }
+
+    #[test]
+    fn a_server_that_only_knows_initialize_is_not_told_about_forms() {
+        let server = MockServer::start(MockConfig::new(MockMode::Streamable));
+        let target = target(&server.url, AuthKind::None, Credentials::default());
+        assert!(run(tool_names(&target)).is_ok());
+        assert_eq!(server.received("server/discover"), 1);
+        assert_eq!(server.received("initialize"), 1);
+        assert!(server.client_capabilities().get("elicitation").is_none());
+    }
+
+    #[test]
+    fn a_current_session_asks_for_the_tool_list_every_time() {
+        let server = MockServer::start(MockConfig::new(MockMode::Streamable).modern());
+        run(async {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let target = target(&server.url, AuthKind::None, Credentials::default());
+            let session = connect(&http_client().unwrap(), &target, tx).await.unwrap();
+            for _ in 0..2 {
+                list_tools(session.peer(), AuthKind::None).await.unwrap();
+            }
+            let _ = session.cancel().await;
+        });
+        assert_eq!(server.lists(), 2);
     }
 }

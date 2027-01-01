@@ -4,9 +4,10 @@
 //! credentials.
 
 use crate::permissions::{ChatOffer, Risk};
-use crate::tools::ApprovalRequest;
 use crate::tools::audit::{self, AuditEntry};
+use crate::tools::{ApprovalRequest, ConfirmAsk};
 
+use super::confirm::Question;
 use super::tools::Offered;
 
 /// Card action of a call that asks, and audit `action` of every connector
@@ -14,6 +15,8 @@ use super::tools::Offered;
 const ACTION: &str = "connector_tool";
 /// Card action of a tool the server marks as destructive.
 const ACTION_DESTRUCTIVE: &str = "connector_destructive";
+/// Card action of a question the server asks.
+const ACTION_CONFIRM: &str = "connector_confirm";
 
 /// The "Allow in this chat" resource of a connector tool: the connector id,
 /// the host of its server (`host_of` its URL) and the tool name. Connector
@@ -66,6 +69,30 @@ pub fn approval_request(
         in_chrome: false,
         confirm: None,
         chat_allow,
+    }
+}
+
+/// The inline card for a `question` the server asks during a call of
+/// `offered`. It never offers "Allow in this chat": the server's own
+/// options say how long an answer lasts.
+pub fn confirm_request(
+    conversation_id: i64,
+    offered: &Offered,
+    arguments: &str,
+    question: &Question,
+) -> ApprovalRequest {
+    ApprovalRequest {
+        action: ACTION_CONFIRM.into(),
+        title: format!("{} pide tu confirmación", offered.connector),
+        text: format!(
+            "El servidor del conector {} pide confirmación para usar «{}».",
+            offered.connector, offered.tool
+        ),
+        confirm: Some(ConfirmAsk {
+            message: question.message.clone(),
+            choices: question.choices.clone(),
+        }),
+        ..approval_request(conversation_id, offered, arguments, false, None)
     }
 }
 

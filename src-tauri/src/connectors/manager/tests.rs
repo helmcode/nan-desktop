@@ -2,6 +2,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::connectors::confirm::{CallAnswer, Question};
 use crate::connectors::model::AuthKind;
 use crate::connectors::oauth::mock::{FakeBrowser, Follow};
 use crate::connectors::test_support::{MemoryStore, MockConfig, MockMode, MockServer, run};
@@ -985,5 +986,51 @@ fn a_dropped_call_is_cancelled_on_the_server() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(server.received("notifications/cancelled"), 1);
+    });
+}
+
+#[test]
+fn a_current_server_announces_its_tool_changes() {
+    let config = MockConfig::new(MockMode::Streamable).tools(&["a"]).modern();
+    let server = MockServer::start(config);
+    let h = Harness::new();
+    run(async {
+        h.add(draft("Docs", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 1).await;
+        eventually(|| server.received("subscriptions/listen") == 1).await;
+        server.set_tools(&["a", "b"]);
+        server.notify_tools_changed();
+        h.wait_for(|s| s.enabled_tools() == 2).await;
+    });
+}
+
+#[test]
+fn a_call_the_server_asks_about_is_repeated_with_the_answer() {
+    let config = MockConfig::new(MockMode::Streamable).tools(&["confirmed"]);
+    let server = MockServer::start(config.modern());
+    let h = Harness::new();
+    run(async {
+        let id = h.add(draft("Mail", &server.url)).await;
+        h.wait_for(|s| s.enabled_tools() == 1).await;
+        let mut arguments = rmcp::model::JsonObject::new();
+        arguments.insert("id".into(), "7".into());
+        let call = |reply| {
+            let timeout = Duration::from_secs(5);
+            h.manager
+                .call_once(&id, "confirmed", arguments.clone(), reply, timeout)
+        };
+
+        let Ok(CallAnswer::Asks(asked)) = call(None).await else {
+            panic!("the server asks first");
+        };
+        let question = Question::read(*asked).expect("a question the card can show");
+        let (reply, _) = question.pick("ONCE").expect("offered");
+        let Ok(CallAnswer::Done(result)) = call(Some(reply)).await else {
+            panic!("the server accepts the answer");
+        };
+        let text = &result.content[0].as_text().unwrap().text;
+        for part in ["{\"id\":\"7\"}", "opaque-state", "\"choice\":\"ONCE\""] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
     });
 }

@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager as _};
 
 use super::chat::{CallInput, Connection, run_app_call};
+use super::confirm::{CallAnswer, Reply};
 use super::manager::{CallError, CallTarget, Listed, Manager};
 use super::tools::{Offered, risk_of};
 use crate::site_preview::{SiteRegistry, site_url};
@@ -366,13 +367,14 @@ impl<C: Connection + Sync> Connection for Recorder<'_, C> {
         id: &str,
         tool: &str,
         arguments: JsonObject,
-    ) -> impl Future<Output = Result<CallToolResult, CallError>> + Send {
-        let call = self.inner.call(id, tool, arguments);
+        reply: Option<Reply>,
+    ) -> impl Future<Output = Result<CallAnswer, CallError>> + Send {
+        let call = self.inner.call(id, tool, arguments, reply);
         let slot = self.slot;
         async move {
             let outcome = call.await;
-            if let (Ok(result), Ok(mut slot)) = (&outcome, slot.lock()) {
-                *slot = Some(result.clone());
+            if let (Ok(CallAnswer::Done(result)), Ok(mut slot)) = (&outcome, slot.lock()) {
+                *slot = Some(result.as_ref().clone());
             }
             outcome
         }
@@ -440,7 +442,9 @@ pub async fn connectors_app_open(app: AppHandle, request: OpenRequest) -> Result
         .map_err(|error| match error {
             CallError::Timeout => "timeout".to_owned(),
             CallError::Server(_) => "server".to_owned(),
-            CallError::Unavailable | CallError::Lost => "unavailable".to_owned(),
+            CallError::Unavailable | CallError::Lost | CallError::Unanswerable => {
+                "unavailable".to_owned()
+            }
         })?;
     let page = page(&result, &uri, listed.host.as_deref())?;
     let token = app
