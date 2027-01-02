@@ -28,10 +28,7 @@ const CLIENTS: &[Client] = &[Client {
     servers: &[
         Server {
             url: "https://gmailmcp.googleapis.com/mcp/v1",
-            scopes: &[
-                "https://www.googleapis.com/auth/gmail.modify",
-                "https://www.googleapis.com/auth/gmail.settings.basic",
-            ],
+            scopes: &["https://www.googleapis.com/auth/gmail.modify"],
         },
         Server {
             url: "https://drivemcp.googleapis.com/mcp/v1",
@@ -45,7 +42,6 @@ const CLIENTS: &[Client] = &[Client {
             scopes: &[
                 "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
                 "https://www.googleapis.com/auth/calendar.events",
-                "https://www.googleapis.com/auth/calendar.events.freebusy",
             ],
         },
         Server {
@@ -133,6 +129,27 @@ mod tests {
             assert_eq!(found.client_id, None);
             assert_eq!(found.client_secret, None);
             assert_eq!(found.scopes, ["read"]);
+        }
+    }
+
+    /// Each service shows its scopes to the user and reviews them one by one:
+    /// adding one here must be a decision, not a side effect.
+    #[test]
+    fn mail_and_calendar_ask_only_for_the_scopes_they_need() {
+        for (url, scopes) in [
+            (
+                "https://gmailmcp.googleapis.com/mcp/v1",
+                &["https://www.googleapis.com/auth/gmail.modify"][..],
+            ),
+            (
+                "https://calendarmcp.googleapis.com/mcp/v1",
+                &[
+                    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                    "https://www.googleapis.com/auth/calendar.events",
+                ][..],
+            ),
+        ] {
+            assert_eq!(built_in(url).unwrap().scopes, scopes, "{url}");
         }
     }
 
